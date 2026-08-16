@@ -1,0 +1,9 @@
+[run]
+omit =
+    test/*
+    tests/*
+    */site-packages/*
+
+[report]
+exclude_lines =
+    pass

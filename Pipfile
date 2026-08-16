@@ -1,0 +1,30 @@
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+pydantic = "~=2.11"
+boto3 = "~=1.38"
+fastapi = "~=0.115"
+uvicorn = {extras = ["standard"], version = "~=0.30"}
+
+[dev-packages]
+pylint = "~=3.3"
+pytest = "~=9.0"
+coverage = "~=7.4"
+cfn-lint = "~=1.38"
+
+[requires]
+python_version = "3.13"
+
+[scripts]
+test = "pipenv run coverage run -m pytest --junitxml test_results.xml tests -vv --cache-clear"
+test-e2e = "pipenv run coverage run -m pytest --junitxml test_results.xml tests/e2e -vv"
+test-unit = "pipenv run coverage run -m pytest --junitxml test_results.xml tests/unit -vv"
+cov = "pipenv run coverage report --skip-empty -m"
+cov-xml = "pipenv run coverage xml --skip-empty"
+cov-html = "pipenv run coverage html --skip-empty"
+lint = "pipenv run pylint src tests/unit/* tests/e2e/*"
+cfnlint = "pipenv run cfn-lint template.yml"
+local-start = "uvicorn main:app --reload --app-dir src --host 0.0.0.0 --port 8000"
