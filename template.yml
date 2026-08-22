@@ -1,0 +1,18 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Parameters:
+  envName:
+    Default: dev
+    Type: String
+    AllowedValues: [ dev, homolog, prod ]
+  serviceName:
+    Type: String
+    Default: battlezone-api
+
+#TODO: ver como vai ser
+Mappings:
+
+Resources:
+  ###############################################################################################
+  #                                         Resources                                           #
+  ###############################################################################################
