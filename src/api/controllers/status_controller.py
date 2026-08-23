@@ -15,3 +15,13 @@ def get_status():
         str: Ok
     """
     return "Ok"
+
+@status_controller.get("/test")
+def get_test():
+    """
+    Method just for testing purposes
+
+    Returns:
+        str: test
+    """
+    return "test"
