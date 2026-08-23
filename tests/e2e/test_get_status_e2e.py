@@ -27,4 +27,3 @@ class TestGetStatus(TestCase):
 
         self.assertIsNotNone(body)
         self.assertEqual(body, "Ok")
-
