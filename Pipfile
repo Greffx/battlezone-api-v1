@@ -8,6 +8,8 @@ pydantic = "~=2.11"
 boto3 = "~=1.38"
 fastapi = "~=0.115"
 uvicorn = {extras = ["standard"], version = "~=0.30"}
+pyliquibase = "~=3.1"
+
 
 [dev-packages]
 pylint = "~=3.3"
@@ -29,3 +31,5 @@ cov-html = "pipenv run coverage html --skip-empty"
 lint = "pipenv run pylint src tests/unit/* tests/e2e/*"
 cfnlint = "pipenv run cfn-lint template.yml"
 local-start = "uvicorn main:app --reload --app-dir src --host 0.0.0.0 --port 8000"
+migrate = "python src/infrastructure/db/migrations/run_migrations.py update"
+migrate-status = "python src/infrastructure/db/migrations/run_migrations.py status"
