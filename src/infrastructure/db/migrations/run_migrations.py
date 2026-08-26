@@ -12,8 +12,8 @@ Comandos:
     release-locks libera o lock do DATABASECHANGELOGLOCK
 
 Conexao: lida das variaveis de ambiente (com fallback para localhost/dev):
-    DB_HOST (localhost)  DB_PORT (5432)  DB_NAME (battlezone)
-    DB_USER (postgres)   DB_PASSWORD (postgres)
+    DB_HOST (localhost)  DB_PORT (5432)  DB_NAME (battlezonedb)
+    DB_USER (postgres)   DB_PASSWORD (obrigatoria, sem default)
 """
 import os
 import sys
@@ -21,7 +21,6 @@ import sys
 from pyliquibase import Pyliquibase
 
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
-search_path = MIGRATIONS_DIR.replace("\\", "/")
 GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
 
 
@@ -39,6 +38,10 @@ def _build_properties() -> str:
         )
 
     url = f"jdbc:postgresql://{host}:{port}/{name}"
+
+    # Em arquivos .properties do Java a barra invertida e caractere de escape,
+    # entao no Windows o caminho absoluto precisa usar barras normais.
+    search_path = MIGRATIONS_DIR.replace("\\", "/")
     content = "\n".join(
         [
             f"searchPath={search_path}",
