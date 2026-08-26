@@ -59,3 +59,6 @@ Pipfile.lock
 coverage.xml
 .pytest_cache/
 __pycache__/
+
+# Liquibase - properties gerado em runtime (contem credenciais)
+liquibase.generated.properties

@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- ===================================================================== -->
+    <!-- USUARIO                                                                -->
+    <!-- ===================================================================== -->
+    <changeSet id="001-create-usuario" author="matheus">
+        <createTable tableName="usuario">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="email" type="VARCHAR(255)">
+                <constraints nullable="false" unique="true" uniqueConstraintName="uq_usuario_email"/>
+            </column>
+            <column name="telefone" type="VARCHAR(20)"/>
+            <column name="role" type="VARCHAR(30)"/>
+            <column name="pontuacao" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="vitoria" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="derrota" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="usuario"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- ENDERECO                                                               -->
+    <!-- ===================================================================== -->
+    <changeSet id="002-create-endereco" author="matheus">
+        <createTable tableName="endereco">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="rua" type="VARCHAR(255)"/>
+            <column name="cidade" type="VARCHAR(120)"/>
+            <column name="estado" type="VARCHAR(2)"/>
+            <column name="cep" type="VARCHAR(9)"/>
+        </createTable>
+        <rollback>
+            <dropTable tableName="endereco"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- ORGANIZADOR  (id_usuario -> usuario)                                   -->
+    <!-- ===================================================================== -->
+    <changeSet id="003-create-organizador" author="matheus">
+        <createTable tableName="organizador">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_usuario" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="fk_organizador_usuario" references="usuario(id)"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)"/>
+            <column name="email" type="VARCHAR(255)"/>
+            <column name="telefone" type="VARCHAR(20)"/>
+        </createTable>
+        <rollback>
+            <dropTable tableName="organizador"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- EMPRESA  (id_endereco -> endereco)                                     -->
+    <!-- ===================================================================== -->
+    <changeSet id="004-create-empresa" author="matheus">
+        <createTable tableName="empresa">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_endereco" type="BIGINT">
+                <constraints foreignKeyName="fk_empresa_endereco" references="endereco(id)"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)"/>
+            <column name="email" type="VARCHAR(255)"/>
+            <column name="cnpj" type="VARCHAR(18)">
+                <constraints unique="true" uniqueConstraintName="uq_empresa_cnpj"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="empresa"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- JOGADOR  (id_usuario -> usuario, id_endereco -> endereco)              -->
+    <!-- ===================================================================== -->
+    <changeSet id="005-create-jogador" author="matheus">
+        <createTable tableName="jogador">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_usuario" type="BIGINT">
+                <constraints foreignKeyName="fk_jogador_usuario" references="usuario(id)"/>
+            </column>
+            <column name="id_endereco" type="BIGINT">
+                <constraints foreignKeyName="fk_jogador_endereco" references="endereco(id)"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)"/>
+            <column name="email" type="VARCHAR(255)"/>
+            <column name="telefone" type="VARCHAR(20)"/>
+            <column name="pontuacao" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="vitoria" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="derrota" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="jogador"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- CONQUISTA  (id_jogador -> jogador)  [FK inferida da relacao *..1]      -->
+    <!-- ===================================================================== -->
+    <changeSet id="006-create-conquista" author="matheus">
+        <createTable tableName="conquista">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_jogador" type="BIGINT">
+                <constraints foreignKeyName="fk_conquista_jogador" references="jogador(id)"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)"/>
+            <column name="descricao" type="TEXT"/>
+            <column name="data_aquisicao" type="TIMESTAMP"/>
+        </createTable>
+        <rollback>
+            <dropTable tableName="conquista"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- RANKING  (id_jogador -> jogador)  [diagrama: idJogador]                -->
+    <!-- ===================================================================== -->
+    <changeSet id="007-create-ranking" author="matheus">
+        <createTable tableName="ranking">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_jogador" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="fk_ranking_jogador" references="jogador(id)"/>
+            </column>
+            <column name="pts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="ranking"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- TORNEIO  (id_organizador -> organizador, id_endereco -> endereco)      -->
+    <!-- ===================================================================== -->
+    <changeSet id="008-create-torneio" author="matheus">
+        <createTable tableName="torneio">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_organizador" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="fk_torneio_organizador" references="organizador(id)"/>
+            </column>
+            <column name="id_endereco" type="BIGINT">
+                <constraints foreignKeyName="fk_torneio_endereco" references="endereco(id)"/>
+            </column>
+            <column name="nome" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="categoria" type="VARCHAR(60)"/>
+            <column name="qtd_jogadores" type="INTEGER"/>
+            <column name="data_inicio" type="TIMESTAMP"/>
+            <column name="data_fim" type="TIMESTAMP"/>
+            <column name="inscricoes" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="torneio"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- INSCRICAO  (id_jogador -> jogador, id_torneio -> torneio)              -->
+    <!--            [diagrama: id_campeonato -> mapeado para torneio]           -->
+    <!-- ===================================================================== -->
+    <changeSet id="009-create-inscricao" author="matheus">
+        <createTable tableName="inscricao">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_jogador" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="fk_inscricao_jogador" references="jogador(id)"/>
+            </column>
+            <column name="id_torneio" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="fk_inscricao_torneio" references="torneio(id)"/>
+            </column>
+            <column name="status" type="VARCHAR(30)"/>
+            <column name="data_inscricao" type="TIMESTAMP"/>
+        </createTable>
+        <addUniqueConstraint tableName="inscricao"
+                             columnNames="id_jogador, id_torneio"
+                             constraintName="uq_inscricao_jogador_torneio"/>
+        <rollback>
+            <dropTable tableName="inscricao"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- PAGAMENTO  (id_inscricao -> inscricao, 1..1) [FK inferida da relacao]  -->
+    <!-- ===================================================================== -->
+    <changeSet id="010-create-pagamento" author="matheus">
+        <createTable tableName="pagamento">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="id_inscricao" type="BIGINT">
+                <constraints nullable="false" unique="true" uniqueConstraintName="uq_pagamento_inscricao"
+                             foreignKeyName="fk_pagamento_inscricao" references="inscricao(id)"/>
+            </column>
+            <column name="valor" type="DECIMAL(10,2)"/>
+            <column name="status" type="VARCHAR(30)"/>
+            <column name="checkout_url" type="VARCHAR(1000)"/>
+        </createTable>
+        <rollback>
+            <dropTable tableName="pagamento"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>
