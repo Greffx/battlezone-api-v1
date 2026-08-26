@@ -61,6 +61,7 @@ def _build_properties() -> str:
 
 
 def main() -> None:
+    """Le o comando dos argumentos e executa a operacao correspondente no Liquibase."""
     command = sys.argv[1] if len(sys.argv) > 1 else "update"
     extra = sys.argv[2:]
 
