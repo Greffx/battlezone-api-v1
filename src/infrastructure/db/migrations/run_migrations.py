@@ -27,11 +27,16 @@ GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.propert
 
 def _build_properties() -> str:
     """Gera um liquibase.properties efetivo a partir do ambiente e retorna o caminho."""
-    host = os.getenv("DB_HOST", "battlezone-db.cilggakky3v2.us-east-1.rds.amazonaws.com")
+    host = os.getenv("DB_HOST", "localhost")
     port = os.getenv("DB_PORT", "5432")
     name = os.getenv("DB_NAME", "battlezone")
-    user = os.getenv("DB_USER", "postgres_admin")
-    password = os.getenv("DB_PASSWORD", "BattleZoneTCGAdmin")
+    user = os.getenv("DB_USER", "postgres")
+    password = os.getenv("DB_PASSWORD")
+    if not password:
+        raise SystemExit(
+            "DB_PASSWORD nao definida. Defina a variavel de ambiente antes de rodar as migrations "
+            "(ex.: export DB_PASSWORD=...). Nunca coloque a senha no codigo."
+        )
 
     url = f"jdbc:postgresql://{host}:{port}/{name}"
     content = "\n".join(
