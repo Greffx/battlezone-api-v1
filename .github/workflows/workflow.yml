@@ -1,5 +1,4 @@
 name: BattlezoneAPI pipeline
-
 on:
   push:
     branches:
@@ -36,7 +35,7 @@ jobs:
 
       - name: Cobertura
         run: pipenv run cov
-
+        
   MIGRATION:
     if: github.ref == 'refs/heads/main'
     needs: TEST
@@ -61,7 +60,10 @@ jobs:
             StrictHostKeyChecking no
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
+<<<<<<< HEAD
 
+=======
+>>>>>>> 334a49e (FIX(Pipeline): Corrige pipeline e implemente Host fixo para conexão via ssh)
       - name: Rodar migrations no banco (via EC2)
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
@@ -84,17 +86,33 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Instalar cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o cf.deb
+          sudo dpkg -i cf.deb
+
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          cat >> ~/.ssh/config << 'EOF'
+          Host ec2
+            HostName ssh.battlezone.net.br
+            User ${{ secrets.EC2_USERNAME }}
+            IdentityFile ~/.ssh/id_rsa
+            StrictHostKeyChecking no
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+
       - name: Conectar ao EC2 e atualizar
-        uses: appleboy/ssh-action@v0.1.10
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            set -e
-            cd /home/ubuntu/projeto/battlezone-api
-            git pull origin main
-            source venv/bin/activate
-            pip install pipenv
-            pipenv install --deploy --ignore-pipfile
-            sudo systemctl restart fastapi
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          set -e
+          cd /home/ubuntu/projeto/battlezone-api
+          git pull origin main
+          source venv/bin/activate
+          pip install pipenv
+          pipenv install --deploy --ignore-pipfile
+          sudo systemctl restart fastapi
+          SCRIPT
