@@ -57,7 +57,7 @@ jobs:
             HostName ssh.battlezone.net.br
             User ${{ secrets.EC2_USERNAME }}
             IdentityFile ~/.ssh/id_rsa
-            StrictHostKeyChecking no
+            StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
       - name: Rodar migrations no banco (via EC2)
