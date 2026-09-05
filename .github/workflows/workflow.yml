@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: Instalar cloudflared
         run: |
-          curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o cf.deb
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
 
       - name: Configurar SSH
@@ -84,7 +84,7 @@ jobs:
     steps:
       - name: Instalar cloudflared
         run: |
-          curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o cf.deb
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
 
       - name: Configurar SSH
