@@ -1,0 +1,274 @@
+# Infraestrutura & Deploy — BattleZone API
+
+Documentação da infra de produção na AWS e do fluxo de deploy.
+Conta AWS: **Battlezone** · Região: **us-east-1**
+
+> ⚠️ **Nenhuma senha/credencial fica neste documento.** Senhas ficam apenas em variáveis de ambiente / GitHub Secrets. Onde aparece `<...>`, substitua pelo valor real (que você já tem).
+
+---
+
+## 1. Visão geral da arquitetura
+
+```
+                 Internet
+                    │
+                    ▼  (porta 80)
+        ┌───────────────────────┐
+        │   EC2  (Ubuntu)       │
+        │                       │
+        │   Nginx  :80          │  reverse proxy
+        │     │                 │
+        │     ▼ 127.0.0.1:8000  │
+        │   FastAPI/uvicorn     │  (serviço systemd "fastapi")
+        └───────────┬───────────┘
+                    │  rede privada da VPC (5432, SSL)
+                    ▼
+        ┌───────────────────────┐
+        │   RDS  PostgreSQL 18   │  (privado, não exposto à internet)
+        │   banco: battlezonedb  │
+        └───────────────────────┘
+```
+
+- **Internet → Nginx (80) → FastAPI (8000) → RDS (5432)**
+- O RDS **não é público**: só é acessível de dentro da VPC (a EC2 é a ponte).
+
+---
+
+## 2. Recursos AWS
+
+### EC2
+| Item | Valor |
+|---|---|
+| Nome | `BattlezoneAPI` |
+| SO | Ubuntu |
+| Tipo | t3.micro |
+| Key pair | `ec2-key-pair` |
+| IP público | **muda a cada stop/start** (não há Elastic IP) |
+| Acesso | EC2 Instance Connect (terminal no navegador), usuário `ubuntu` |
+
+> ⚠️ Sem Elastic IP, o IP público muda toda vez que a instância é parada e religada. Isso quebra: DNS do domínio, secret `EC2_HOST` da pipeline e URLs por IP. Considerar alocar um **Elastic IP** para fixar.
+
+### RDS
+| Item | Valor |
+|---|---|
+| Identifier | `battlezonedb` (renomeado de `battlezone-db`) |
+| Endpoint | `battlezonedb.cilggakky3v2.us-east-1.rds.amazonaws.com` |
+| Engine | PostgreSQL 18 (db.t4g.micro) |
+| Porta | `5432` |
+| Banco | `battlezonedb` |
+| Usuário master | `postgres_admin` |
+| SSL | obrigatório (`sslmode=require`) |
+| Acesso público | **Disabled** (só via VPC) |
+
+> ⚠️ O endpoint **não tem hífen**: `battlezonedb...` (o antigo `battlezone-db...` não resolve mais após o rename).
+
+### Security Group (inbound)
+| Porta | Uso | Observação |
+|---|---|---|
+| 80 (HTTP) | Nginx | público (`0.0.0.0/0`) |
+| 443 (HTTPS) | Nginx (futuro, com certbot) | público |
+| 22 (SSH) | acesso | idealmente restringir ao seu IP; manter a regra do prefix list do Instance Connect |
+| ~~8000~~ | ~~API direta~~ | **remover** — a API deve ser acessada só via Nginx |
+| ~~5432~~ | ~~Postgres~~ | **remover** — o banco está no RDS, não na EC2 |
+
+---
+
+## 3. Acessar a EC2
+
+Console **EC2 → Instances → `BattlezoneAPI` → Connect → EC2 Instance Connect → usuário `ubuntu` → Connect**
+(terminal no navegador; não depende de chave nem do IP)
+
+---
+
+## 4. Conectar ao banco (RDS)
+
+### 4.1 Via psql, de dentro da EC2
+
+```bash
+# instalar o cliente (só na 1ª vez)
+sudo apt update && sudo apt install -y postgresql-client
+
+# conectar
+psql "host=battlezonedb.cilggakky3v2.us-east-1.rds.amazonaws.com port=5432 dbname=battlezonedb user=postgres_admin sslmode=require"
+```
+Informe a senha master → prompt `battlezonedb=>`.
+
+Comandos úteis:
+```sql
+\dt                      -- listar tabelas
+\d usuario               -- estrutura de uma tabela
+SELECT * FROM usuario;   -- consultar
+\q                       -- sair
+```
+
+### 4.2 Via DBeaver (do seu PC), com túnel SSH
+
+O RDS é privado, então o DBeaver conecta **através de um túnel SSH pela EC2**.
+
+**Aba SSH:**
+| Campo | Valor |
+|---|---|
+| Use SSH Tunnel | ✅ ativado |
+| Host/IP | **IP público atual da EC2** |
+| Port | `22` |
+| User Name | `ubuntu` |
+| Authentication | Public Key |
+| Private Key | seu `.pem` (autorizado no `~/.ssh/authorized_keys` da EC2) |
+
+**Aba Main:**
+| Campo | Valor |
+|---|---|
+| Host | `battlezonedb.cilggakky3v2.us-east-1.rds.amazonaws.com` |
+| Port | `5432` |
+| Database | `battlezonedb` |
+| Username | `postgres_admin` |
+| Password | `<senha master>` |
+
+> Fluxo: DBeaver → SSH na EC2 → EC2 fala com o RDS pela rede privada.
+
+---
+
+## 5. Migrations (Liquibase / pyliquibase)
+
+O código fica em `~/projeto/battlezone-api` na EC2. Requer **Java** (`default-jre`).
+
+```bash
+cd ~/projeto/battlezone-api
+git pull origin main
+source venv/bin/activate
+
+export DB_HOST=battlezonedb.cilggakky3v2.us-east-1.rds.amazonaws.com
+export DB_PORT=5432
+export DB_NAME=battlezonedb
+export DB_USER=postgres_admin
+export DB_PASSWORD='<senha master>'
+
+python src/infrastructure/db/migrations/run_migrations.py update      # aplica pendentes
+python src/infrastructure/db/migrations/run_migrations.py status      # lista pendentes
+python src/infrastructure/db/migrations/run_migrations.py updateSQL   # dry-run (só imprime SQL)
+```
+
+- O `run_migrations.py` **exige** `DB_PASSWORD` (falha com aviso se não definido — nunca hardcode a senha).
+- Changelogs em `src/infrastructure/db/migrations/changelogs/`.
+- Liquibase é **idempotente**: se não houver changeset novo, não faz nada.
+
+---
+
+## 6. Nginx (reverse proxy)
+
+Config em `/etc/nginx/sites-available/battlezone`:
+
+```nginx
+server {
+    listen 80;
+    server_name battlezone.net.br www.battlezone.net.br;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Ativar / aplicar:
+```bash
+sudo ln -s /etc/nginx/sites-available/battlezone /etc/nginx/sites-enabled/
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t              # testar config
+sudo systemctl reload nginx
+```
+
+Testar:
+```bash
+curl -i http://localhost/status   # deve retornar 200 + header "Server: nginx" + body "Ok"
+```
+
+---
+
+## 7. Serviço systemd (`fastapi`)
+
+Faz a API subir sozinha no boot e reiniciar se cair. É o serviço que a pipeline reinicia no deploy.
+
+`/etc/systemd/system/fastapi.service` (uvicorn em `main:app`, pasta `src`, porta 8000).
+
+Comandos:
+```bash
+sudo systemctl status fastapi --no-pager
+sudo systemctl restart fastapi
+sudo systemctl enable fastapi     # habilita no boot
+journalctl -u fastapi -n 50       # logs
+```
+
+---
+
+## 8. CI/CD — GitHub Actions
+
+Arquivo: `.github/workflows/workflow.yml`. Roda em push nos branches `BP-*`, `feature/BP-*` e `main`.
+
+**Estágios (na `main`):**
+```
+TEST ──▶ MIGRATION ──▶ DEPLOY
+```
+- **TEST**: lint (pylint), testes unitários, e2e, cobertura.
+- **MIGRATION**: SSH na EC2 → `git pull` → roda `run_migrations.py update` (as migrations precisam rodar **na EC2** porque o RDS é privado — o runner do GitHub não alcança).
+- **DEPLOY** (`needs: MIGRATION`): SSH na EC2 → `git pull` → instala deps → `systemctl restart fastapi`.
+
+Fail-safe: se o MIGRATION falhar, o DEPLOY não roda (a API não reinicia com schema quebrado).
+
+**Secrets necessários** (Settings → Secrets and variables → Actions):
+| Secret | Conteúdo |
+|---|---|
+| `EC2_HOST` | IP público atual da EC2 |
+| `EC2_USERNAME` | `ubuntu` |
+| `EC2_SSH_KEY` | chave privada (PEM) autorizada na EC2 |
+| `DB_HOST` | `battlezonedb.cilggakky3v2.us-east-1.rds.amazonaws.com` |
+| `DB_PORT` | `5432` |
+| `DB_NAME` | `battlezonedb` |
+| `DB_USER` | `postgres_admin` |
+| `DB_PASSWORD` | senha master do RDS |
+
+> Chave de deploy: gerada na EC2 com `ssh-keygen -t rsa -b 4096 -m PEM -f ~/deploy_key -N ""`, adicionando `deploy_key.pub` ao `~/.ssh/authorized_keys`; a privada (`deploy_key`) vai no secret `EC2_SSH_KEY`.
+
+---
+
+## 9. Domínio & HTTPS (pendente)
+
+- Domínio: **`battlezone.net.br`** (registro.br, DNS do próprio registro.br).
+- Registros A (`@` e `www`) devem apontar pro IP da EC2 — **hoje apontam para um IP antigo**.
+- **HTTPS (certbot)** ainda não configurado; depende do DNS resolver para o IP certo:
+  ```bash
+  sudo apt install -y certbot python3-certbot-nginx
+  sudo certbot --nginx -d battlezone.net.br -d www.battlezone.net.br
+  ```
+- ⚠️ Como o IP muda sem Elastic IP, o domínio + HTTPS só ficam estáveis após fixar o IP (Elastic IP).
+
+---
+
+## 10. Segurança
+
+- **Nunca** commitar credenciais. Senha do banco só via env var / GitHub Secrets. O `liquibase.generated.properties` (gerado em runtime, contém credenciais) está no `.gitignore`.
+- Se uma credencial vazar (ex.: for pro Git), **rotacionar** no RDS (Modify → New master password) — apagar do código não basta.
+- Fechar as portas **8000** e **5432** no Security Group; restringir a **22** ao seu IP.
+
+---
+
+## 11. Troubleshooting
+
+| Sintoma | Causa provável | Correção |
+|---|---|---|
+| `Name or service not known` (host do RDS) | endpoint mudou (rename) ou RDS parado | conferir endpoint no console (Connectivity & security) e status `Available` |
+| Liquibase: `connection could not be created` | `DB_HOST` errado (host/porta) | usar `battlezonedb...:5432`; se auth falhar seria outra msg |
+| `password authentication failed` | senha errada | conferir `DB_PASSWORD` |
+| `database ... does not exist` | `DB_NAME` errado | usar `battlezonedb` |
+| Site por IP dá timeout | IP mudou (sem Elastic IP) ou porta 80 fechada | pegar IP atual no console; liberar porta 80 no SG |
+| Pipeline: `missing server host` | secret `EC2_HOST` vazio | cadastrar/atualizar o secret |
+| Pipeline: `ssh: no key found` / auth fail | `EC2_SSH_KEY` inválido (formato `.ppk`, vazio, chave errada) | usar chave PEM autorizada na EC2 |
+| PuTTY: `Server refused our key` | usuário errado (`ubuntu`, não o nome da chave) ou chave errada | usuário `ubuntu`; ou usar EC2 Instance Connect |
+| DBeaver: `Unknown host ubuntu` | `ubuntu` colocado no campo Host em vez de User Name | Host = IP da EC2; User Name = `ubuntu` |
+
+---
+
+*Gerado a partir da configuração feita em sessão de setup (ago/2026).*
