@@ -9,7 +9,7 @@ boto3 = "~=1.38"
 fastapi = "~=0.115"
 uvicorn = {extras = ["standard"], version = "~=0.30"}
 pyliquibase = "~=3.1"
-
+tzdata = "*"
 
 [dev-packages]
 pylint = "~=3.3"

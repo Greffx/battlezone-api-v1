@@ -25,3 +25,8 @@ def get_test():
         str: test
     """
     return "test"
+
+@status_controller.get("/erro")
+async def testar_erro():
+    """Endpoint de teste: dispara um erro proposital para validar o logging."""
+    raise RuntimeError("Teste de logging — erro proposital")
