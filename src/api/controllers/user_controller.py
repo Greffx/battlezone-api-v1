@@ -7,7 +7,7 @@ from http import HTTPStatus
 from fastapi import APIRouter, HTTPException, Response
 
 from api.schemas.user_request_schemas import UserRequest
-from application.services.users_service import UserService
+from application.services.users_service import UsersService
 
 user_controller = APIRouter()
 
@@ -21,7 +21,7 @@ def post_user(request: UserRequest) -> Response:
     Returns:
         Response: response object
     """
-    service = UserService()
+    service = UsersService()
 
     service.create_user(
         username=request.username,
@@ -44,7 +44,7 @@ def verify_email(token: str) -> Response:
     Raises:
         HTTPException: 401
     """
-    service = UserService()
+    service = UsersService()
 
     response = service.verify_user_email(token)
 

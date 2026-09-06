@@ -17,7 +17,7 @@ from utils.exceptions.common_exceptions import InvalidEmailException, Processing
 logger = logging.getLogger(__name__)
 
 
-class UserService:
+class UsersService:
     """User service class"""
 
     def __init__(
@@ -50,9 +50,9 @@ class UserService:
 
         logger.info("Creating new user.")
         user = User(
-            nome=username,
-            telefone=phone,
-            senha=hashed_password,
+            name=username,
+            phone=phone,
+            password=hashed_password,
             email=email,
             status=False,
         )

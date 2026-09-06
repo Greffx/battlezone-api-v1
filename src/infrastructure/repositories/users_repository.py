@@ -1,5 +1,5 @@
 """
-@module: user repository
+@module: user repositories
 """
 
 import logging
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class UsersRepository:
-    """Users repository class"""
+    """Users repositories class"""
 
     def __init__(self, connection: Optional[DbUtils] = None):
         self._conn =  connection or DbUtils.connect()

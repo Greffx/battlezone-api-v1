@@ -1,3 +1,6 @@
+"""
+@module: test_users_repository
+"""
 from unittest import TestCase
 from unittest.mock import MagicMock
 
