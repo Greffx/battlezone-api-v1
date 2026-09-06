@@ -23,7 +23,7 @@ class TestGetStatus(TestCase):
         """
 
         response = self.client.get("/status")
-        body = response.json()
+        body = response.text
 
         self.assertIsNotNone(body)
         self.assertEqual(body, "Ok")

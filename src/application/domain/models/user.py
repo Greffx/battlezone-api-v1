@@ -6,10 +6,10 @@ from pydantic import BaseModel, EmailStr
 class User(BaseModel):
     """User model class"""
 
-    id: int
+    id: Optional[int] = None
     name: str
     phone: str
-    role: str
-    password: Optional[str] = None
-    email: EmailStr
     status: bool
+    email: EmailStr
+    role: Optional[str] = None
+    password: Optional[str] = None

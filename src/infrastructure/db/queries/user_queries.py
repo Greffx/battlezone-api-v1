@@ -4,8 +4,8 @@
 
 CREATE_USER = """
     INSERT INTO usuario (nome, email, senha, role, telefone, status)
-    VALUES (%(name)s, %(email)s, %(password)s, %(role)s, %(phone)s, %(status)s)
-    RETURNING id, nome AS name, email, role, telefone AS phone, status
+    VALUES (%(name)s, %(email)s, %(password)s, %(phone)s, %(status)s)
+    RETURNING id, nome AS name, email, telefone AS phone, status
 """
 
 
@@ -14,11 +14,10 @@ GET_USER_BY_EMAIL = """
     SELECT * FROM usuario WHERE email = %s
 """
 
-UPDATE_USER = """
+ACTIVATE_USER = """
     UPDATE usuario
-    SET nome = %s, senha = %s
-    WHERE email = %s
-    RETURNING id, nome, email
+    SET status = 1
+    WHERE id = %(id)s
 """
 
 LOGICAL_DELETE_USER = """

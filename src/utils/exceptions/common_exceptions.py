@@ -3,9 +3,6 @@
 """
 
 from http import HTTPStatus
-from typing import Optional
-
-from v2.utils.ps_result_code import PSResultCode, Messages
 
 
 class CommonException(Exception):
@@ -31,3 +28,28 @@ class RepositoryException(CommonException):
 
 class ProcessingError(CommonException):
     """Processing Error"""
+
+class BaseApiException(Exception):
+    """
+    Base Api Exception for general exceptions
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        status_code: int,
+    ):
+        super().__init__(error_message)
+        self.error_message = error_message
+        self.status_code = status_code
+
+class InvalidEmailException(BaseApiException):
+    """
+    InvalidEmailException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST)

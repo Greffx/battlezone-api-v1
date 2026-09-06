@@ -2,27 +2,28 @@
 @module: user repository
 """
 
-from logging import Logger
+import logging
+from typing import Optional
 
 from application.domain.models.user import User
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
-    UPDATE_USER,
     LOGICAL_DELETE_USER,
     GET_ALL_USERS,
+    ACTIVATE_USER,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
-logger = Logger(__name__)
+logger = logging.getLogger(__name__)
 
 
-class UserRepository:
-    """User repository class"""
+class UsersRepository:
+    """Users repository class"""
 
-    def __init__(self):
-        self.conn = DbUtils.connect()
+    def __init__(self, connection: Optional[DbUtils] = None):
+        self._conn =  connection or DbUtils.connect()
 
     def create(self, user: User) -> User:
         """Create a new user based on model
@@ -35,49 +36,70 @@ class UserRepository:
             RepositoryException: custom exception while creating user and something goes wrong
         """
         try:
-            with self.conn.cursor() as cur:
+            with self._conn.cursor() as cur:
                 cur.execute(
                     CREATE_USER,
                     {
-                        "nome": user.name,
+                        "name": user.name,
                         "email": user.email,
-                        "senha": user.password,
+                        "password": user.password,
                         "role": user.role,
-                        "telefone": user.phone,
+                        "phone": user.phone,
                         "status": user.status,
                     },
                 )
 
-                logger.debug(f"User {user.id} created successfully")
-
                 row = cur.fetchone()
-                self.conn.commit()
+                self._conn.commit()
 
+                logger.debug("User created successfully on repo.")
                 return User(**row)
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while creating user: {exc}") from exc
 
-    def get_by_email(self, email: str) -> User | None:
-        with self.conn.cursor() as cur:
-            cur.execute(GET_USER_BY_EMAIL, (email,))
-            row = cur.fetchone()
-            return User(**row) if row else None
+    def get_by_email(self, email: str) -> Optional[User]:
+        """get user by email
 
-    def update(self, user: User) -> User:
-        with self.conn.cursor() as cur:
-            cur.execute(UPDATE_USER, (user.nome, user.senha, user.email))
-            row = cur.fetchone()
-            self.conn.commit()
-            return User(**row)
+        Args:
+            email (str): email
+        Returns:
+            Optional[User]: user
+        Raises:
+            RepositoryException: custom exception while getting user and something goes wrong
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_USER_BY_EMAIL, (email,))
+                row = cur.fetchone()
+                return User(**row) if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while searching user by email: {exc}"
+            ) from exc
+
+    def activate_user(self, user: User):
+        """Activate user after verification
+
+        Raises:
+            RepositoryException: custom exception while activating user
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(ACTIVATE_USER, {"id": user.id})
+                self._conn.commit()
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while activating user: {exc}") from exc
 
     def delete(self) -> None:
-        with self.conn.cursor() as cur:
+        with self._conn.cursor() as cur:
             cur.execute(LOGICAL_DELETE_USER)
-            self.conn.commit()
+            self._conn.commit()
 
     def get_all(self) -> list[User]:
-        with self.conn.cursor() as cur:
+        with self._conn.cursor() as cur:
             cur.execute(GET_ALL_USERS)
             rows = cur.fetchall()
             return [User(**row) for row in rows]
