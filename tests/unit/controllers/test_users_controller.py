@@ -1,3 +1,6 @@
+"""
+@module: test_users_controller
+"""
 from unittest import TestCase
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient

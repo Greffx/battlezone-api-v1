@@ -2,8 +2,8 @@
 @module: resend client
 """
 
-from datetime import datetime, timedelta
 import logging
+from datetime import datetime, timedelta
 
 import jwt
 import resend
@@ -17,7 +17,12 @@ class ResendClient:
     """Resend client to send emails e stuff"""
 
     def send_verification_email(self, email: str):
-        token = self.__create_json_web_token(email)
+        """Send verification email with resend
+
+        Args:
+            email (str): email
+        """
+        token = self.create_json_web_token(email)
         link = f"{ApiConfig.verification_link()}/users/verify?token={token}"
 
         resend.api_key = ApiConfig.resend_api_key()
@@ -26,12 +31,20 @@ class ResendClient:
                 "from": "no-reply@battlezone.net.br",
                 "to": email,
                 "subject": "Confirme seu cadastro",
-                "html": f"<p>Bem-vindo! Clique no link para confirmar:</p><a href='{link}'>Confirmar Email</a>",
+                "html": f"<p>Bem-vindo! Clique no link "
+                f"para confirmar:</p><a href='{link}'>Confirmar Email</a>",
             }
         )
 
     @staticmethod
-    def __create_json_web_token(email: str) -> str:
+    def create_json_web_token(email: str) -> str:
+        """Create jwt token
+
+        Args:
+            email (str): email
+        Returns:
+            str: jwt token
+        """
         expire = datetime.now() + timedelta(minutes=30)
         payload = {"sub": email, "exp": expire}
 

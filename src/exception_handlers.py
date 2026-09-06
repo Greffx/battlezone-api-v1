@@ -25,18 +25,20 @@ def register_exception_handlers(app: FastAPI) -> None:
         app (FastAPI): Instância da aplicação FastAPI.
     """
     @app.exception_handler(Exception)
-    async def unhandled_exception_handler(request: Request, _exc: Exception):
+    async def unhandled_exception_handler(request: Request, exc: Exception):
         """Handler para exceções não tratadas.
 
         Registra o erro com stack trace completo e devolve resposta genérica ao cliente.
 
         Args:
             request (Request): Objeto de requisição.
-            _exc (Exception): Exceção não tratada.
+            exc (Exception): Exceção não tratada.
 
         Returns:
             JSONResponse: Resposta JSON com detalhes do erro.
         """
+        logger.debug(exc)
+
         error_id = uuid.uuid4().hex[:12]
         logger.exception(
             "[%s] Erro não tratado em %s %s | client=%s",

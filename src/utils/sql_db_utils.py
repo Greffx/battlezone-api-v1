@@ -10,6 +10,7 @@ from psycopg2.extras import RealDictCursor
 class DbUtils:
     """Database Utilities"""
 
+    # pylint: disable=too-few-public-methods
     @classmethod
     def connect(cls):
         """Connect to the PostgreSQL database server"""

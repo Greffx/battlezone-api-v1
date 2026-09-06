@@ -94,12 +94,32 @@ class UsersRepository:
             raise RepositoryException(f"Error while activating user: {exc}") from exc
 
     def delete(self) -> None:
-        with self._conn.cursor() as cur:
-            cur.execute(LOGICAL_DELETE_USER)
-            self._conn.commit()
+        """Logical deletes a user
+
+        Raises:
+            RepositoryException: custom exception while deleting user
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LOGICAL_DELETE_USER)
+                self._conn.commit()
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while deleting user: {exc}") from exc
 
     def get_all(self) -> list[User]:
-        with self._conn.cursor() as cur:
-            cur.execute(GET_ALL_USERS)
-            rows = cur.fetchall()
-            return [User(**row) for row in rows]
+        """get all users
+
+        Returns:
+            list[User]: all users
+        Raises:
+              RepositoryException: custom exception while getting all users
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_ALL_USERS)
+                rows = cur.fetchall()
+                return [User(**row) for row in rows]
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while getting all users: {exc}") from exc

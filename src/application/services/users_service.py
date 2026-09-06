@@ -96,14 +96,7 @@ class UsersService:
             logger.info("Email verification successful.")
 
             return True
-        except jwt.ExpiredSignatureError:
-            raise InvalidEmailException("Expired token.")
-        except jwt.InvalidTokenError:
-            raise InvalidEmailException("Invalid token.")
-
-
-    def update(self, user: User) -> User: ...
-
-    def delete(self, id: str) -> None: ...
-
-    def get_all(self) -> list[User]: ...
+        except jwt.ExpiredSignatureError as exc:
+            raise InvalidEmailException("Expired token.") from exc
+        except jwt.InvalidTokenError as exc:
+            raise InvalidEmailException("Invalid token.") from exc
