@@ -3,7 +3,7 @@
 """
 
 CREATE_USER = """
-    INSERT INTO usuario (nome, email, senha, role, telefone, status)
+    INSERT INTO usuario (nome, email, senha, telefone, status)
     VALUES (%(name)s, %(email)s, %(password)s, %(phone)s, %(status)s)
     RETURNING id, nome AS name, email, telefone AS phone, status
 """

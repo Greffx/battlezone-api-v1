@@ -28,7 +28,7 @@ class ResendClient:
         resend.api_key = ApiConfig.resend_api_key()
         resend.Emails.send(
             params={
-                "from": "no-reply@battlezone.net.br",
+                "from": "onboarding@resend.dev",
                 "to": email,
                 "subject": "Confirme seu cadastro",
                 "html": f"<p>Bem-vindo! Clique no link "
