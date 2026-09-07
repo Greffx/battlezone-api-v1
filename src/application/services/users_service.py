@@ -12,7 +12,11 @@ from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import InvalidEmailException, ProcessingError
+from utils.exceptions.common_exceptions import (
+    InvalidEmailException,
+    ProcessingError,
+    UserException,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +43,12 @@ class UsersService:
             password (str): Password
             email (str): Email address
         Raises:
-            ProcessingError: This email is already in use
+            InvalidEmailException: This email is already in use
         """
         user_check = self.get_user_by_email(email=email)
 
         if user_check:
-            raise ProcessingError("This email is already in use.")
+            raise InvalidEmailException("This email is already in use.")
 
         hashed_password = self._security_service.hash_password(password)
 
@@ -81,7 +85,7 @@ class UsersService:
         Returns:
             bool: True if verified, else False
         Raises:
-            ProcessingError: This email is already in use
+            UserException: User not found
             ExpiredTokenError: This token is expired
             InvalidEmailException: This email is invalid
         """
@@ -90,7 +94,7 @@ class UsersService:
 
             user = self.get_user_by_email(token.get("sub"))
             if not user:
-                raise ProcessingError("User not found.")
+                raise UserException("User not found.")
 
             self._repo.activate_user(user)
             logger.info("Email verification successful.")

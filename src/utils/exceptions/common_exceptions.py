@@ -53,3 +53,14 @@ class InvalidEmailException(BaseApiException):
         error_message: str,
     ):
         super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+
+class UserException(BaseApiException):
+    """
+    UserException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST)

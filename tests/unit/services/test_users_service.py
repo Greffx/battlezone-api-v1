@@ -9,7 +9,10 @@ import pytest
 
 from application.domain.models.user import User
 from application.services.users_service import UsersService
-from utils.exceptions.common_exceptions import ProcessingError, InvalidEmailException
+from utils.exceptions.common_exceptions import (
+    InvalidEmailException,
+    UserException,
+)
 
 
 @pytest.mark.usefixtures("user")
@@ -48,7 +51,7 @@ class TestUsersService(TestCase):
         """Test create_user raises ProcessingError if email exists"""
         self.repo.get_by_email.return_value = User(**self.user)
 
-        with self.assertRaises(ProcessingError):
+        with self.assertRaises(InvalidEmailException):
             self.sut.create_user(
                 username=self.user["name"],
                 phone=self.user["phone"],
@@ -93,7 +96,7 @@ class TestUsersService(TestCase):
         ):
             self.repo.get_by_email.return_value = None
 
-            with self.assertRaises(ProcessingError):
+            with self.assertRaises(UserException):
                 self.sut.verify_user_email(token)
 
     def test_verify_user_email_expired_token(self):

@@ -52,7 +52,7 @@ class UsersRepository:
                 self._conn.commit()
 
                 logger.debug("User created successfully on repo.")
-                return User(**row)
+                return User.from_dict(row)
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while creating user: {exc}") from exc
@@ -71,7 +71,7 @@ class UsersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_USER_BY_EMAIL, (email,))
                 row = cur.fetchone()
-                return User(**row) if row else None
+                return User.from_dict(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(
