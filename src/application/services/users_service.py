@@ -63,7 +63,9 @@ class UsersService:
 
         self._repo.create(user=user)
         logger.info("New user created successfully.")
-        self._resend_client.send_verification_email(email=email)
+
+        token = self._security_service.create_json_web_token(email=email)
+        self._resend_client.send_verification_email(email=email, token=token)
         logger.info("Email verification sent successful.")
 
     def get_user_by_email(self, email: str) -> Optional[User]:

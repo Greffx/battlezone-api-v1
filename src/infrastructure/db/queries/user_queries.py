@@ -16,7 +16,7 @@ GET_USER_BY_EMAIL = """
 
 ACTIVATE_USER = """
     UPDATE usuario
-    SET status = 1
+    SET status = TRUE
     WHERE id = %(id)s
 """
 

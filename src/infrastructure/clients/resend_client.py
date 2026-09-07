@@ -14,13 +14,14 @@ logger = logging.getLogger(__name__)
 class ResendClient:
     """Resend client to send emails e stuff"""
 
-    def send_verification_email(self, email: str):
+    @staticmethod
+    def send_verification_email(email: str, token: str):
         """Send verification email with resend
 
         Args:
             email (str): email
+            token (str): secret ass token
         """
-        token = self.create_json_web_token(email)
         link = f"{ApiConfig.verification_link()}/users/verify?token={token}"
 
         resend.api_key = ApiConfig.resend_api_key()
