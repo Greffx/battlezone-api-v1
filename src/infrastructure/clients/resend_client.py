@@ -3,9 +3,7 @@
 """
 
 import logging
-from datetime import datetime, timedelta
 
-import jwt
 import resend
 
 from utils.config import ApiConfig
@@ -35,17 +33,3 @@ class ResendClient:
                 f"para confirmar:</p><a href='{link}'>Confirmar Email</a>",
             }
         )
-
-    @staticmethod
-    def create_json_web_token(email: str) -> str:
-        """Create jwt token
-
-        Args:
-            email (str): email
-        Returns:
-            str: jwt token
-        """
-        expire = datetime.now() + timedelta(minutes=30)
-        payload = {"sub": email, "exp": expire}
-
-        return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")

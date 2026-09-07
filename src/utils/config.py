@@ -47,7 +47,7 @@ class ApiConfig:
     @classmethod
     def verification_link(cls) -> str:
         """verification link"""
-        return os.getenv("VERIFICATION_LINK", "http://0.0.0.0:8000")
+        return os.getenv("VERIFICATION_LINK", "http://localhost:8000")
 
     @classmethod
     def email_sender(cls):

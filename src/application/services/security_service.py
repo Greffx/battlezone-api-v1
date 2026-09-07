@@ -1,8 +1,13 @@
 """
 @module: user service class
 """
+from datetime import datetime, timedelta, timezone
 
+import jwt
 from passlib.context import CryptContext
+
+from utils.config import ApiConfig
+
 
 class SecurityService:
     """Security Service class"""
@@ -31,3 +36,17 @@ class SecurityService:
             bool: True or False
         """
         return SecurityService.pwd_context.verify(plain_password, hashed_password)
+
+    @staticmethod
+    def create_json_web_token(email: str) -> str:
+        """Create jwt token
+
+        Args:
+            email (str): email
+        Returns:
+            str: jwt token
+        """
+        expire = datetime.now(timezone.utc) + timedelta(minutes=30)
+        payload = {"sub": email, "exp": expire}
+
+        return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")

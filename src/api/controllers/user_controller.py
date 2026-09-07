@@ -34,7 +34,7 @@ def post_user(request: UserRequest) -> Response:
 
 
 @user_controller.get("/users/verify")
-def verify_email(token: str) -> Response:
+def verify_user_email(token: str) -> Response:
     """Verify email by jwt token
 
     Args:
@@ -51,6 +51,7 @@ def verify_email(token: str) -> Response:
     if response:
         return Response(status_code=HTTPStatus.OK)
 
+    #todo: alterar
     raise HTTPException(
         status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Internal Server Error"
     )
