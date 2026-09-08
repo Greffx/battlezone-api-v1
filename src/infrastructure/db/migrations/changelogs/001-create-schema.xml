@@ -245,4 +245,41 @@
         </rollback>
     </changeSet>
 
+    <changeSet id="011-removing-fields" author="Eduardo Greff">
+        <dropColumn tableName="usuario" columnName="pontuacao"/>
+        <dropColumn tableName="usuario" columnName="vitoria"/>
+        <dropColumn tableName="usuario" columnName="derrota"/>
+
+        <rollback>
+            <addColumn tableName="usuario">
+                <column name="pontuacao" type="INTEGER" defaultValueNumeric="0">
+                    <constraints nullable="false"/>
+                </column>
+                <column name="vitoria" type="INTEGER" defaultValueNumeric="0">
+                    <constraints nullable="false"/>
+                </column>
+                <column name="derrota" type="INTEGER" defaultValueNumeric="0">
+                    <constraints nullable="false"/>
+                </column>
+            </addColumn>
+        </rollback>
+  </changeSet>
+
+  <changeSet id="012-add-status-password" author="Eduardo Greff">
+    <addColumn tableName="usuario">
+        <column name="status" type="BOOLEAN" defaultValueBoolean="true">
+            <constraints nullable="false"/>
+        </column>
+        <column name="senha" type="VARCHAR(255)">
+            <constraints nullable="false"/>
+        </column>
+    </addColumn>
+
+    <rollback>
+        <dropColumn tableName="usuario" columnName="status"/>
+        <dropColumn tableName="usuario" columnName="senha"/>
+    </rollback>
+</changeSet>
+
+
 </databaseChangeLog>

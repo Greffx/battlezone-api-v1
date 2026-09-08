@@ -1,0 +1,57 @@
+"""
+@module: user_controller
+"""
+
+from http import HTTPStatus
+
+from fastapi import APIRouter, HTTPException, Response
+
+from api.schemas.user_request_schemas import UserRequest
+from application.services.users_service import UsersService
+
+user_controller = APIRouter()
+
+
+@user_controller.post("/users")
+def post_user(request: UserRequest) -> Response:
+    """Post new user
+
+    Args:
+        request (Request): request object
+    Returns:
+        Response: response object
+    """
+    service = UsersService()
+
+    service.create_user(
+        username=request.username,
+        password=request.password,
+        phone=request.phone,
+        email=request.email,
+    )
+
+    return Response(status_code=HTTPStatus.CREATED)
+
+
+@user_controller.get("/users/verify")
+def verify_user_email(token: str) -> Response:
+    """Verify email by jwt token
+
+    Args:
+        token (str): jwt token
+    Returns:
+        Response: response object
+    Raises:
+        HTTPException: 401
+    """
+    service = UsersService()
+
+    response = service.verify_user_email(token)
+
+    if response:
+        return Response(status_code=HTTPStatus.OK)
+
+    #todo: alterar
+    raise HTTPException(
+        status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Internal Server Error"
+    )

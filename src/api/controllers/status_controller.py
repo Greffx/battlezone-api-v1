@@ -1,7 +1,9 @@
 """
 @module: status_controller
 """
-from fastapi import APIRouter
+from http import HTTPStatus
+
+from fastapi import APIRouter, Response
 
 status_controller = APIRouter()
 
@@ -14,7 +16,7 @@ def get_status():
     Returns:
         str: Ok
     """
-    return "Ok"
+    return Response(status_code=HTTPStatus.OK, content="Ok")
 
 @status_controller.get("/test")
 def get_test():
@@ -24,9 +26,4 @@ def get_test():
     Returns:
         str: test
     """
-    return "test"
-
-@status_controller.get("/erro")
-async def testar_erro():
-    """Endpoint de teste: dispara um erro proposital para validar o logging."""
-    raise RuntimeError("Teste de logging — erro proposital")
+    return Response(status_code=HTTPStatus.OK, content="Test")

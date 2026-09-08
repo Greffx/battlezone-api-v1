@@ -2,17 +2,22 @@
 @module: entrypoint
 """
 
-from fastapi import FastAPI
-from starlette.middleware.cors import CORSMiddleware
-from logging_config import setup_logging
-from exception_handlers import register_exception_handlers
+import logging
+from http import HTTPStatus
 
+from fastapi import FastAPI, Request
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
 
 from api.controllers.status_controller import status_controller
-setup_logging()
+from api.controllers.user_controller import user_controller
+from api.schemas.common_schemas import BaseResponse
+from utils.exceptions.common_exceptions import BaseApiException
 
 app = FastAPI()
 register_exception_handlers(app)
+
+logger = logging.getLogger(__name__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,3 +27,26 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(status_controller)
+app.include_router(user_controller)
+
+
+@app.exception_handler(Exception)
+def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """General exception handler"""
+    logger.error("An error occurred: %s on %s", exc, request.method)
+    return JSONResponse(
+        status_code=exc.status_code if hasattr(exc, "status_code") else 500,
+        content=BaseResponse.from_code(
+            HTTPStatus.INTERNAL_SERVER_ERROR, "Internal error"
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(BaseApiException)
+def api_exception_handler(request: Request, exc: BaseApiException) -> JSONResponse:
+    """API exception handler"""
+    logger.error("An error occurred: %s on %s", exc, request.method)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=BaseResponse.from_exception(exc).model_dump(),
+    )

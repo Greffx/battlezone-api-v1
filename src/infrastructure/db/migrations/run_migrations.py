@@ -20,24 +20,22 @@ import sys
 
 from pyliquibase import Pyliquibase
 
+from utils.config import ApiConfig
+
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
 GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
 
 
 def _build_properties() -> str:
     """Gera um liquibase.properties efetivo a partir do ambiente e retorna o caminho."""
-    host = os.getenv("DB_HOST", "localhost")
-    port = os.getenv("DB_PORT", "5432")
-    name = os.getenv("DB_NAME", "battlezonedb")
-    user = os.getenv("DB_USER", "postgres")
-    password = os.getenv("DB_PASSWORD")
-    if not password:
+
+    if not ApiConfig.db_password():
         raise SystemExit(
             "DB_PASSWORD nao definida. Defina a variavel de ambiente antes de rodar as migrations "
             "(ex.: export DB_PASSWORD=...). Nunca coloque a senha no codigo."
         )
 
-    url = f"jdbc:postgresql://{host}:{port}/{name}"
+    url = f"jdbc:postgresql://{ApiConfig.db_host()}:{ApiConfig.db_port()}/{ApiConfig.db_name()}"
 
     # Em arquivos .properties do Java a barra invertida e caractere de escape,
     # entao no Windows o caminho absoluto precisa usar barras normais.
@@ -47,8 +45,8 @@ def _build_properties() -> str:
             f"searchPath={search_path}",
             "changeLogFile=db.changelog-master.xml",
             f"url={url}",
-            f"username={user}",
-            f"password={password}",
+            f"username={ApiConfig.db_user()}",
+            f"password={ApiConfig.db_password()}",
             "driver=org.postgresql.Driver",
             "",
         ]

@@ -18,4 +18,5 @@ class TestStatusController(TestCase):
         response = get_status()
 
         self.assertIsNotNone(response)
-        self.assertEqual(response, "Ok")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.body.decode(), "Ok")

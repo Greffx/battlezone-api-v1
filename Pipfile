@@ -4,15 +4,19 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
-pydantic = "~=2.11"
+pydantic = {version = "~=2.11", extras = ["email"]}
 boto3 = "~=1.38"
 fastapi = "~=0.115"
 uvicorn = {extras = ["standard"], version = "~=0.30"}
 pyliquibase = "~=3.1"
-tzdata = "*"
+psycopg2 = "~=2.9"
+pyjwt = "~=2.13"
+passlib = "~=1.7"
+bcrypt = "~=4.2"
+resend = "~=2.43"
 
 [dev-packages]
-pylint = "~=3.3"
+pylint = "~=4.0"
 pytest = "~=9.0"
 coverage = "~=7.4"
 cfn-lint = "~=1.38"
