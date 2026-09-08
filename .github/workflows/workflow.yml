@@ -1,5 +1,4 @@
 name: BattlezoneAPI pipeline
-
 on:
   push:
     branches:
@@ -36,34 +35,46 @@ jobs:
 
       - name: Cobertura
         run: pipenv run cov
-
-
-
+        
   MIGRATION:
     if: github.ref == 'refs/heads/main'
     needs: TEST
     runs-on: ubuntu-latest
 
     steps:
+      - name: Instalar cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
+          sudo dpkg -i cf.deb
+
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          cat >> ~/.ssh/config << 'EOF'
+          Host ec2
+            HostName ssh.battlezone.net.br
+            User ${{ secrets.EC2_USERNAME }}
+            IdentityFile ~/.ssh/id_rsa
+            StrictHostKeyChecking accept-new
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
       - name: Rodar migrations no banco (via EC2)
-        uses: appleboy/ssh-action@v0.1.10
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          envs: DB_HOST,DB_PORT,DB_NAME,DB_USER,DB_PASSWORD
-          script: |
-            set -e
-            cd /home/ubuntu/projeto/battlezone-api
-            git pull origin main
-            source venv/bin/activate
-            python src/infrastructure/db/migrations/run_migrations.py update
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
           DB_PORT: ${{ secrets.DB_PORT }}
           DB_NAME: ${{ secrets.DB_NAME }}
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          ssh ec2 "DB_HOST='$DB_HOST' DB_PORT='$DB_PORT' DB_NAME='$DB_NAME' DB_USER='$DB_USER' DB_PASSWORD='$DB_PASSWORD' bash -s" << 'SCRIPT'
+          set -e
+          cd /home/ubuntu/projeto/battlezone-api
+          git pull origin main
+          source venv/bin/activate
+          python src/infrastructure/db/migrations/run_migrations.py update
+          SCRIPT
 
   DEPLOY:
     if: github.ref == 'refs/heads/main'
@@ -71,17 +82,33 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Instalar cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
+          sudo dpkg -i cf.deb
+
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          cat >> ~/.ssh/config << 'EOF'
+          Host ec2
+            HostName ssh.battlezone.net.br
+            User ${{ secrets.EC2_USERNAME }}
+            IdentityFile ~/.ssh/id_rsa
+            StrictHostKeyChecking no
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+
       - name: Conectar ao EC2 e atualizar
-        uses: appleboy/ssh-action@v0.1.10
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            set -e
-            cd /home/ubuntu/projeto/battlezone-api
-            git pull origin main
-            source venv/bin/activate
-            pip install pipenv
-            pipenv install --deploy --ignore-pipfile
-            sudo systemctl restart fastapi
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          set -e
+          cd /home/ubuntu/projeto/battlezone-api
+          git pull origin main
+          source venv/bin/activate
+          pip install pipenv
+          pipenv install --deploy --ignore-pipfile
+          sudo systemctl restart fastapi
+          SCRIPT
