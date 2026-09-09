@@ -7,38 +7,38 @@ on:
       - "main"
 
 jobs:
-#  TEST:
-#    runs-on: ubuntu-latest
-#
-#    steps:
-#      - name: Checkout código
-#        uses: actions/checkout@v4
-#
-#      - name: Configurar Python
-#        uses: actions/setup-python@v5
-#        with:
-#          python-version: "3.13"
-#
-#      - name: Instalar dependências
-#        run: |
-#          pip install pipenv
-#          pipenv install --dev --deploy --ignore-pipfile
-#
-#      - name: Rodar lint
-#        run: pipenv run lint
-#
-#      - name: Rodar testes unitários
-#        run: pipenv run test-unit
-#
-#      - name: Rodar testes e2e
-#        run: pipenv run test-e2e
-#
-#      - name: Cobertura
-#        run: pipenv run cov
+  TEST:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar dependências
+        run: |
+          pip install pipenv
+          pipenv install --dev --deploy --ignore-pipfile
+
+      - name: Rodar lint
+        run: pipenv run lint
+
+      - name: Rodar testes unitários
+        run: pipenv run test-unit
+
+      - name: Rodar testes e2e
+        run: pipenv run test-e2e
+
+      - name: Cobertura
+        run: pipenv run cov
 
   MIGRATION:
     if: github.ref == 'refs/heads/main'
-#    needs: TEST
+    needs: TEST
     runs-on: ubuntu-latest
 
     steps:
