@@ -1,3 +1,4 @@
+"""Schemas base compartilhados da API (envelope de resposta padrao)."""
 from typing import Optional
 from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
@@ -27,6 +28,7 @@ class ResultData(ApiModel):
         )
 
 class BaseResponse(ApiModel):
+    """Envelope padrao de resposta da API, com metadados em result_data."""
     result_data: ResultData
 
     @classmethod

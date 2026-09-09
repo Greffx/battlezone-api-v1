@@ -14,7 +14,6 @@ from infrastructure.repositories.users_repository import UsersRepository
 from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import (
     InvalidEmailException,
-    ProcessingError,
     UserException,
 )
 
