@@ -22,7 +22,8 @@ from pyliquibase import Pyliquibase
 
 # Quando executado como script (ex.: `python src/.../run_migrations.py` a partir da raiz, ou
 # `python run_migrations.py` dentro da pasta), o diretorio `src` pode nao estar no sys.path.
-# Sobe 3 niveis (migrations -> db -> infrastructure -> src) e o adiciona para permitir `from utils...`.
+# Sobe 3 niveis (migrations -> db -> infrastructure -> src)
+# e o adiciona para permitir `from utils...`.
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
