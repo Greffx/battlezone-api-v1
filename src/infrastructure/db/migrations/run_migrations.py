@@ -20,9 +20,6 @@ import sys
 
 from pyliquibase import Pyliquibase
 
-# Quando executado como script (ex.: `python src/.../run_migrations.py` a partir da raiz, ou
-# `python run_migrations.py` dentro da pasta), o diretorio `src` pode nao estar no sys.path.
-# Sobe 3 niveis (migrations -> db -> infrastructure -> src) e o adiciona para permitir `from utils...`.
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
@@ -44,8 +41,7 @@ def _build_properties() -> str:
 
     url = f"jdbc:postgresql://{ApiConfig.db_host()}:{ApiConfig.db_port()}/{ApiConfig.db_name()}"
 
-    # Em arquivos .properties do Java a barra invertida e caractere de escape,
-    # entao no Windows o caminho absoluto precisa usar barras normais.
+
     search_path = MIGRATIONS_DIR.replace("\\", "/")
     content = "\n".join(
         [
@@ -87,7 +83,6 @@ def main() -> None:
     elif command == "release-locks":
         liquibase.release_locks()
     else:
-        # repassa qualquer outro comando direto para o liquibase
         liquibase.execute(command, *extra)
 
 
