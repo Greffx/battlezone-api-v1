@@ -20,7 +20,14 @@ import sys
 
 from pyliquibase import Pyliquibase
 
-from utils.config import ApiConfig
+# O script roda direto (python src/.../run_migrations.py), entao 'src' nao esta no
+# sys.path. Sobe 3 niveis (migrations -> db -> infrastructure -> src) e o adiciona,
+# permitindo 'from utils...' igual a aplicacao (uvicorn --app-dir src).
+_SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from utils.config import ApiConfig  # pylint: disable=wrong-import-position
 
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
 GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
