@@ -15,7 +15,6 @@ from api.schemas.common_schemas import BaseResponse
 from utils.exceptions.common_exceptions import BaseApiException
 
 app = FastAPI()
-register_exception_handlers(app)
 
 logger = logging.getLogger(__name__)
 
