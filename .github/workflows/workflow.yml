@@ -46,12 +46,6 @@ jobs:
         run: |
           curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
-      - name: Debug DB_NAME
-        run: |
-          echo "Tamanho: ${#DB_NAME}"
-          echo "Primeira letra: ${DB_NAME}"
-        env:
-          DB_NAME: ${{ secrets.DB_NAME }}
       - name: Configurar SSH
         run: |
           mkdir -p ~/.ssh
