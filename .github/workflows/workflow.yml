@@ -70,7 +70,7 @@ jobs:
           ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
-          set -a; . /etc/battlezone-api.env; set +a
+          set -a; . ./.env; set +a
           source venv/bin/activate
           python src/infrastructure/db/migrations/run_migrations.py update
           SCRIPT
