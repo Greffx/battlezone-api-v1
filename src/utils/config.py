@@ -12,7 +12,7 @@ class ApiConfig:
     @classmethod
     def db_host(cls) -> str:
         """db host"""
-        return os.getenv("DB_NAME", "localhost")
+        return os.getenv("DB_HOST", "localhost")
 
     @classmethod
     def db_port(cls) -> str:
@@ -22,7 +22,7 @@ class ApiConfig:
     @classmethod
     def db_name(cls) -> str:
         """db name"""
-        return os.getenv("DB_HOST", "battlezonedb")
+        return os.getenv("DB_NAME", "battlezonedb")
 
     @classmethod
     def db_user(cls) -> str:
