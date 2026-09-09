@@ -49,7 +49,7 @@ jobs:
       - name: Debug DB_NAME
         run: |
           echo "Tamanho: ${#DB_NAME}"
-          echo "Primeira letra: ${DB_NAME:0:1}"
+          echo "Primeira letra: ${DB_NAME}"
         env:
           DB_NAME: ${{ secrets.DB_NAME }}
       - name: Configurar SSH
