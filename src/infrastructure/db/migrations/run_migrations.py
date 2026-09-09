@@ -1,29 +1,16 @@
-"""Executa as migrations do banco via Liquibase (pyliquibase).
-
-Uso:
-    python run_migrations.py [comando] [args...]
-
-Comandos:
-    update        aplica os changesets pendentes (padrao)
-    status        lista os changesets pendentes
-    validate      valida a integridade do changelog
-    updateSQL     imprime o SQL que seria executado (dry-run)
-    rollback TAG  desfaz ate a tag informada
-    release-locks libera o lock do DATABASECHANGELOGLOCK
-
-Conexao: lida das variaveis de ambiente (com fallback para localhost/dev):
-    DB_HOST (localhost)  DB_PORT (5432)  DB_NAME (battlezonedb)
-    DB_USER (postgres)   DB_PASSWORD (obrigatoria, sem default)
-"""
 import os
 import sys
-
+import logging
 from pyliquibase import Pyliquibase
 
-# Quando executado como script (ex.: `python src/.../run_migrations.py` a partir da raiz, ou
-# `python run_migrations.py` dentro da pasta), o diretorio `src` pode nao estar no sys.path.
-# Sobe 3 niveis (migrations -> db -> infrastructure -> src)
-# e o adiciona para permitir `from utils...`.
+# Configuração básica do logger
+logging.basicConfig(
+    level=logging.DEBUG,  # pode ser INFO, WARNING, ERROR
+    format="%(asctime)s - %(levelname)s - %(message)s",
+)
+
+logger = logging.getLogger(__name__)
+
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
@@ -38,15 +25,15 @@ def _build_properties() -> str:
     """Gera um liquibase.properties efetivo a partir do ambiente e retorna o caminho."""
 
     if not ApiConfig.db_password():
+        logger.error("DB_PASSWORD não definida no ambiente")
         raise SystemExit(
             "DB_PASSWORD nao definida. Defina a variavel de ambiente antes de rodar as migrations "
             "(ex.: export DB_PASSWORD=...). Nunca coloque a senha no codigo."
         )
 
     url = f"jdbc:postgresql://{ApiConfig.db_host()}:{ApiConfig.db_port()}/{ApiConfig.db_name()}"
+    logger.debug(f"Montando URL JDBC: {url}")
 
-    # Em arquivos .properties do Java a barra invertida e caractere de escape,
-    # entao no Windows o caminho absoluto precisa usar barras normais.
     search_path = MIGRATIONS_DIR.replace("\\", "/")
     content = "\n".join(
         [
@@ -56,6 +43,7 @@ def _build_properties() -> str:
             f"username={ApiConfig.db_user()}",
             f"password={ApiConfig.db_password()}",
             "driver=org.postgresql.Driver",
+            "logLevel=DEBUG",  # força Liquibase a detalhar mais
             "",
         ]
     )
@@ -63,6 +51,7 @@ def _build_properties() -> str:
     with open(GENERATED_PROPERTIES, "w", encoding="utf-8") as handle:
         handle.write(content)
 
+    logger.info(f"Arquivo de propriedades gerado em {GENERATED_PROPERTIES}")
     return GENERATED_PROPERTIES
 
 
@@ -71,25 +60,38 @@ def main() -> None:
     command = sys.argv[1] if len(sys.argv) > 1 else "update"
     extra = sys.argv[2:]
 
-    liquibase = Pyliquibase(defaultsFile=_build_properties())
+    logger.info("=== Liquibase connection debug ===")
+    logger.info(f"DB_HOST={ApiConfig.db_host()}")
+    logger.info(f"DB_PORT={ApiConfig.db_port()}")
+    logger.info(f"DB_NAME={ApiConfig.db_name()}")
+    logger.info(f"DB_USER={ApiConfig.db_user()}")
+    logger.info(f"DB_PASSWORD={'***' if ApiConfig.db_password() else None}")
+    logger.info("==================================")
 
-    if command == "update":
-        liquibase.update()
-    elif command == "status":
-        liquibase.status()
-    elif command == "validate":
-        liquibase.validate()
-    elif command == "updateSQL":
-        liquibase.updateSQL()
-    elif command == "rollback":
-        if not extra:
-            raise SystemExit("rollback requer uma TAG: python run_migrations.py rollback <tag>")
-        liquibase.rollback(extra[0])
-    elif command == "release-locks":
-        liquibase.release_locks()
-    else:
-        # repassa qualquer outro comando direto para o liquibase
-        liquibase.execute(command, *extra)
+    try:
+        liquibase = Pyliquibase(defaultsFile=_build_properties())
+
+        if command == "update":
+            liquibase.update()
+        elif command == "status":
+            liquibase.status()
+        elif command == "validate":
+            liquibase.validate()
+        elif command == "updateSQL":
+            liquibase.updateSQL()
+        elif command == "rollback":
+            if not extra:
+                logger.error("Rollback sem TAG informada")
+                raise SystemExit("rollback requer uma TAG: python run_migrations.py rollback <tag>")
+            liquibase.rollback(extra[0])
+        elif command == "release-locks":
+            liquibase.release_locks()
+        else:
+            liquibase.execute(command, *extra)
+
+    except Exception as e:
+        logger.exception("Erro durante execução do Liquibase")
+        raise
 
 
 if __name__ == "__main__":
