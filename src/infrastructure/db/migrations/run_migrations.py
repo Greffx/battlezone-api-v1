@@ -11,11 +11,18 @@ if _SRC_DIR not in sys.path:
 
 from utils.config import ApiConfig  # pylint: disable=wrong-import-position
 
+# O pyliquibase emite a saida do Liquibase via logging (nivel INFO). Sem um handler
+# configurado o comando roda mudo e um "0 changesets aplicados" passa despercebido
+# na pipeline. Forca a saida no stdout para o log do CI mostrar o que foi feito.
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+logger = logging.getLogger(__name__)
+
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
 GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
 
 
 def _build_properties() -> str:
+    """Gera o liquibase.properties efetivo a partir do ambiente e retorna o caminho."""
     if not ApiConfig.db_password():
         logger.error("DB_PASSWORD não definida no ambiente")
         raise SystemExit(
@@ -23,11 +30,7 @@ def _build_properties() -> str:
             "(ex.: export DB_PASSWORD=...). Nunca coloque a senha no codigo."
         )
 
-    url = "jdbc:postgresql://%s:%s/%s" % (
-        ApiConfig.db_host(),
-        ApiConfig.db_port(),
-        ApiConfig.db_name(),
-    )
+    url = f"jdbc:postgresql://{ApiConfig.db_host()}:{ApiConfig.db_port()}/{ApiConfig.db_name()}"
     logger.debug("Montando URL JDBC: %s", url)
 
     search_path = MIGRATIONS_DIR.replace("\\", "/")
@@ -52,6 +55,7 @@ def _build_properties() -> str:
 
 
 def main() -> None:
+    """Le o comando dos argumentos e executa a operacao correspondente no Liquibase."""
     command = sys.argv[1] if len(sys.argv) > 1 else "update"
     extra = sys.argv[2:]
 
@@ -84,5 +88,12 @@ def main() -> None:
         else:
             liquibase.execute(command, *extra)
 
-    except Exception:
+    except Exception:  # pylint: disable=broad-exception-caught
         logger.exception("Erro durante execução do Liquibase")
+        # Re-lanca para o processo sair com codigo != 0: sem isso a pipeline
+        # ficaria verde mesmo com a migration quebrada.
+        raise
+
+
+if __name__ == "__main__":
+    main()
