@@ -44,7 +44,8 @@ class TestUsersService(TestCase):
 
         self.repo.create.assert_called_once()
         self.resend_client.send_verification_email.assert_called_once_with(
-            email=self.user["email"]
+            email=self.user["email"],
+            token=self.security_service.create_json_web_token.return_value,
         )
 
     def test_create_user_email_in_use(self):
