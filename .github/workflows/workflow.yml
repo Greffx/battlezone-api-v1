@@ -46,7 +46,12 @@ jobs:
         run: |
           curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
-
+      - name: Debug DB_NAME
+        run: |
+          echo "Tamanho: ${#DB_NAME}"
+          echo "Primeira letra: ${DB_NAME}"
+        env:
+          DB_NAME: ${{ secrets.DB_NAME }}
       - name: Configurar SSH
         run: |
           mkdir -p ~/.ssh
@@ -61,17 +66,11 @@ jobs:
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
       - name: Rodar migrations no banco (via EC2)
-        env:
-          DB_HOST: ${{ secrets.DB_HOST }}
-          DB_PORT: ${{ secrets.DB_PORT }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
-          ssh ec2 "DB_HOST='$DB_HOST' DB_PORT='$DB_PORT' DB_NAME='$DB_NAME' DB_USER='$DB_USER' DB_PASSWORD='$DB_PASSWORD' bash -s" << 'SCRIPT'
+          ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
-          git pull origin main
+          set -a; . ./.env; set +a
           source venv/bin/activate
           python src/infrastructure/db/migrations/run_migrations.py update
           SCRIPT

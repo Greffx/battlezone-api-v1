@@ -62,3 +62,6 @@ __pycache__/
 
 # Liquibase - properties gerado em runtime (contem credenciais)
 liquibase.generated.properties
+
+# Claude Code - config local pessoal desta maquina (nao commitar)
+.claude/settings.local.json
