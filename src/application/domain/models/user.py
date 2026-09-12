@@ -11,7 +11,7 @@ class User(BaseModel):
     """User model class"""
 
     id: Optional[int] = None
-    name: str
+    name: str # same as username, got it?
     phone: str
     status: bool
     email: EmailStr

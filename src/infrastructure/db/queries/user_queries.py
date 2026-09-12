@@ -14,6 +14,11 @@ GET_USER_BY_EMAIL = """
     SELECT * FROM usuario WHERE email = %s
 """
 
+GET_USER_BY_USERNAME = """
+    SELECT * FROM usuario WHERE nome = %(username)s
+"""
+
+
 ACTIVATE_USER = """
     UPDATE usuario
     SET status = TRUE
@@ -22,8 +27,8 @@ ACTIVATE_USER = """
 
 LOGICAL_DELETE_USER = """
     UPDATE usuario
-    SET status = 0, senha = %s
-    WHERE email = %s
+    SET status = FALSE
+    WHERE email = %(email)s
     RETURNING status
 """
 
