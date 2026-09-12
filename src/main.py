@@ -12,7 +12,10 @@ from starlette.responses import JSONResponse
 from api.controllers.status_controller import status_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
+from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
+
+setup_logging()
 
 app = FastAPI()
 

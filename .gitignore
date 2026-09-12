@@ -54,7 +54,6 @@ venv/
 .debug/
 
 # Pithon files
-Pipfile.lock
 .coverage
 coverage.xml
 .pytest_cache/

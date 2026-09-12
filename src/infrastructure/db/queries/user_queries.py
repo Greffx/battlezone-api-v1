@@ -30,3 +30,6 @@ LOGICAL_DELETE_USER = """
 GET_ALL_USERS = """
     SELECT * FROM usuario
 """
+GET_USER_BY_EMAIL = """
+    SELECT * FROM usuario WHERE email = %s
+    """
