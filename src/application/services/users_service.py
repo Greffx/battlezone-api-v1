@@ -63,7 +63,7 @@ class UsersService:
         self._repo.create(user=user)
         logger.info("New user created successfully.")
 
-        token = self._security_service.create_json_web_token(email=email)
+        token = self._security_service.create_json_web_token(email=email, time=30)
         self._resend_client.send_verification_email(email=email, token=token)
         logger.info("Email verification sent successful.")
 
@@ -106,23 +106,38 @@ class UsersService:
         except jwt.InvalidTokenError as exc:
             raise InvalidEmailException("Invalid token.") from exc
 
-    def login_email(self, email: str, password: str) -> Optional[str]:
-        """Login user
+    def user_login(self, password: str, email: str = None, username: str = None):
+        """User login by email/username and password
 
         Args:
-            email (str): email
-            password (str): Password
+            email (str): optional email address
+            username (str): optional username
+            password (str): optional Password
         Returns:
             Optional[str]: Token if login successful, else None
         """
         logger.info("Logging realizado pelo email.")
-        user = self._repo.get_by_email(email=email)
+        user = None
 
-        if not user or not self._security_service.verify_password(password, user.password):
-            logger.warning("Usuário e senha inválidos.")
-            return None
+        if email:
+            user = self._repo.get_by_email(email=email)
 
-        token = self._security_service.create_json_web_token(email=user.email)
+        if username:
+            user = self._repo.get_by_username(username=username)
+
+        if not user:
+            logger.error("User not found.")
+            raise UserException("User not found.")
+
+        response = self._security_service.verify_password(
+            plain_password=password, hashed_password=user.password
+        )
+
+        if not response:
+            logger.error("User login failed.")
+            raise UserException("User not found.")
+
+        token = self._security_service.create_json_web_token(email=user.email, time=60)
         logger.info("Usuário logado com sucesso.")
 
         return token
