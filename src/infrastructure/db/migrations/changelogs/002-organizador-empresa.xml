@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- ===================================================================== -->
+    <!-- ORGANIZADOR: plano de assinatura e um perfil por usuario              -->
+    <!-- ===================================================================== -->
+    <changeSet id="013-organizador-plano" author="matheus">
+        <addColumn tableName="organizador">
+            <column name="plano" type="VARCHAR(20)" defaultValue="normal">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+
+        <addUniqueConstraint tableName="organizador"
+                             columnNames="id_usuario"
+                             constraintName="uq_organizador_usuario"/>
+
+        <rollback>
+            <dropUniqueConstraint tableName="organizador"
+                                  constraintName="uq_organizador_usuario"/>
+            <dropColumn tableName="organizador" columnName="plano"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- EMPRESA: dono, matriz, telefone e desativacao logica                  -->
+    <!-- ===================================================================== -->
+    <changeSet id="014-empresa-organizador" author="matheus">
+        <addColumn tableName="empresa">
+            <column name="id_organizador" type="BIGINT">
+                <constraints nullable="false"
+                             foreignKeyName="fk_empresa_organizador"
+                             references="organizador(id)"/>
+            </column>
+            <column name="telefone" type="VARCHAR(20)"/>
+            <column name="matriz" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ativo" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+
+        <createIndex tableName="empresa" indexName="idx_empresa_organizador">
+            <column name="id_organizador"/>
+        </createIndex>
+
+        <rollback>
+            <dropIndex tableName="empresa" indexName="idx_empresa_organizador"/>
+            <dropColumn tableName="empresa" columnName="ativo"/>
+            <dropColumn tableName="empresa" columnName="matriz"/>
+            <dropColumn tableName="empresa" columnName="telefone"/>
+            <dropColumn tableName="empresa" columnName="id_organizador"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

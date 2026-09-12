@@ -1,0 +1,271 @@
+# Organizador e Empresa — Documentação Funcional
+
+Como funciona hoje a parte da BattleZone API que cuida de contas, perfis de
+organizador e lojas. Descreve o comportamento, não a implementação.
+
+Para infraestrutura e deploy, veja [infraestrutura.md](infraestrutura.md).
+
+---
+
+## 1. Os conceitos
+
+| Conceito | O que é |
+|---|---|
+| **Usuário** | A conta de login. Identificada pelo email, que é único. Nasce desativada e só funciona depois de confirmar o email. |
+| **Organizador** | O perfil que permite a um usuário administrar lojas e, no futuro, torneios. Um usuário tem no máximo um perfil de organizador. |
+| **Empresa** | A loja física. Pertence a exatamente um organizador. Identificada pelo CNPJ, único em toda a plataforma. No wireframe aparece como "loja" ou "unidade". |
+| **Matriz** | A loja principal de um organizador. Existe no máximo uma por organizador. |
+| **Plano** | A assinatura do organizador. Define quantas lojas ativas ele pode manter. |
+
+A relação entre eles:
+
+```
+usuário 1 ─── 1 organizador 1 ─── N empresa ─── 1 endereço
+```
+
+---
+
+## 2. Entrando na plataforma
+
+### 2.1 Cadastro
+
+`POST /users` cria a conta. Exige nome de usuário com no mínimo cinco
+caracteres, senha com no mínimo oito, telefone com no mínimo oito e um email
+válido.
+
+A conta nasce **desativada** e um email de confirmação é enviado na hora.
+O email sai do endereço configurado em `EMAIL_SENDER`, através do Resend.
+
+> Se o envio do email falhar, a conta já foi gravada e a resposta vira erro
+> 500. O endereço fica ocupado e não existe endpoint de reenvio, então
+> recuperar exige apagar a linha no banco. É uma fragilidade conhecida.
+
+### 2.2 Confirmação do email
+
+O link do email aponta para `GET /users/verify?token=...`. Ao ser aberto, a
+conta é ativada.
+
+O token dura 30 minutos e serve **apenas** para essa finalidade. Ele não
+abre nenhum outro endpoint da API.
+
+Se o prazo passar, `POST /users/resend-verification` envia um link novo. Ele
+responde 204 em qualquer caso, mesmo para um email sem cadastro ou já
+confirmado, para não revelar quem tem conta na plataforma.
+
+### 2.3 Login
+
+`POST /login` aceita **email ou nome de usuário**, junto da senha, e
+devolve o token de acesso:
+
+```json
+{
+  "token": "eyJhbGciOi...",
+  "token_type": "bearer"
+}
+```
+
+O token vale 1 hora. Credencial errada responde 401 com a mesma mensagem,
+sem dizer se o problema foi o usuário ou a senha.
+
+> O login **não** verifica se o email foi confirmado. Uma conta pendente
+> recebe o token normalmente, mas é barrada com 401 assim que tentar usar
+> qualquer endpoint de organizador ou empresa.
+
+### 2.4 Usando o token
+
+Todos os endpoints de organizador e empresa exigem o cabeçalho:
+
+```
+Authorization: Bearer <token>
+```
+
+Sem ele, ou com um token vencido, forjado ou de outra finalidade, a resposta
+é 401.
+
+Não existe endpoint de logout. O token é autocontido e expira sozinho, então
+sair é o cliente descartar o que guardou.
+
+---
+
+## 3. Virando organizador
+
+Qualquer usuário confirmado pode criar seu perfil de organizador com
+`POST /organizers`. Nome, email e telefone são opcionais: o que for omitido é
+herdado da conta.
+
+A partir daí esse usuário passa a ter acesso aos endpoints de empresa. Quem
+não tem o perfil recebe 403 ao tentar usá-los.
+
+Tentar criar um segundo perfil devolve 409.
+
+O perfil pode ser consultado em `GET /organizers/me` e alterado em
+`PUT /organizers/me`.
+
+### 3.1 Planos e o limite de lojas
+
+| Plano | Lojas ativas | Preço de referência |
+|---|---|---|
+| `normal` | 1 | R$ 39 por mês |
+| `gold` | 3 | R$ 79 por mês |
+| `diamante` | ilimitadas | R$ 199 por mês |
+
+Todo organizador começa no `normal`. A troca é feita por
+`PUT /organizers/me/plan`, e o efeito é imediato.
+
+A resposta do perfil devolve o limite junto, em `companyLimit`. No Diamante
+ele vem nulo, que é como "sem limite" é representado.
+
+> O limite conta apenas lojas **ativas**. Desativar uma loja devolve a vaga.
+
+### 3.2 Rebaixar o plano
+
+É permitido, mesmo que o organizador tenha mais lojas do que o novo plano
+comporta. As lojas existentes continuam ativas e funcionando. O que fica
+bloqueado é criar a próxima, até a contagem de ativas cair abaixo do limite.
+
+---
+
+## 4. Gerenciando as lojas
+
+### 4.1 Cadastro
+
+`POST /companies` cria a loja. Nome e CNPJ são obrigatórios. Email, telefone
+e endereço são opcionais.
+
+O CNPJ e o CEP podem ser enviados formatados: a API guarda apenas os dígitos,
+para que a formatação nunca quebre a checagem de duplicidade. A sigla do
+estado pode vir minúscula e é gravada em maiúscula.
+
+O endereço vai aninhado no mesmo corpo e é gravado junto, na mesma transação:
+
+```json
+{
+  "name": "Loja Ferro",
+  "cnpj": "12.345.678/0001-99",
+  "email": "contato@lojaferro.com.br",
+  "phone": "5133334444",
+  "address": {
+    "street": "Av Ipiranga 100",
+    "city": "Porto Alegre",
+    "state": "rs",
+    "zipCode": "90160-091"
+  }
+}
+```
+
+### 4.2 A matriz
+
+A **primeira** loja de um organizador vira matriz automaticamente, mesmo sem
+o cliente pedir.
+
+Para trocar, basta promover outra com `PUT /companies/{id}` enviando
+`isHeadquarters: true`. A anterior é rebaixada no mesmo instante, o que
+garante uma matriz por organizador.
+
+Rebaixar a matriz diretamente, enviando `isHeadquarters: false`, é recusado
+com 409. A troca é sempre por promoção de outra, nunca por abandono. Isso
+impede que um organizador fique com lojas ativas e nenhuma principal.
+
+A matriz aparece primeiro na listagem. Ela não concede permissão nenhuma a
+mais, nem altera o limite do plano.
+
+### 4.3 Consulta e alteração
+
+`GET /companies` lista as lojas do organizador logado, matriz primeiro.
+
+`GET /companies/{id}` devolve uma loja com o endereço.
+
+`PUT /companies/{id}` altera nome, email, telefone, endereço e a condição de
+matriz. **O CNPJ não é editável**, porque é ele que identifica a empresa.
+
+Campos omitidos mantêm o valor guardado.
+
+### 4.4 Desativação
+
+`DELETE /companies/{id}` **não apaga**. Ele marca a loja como inativa. O
+registro permanece no banco, preservando o histórico de torneios, e a vaga
+volta a contar no limite do plano.
+
+A matriz não pode ser desativada enquanto existirem outras lojas ativas.
+Nesse caso a resposta é 409, pedindo para promover outra antes. Se a matriz
+for a única loja, a desativação é permitida: encerrar a operação inteira é
+uma decisão legítima.
+
+### 4.5 Isolamento entre organizadores
+
+Um organizador só enxerga e altera as próprias lojas. Pedir a loja de outra
+pessoa devolve **404**, e não 403, para não revelar que aquele identificador
+existe.
+
+---
+
+## 5. Endpoints
+
+| Método | Rota | Autenticado | O que faz |
+|---|---|---|---|
+| POST | `/users` | não | Cadastra a conta e dispara o email |
+| GET | `/users/verify` | não | Confirma o email pelo token do link |
+| POST | `/users/resend-verification` | não | Reenvia o link de confirmação |
+| DELETE | `/users/{email}/deactivate` | não | Desativa a conta |
+| POST | `/login` | não | Devolve o token de acesso |
+| POST | `/organizers` | sim | Cria o perfil de organizador |
+| GET | `/organizers/me` | sim | Consulta o perfil e o limite do plano |
+| PUT | `/organizers/me` | sim | Altera os dados de contato |
+| PUT | `/organizers/me/plan` | sim | Troca o plano |
+| POST | `/companies` | sim | Cadastra uma loja |
+| GET | `/companies` | sim | Lista as lojas, matriz primeiro |
+| GET | `/companies/{id}` | sim | Consulta uma loja |
+| PUT | `/companies/{id}` | sim | Altera uma loja |
+| DELETE | `/companies/{id}` | sim | Desativa uma loja |
+
+A documentação interativa fica em `/docs`.
+
+---
+
+## 6. Erros
+
+Todos seguem o mesmo envelope:
+
+```json
+{
+  "resultData": {
+    "code": 403,
+    "description": "O plano normal permite 1 empresa(s) ativa(s). Troque de plano para adicionar outra.",
+    "responseId": "8e038ce7-3a3b-4c93-8583-edd41236c36d"
+  }
+}
+```
+
+| Código | Quando acontece |
+|---|---|
+| 400 | Email já cadastrado, token de confirmação inválido ou vencido |
+| 401 | Token ausente, vencido, forjado ou de outra finalidade |
+| 403 | Conta não é organizador, email não confirmado, ou plano não comporta outra loja |
+| 404 | Loja inexistente ou de outro organizador |
+| 409 | CNPJ repetido, segundo perfil de organizador, rebaixar ou desativar a matriz indevidamente |
+| 422 | Corpo fora do formato, por exemplo CNPJ sem 14 dígitos |
+
+> As mensagens do campo `description` saem em português, prontas para a
+> interface exibir sem tradução.
+
+> O `responseId` é gerado na hora da resposta e **não** é registrado no log.
+> Ele não serve para rastrear um erro depois.
+
+---
+
+## 7. O que ainda não existe
+
+Registrado para não virar surpresa.
+
+- **Equipe e convites.** O wireframe prevê que no Gold e no Diamante o
+  organizador convide outras pessoas, com permissões por loja. Hoje só o dono
+  administra, e não há como duas pessoas cuidarem da mesma loja.
+- **Somente leitura ao rebaixar o plano.** O wireframe diz que as unidades
+  acima do limite deveriam ficar somente leitura. Hoje elas continuam
+  editáveis, e só a criação de novas é bloqueada.
+- **O campo `role` do usuário.** A coluna existe e é devolvida no login, mas
+  nenhuma parte do código escreve nela. Está sempre nula.
+- **Revogação de token.** Não há logout nem lista de bloqueio. Um token
+  vazado vale até expirar, e a única saída é trocar a chave de assinatura,
+  o que derruba todo mundo.
+- **Reativar uma loja desativada.** Só pelo banco.

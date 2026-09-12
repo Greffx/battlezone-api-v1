@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import jwt
 from passlib.context import CryptContext
 
+from application.domain.enums.token_types import TokenType
 from utils.config import ApiConfig
 
 
@@ -38,16 +39,22 @@ class SecurityService:
         return SecurityService.pwd_context.verify(plain_password, hashed_password)
 
     @staticmethod
-    def create_json_web_token(email: str, time: int) -> str:
+    def create_json_web_token(
+        email: str, time: int, token_type: TokenType = TokenType.ACCESS
+    ) -> str:
         """Create jwt token
+
+        A finalidade viaja dentro do token, entao um link de confirmacao de
+        email nao serve como credencial de acesso, e vice-versa.
 
         Args:
             email (str): email
             time (int): time to live
+            token_type (TokenType): o que o token autoriza
         Returns:
             str: jwt token
         """
         expire = datetime.now(timezone.utc) + timedelta(minutes=time)
-        payload = {"sub": email, "exp": expire}
+        payload = {"sub": email, "type": token_type.value, "exp": expire}
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")

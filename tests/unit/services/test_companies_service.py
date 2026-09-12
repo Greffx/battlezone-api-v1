@@ -1,0 +1,220 @@
+"""
+@module: test_companies_service
+"""
+from unittest import TestCase
+from unittest.mock import MagicMock
+
+import pytest
+
+from application.domain.enums.planos import Plano
+from application.domain.models.address import Address
+from application.domain.models.company import Company
+from application.domain.models.organizer import Organizer
+from application.domain.models.user import User
+from application.services.companies_service import CompaniesService
+from utils.exceptions.common_exceptions import (
+    ConflictException,
+    NotFoundException,
+    PlanLimitException,
+)
+
+ORGANIZER_ID = 7
+OTHER_ORGANIZER_ID = 99
+
+
+@pytest.mark.usefixtures("user")
+class TestCompaniesService(TestCase):
+    """Test CompaniesService class"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.organizers_service = MagicMock()
+        self.sut = CompaniesService(
+            repo=self.repo,
+            organizers_service=self.organizers_service,
+        )
+
+    def _login_as(self, plan: Plano = Plano.NORMAL) -> User:
+        """Make require_profile answer with an organizer on the given plan."""
+        self.organizers_service.require_profile.return_value = Organizer(
+            id=ORGANIZER_ID,
+            user_id=self.user["id"],
+            name=self.user["name"],
+            email=self.user["email"],
+            plan=plan,
+        )
+        return User(**self.user)
+
+    @staticmethod
+    def _company(company_id: int = 1, **overrides) -> Company:
+        """Build a company owned by the logged in organizer."""
+        data = {
+            "id": company_id,
+            "organizer_id": ORGANIZER_ID,
+            "name": "Loja Ferro",
+            "cnpj": "12345678000199",
+            "is_headquarters": False,
+            "active": True,
+        }
+        data.update(overrides)
+        return Company(**data)
+
+    def test_first_company_becomes_headquarters(self):
+        """With no companies yet, the new one is promoted to headquarters"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.get_by_cnpj.return_value = None
+        self.repo.create.side_effect = lambda company, address: company
+
+        result = self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199")
+
+        self.assertTrue(result.is_headquarters)
+        self.repo.clear_other_headquarters.assert_called_once()
+
+    def test_create_company_with_address(self):
+        """The address travels to the repository alongside the company"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.get_by_cnpj.return_value = None
+        self.repo.create.side_effect = lambda company, address: company
+        address = Address(street="Av Ipiranga", city="Porto Alegre", state="RS",
+                          zip_code="90160091")
+
+        self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=address
+        )
+
+        self.assertEqual(self.repo.create.call_args.kwargs["address"], address)
+
+    def test_normal_plan_blocks_second_company(self):
+        """Normal allows a single active company"""
+        user = self._login_as(Plano.NORMAL)
+        self.repo.count_active_by_organizer.return_value = 1
+
+        with self.assertRaises(PlanLimitException):
+            self.sut.create_company(user, name="Unidade 2", cnpj="12345678000200")
+
+        self.repo.create.assert_not_called()
+
+    def test_gold_plan_allows_three_companies(self):
+        """Gold allows the third company but refuses the fourth"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.get_by_cnpj.return_value = None
+        self.repo.create.side_effect = lambda company, address: company
+
+        self.repo.count_active_by_organizer.return_value = 2
+        self.sut.create_company(user, name="Unidade 3", cnpj="12345678000200")
+
+        self.repo.count_active_by_organizer.return_value = 3
+        with self.assertRaises(PlanLimitException):
+            self.sut.create_company(user, name="Unidade 4", cnpj="12345678000300")
+
+    def test_diamante_plan_has_no_limit(self):
+        """Diamante never trips the limit"""
+        user = self._login_as(Plano.DIAMANTE)
+        self.repo.count_active_by_organizer.return_value = 42
+        self.repo.get_by_cnpj.return_value = None
+        self.repo.create.side_effect = lambda company, address: company
+
+        result = self.sut.create_company(user, name="Unidade 43", cnpj="12345678000200")
+
+        self.assertEqual(result.name, "Unidade 43")
+
+    def test_duplicated_cnpj_is_refused(self):
+        """A cnpj identifies a company across the whole platform"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.get_by_cnpj.return_value = self._company()
+
+        with self.assertRaises(ConflictException):
+            self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199")
+
+    def test_company_of_another_organizer_is_not_found(self):
+        """Ownership is checked, and a foreign company reads as missing"""
+        user = self._login_as()
+        self.repo.get_by_id.return_value = self._company(organizer_id=OTHER_ORGANIZER_ID)
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_company(user=user, company_id=1)
+
+    def test_missing_company_is_not_found(self):
+        """An id that does not exist answers 404"""
+        user = self._login_as()
+        self.repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_company(user=user, company_id=404)
+
+    def test_update_company_only_changes_given_fields(self):
+        """Omitted fields keep the stored value"""
+        user = self._login_as()
+        self.repo.get_by_id.return_value = self._company(name="Loja Ferro")
+        self.repo.update.side_effect = lambda company, address: company
+
+        result = self.sut.update_company(user, 1, phone="5551999999999")
+
+        self.assertEqual(result.name, "Loja Ferro")
+        self.assertEqual(result.phone, "5551999999999")
+
+    def test_headquarters_cannot_be_demoted_directly(self):
+        """Demoting the headquarters would leave the organizer without one"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+
+        with self.assertRaises(ConflictException):
+            self.sut.update_company(user, 1, is_headquarters=False)
+
+        self.repo.update.assert_not_called()
+
+    def test_plain_company_accepts_false_headquarters(self):
+        """Sending false on a company that is not the headquarters is a no-op"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.get_by_id.return_value = self._company(is_headquarters=False)
+        self.repo.update.side_effect = lambda company, address: company
+
+        result = self.sut.update_company(user, 1, is_headquarters=False)
+
+        self.assertFalse(result.is_headquarters)
+
+    def test_promoting_another_company_clears_the_previous(self):
+        """Promotion keeps a single headquarters per organizer"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.get_by_id.return_value = self._company(company_id=2)
+        self.repo.update.side_effect = lambda company, address: company
+
+        self.sut.update_company(user, 2, is_headquarters=True)
+
+        self.repo.clear_other_headquarters.assert_called_once_with(
+            organizer_id=ORGANIZER_ID, company_id=2
+        )
+
+    def test_deactivate_headquarters_with_siblings_is_refused(self):
+        """The headquarters cannot leave while other units are active"""
+        user = self._login_as(Plano.GOLD)
+        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+        self.repo.count_active_by_organizer.return_value = 3
+
+        with self.assertRaises(ConflictException):
+            self.sut.deactivate_company(user=user, company_id=1)
+
+        self.repo.deactivate.assert_not_called()
+
+    def test_deactivate_last_company_succeeds(self):
+        """The only company can be deactivated even being the headquarters"""
+        user = self._login_as()
+        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+        self.repo.count_active_by_organizer.return_value = 1
+
+        self.sut.deactivate_company(user=user, company_id=1)
+
+        self.repo.deactivate.assert_called_once_with(company_id=1)
+
+    def test_list_companies_uses_the_logged_organizer(self):
+        """Listing never leaks companies of other organizers"""
+        user = self._login_as()
+        self.repo.list_by_organizer.return_value = [self._company()]
+
+        result = self.sut.list_companies(user=user)
+
+        self.assertEqual(len(result), 1)
+        self.repo.list_by_organizer.assert_called_once_with(organizer_id=ORGANIZER_ID)

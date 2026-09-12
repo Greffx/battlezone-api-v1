@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 from fastapi import APIRouter, HTTPException, Response
 
-from api.schemas.user_request_schemas import UserRequest
+from api.schemas.user_request_schemas import ResendVerificationRequest, UserRequest
 from application.services.users_service import UsersService
 
 user_controller = APIRouter()
@@ -53,7 +53,7 @@ def verify_user_email(token: str) -> Response:
 
     #todo: alterar
     raise HTTPException(
-        status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Internal Server Error"
+        status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Erro interno do servidor"
     )
 
 
@@ -69,5 +69,23 @@ def delete_user(email: str) -> Response:
     service = UsersService()
 
     service.delete_user(email=unquote(email))
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
+
+
+@user_controller.post("/users/resend-verification", status_code=HTTPStatus.NO_CONTENT)
+def resend_verification(request: ResendVerificationRequest) -> Response:
+    """Reenvia o link de confirmacao de email
+
+    Responde 204 em qualquer caso, inclusive para email sem cadastro ou ja
+    confirmado, para nao revelar quem tem conta na plataforma.
+
+    Args:
+        request (ResendVerificationRequest): email do destinatario
+    Returns:
+        Response: resposta vazia 204
+    """
+    service = UsersService()
+    service.resend_verification_email(email=request.email)
 
     return Response(status_code=HTTPStatus.NO_CONTENT)

@@ -1,0 +1,237 @@
+"""
+@module: company service class
+"""
+
+import logging
+from typing import Optional
+
+from application.domain.enums.planos import limite_empresas
+from application.domain.models.address import Address
+from application.domain.models.company import Company
+from application.domain.models.organizer import Organizer
+from application.domain.models.user import User
+from application.services.organizers_service import OrganizersService
+from infrastructure.repositories.companies_repository import CompaniesRepository
+from utils.exceptions.common_exceptions import (
+    ConflictException,
+    NotFoundException,
+    PlanLimitException,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class CompaniesService:
+    """Company service class"""
+
+    def __init__(
+        self,
+        repo: Optional[CompaniesRepository] = None,
+        organizers_service: Optional[OrganizersService] = None,
+    ):
+        self._repo = repo or CompaniesRepository()
+        self._organizers_service = organizers_service or OrganizersService()
+
+    def create_company(
+        self,
+        user: User,
+        *,
+        name: str,
+        cnpj: str,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        is_headquarters: bool = False,
+        address: Optional[Address] = None,
+    ) -> Company:
+        """Create a company for the logged in organizer
+
+        The plan of the organizer caps how many active companies are allowed.
+        The first company of an organizer always becomes the headquarters.
+
+        Args:
+            user (User): logged in user
+            name (str): company name
+            cnpj (str): company cnpj, unique across the platform
+            email (Optional[str]): contact email
+            phone (Optional[str]): contact phone
+            is_headquarters (bool): whether this company is the headquarters
+            address (Optional[Address]): address of the company
+        Returns:
+            Company: created company
+        Raises:
+            ForbiddenException: the user is not an organizer
+            PlanLimitException: the plan does not allow another company
+            ConflictException: the cnpj already belongs to another company
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        actives = self._assert_plan_allows_new_company(organizer)
+
+        if self._repo.get_by_cnpj(cnpj=cnpj):
+            raise ConflictException("Este CNPJ já está cadastrado.")
+
+        company = Company(
+            organizer_id=organizer.id,
+            name=name,
+            cnpj=cnpj,
+            email=email,
+            phone=phone,
+            is_headquarters=is_headquarters or actives == 0,
+        )
+
+        logger.info("Creating company for organizer %s.", organizer.id)
+        created = self._repo.create(company=company, address=address)
+
+        if created.is_headquarters:
+            self._repo.clear_other_headquarters(
+                organizer_id=organizer.id, company_id=created.id
+            )
+
+        return created
+
+    def list_companies(self, user: User) -> list[Company]:
+        """List the companies of the logged in organizer
+
+        Args:
+            user (User): logged in user
+        Returns:
+            list[Company]: companies of the organizer
+        Raises:
+            ForbiddenException: the user is not an organizer
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        return self._repo.list_by_organizer(organizer_id=organizer.id)
+
+    def get_company(self, user: User, company_id: int) -> Company:
+        """Get one company of the logged in organizer
+
+        Args:
+            user (User): logged in user
+            company_id (int): company id
+        Returns:
+            Company: company with its address
+        Raises:
+            ForbiddenException: the user is not an organizer
+            NotFoundException: the company does not exist or belongs to someone else
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        return self._require_own_company(organizer=organizer, company_id=company_id)
+
+    def update_company(
+        self,
+        user: User,
+        company_id: int,
+        *,
+        name: Optional[str] = None,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        is_headquarters: Optional[bool] = None,
+        address: Optional[Address] = None,
+    ) -> Company:
+        """Update a company of the logged in organizer
+
+        The cnpj is not editable, since it identifies the company. The
+        headquarters is never demoted on its own: promoting another company
+        demotes it, which keeps exactly one headquarters per organizer.
+
+        Args:
+            user (User): logged in user
+            company_id (int): company id
+            name (Optional[str]): new name
+            email (Optional[str]): new contact email
+            phone (Optional[str]): new contact phone
+            is_headquarters (Optional[bool]): promote this company to headquarters
+            address (Optional[Address]): address with the new values
+        Returns:
+            Company: company as stored
+        Raises:
+            ForbiddenException: the user is not an organizer
+            NotFoundException: the company does not exist or belongs to someone else
+            ConflictException: the headquarters cannot be demoted directly
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        company = self._require_own_company(organizer=organizer, company_id=company_id)
+
+        if is_headquarters is False and company.is_headquarters:
+            raise ConflictException(
+                "Promova outra empresa a matriz em vez de rebaixar esta."
+            )
+
+        company.name = name or company.name
+        company.email = email or company.email
+        company.phone = phone if phone is not None else company.phone
+        if is_headquarters is not None:
+            company.is_headquarters = is_headquarters
+
+        logger.info("Updating company %s.", company_id)
+        updated = self._repo.update(company=company, address=address)
+
+        if updated.is_headquarters:
+            self._repo.clear_other_headquarters(
+                organizer_id=organizer.id, company_id=company_id
+            )
+
+        return updated
+
+    def deactivate_company(self, user: User, company_id: int) -> None:
+        """Deactivate a company of the logged in organizer
+
+        The record is kept, so tournaments and history stay readable. A freed
+        slot counts back towards the plan limit.
+
+        Args:
+            user (User): logged in user
+            company_id (int): company id
+        Raises:
+            ForbiddenException: the user is not an organizer
+            NotFoundException: the company does not exist or belongs to someone else
+            ConflictException: the headquarters still has other active companies
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        company = self._require_own_company(organizer=organizer, company_id=company_id)
+
+        if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
+            raise ConflictException(
+                "Promova outra empresa a matriz antes de desativar esta."
+            )
+
+        logger.info("Deactivating company %s.", company_id)
+        self._repo.deactivate(company_id=company_id)
+
+    def _assert_plan_allows_new_company(self, organizer: Organizer) -> int:
+        """Check the plan limit and return how many active companies exist.
+
+        Args:
+            organizer (Organizer): organizer that wants a new company
+        Returns:
+            int: number of active companies before the new one
+        Raises:
+            PlanLimitException: the plan does not allow another company
+        """
+        actives = self._repo.count_active_by_organizer(organizer_id=organizer.id)
+        limit = limite_empresas(organizer.plan)
+
+        if limit is not None and actives >= limit:
+            raise PlanLimitException(
+                f"O plano {organizer.plan.value} permite {limit} empresa(s) ativa(s). "
+                f"Troque de plano para adicionar outra."
+            )
+
+        return actives
+
+    def _require_own_company(self, organizer: Organizer, company_id: int) -> Company:
+        """Load a company and refuse when it is not owned by the organizer.
+
+        Args:
+            organizer (Organizer): logged in organizer
+            company_id (int): company id
+        Returns:
+            Company: company with its address
+        Raises:
+            NotFoundException: the company does not exist or belongs to someone else
+        """
+        company = self._repo.get_by_id(company_id=company_id)
+
+        if not company or company.organizer_id != organizer.id:
+            raise NotFoundException("Empresa não encontrada.")
+
+        return company

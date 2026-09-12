@@ -20,3 +20,9 @@ class UserLoginRequest(BaseModel):
     email: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+
+
+class ResendVerificationRequest(BaseModel):
+    """Pedido de reenvio do link de confirmacao de email"""
+
+    email: EmailStr

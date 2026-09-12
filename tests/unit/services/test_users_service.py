@@ -73,7 +73,7 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_success(self):
         """Test verify_user_email with valid token"""
-        token_payload = {"sub": self.user["email"]}
+        token_payload = {"sub": self.user["email"], "type": "email_verification"}
         token = jwt.encode(token_payload, "secret", algorithm="HS256")
 
         with patch(
@@ -89,7 +89,7 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_user_not_found(self):
         """Test verify_user_email raises ProcessingError if user not found"""
-        token_payload = {"sub": self.user["email"]}
+        token_payload = {"sub": self.user["email"], "type": "email_verification"}
         token = jwt.encode(token_payload, "secret", algorithm="HS256")
 
         with patch(
@@ -192,3 +192,29 @@ class TestUsersService(TestCase):
         self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
         self.security_service.verify_password.assert_called_once()
         self.security_service.create_json_web_token.assert_not_called()
+
+    def test_resend_verification_email_success(self):
+        """Conta existente e nao confirmada recebe um link novo"""
+        self.user["status"] = False
+        self.repo.get_by_email.return_value = User(**self.user)
+
+        self.sut.resend_verification_email(email=self.user["email"])
+
+        self.resend_client.send_verification_email.assert_called_once()
+
+    def test_resend_verification_email_unknown_account(self):
+        """Email sem cadastro nao dispara envio nem revela nada"""
+        self.repo.get_by_email.return_value = None
+
+        self.sut.resend_verification_email(email="ninguem@exemplo.com")
+
+        self.resend_client.send_verification_email.assert_not_called()
+
+    def test_resend_verification_email_already_confirmed(self):
+        """Conta ja confirmada nao recebe outro link"""
+        confirmado = {**self.user, "status": True}
+        self.repo.get_by_email.return_value = User(**confirmado)
+
+        self.sut.resend_verification_email(email=confirmado["email"])
+
+        self.resend_client.send_verification_email.assert_not_called()

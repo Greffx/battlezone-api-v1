@@ -71,7 +71,7 @@ class TestUsersController(TestCase):
         response = self.client.get("/users/verify", params={"token": "invalid_token"})
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()["detail"], "Internal Server Error")
+        self.assertEqual(response.json()["detail"], "Erro interno do servidor")
         self.mock_service.verify_user_email.assert_called_once_with("invalid_token")
 
     def test_delete_user_success(self):
@@ -93,3 +93,34 @@ class TestUsersController(TestCase):
         self.mock_service.delete_user.assert_called_once_with(
             email="notfound@example.com"
         )
+
+    def test_resend_verification_success(self):
+        """POST /users/resend-verification responde 204 e dispara o reenvio"""
+        self.mock_service.resend_verification_email.return_value = None
+
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "eduardo@example.com"}
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.mock_service.resend_verification_email.assert_called_once_with(
+            email="eduardo@example.com"
+        )
+
+    def test_resend_verification_hides_unknown_account(self):
+        """Email sem cadastro tambem responde 204, para nao revelar quem tem conta"""
+        self.mock_service.resend_verification_email.return_value = None
+
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "ninguem@example.com"}
+        )
+
+        self.assertEqual(response.status_code, 204)
+
+    def test_resend_verification_rejects_invalid_email(self):
+        """Email fora do formato nem chega no servico"""
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "nao-e-email"}
+        )
+
+        self.assertEqual(response.status_code, 422)

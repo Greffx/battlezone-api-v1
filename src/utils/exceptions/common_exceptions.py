@@ -64,3 +64,58 @@ class UserException(BaseApiException):
         error_message: str,
     ):
         super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+
+class UnauthorizedException(BaseApiException):
+    """
+    UnauthorizedException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.UNAUTHORIZED)
+
+class ForbiddenException(BaseApiException):
+    """
+    ForbiddenException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.FORBIDDEN)
+
+class NotFoundException(BaseApiException):
+    """
+    NotFoundException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.NOT_FOUND)
+
+class ConflictException(BaseApiException):
+    """
+    ConflictException class
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.CONFLICT)
+
+class PlanLimitException(BaseApiException):
+    """
+    PlanLimitException class, raised when the plan does not allow the operation
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.FORBIDDEN)

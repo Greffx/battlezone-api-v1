@@ -7,6 +7,7 @@ from typing import Optional
 
 import jwt
 
+from application.domain.enums.token_types import TokenType
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
@@ -47,7 +48,7 @@ class UsersService:
         user_check = self.get_user_by_email(email=email)
 
         if user_check:
-            raise InvalidEmailException("This email is already in use.")
+            raise InvalidEmailException("Este email já está em uso.")
 
         hashed_password = self._security_service.hash_password(password)
 
@@ -63,9 +64,7 @@ class UsersService:
         self._repo.create(user=user)
         logger.info("New user created successfully.")
 
-        token = self._security_service.create_json_web_token(email=email, time=30)
-        self._resend_client.send_verification_email(email=email, token=token)
-        logger.info("Email verification sent successful.")
+        self._enviar_confirmacao(email=email)
 
     def get_user_by_email(self, email: str) -> Optional[User]:
         """Get user by email
@@ -93,18 +92,21 @@ class UsersService:
         try:
             token = jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
 
+            if token.get("type") != TokenType.EMAIL_VERIFICATION:
+                raise InvalidEmailException("Este token não é um link de confirmação.")
+
             user = self.get_user_by_email(token.get("sub"))
             if not user:
-                raise UserException("User not found.")
+                raise UserException("Usuário não encontrado.")
 
             self._repo.activate_user(user)
             logger.info("Email verification successful.")
 
             return True
         except jwt.ExpiredSignatureError as exc:
-            raise InvalidEmailException("Expired token.") from exc
+            raise InvalidEmailException("Token expirado.") from exc
         except jwt.InvalidTokenError as exc:
-            raise InvalidEmailException("Invalid token.") from exc
+            raise InvalidEmailException("Token inválido.") from exc
 
     def user_login(self, password: str, email: str = None, username: str = None):
         """User login by email/username and password
@@ -126,8 +128,8 @@ class UsersService:
             user = self._repo.get_by_username(username=username)
 
         if not user:
-            logger.error("User not found.")
-            raise UserException("User not found.")
+            logger.error("Usuário não encontrado.")
+            raise UserException("Usuário não encontrado.")
 
         response = self._security_service.verify_password(
             plain_password=password, hashed_password=user.password
@@ -135,7 +137,7 @@ class UsersService:
 
         if not response:
             logger.error("User login failed.")
-            raise UserException("User not found.")
+            raise UserException("Usuário não encontrado.")
 
         token = self._security_service.create_json_web_token(email=user.email, time=60)
         logger.info("Usuário logado com sucesso.")
@@ -154,6 +156,39 @@ class UsersService:
         logger.debug("Deleting user: %s", user)
 
         if not user:
-            raise UserException("User not found.")
+            raise UserException("Usuário não encontrado.")
 
         return self._repo.delete(email=email)
+
+    def resend_verification_email(self, email: str) -> None:
+        """Reenvia o link de confirmacao para uma conta ainda nao confirmada
+
+        Nao revela se o email existe nem se ja foi confirmado: em qualquer
+        caso a resposta e a mesma, para nao expor quem tem conta.
+
+        Args:
+            email (str): email do destinatario
+        """
+        user = self._repo.get_by_email(email=email)
+
+        if not user:
+            logger.info("Reenvio pedido para email sem cadastro.")
+            return
+
+        if user.status:
+            logger.info("Reenvio pedido para conta ja confirmada.")
+            return
+
+        self._enviar_confirmacao(email=user.email)
+
+    def _enviar_confirmacao(self, email: str) -> None:
+        """Gera o token de confirmacao e dispara o email
+
+        Args:
+            email (str): email do destinatario
+        """
+        token = self._security_service.create_json_web_token(
+            email=email, time=30, token_type=TokenType.EMAIL_VERIFICATION
+        )
+        self._resend_client.send_verification_email(email=email, token=token)
+        logger.info("Email verification sent successful.")
