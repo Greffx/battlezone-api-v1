@@ -1,6 +1,7 @@
 """
 @module: test_users_service
 """
+
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -138,3 +139,56 @@ class TestUsersService(TestCase):
 
         self.repo.get_by_email.assert_called_once_with(email="notfound@example.com")
         self.repo.delete.assert_not_called()
+
+    def test_user_login_success_email(self):
+        """Test login with email returns token"""
+        user_obj = User(**self.user)
+        self.repo.get_by_email.return_value = user_obj
+        self.security_service.verify_password.return_value = True
+        self.security_service.create_json_web_token.return_value = "fake_token"
+
+        result = self.sut.user_login(
+            email=self.user["email"], password=self.user["password"]
+        )
+
+        self.assertEqual(result, "fake_token")
+        self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
+        self.security_service.verify_password.assert_called_once_with(
+            plain_password=self.user["password"], hashed_password=user_obj.password
+        )
+        self.security_service.create_json_web_token.assert_called_once_with(
+            email=user_obj.email, time=60
+        )
+
+    def test_user_login_success_username(self):
+        """Test login with username returns token"""
+        user_obj = User(**self.user)
+        self.repo.get_by_username.return_value = user_obj
+        self.security_service.verify_password.return_value = True
+        self.security_service.create_json_web_token.return_value = "fake_token"
+
+        result = self.sut.user_login(
+            username=self.user["name"], password=self.user["password"]
+        )
+
+        self.assertEqual(result, "fake_token")
+        self.repo.get_by_username.assert_called_once_with(username=self.user["name"])
+        self.security_service.verify_password.assert_called_once_with(
+            plain_password=self.user["password"], hashed_password=user_obj.password
+        )
+        self.security_service.create_json_web_token.assert_called_once_with(
+            email=user_obj.email, time=60
+        )
+
+    def test_user_login_invalid_password(self):
+        """Test login raises UserException if password invalid"""
+        user_obj = User(**self.user)
+        self.repo.get_by_email.return_value = user_obj
+        self.security_service.verify_password.return_value = False
+
+        with self.assertRaises(UserException):
+            self.sut.user_login(email=self.user["email"], password="wrong_password")
+
+        self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
+        self.security_service.verify_password.assert_called_once()
+        self.security_service.create_json_web_token.assert_not_called()

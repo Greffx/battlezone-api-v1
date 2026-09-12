@@ -4,16 +4,18 @@
 
 from http import HTTPStatus
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 
-from api.schemas.user_request_schemas import UserRequest
+from api.schemas.user_request_schemas import UserLoginRequest
 from application.services.users_service import UsersService
+from utils.exceptions.common_exceptions import UserException
 
 auth_controller = APIRouter()
 
 
 @auth_controller.post("/login")
-def login_user(request: UserRequest) -> Response:
+def login(request: UserLoginRequest) -> JSONResponse:
     """Login user
 
     Args:
@@ -21,28 +23,23 @@ def login_user(request: UserRequest) -> Response:
     Returns:
         Response: response object
     Raises:
-        HTTPException: 401
+        HTTPException: 401 if user is not authenticated
     """
-    service = UsersService()
+    # TODO: no futuro linkar a as excs ao general handler na main, remover esses try/catch
+    try:
+        service = UsersService()
 
-    response = service.login_user(
-        username=request.username,
-        password=request.password,
-    )
+        token = service.user_login(
+            email=request.email,
+            username=request.username,
+            password=request.password,
+        )
 
-    if response:
-        return Response(status_code=HTTPStatus.OK, content=response)
-
-    raise HTTPException(
-        status_code=HTTPStatus.UNAUTHORIZED, detail="Usuário e senha inválidos."
-    )
-
-@auth_controller.post("/logout")
-def logout_user() -> Response:
-    """Logout user
-
-    Returns:
-        Response: response object
-    """
-    # Implement logout logic here (e.g., invalidate token, clear session, etc.)
-    return Response(status_code=HTTPStatus.OK, content="Usuário deslogado com sucesso.")
+        return JSONResponse(
+            status_code=HTTPStatus.OK, content={"token": token, "token_type": "bearer"}
+        )
+    except UserException as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.UNAUTHORIZED,
+            detail="Invalid email/username or password",
+        ) from exc

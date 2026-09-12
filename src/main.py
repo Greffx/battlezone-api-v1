@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from api.controllers.auth_controller import auth_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
@@ -30,6 +31,7 @@ app.add_middleware(
 )
 app.include_router(status_controller)
 app.include_router(user_controller)
+app.include_router(auth_controller)
 
 
 @app.exception_handler(Exception)

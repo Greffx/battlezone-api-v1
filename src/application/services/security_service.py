@@ -38,15 +38,16 @@ class SecurityService:
         return SecurityService.pwd_context.verify(plain_password, hashed_password)
 
     @staticmethod
-    def create_json_web_token(email: str) -> str:
+    def create_json_web_token(email: str, time: int) -> str:
         """Create jwt token
 
         Args:
             email (str): email
+            time (int): time to live
         Returns:
             str: jwt token
         """
-        expire = datetime.now(timezone.utc) + timedelta(minutes=30)
+        expire = datetime.now(timezone.utc) + timedelta(minutes=time)
         payload = {"sub": email, "exp": expire}
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")

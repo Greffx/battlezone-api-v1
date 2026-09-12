@@ -1,6 +1,7 @@
 """
 @module: test_users_repository
 """
+
 from unittest import TestCase
 from unittest.mock import MagicMock
 
@@ -85,3 +86,31 @@ class TestUsersRepository(TestCase):
         self.assertTrue(result)
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_called_once()
+
+    def test_get_by_username_success(self):
+        """Test get_by_username returns user"""
+        self._cursor_mock.fetchone.return_value = self.user
+
+        result = self.sut.get_by_username(self.user["name"])
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.name, self.user["name"])
+        self._cursor_mock.execute.assert_called_once()
+
+    def test_get_by_username_not_found(self):
+        """Test get_by_username returns None if user not found"""
+        self._cursor_mock.fetchone.return_value = None
+
+        result = self.sut.get_by_username("notfound")
+
+        self.assertIsNone(result)
+        self._cursor_mock.execute.assert_called_once()
+
+    def test_get_by_username_exception(self):
+        """Test get_by_username raises RepositoryException on error"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_by_username("erroruser")
+
+        self._cursor_mock.execute.assert_called_once()
