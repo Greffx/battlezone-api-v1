@@ -117,3 +117,24 @@ class TestUsersService(TestCase):
         ):
             with self.assertRaises(InvalidEmailException):
                 self.sut.verify_user_email("fake_token")
+
+    def test_delete_user_success(self):
+        """Test delete_user successfully deletes user"""
+        self.repo.get_by_email.return_value = User(**self.user)
+        self.repo.delete.return_value = True
+
+        result = self.sut.delete_user(self.user["email"])
+
+        self.assertTrue(result)
+        self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
+        self.repo.delete.assert_called_once_with(email=self.user["email"])
+
+    def test_delete_user_not_found(self):
+        """Test delete_user raises UserException if user not found"""
+        self.repo.get_by_email.return_value = None
+
+        with self.assertRaises(UserException):
+            self.sut.delete_user("notfound@example.com")
+
+        self.repo.get_by_email.assert_called_once_with(email="notfound@example.com")
+        self.repo.delete.assert_not_called()

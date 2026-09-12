@@ -1,7 +1,7 @@
 """
 @module: user_controller
 """
-
+from email.utils import unquote
 from http import HTTPStatus
 
 from fastapi import APIRouter, HTTPException, Response
@@ -55,3 +55,19 @@ def verify_user_email(token: str) -> Response:
     raise HTTPException(
         status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Internal Server Error"
     )
+
+
+@user_controller.delete("/users/{email}/deactivate")
+def delete_user(email: str) -> Response:
+    """Logical delete user
+
+    Args:
+        email (str): user email
+    Returns:
+        bool: true or false
+    """
+    service = UsersService()
+
+    service.delete_user(email=unquote(email))
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)

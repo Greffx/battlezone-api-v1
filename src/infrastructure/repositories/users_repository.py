@@ -12,6 +12,7 @@ from infrastructure.db.queries.user_queries import (
     LOGICAL_DELETE_USER,
     GET_ALL_USERS,
     ACTIVATE_USER,
+    GET_USER_BY_USERNAME,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -92,16 +93,19 @@ class UsersRepository:
             logger.error(exc)
             raise RepositoryException(f"Error while activating user: {exc}") from exc
 
-    def delete(self) -> None:
+    def delete(self, email: str) -> bool:
         """Logical deletes a user
 
+        Args:
+            email (str): user email
         Raises:
             RepositoryException: custom exception while deleting user
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(LOGICAL_DELETE_USER)
+                cur.execute(LOGICAL_DELETE_USER, {"email": email})
                 self._conn.commit()
+                return True
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while deleting user: {exc}") from exc
@@ -122,19 +126,20 @@ class UsersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while getting all users: {exc}") from exc
-    def get_by_username(self, email: str) -> Optional[User]:
-        """Get user by email
+
+    def get_by_username(self, username: str) -> Optional[User]:
+        """Get user by username
 
         Args:
-            email (str): email
+            username (str): user username
         Returns:
             Optional[User]: User
         Raises:
-            RepositoryException: custom exception while getting user by email
+            RepositoryException: custom exception while getting user by username
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(GET_USER_BY_EMAIL, (email,))
+                cur.execute(GET_USER_BY_USERNAME, {"username": username})
                 row = cur.fetchone()
                 return User.from_dict(row) if row else None
         except Exception as exc:

@@ -127,3 +127,18 @@ class UsersService:
 
         return token
 
+    def delete_user(self, email: str) -> bool:
+        """Delete user by email
+
+        Args:
+            email (str): User email
+        Returns:
+            bool: True if deleted, else False
+        """
+        user = self.get_user_by_email(email=email)
+        logger.debug("Deleting user: %s", user)
+
+        if not user:
+            raise UserException("User not found.")
+
+        return self._repo.delete(email=email)
