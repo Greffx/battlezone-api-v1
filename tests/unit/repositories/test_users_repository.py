@@ -77,3 +77,11 @@ class TestUsersRepository(TestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.activate_user(User(**self.user))
+
+    def test_delete_user_success(self):
+        """Test logical delete user successfully"""
+        result = self.sut.delete(email="email mock")
+
+        self.assertTrue(result)
+        self._cursor_mock.execute.assert_called_once()
+        self._conn_mock.commit.assert_called_once()
