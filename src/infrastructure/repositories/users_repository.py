@@ -9,7 +9,6 @@ from application.domain.models.user import User
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
-    GET_USER_BY_USERNAME,
     LOGICAL_DELETE_USER,
     GET_ALL_USERS,
     ACTIVATE_USER,

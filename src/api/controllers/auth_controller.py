@@ -4,7 +4,6 @@
 
 from http import HTTPStatus
 
-from api.controllers import auth_controller
 from fastapi import APIRouter, HTTPException, Response
 
 from api.schemas.user_request_schemas import UserRequest
@@ -32,7 +31,7 @@ def login_user(request: UserRequest) -> Response:
     )
 
     if response:
-        return Response(status_code=HTTPStatus.OK, content=response, token="Bearer " + response)
+        return Response(status_code=HTTPStatus.OK, content=response)
 
     raise HTTPException(
         status_code=HTTPStatus.UNAUTHORIZED, detail="Usuário e senha inválidos."
@@ -47,4 +46,3 @@ def logout_user() -> Response:
     """
     # Implement logout logic here (e.g., invalidate token, clear session, etc.)
     return Response(status_code=HTTPStatus.OK, content="Usuário deslogado com sucesso.")
-    
