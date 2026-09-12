@@ -105,3 +105,25 @@ class UsersService:
             raise InvalidEmailException("Expired token.") from exc
         except jwt.InvalidTokenError as exc:
             raise InvalidEmailException("Invalid token.") from exc
+
+    def login_email(self, email: str, password: str) -> Optional[str]:
+        """Login user
+
+        Args:
+            email (str): email
+            password (str): Password
+        Returns:
+            Optional[str]: Token if login successful, else None
+        """
+        logger.info("Logging realizado pelo email.")
+        user = self._repo.get_by_email(email=email)
+
+        if not user or not self._security_service.verify_password(password, user.password):
+            logger.warning("Usuário e senha inválidos.")
+            return None
+
+        token = self._security_service.create_json_web_token(email=user.email)
+        logger.info("Usuário logado com sucesso.")
+
+        return token
+

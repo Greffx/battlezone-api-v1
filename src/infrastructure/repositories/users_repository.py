@@ -9,6 +9,7 @@ from application.domain.models.user import User
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
+    GET_USER_BY_USERNAME,
     LOGICAL_DELETE_USER,
     GET_ALL_USERS,
     ACTIVATE_USER,
@@ -122,3 +123,23 @@ class UsersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while getting all users: {exc}") from exc
+    def get_by_username(self, email: str) -> Optional[User]:
+        """Get user by email
+
+        Args:
+            email (str): email
+        Returns:
+            Optional[User]: User
+        Raises:
+            RepositoryException: custom exception while getting user by email
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_USER_BY_EMAIL, (email,))
+                row = cur.fetchone()
+                return User.from_dict(row) if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while searching user by email: {exc}"
+            ) from exc
