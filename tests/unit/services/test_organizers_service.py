@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from application.services.organizers_service import OrganizersService
@@ -25,7 +25,7 @@ class TestOrganizersService(TestCase):
         """Build the logged in user from the shared fixture."""
         return User(**self.user)
 
-    def _organizer(self, plan: Plano = Plano.NORMAL) -> Organizer:
+    def _organizer(self, plan: Plan = Plan.NORMAL) -> Organizer:
         """Build an organizer owned by the fixture user."""
         return Organizer(
             id=7,
@@ -45,16 +45,16 @@ class TestOrganizersService(TestCase):
 
         self.assertEqual(result.user_id, self.user["id"])
         self.assertEqual(result.name, self.user["name"])
-        self.assertEqual(result.plan, Plano.NORMAL)
+        self.assertEqual(result.plan, Plan.NORMAL)
 
     def test_create_profile_keeps_given_plan(self):
         """A plan sent by the caller wins over the default"""
         self.repo.get_by_user_id.return_value = None
         self.repo.create.side_effect = lambda organizer: organizer
 
-        result = self.sut.create_profile(self._user(), plan=Plano.GOLD)
+        result = self.sut.create_profile(self._user(), plan=Plan.GOLD)
 
-        self.assertEqual(result.plan, Plano.GOLD)
+        self.assertEqual(result.plan, Plan.GOLD)
 
     def test_create_profile_already_exists(self):
         """A user cannot have two organizer profiles"""
@@ -85,9 +85,9 @@ class TestOrganizersService(TestCase):
     def test_change_plan_success(self):
         """Changing the plan goes through the repository"""
         self.repo.get_by_user_id.return_value = self._organizer()
-        self.repo.update_plan.return_value = self._organizer(plan=Plano.DIAMANTE)
+        self.repo.update_plan.return_value = self._organizer(plan=Plan.DIAMOND)
 
-        result = self.sut.change_plan(user=self._user(), plan=Plano.DIAMANTE)
+        result = self.sut.change_plan(user=self._user(), plan=Plan.DIAMOND)
 
-        self.assertEqual(result.plan, Plano.DIAMANTE)
-        self.repo.update_plan.assert_called_once_with(organizer_id=7, plan=Plano.DIAMANTE)
+        self.assertEqual(result.plan, Plan.DIAMOND)
+        self.repo.update_plan.assert_called_once_with(organizer_id=7, plan=Plan.DIAMOND)

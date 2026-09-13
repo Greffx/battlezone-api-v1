@@ -75,15 +75,15 @@ def delete_user(email: str) -> Response:
 
 @user_controller.post("/users/resend-verification", status_code=HTTPStatus.NO_CONTENT)
 def resend_verification(request: ResendVerificationRequest) -> Response:
-    """Reenvia o link de confirmacao de email
+    """Resend the email confirmation link
 
-    Responde 204 em qualquer caso, inclusive para email sem cadastro ou ja
-    confirmado, para nao revelar quem tem conta na plataforma.
+    Answers 204 in every case, including unknown or already confirmed emails,
+    so the endpoint never reveals who has an account.
 
     Args:
-        request (ResendVerificationRequest): email do destinatario
+        request (ResendVerificationRequest): recipient email
     Returns:
-        Response: resposta vazia 204
+        Response: empty 204 response
     """
     service = UsersService()
     service.resend_verification_email(email=request.email)

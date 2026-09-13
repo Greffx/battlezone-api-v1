@@ -95,7 +95,7 @@ class TestUsersController(TestCase):
         )
 
     def test_resend_verification_success(self):
-        """POST /users/resend-verification responde 204 e dispara o reenvio"""
+        """POST /users/resend-verification answers 204 and triggers the resend"""
         self.mock_service.resend_verification_email.return_value = None
 
         response = self.client.post(
@@ -108,7 +108,7 @@ class TestUsersController(TestCase):
         )
 
     def test_resend_verification_hides_unknown_account(self):
-        """Email sem cadastro tambem responde 204, para nao revelar quem tem conta"""
+        """Unknown email also answers 204, so account existence is not revealed"""
         self.mock_service.resend_verification_email.return_value = None
 
         response = self.client.post(
@@ -118,7 +118,7 @@ class TestUsersController(TestCase):
         self.assertEqual(response.status_code, 204)
 
     def test_resend_verification_rejects_invalid_email(self):
-        """Email fora do formato nem chega no servico"""
+        """A malformed email never reaches the service"""
         response = self.client.post(
             "/users/resend-verification", json={"email": "nao-e-email"}
         )

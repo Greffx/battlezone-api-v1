@@ -10,7 +10,7 @@ from application.domain.models.address import Address
 
 
 class Company(BaseModel):
-    """Empresa, ou loja, administrada por um organizador."""
+    """Company, or store, managed by an organizer. Always has an address."""
 
     id: Optional[int] = None
     organizer_id: int
@@ -20,15 +20,23 @@ class Company(BaseModel):
     phone: Optional[str] = None
     is_headquarters: bool = False
     active: bool = True
-    address_id: Optional[int] = None
-    address: Optional[Address] = None
+    address: Address
 
     @classmethod
-    def from_dict(cls, data: dict):
-        """From a dictionary representation of the model class"""
-        address = None
-        if data.get("rua") or data.get("street"):
+    def from_dict(cls, data: dict, address: Optional[Address] = None):
+        """From a dictionary representation of the model class
+
+        Args:
+            data (dict): row of the company, optionally joined with its address
+            address (Optional[Address]): address already loaded, when the row
+                does not carry the joined address columns
+        """
+        if address is None:
             address = Address.from_dict({**data, "id": data.get("id_endereco")})
+
+        active = data.get("active")
+        if active is None:
+            active = data.get("ativo")
 
         return cls(
             id=data.get("id"),
@@ -38,9 +46,6 @@ class Company(BaseModel):
             cnpj=data.get("cnpj"),
             phone=data.get("phone") or data.get("telefone"),
             is_headquarters=bool(data.get("is_headquarters") or data.get("matriz")),
-            active=bool(
-                data.get("active") if data.get("active") is not None else data.get("ativo")
-            ),
-            address_id=data.get("address_id") or data.get("id_endereco"),
+            active=bool(active),
             address=address,
         )

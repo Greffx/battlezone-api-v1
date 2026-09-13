@@ -6,7 +6,7 @@
             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
     <!-- ===================================================================== -->
-    <!-- ORGANIZADOR: plano de assinatura e um perfil por usuario              -->
+    <!-- ORGANIZADOR: subscription plan and one profile per user               -->
     <!-- ===================================================================== -->
     <changeSet id="013-organizador-plano" author="matheus">
         <addColumn tableName="organizador">
@@ -27,7 +27,7 @@
     </changeSet>
 
     <!-- ===================================================================== -->
-    <!-- EMPRESA: dono, matriz, telefone e desativacao logica                  -->
+    <!-- EMPRESA: owner, headquarters, phone and logical deactivation           -->
     <!-- ===================================================================== -->
     <changeSet id="014-empresa-organizador" author="matheus">
         <addColumn tableName="empresa">
@@ -55,6 +55,20 @@
             <dropColumn tableName="empresa" columnName="matriz"/>
             <dropColumn tableName="empresa" columnName="telefone"/>
             <dropColumn tableName="empresa" columnName="id_organizador"/>
+        </rollback>
+    </changeSet>
+
+    <!-- ===================================================================== -->
+    <!-- EMPRESA: the address is mandatory                                      -->
+    <!-- ===================================================================== -->
+    <changeSet id="015-empresa-endereco-obrigatorio" author="matheus">
+        <addNotNullConstraint tableName="empresa"
+                              columnName="id_endereco"
+                              columnDataType="BIGINT"/>
+        <rollback>
+            <dropNotNullConstraint tableName="empresa"
+                                   columnName="id_endereco"
+                                   columnDataType="BIGINT"/>
         </rollback>
     </changeSet>
 

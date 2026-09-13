@@ -5,7 +5,7 @@
 import logging
 from typing import Optional
 
-from application.domain.enums.planos import limite_empresas
+from application.domain.enums.plans import company_limit
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
@@ -41,7 +41,7 @@ class CompaniesService:
         email: Optional[str] = None,
         phone: Optional[str] = None,
         is_headquarters: bool = False,
-        address: Optional[Address] = None,
+        address: Address,
     ) -> Company:
         """Create a company for the logged in organizer
 
@@ -55,7 +55,7 @@ class CompaniesService:
             email (Optional[str]): contact email
             phone (Optional[str]): contact phone
             is_headquarters (bool): whether this company is the headquarters
-            address (Optional[Address]): address of the company
+            address (Address): address of the company, mandatory
         Returns:
             Company: created company
         Raises:
@@ -66,7 +66,7 @@ class CompaniesService:
         organizer = self._organizers_service.require_profile(user=user)
         actives = self._assert_plan_allows_new_company(organizer)
 
-        if self._repo.get_by_cnpj(cnpj=cnpj):
+        if self._repo.cnpj_exists(cnpj=cnpj):
             raise ConflictException("Este CNPJ já está cadastrado.")
 
         company = Company(
@@ -76,10 +76,11 @@ class CompaniesService:
             email=email,
             phone=phone,
             is_headquarters=is_headquarters or actives == 0,
+            address=address,
         )
 
         logger.info("Creating company for organizer %s.", organizer.id)
-        created = self._repo.create(company=company, address=address)
+        created = self._repo.create(company=company)
 
         if created.is_headquarters:
             self._repo.clear_other_headquarters(
@@ -208,7 +209,7 @@ class CompaniesService:
             PlanLimitException: the plan does not allow another company
         """
         actives = self._repo.count_active_by_organizer(organizer_id=organizer.id)
-        limit = limite_empresas(organizer.plan)
+        limit = company_limit(organizer.plan)
 
         if limit is not None and actives >= limit:
             raise PlanLimitException(

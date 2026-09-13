@@ -5,7 +5,7 @@
 import logging
 from typing import Optional
 
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 from application.domain.models.organizer import Organizer
 from infrastructure.db.queries.organizer_queries import (
     CREATE_ORGANIZER,
@@ -121,12 +121,12 @@ class OrganizersRepository:
             logger.error(exc)
             raise RepositoryException(f"Error while updating organizer: {exc}") from exc
 
-    def update_plan(self, organizer_id: int, plan: Plano) -> Organizer:
+    def update_plan(self, organizer_id: int, plan: Plan) -> Organizer:
         """Change the subscription plan of an organizer
 
         Args:
             organizer_id (int): organizer id
-            plan (Plano): new plan
+            plan (Plan): new plan
         Returns:
             Organizer: organizer as stored
         Raises:

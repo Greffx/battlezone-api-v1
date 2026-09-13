@@ -44,13 +44,13 @@ class SecurityService:
     ) -> str:
         """Create jwt token
 
-        A finalidade viaja dentro do token, entao um link de confirmacao de
-        email nao serve como credencial de acesso, e vice-versa.
+        The purpose travels inside the token, so an email confirmation link
+        cannot be used as an access credential, and vice versa.
 
         Args:
             email (str): email
             time (int): time to live
-            token_type (TokenType): o que o token autoriza
+            token_type (TokenType): what the token authorizes
         Returns:
             str: jwt token
         """

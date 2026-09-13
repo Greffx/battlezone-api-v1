@@ -64,7 +64,7 @@ class UsersService:
         self._repo.create(user=user)
         logger.info("New user created successfully.")
 
-        self._enviar_confirmacao(email=email)
+        self._send_verification_email(email=email)
 
     def get_user_by_email(self, email: str) -> Optional[User]:
         """Get user by email
@@ -161,31 +161,31 @@ class UsersService:
         return self._repo.delete(email=email)
 
     def resend_verification_email(self, email: str) -> None:
-        """Reenvia o link de confirmacao para uma conta ainda nao confirmada
+        """Resend the confirmation link to an account not yet confirmed
 
-        Nao revela se o email existe nem se ja foi confirmado: em qualquer
-        caso a resposta e a mesma, para nao expor quem tem conta.
+        Never reveals whether the email exists or is already confirmed: the
+        outcome is the same in every case, so account existence is not exposed.
 
         Args:
-            email (str): email do destinatario
+            email (str): recipient email
         """
         user = self._repo.get_by_email(email=email)
 
         if not user:
-            logger.info("Reenvio pedido para email sem cadastro.")
+            logger.info("Resend requested for an unknown email.")
             return
 
         if user.status:
-            logger.info("Reenvio pedido para conta ja confirmada.")
+            logger.info("Resend requested for an already confirmed account.")
             return
 
-        self._enviar_confirmacao(email=user.email)
+        self._send_verification_email(email=user.email)
 
-    def _enviar_confirmacao(self, email: str) -> None:
-        """Gera o token de confirmacao e dispara o email
+    def _send_verification_email(self, email: str) -> None:
+        """Mint the confirmation token and send the email
 
         Args:
-            email (str): email do destinatario
+            email (str): recipient email
         """
         token = self._security_service.create_json_web_token(
             email=email, time=30, token_type=TokenType.EMAIL_VERIFICATION

@@ -194,7 +194,7 @@ class TestUsersService(TestCase):
         self.security_service.create_json_web_token.assert_not_called()
 
     def test_resend_verification_email_success(self):
-        """Conta existente e nao confirmada recebe um link novo"""
+        """An existing, unconfirmed account gets a fresh link"""
         self.user["status"] = False
         self.repo.get_by_email.return_value = User(**self.user)
 
@@ -203,7 +203,7 @@ class TestUsersService(TestCase):
         self.resend_client.send_verification_email.assert_called_once()
 
     def test_resend_verification_email_unknown_account(self):
-        """Email sem cadastro nao dispara envio nem revela nada"""
+        """Unknown email triggers nothing and reveals nothing"""
         self.repo.get_by_email.return_value = None
 
         self.sut.resend_verification_email(email="ninguem@exemplo.com")
@@ -211,7 +211,7 @@ class TestUsersService(TestCase):
         self.resend_client.send_verification_email.assert_not_called()
 
     def test_resend_verification_email_already_confirmed(self):
-        """Conta ja confirmada nao recebe outro link"""
+        """An already confirmed account gets no new link"""
         confirmado = {**self.user, "status": True}
         self.repo.get_by_email.return_value = User(**confirmado)
 

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
@@ -20,6 +20,7 @@ from utils.exceptions.common_exceptions import (
 
 ORGANIZER_ID = 7
 OTHER_ORGANIZER_ID = 99
+ADDRESS = Address(street="Av Ipiranga", city="Porto Alegre", state="RS", zip_code="90160091")
 
 
 @pytest.mark.usefixtures("user")
@@ -34,7 +35,7 @@ class TestCompaniesService(TestCase):
             organizers_service=self.organizers_service,
         )
 
-    def _login_as(self, plan: Plano = Plano.NORMAL) -> User:
+    def _login_as(self, plan: Plan = Plan.NORMAL) -> User:
         """Make require_profile answer with an organizer on the given plan."""
         self.organizers_service.require_profile.return_value = Organizer(
             id=ORGANIZER_ID,
@@ -55,6 +56,7 @@ class TestCompaniesService(TestCase):
             "cnpj": "12345678000199",
             "is_headquarters": False,
             "active": True,
+            "address": ADDRESS,
         }
         data.update(overrides)
         return Company(**data)
@@ -63,10 +65,10 @@ class TestCompaniesService(TestCase):
         """With no companies yet, the new one is promoted to headquarters"""
         user = self._login_as()
         self.repo.count_active_by_organizer.return_value = 0
-        self.repo.get_by_cnpj.return_value = None
-        self.repo.create.side_effect = lambda company, address: company
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
 
-        result = self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199")
+        result = self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS)
 
         self.assertTrue(result.is_headquarters)
         self.repo.clear_other_headquarters.assert_called_once()
@@ -75,59 +77,56 @@ class TestCompaniesService(TestCase):
         """The address travels to the repository alongside the company"""
         user = self._login_as()
         self.repo.count_active_by_organizer.return_value = 0
-        self.repo.get_by_cnpj.return_value = None
-        self.repo.create.side_effect = lambda company, address: company
-        address = Address(street="Av Ipiranga", city="Porto Alegre", state="RS",
-                          zip_code="90160091")
-
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
         self.sut.create_company(
-            user, name="Loja Ferro", cnpj="12345678000199", address=address
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
         )
 
-        self.assertEqual(self.repo.create.call_args.kwargs["address"], address)
+        self.assertEqual(self.repo.create.call_args.kwargs["company"].address, ADDRESS)
 
     def test_normal_plan_blocks_second_company(self):
         """Normal allows a single active company"""
-        user = self._login_as(Plano.NORMAL)
+        user = self._login_as(Plan.NORMAL)
         self.repo.count_active_by_organizer.return_value = 1
 
         with self.assertRaises(PlanLimitException):
-            self.sut.create_company(user, name="Unidade 2", cnpj="12345678000200")
+            self.sut.create_company(user, name="Unidade 2", cnpj="12345678000200", address=ADDRESS)
 
         self.repo.create.assert_not_called()
 
     def test_gold_plan_allows_three_companies(self):
         """Gold allows the third company but refuses the fourth"""
-        user = self._login_as(Plano.GOLD)
-        self.repo.get_by_cnpj.return_value = None
-        self.repo.create.side_effect = lambda company, address: company
+        user = self._login_as(Plan.GOLD)
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
 
         self.repo.count_active_by_organizer.return_value = 2
-        self.sut.create_company(user, name="Unidade 3", cnpj="12345678000200")
+        self.sut.create_company(user, name="Unidade 3", cnpj="12345678000200", address=ADDRESS)
 
         self.repo.count_active_by_organizer.return_value = 3
         with self.assertRaises(PlanLimitException):
-            self.sut.create_company(user, name="Unidade 4", cnpj="12345678000300")
+            self.sut.create_company(user, name="Unidade 4", cnpj="12345678000300", address=ADDRESS)
 
     def test_diamante_plan_has_no_limit(self):
         """Diamante never trips the limit"""
-        user = self._login_as(Plano.DIAMANTE)
+        user = self._login_as(Plan.DIAMOND)
         self.repo.count_active_by_organizer.return_value = 42
-        self.repo.get_by_cnpj.return_value = None
-        self.repo.create.side_effect = lambda company, address: company
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
 
-        result = self.sut.create_company(user, name="Unidade 43", cnpj="12345678000200")
+        result = self.sut.create_company(user, name="Unidade 43", cnpj="12345678000200", address=ADDRESS)
 
         self.assertEqual(result.name, "Unidade 43")
 
     def test_duplicated_cnpj_is_refused(self):
         """A cnpj identifies a company across the whole platform"""
-        user = self._login_as(Plano.GOLD)
+        user = self._login_as(Plan.GOLD)
         self.repo.count_active_by_organizer.return_value = 0
-        self.repo.get_by_cnpj.return_value = self._company()
+        self.repo.cnpj_exists.return_value = True
 
         with self.assertRaises(ConflictException):
-            self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199")
+            self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS)
 
     def test_company_of_another_organizer_is_not_found(self):
         """Ownership is checked, and a foreign company reads as missing"""
@@ -158,7 +157,7 @@ class TestCompaniesService(TestCase):
 
     def test_headquarters_cannot_be_demoted_directly(self):
         """Demoting the headquarters would leave the organizer without one"""
-        user = self._login_as(Plano.GOLD)
+        user = self._login_as(Plan.GOLD)
         self.repo.get_by_id.return_value = self._company(is_headquarters=True)
 
         with self.assertRaises(ConflictException):
@@ -168,7 +167,7 @@ class TestCompaniesService(TestCase):
 
     def test_plain_company_accepts_false_headquarters(self):
         """Sending false on a company that is not the headquarters is a no-op"""
-        user = self._login_as(Plano.GOLD)
+        user = self._login_as(Plan.GOLD)
         self.repo.get_by_id.return_value = self._company(is_headquarters=False)
         self.repo.update.side_effect = lambda company, address: company
 
@@ -178,7 +177,7 @@ class TestCompaniesService(TestCase):
 
     def test_promoting_another_company_clears_the_previous(self):
         """Promotion keeps a single headquarters per organizer"""
-        user = self._login_as(Plano.GOLD)
+        user = self._login_as(Plan.GOLD)
         self.repo.get_by_id.return_value = self._company(company_id=2)
         self.repo.update.side_effect = lambda company, address: company
 
@@ -190,7 +189,7 @@ class TestCompaniesService(TestCase):
 
     def test_deactivate_headquarters_with_siblings_is_refused(self):
         """The headquarters cannot leave while other units are active"""
-        user = self._login_as(Plano.GOLD)
+        user = self._login_as(Plan.GOLD)
         self.repo.get_by_id.return_value = self._company(is_headquarters=True)
         self.repo.count_active_by_organizer.return_value = 3
 

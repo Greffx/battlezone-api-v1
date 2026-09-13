@@ -6,10 +6,10 @@ from enum import StrEnum
 
 
 class TokenType(StrEnum):
-    """Finalidade de um token JWT emitido pela API.
+    """Purpose of a JWT issued by the API.
 
-    Separar as finalidades impede que o link de confirmacao de email
-    sirva como credencial de acesso, e vice-versa.
+    Keeping the purposes apart prevents an email confirmation link from
+    working as an access credential, and vice versa.
     """
 
     ACCESS = "access"

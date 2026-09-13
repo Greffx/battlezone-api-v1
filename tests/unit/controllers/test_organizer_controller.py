@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from api.dependencies.auth import get_current_user
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from main import app
@@ -22,7 +22,7 @@ LOGGED_USER = User(
 )
 
 
-def _organizer(plan: Plano = Plano.NORMAL) -> Organizer:
+def _organizer(plan: Plan = Plan.NORMAL) -> Organizer:
     """Build the organizer the service is expected to answer with."""
     return Organizer(
         id=7,
@@ -95,13 +95,13 @@ class TestOrganizerController(TestCase):
     def test_put_plan_reports_the_new_limit(self, mock_service_cls):
         """Upgrading to diamante answers an unlimited company limit"""
         mock_service = MagicMock()
-        mock_service.change_plan.return_value = _organizer(plan=Plano.DIAMANTE)
+        mock_service.change_plan.return_value = _organizer(plan=Plan.DIAMOND)
         mock_service_cls.return_value = mock_service
 
-        response = self.client.put("/organizers/me/plan", json={"plan": "diamante"})
+        response = self.client.put("/organizers/me/plan", json={"plan": "diamond"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["plan"], "diamante")
+        self.assertEqual(response.json()["plan"], "diamond")
         self.assertIsNone(response.json()["companyLimit"])
 
     def test_put_plan_rejects_unknown_plan(self):

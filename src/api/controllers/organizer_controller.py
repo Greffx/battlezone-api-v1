@@ -7,30 +7,17 @@ from http import HTTPStatus
 from fastapi import APIRouter, Depends
 
 from api.dependencies.auth import get_current_user
+from api.mappers import organizer_mapper
 from api.schemas.organizer_request_schemas import (
     OrganizerRequest,
     OrganizerResponse,
     OrganizerUpdateRequest,
     PlanRequest,
 )
-from application.domain.enums.planos import limite_empresas
-from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from application.services.organizers_service import OrganizersService
 
 organizer_controller = APIRouter(prefix="/organizers", tags=["organizers"])
-
-
-def _to_response(organizer: Organizer) -> OrganizerResponse:
-    """Map the domain organizer to the API contract."""
-    return OrganizerResponse(
-        id=organizer.id,
-        name=organizer.name,
-        email=organizer.email,
-        phone=organizer.phone,
-        plan=organizer.plan,
-        company_limit=limite_empresas(organizer.plan),
-    )
 
 
 @organizer_controller.post("", status_code=HTTPStatus.CREATED, response_model=OrganizerResponse)
@@ -58,7 +45,7 @@ def post_organizer(
         plan=request.plan,
     )
 
-    return _to_response(organizer)
+    return organizer_mapper.to_response(organizer)
 
 
 @organizer_controller.get("/me", response_model=OrganizerResponse)
@@ -73,7 +60,7 @@ def get_my_organizer(user: User = Depends(get_current_user)) -> OrganizerRespons
         ForbiddenException: 403 when the account is not an organizer
     """
     service = OrganizersService()
-    return _to_response(service.require_profile(user=user))
+    return organizer_mapper.to_response(service.require_profile(user=user))
 
 
 @organizer_controller.put("/me", response_model=OrganizerResponse)
@@ -100,7 +87,7 @@ def put_my_organizer(
         phone=request.phone,
     )
 
-    return _to_response(organizer)
+    return organizer_mapper.to_response(organizer)
 
 
 @organizer_controller.put("/me/plan", response_model=OrganizerResponse)
@@ -123,4 +110,4 @@ def put_my_plan(
         ForbiddenException: 403 when the account is not an organizer
     """
     service = OrganizersService()
-    return _to_response(service.change_plan(user=user, plan=request.plan))
+    return organizer_mapper.to_response(service.change_plan(user=user, plan=request.plan))

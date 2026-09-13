@@ -3,61 +3,20 @@
 """
 
 from http import HTTPStatus
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Response
 
 from api.dependencies.auth import get_current_user
+from api.mappers import company_mapper
 from api.schemas.company_request_schemas import (
-    AddressRequest,
-    AddressResponse,
     CompanyRequest,
     CompanyResponse,
     CompanyUpdateRequest,
 )
-from application.domain.models.address import Address
-from application.domain.models.company import Company
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
 
 company_controller = APIRouter(prefix="/companies", tags=["companies"])
-
-
-def _to_address(request: Optional[AddressRequest]) -> Optional[Address]:
-    """Map the address payload to the domain model."""
-    if request is None:
-        return None
-
-    return Address(
-        street=request.street,
-        city=request.city,
-        state=request.state,
-        zip_code=request.zip_code,
-    )
-
-
-def _to_response(company: Company) -> CompanyResponse:
-    """Map the domain company to the API contract."""
-    address = None
-    if company.address:
-        address = AddressResponse(
-            street=company.address.street,
-            city=company.address.city,
-            state=company.address.state,
-            zip_code=company.address.zip_code,
-        )
-
-    return CompanyResponse(
-        id=company.id,
-        organizer_id=company.organizer_id,
-        name=company.name,
-        email=company.email,
-        cnpj=company.cnpj,
-        phone=company.phone,
-        is_headquarters=company.is_headquarters,
-        active=company.active,
-        address=address,
-    )
 
 
 @company_controller.post("", status_code=HTTPStatus.CREATED, response_model=CompanyResponse)
@@ -68,10 +27,10 @@ def post_company(
     """Create a company for the logged in organizer
 
     How many active companies are allowed comes from the plan: one on normal,
-    three on gold, unlimited on diamante.
+    three on gold, unlimited on diamond. The address is mandatory.
 
     Args:
-        request (CompanyRequest): company data, with an optional address
+        request (CompanyRequest): company data with its address
         user (User): logged in user
     Returns:
         CompanyResponse: created company
@@ -89,10 +48,10 @@ def post_company(
         email=request.email,
         phone=request.phone,
         is_headquarters=request.is_headquarters,
-        address=_to_address(request.address),
+        address=company_mapper.to_address(request.address),
     )
 
-    return _to_response(company)
+    return company_mapper.to_response(company)
 
 
 @company_controller.get("", response_model=list[CompanyResponse])
@@ -107,7 +66,7 @@ def get_companies(user: User = Depends(get_current_user)) -> list[CompanyRespons
         ForbiddenException: 403 when the account is not an organizer
     """
     service = CompaniesService()
-    return [_to_response(company) for company in service.list_companies(user=user)]
+    return [company_mapper.to_response(company) for company in service.list_companies(user=user)]
 
 
 @company_controller.get("/{company_id}", response_model=CompanyResponse)
@@ -126,7 +85,7 @@ def get_company(
         NotFoundException: 404 when the company does not belong to the organizer
     """
     service = CompaniesService()
-    return _to_response(service.get_company(user=user, company_id=company_id))
+    return company_mapper.to_response(service.get_company(user=user, company_id=company_id))
 
 
 @company_controller.put("/{company_id}", response_model=CompanyResponse)
@@ -156,10 +115,10 @@ def put_company(
         email=request.email,
         phone=request.phone,
         is_headquarters=request.is_headquarters,
-        address=_to_address(request.address),
+        address=company_mapper.to_optional_address(request.address),
     )
 
-    return _to_response(company)
+    return company_mapper.to_response(company)
 
 
 @company_controller.delete("/{company_id}", status_code=HTTPStatus.NO_CONTENT)

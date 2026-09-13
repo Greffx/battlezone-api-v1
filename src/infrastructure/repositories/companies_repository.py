@@ -9,11 +9,11 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from infrastructure.db.queries.company_queries import (
     CLEAR_HEADQUARTERS,
+    CNPJ_EXISTS,
     COUNT_ACTIVE_COMPANIES_BY_ORGANIZER,
     CREATE_ADDRESS,
     CREATE_COMPANY,
     DEACTIVATE_COMPANY,
-    GET_COMPANY_BY_CNPJ,
     GET_COMPANY_BY_ID,
     LIST_COMPANIES_BY_ORGANIZER,
     SET_COMPANY_ADDRESS,
@@ -32,29 +32,26 @@ class CompaniesRepository:
     def __init__(self, connection: Optional[DbUtils] = None):
         self._conn = connection or DbUtils.connect()
 
-    def create(self, company: Company, address: Optional[Address] = None) -> Company:
-        """Create a company and, when given, its address in the same transaction
+    def create(self, company: Company) -> Company:
+        """Create a company and its address in the same transaction
 
         Args:
-            company (Company): company to persist
-            address (Optional[Address]): address of the company
+            company (Company): company to persist, carrying its address
         Returns:
-            Company: company with the generated id
+            Company: company with the generated ids
         Raises:
             RepositoryException: when the insert fails
         """
         try:
             with self._conn.cursor() as cur:
-                address_id = None
-                if address:
-                    cur.execute(CREATE_ADDRESS, address.model_dump(exclude={"id"}))
-                    address_id = cur.fetchone()["id"]
+                cur.execute(CREATE_ADDRESS, company.address.model_dump(exclude={"id"}))
+                address = Address.from_dict(cur.fetchone())
 
                 cur.execute(
                     CREATE_COMPANY,
                     {
                         "organizer_id": company.organizer_id,
-                        "address_id": address_id,
+                        "address_id": address.id,
                         "name": company.name,
                         "email": company.email,
                         "cnpj": company.cnpj,
@@ -64,7 +61,7 @@ class CompaniesRepository:
                 )
                 row = cur.fetchone()
                 self._conn.commit()
-                return Company.from_dict(row)
+                return Company.from_dict(row, address=address)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -89,24 +86,23 @@ class CompaniesRepository:
             logger.error(exc)
             raise RepositoryException(f"Error while searching company by id: {exc}") from exc
 
-    def get_by_cnpj(self, cnpj: str) -> Optional[Company]:
-        """Get a company by its cnpj
+    def cnpj_exists(self, cnpj: str) -> bool:
+        """Check whether a cnpj is already registered
 
         Args:
-            cnpj (str): cnpj of the company
+            cnpj (str): cnpj with digits only
         Returns:
-            Optional[Company]: company, or None when not found
+            bool: True when some company already uses it
         Raises:
             RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(GET_COMPANY_BY_CNPJ, {"cnpj": cnpj})
-                row = cur.fetchone()
-                return Company.from_dict(row) if row else None
+                cur.execute(CNPJ_EXISTS, {"cnpj": cnpj})
+                return cur.fetchone() is not None
         except Exception as exc:
             logger.error(exc)
-            raise RepositoryException(f"Error while searching company by cnpj: {exc}") from exc
+            raise RepositoryException(f"Error while checking cnpj: {exc}") from exc
 
     def list_by_organizer(self, organizer_id: int) -> list[Company]:
         """List every company of an organizer, headquarters first
@@ -169,11 +165,12 @@ class CompaniesRepository:
                 )
                 row = cur.fetchone()
 
+                stored_address = company.address
                 if address:
-                    self._upsert_address(cur, company, address)
+                    stored_address = self._upsert_address(cur, company, address)
 
                 self._conn.commit()
-                return Company.from_dict(row)
+                return Company.from_dict(row, address=stored_address)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -215,13 +212,19 @@ class CompaniesRepository:
             raise RepositoryException(f"Error while clearing headquarters: {exc}") from exc
 
     @staticmethod
-    def _upsert_address(cur, company: Company, address: Address) -> None:
-        """Update the address of a company, creating it when there is none yet."""
+    def _upsert_address(cur, company: Company, address: Address) -> Address:
+        """Update the address of a company, creating it when there is none yet.
+
+        Returns:
+            Address: the address as stored, with its id
+        """
         payload = address.model_dump(exclude={"id"})
 
-        if company.address_id:
-            cur.execute(UPDATE_ADDRESS, {**payload, "id": company.address_id})
-            return
+        if company.address.id:
+            cur.execute(UPDATE_ADDRESS, {**payload, "id": company.address.id})
+            return Address.from_dict(cur.fetchone())
 
         cur.execute(CREATE_ADDRESS, payload)
-        cur.execute(SET_COMPANY_ADDRESS, {"id": company.id, "address_id": cur.fetchone()["id"]})
+        created = Address.from_dict(cur.fetchone())
+        cur.execute(SET_COMPANY_ADDRESS, {"id": company.id, "address_id": created.id})
+        return created

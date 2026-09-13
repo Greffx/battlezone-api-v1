@@ -35,8 +35,8 @@ GET_COMPANY_BY_ID = """
     WHERE e.id = %(id)s
 """
 
-GET_COMPANY_BY_CNPJ = """
-    SELECT id, id_organizador, id_endereco, nome, email, cnpj, telefone, matriz, ativo
+CNPJ_EXISTS = """
+    SELECT 1
     FROM empresa
     WHERE cnpj = %(cnpj)s
 """

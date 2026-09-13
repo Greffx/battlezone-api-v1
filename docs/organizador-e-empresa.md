@@ -107,7 +107,7 @@ O perfil pode ser consultado em `GET /organizers/me` e alterado em
 |---|---|---|
 | `normal` | 1 | R$ 39 por mês |
 | `gold` | 3 | R$ 79 por mês |
-| `diamante` | ilimitadas | R$ 199 por mês |
+| `diamond` | ilimitadas | R$ 199 por mês |
 
 Todo organizador começa no `normal`. A troca é feita por
 `PUT /organizers/me/plan`, e o efeito é imediato.
@@ -129,14 +129,15 @@ bloqueado é criar a próxima, até a contagem de ativas cair abaixo do limite.
 
 ### 4.1 Cadastro
 
-`POST /companies` cria a loja. Nome e CNPJ são obrigatórios. Email, telefone
-e endereço são opcionais.
+`POST /companies` cria a loja. Nome, CNPJ e endereço são obrigatórios. Email
+e telefone são opcionais.
 
 O CNPJ e o CEP podem ser enviados formatados: a API guarda apenas os dígitos,
 para que a formatação nunca quebre a checagem de duplicidade. A sigla do
 estado pode vir minúscula e é gravada em maiúscula.
 
-O endereço vai aninhado no mesmo corpo e é gravado junto, na mesma transação:
+O endereço vai aninhado no mesmo corpo, é obrigatório, e é gravado junto na
+mesma transação:
 
 ```json
 {

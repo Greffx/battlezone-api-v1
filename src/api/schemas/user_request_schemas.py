@@ -23,6 +23,6 @@ class UserLoginRequest(BaseModel):
 
 
 class ResendVerificationRequest(BaseModel):
-    """Pedido de reenvio do link de confirmacao de email"""
+    """Request to resend the email confirmation link"""
 
     email: EmailStr

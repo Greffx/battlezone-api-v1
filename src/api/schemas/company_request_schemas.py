@@ -44,14 +44,14 @@ class AddressRequest(ApiModel):
 
 
 class CompanyRequest(ApiModel):
-    """Body used to create a company for the logged in organizer."""
+    """Body used to create a company for the logged in organizer. The address is mandatory."""
 
     name: str = Field(min_length=2, max_length=255)
     cnpj: str = Field(min_length=14, max_length=18)
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
     is_headquarters: bool = False
-    address: Optional[AddressRequest] = None
+    address: AddressRequest
 
     @field_validator("cnpj")
     @classmethod
@@ -95,4 +95,4 @@ class CompanyResponse(ApiModel):
     phone: Optional[str] = None
     is_headquarters: bool
     active: bool
-    address: Optional[AddressResponse] = None
+    address: AddressResponse

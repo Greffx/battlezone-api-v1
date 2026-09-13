@@ -7,7 +7,7 @@ from typing import Optional
 from pydantic import EmailStr, Field
 
 from api.schemas.common_schemas import ApiModel
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 
 
 class OrganizerRequest(ApiModel):
@@ -20,7 +20,7 @@ class OrganizerRequest(ApiModel):
     name: Optional[str] = Field(default=None, min_length=3, max_length=255)
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
-    plan: Plano = Plano.NORMAL
+    plan: Plan = Plan.NORMAL
 
 
 class OrganizerUpdateRequest(ApiModel):
@@ -34,7 +34,7 @@ class OrganizerUpdateRequest(ApiModel):
 class PlanRequest(ApiModel):
     """Body used to change the subscription plan of the organizer."""
 
-    plan: Plano
+    plan: Plan
 
 
 class OrganizerResponse(ApiModel):
@@ -44,5 +44,5 @@ class OrganizerResponse(ApiModel):
     name: str
     email: EmailStr
     phone: Optional[str] = None
-    plan: Plano
+    plan: Plan
     company_limit: Optional[int] = None

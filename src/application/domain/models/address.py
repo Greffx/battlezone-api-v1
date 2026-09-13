@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 
 class Address(BaseModel):
-    """Endereco de uma empresa."""
+    """Address of a company."""
 
     id: Optional[int] = None
     street: str

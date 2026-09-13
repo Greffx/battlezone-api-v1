@@ -5,7 +5,7 @@
 import logging
 from typing import Optional
 
-from application.domain.enums.planos import Plano
+from application.domain.enums.plans import Plan
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from infrastructure.repositories.organizers_repository import OrganizersRepository
@@ -30,7 +30,7 @@ class OrganizersService:
         name: Optional[str] = None,
         email: Optional[str] = None,
         phone: Optional[str] = None,
-        plan: Plano = Plano.NORMAL,
+        plan: Plan = Plan.NORMAL,
     ) -> Organizer:
         """Create the organizer profile of a user
 
@@ -41,7 +41,7 @@ class OrganizersService:
             name (Optional[str]): display name of the organizer
             email (Optional[str]): contact email
             phone (Optional[str]): contact phone
-            plan (Plano): subscription plan, defaults to the free tier
+            plan (Plan): subscription plan, defaults to the free tier
         Returns:
             Organizer: created organizer
         Raises:
@@ -116,12 +116,12 @@ class OrganizersService:
         logger.info("Updating organizer profile.")
         return self._repo.update(organizer=organizer)
 
-    def change_plan(self, user: User, plan: Plano) -> Organizer:
+    def change_plan(self, user: User, plan: Plan) -> Organizer:
         """Change the subscription plan of the organizer
 
         Args:
             user (User): logged in user
-            plan (Plano): new plan
+            plan (Plan): new plan
         Returns:
             Organizer: organizer as stored
         Raises:
