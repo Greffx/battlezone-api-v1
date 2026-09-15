@@ -192,3 +192,29 @@ class TestUsersService(TestCase):
         self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
         self.security_service.verify_password.assert_called_once()
         self.security_service.create_json_web_token.assert_not_called()
+
+    def test_resend_verification_email_success(self):
+        """An existing, unconfirmed account gets a fresh link"""
+        self.user["status"] = False
+        self.repo.get_by_email.return_value = User(**self.user)
+
+        self.sut.resend_verification_email(email=self.user["email"])
+
+        self.resend_client.send_verification_email.assert_called_once()
+
+    def test_resend_verification_email_unknown_account(self):
+        """Unknown email triggers nothing and reveals nothing"""
+        self.repo.get_by_email.return_value = None
+
+        self.sut.resend_verification_email(email="ninguem@exemplo.com")
+
+        self.resend_client.send_verification_email.assert_not_called()
+
+    def test_resend_verification_email_already_confirmed(self):
+        """An already confirmed account gets no new link"""
+        confirmado = {**self.user, "status": True}
+        self.repo.get_by_email.return_value = User(**confirmado)
+
+        self.sut.resend_verification_email(email=confirmado["email"])
+
+        self.resend_client.send_verification_email.assert_not_called()

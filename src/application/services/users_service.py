@@ -63,9 +63,7 @@ class UsersService:
         self._repo.create(user=user)
         logger.info("New user created successfully.")
 
-        token = self._security_service.create_json_web_token(email=email, time=30)
-        self._resend_client.send_verification_email(email=email, token=token)
-        logger.info("Email verification sent successful.")
+        self._send_verification_email(email=email)
 
     def get_user_by_email(self, email: str) -> Optional[User]:
         """Get user by email
@@ -157,3 +155,34 @@ class UsersService:
             raise UserException("User not found.")
 
         return self._repo.delete(email=email)
+
+    def resend_verification_email(self, email: str) -> None:
+        """Resend the confirmation link to an account not yet confirmed
+
+        Never reveals whether the email exists or is already confirmed: the
+        outcome is the same in every case, so account existence is not exposed.
+
+        Args:
+            email (str): recipient email
+        """
+        user = self._repo.get_by_email(email=email)
+
+        if not user:
+            logger.info("Resend requested for an unknown email.")
+            return
+
+        if user.status:
+            logger.info("Resend requested for an already confirmed account.")
+            return
+
+        self._send_verification_email(email=user.email)
+
+    def _send_verification_email(self, email: str) -> None:
+        """Mint the confirmation token and send the email
+
+        Args:
+            email (str): recipient email
+        """
+        token = self._security_service.create_json_web_token(email=email, time=30)
+        self._resend_client.send_verification_email(email=email, token=token)
+        logger.info("Email verification sent successful.")

@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 from fastapi import APIRouter, HTTPException, Response
 
-from api.schemas.user_request_schemas import UserRequest
+from api.schemas.user_request_schemas import ResendVerificationRequest, UserRequest
 from application.services.users_service import UsersService
 
 user_controller = APIRouter()
@@ -69,5 +69,23 @@ def delete_user(email: str) -> Response:
     service = UsersService()
 
     service.delete_user(email=unquote(email))
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
+
+
+@user_controller.post("/users/resend-verification", status_code=HTTPStatus.NO_CONTENT)
+def resend_verification(request: ResendVerificationRequest) -> Response:
+    """Resend the email confirmation link
+
+    Answers 204 in every case, including unknown or already confirmed emails,
+    so the endpoint never reveals who has an account.
+
+    Args:
+        request (ResendVerificationRequest): recipient email
+    Returns:
+        Response: empty 204 response
+    """
+    service = UsersService()
+    service.resend_verification_email(email=request.email)
 
     return Response(status_code=HTTPStatus.NO_CONTENT)

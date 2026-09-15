@@ -93,3 +93,34 @@ class TestUsersController(TestCase):
         self.mock_service.delete_user.assert_called_once_with(
             email="notfound@example.com"
         )
+
+    def test_resend_verification_success(self):
+        """POST /users/resend-verification answers 204 and triggers the resend"""
+        self.mock_service.resend_verification_email.return_value = None
+
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "eduardo@example.com"}
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.mock_service.resend_verification_email.assert_called_once_with(
+            email="eduardo@example.com"
+        )
+
+    def test_resend_verification_hides_unknown_account(self):
+        """Unknown email also answers 204, so account existence is not revealed"""
+        self.mock_service.resend_verification_email.return_value = None
+
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "ninguem@example.com"}
+        )
+
+        self.assertEqual(response.status_code, 204)
+
+    def test_resend_verification_rejects_invalid_email(self):
+        """A malformed email never reaches the service"""
+        response = self.client.post(
+            "/users/resend-verification", json={"email": "nao-e-email"}
+        )
+
+        self.assertEqual(response.status_code, 422)
