@@ -4,7 +4,7 @@
 Translates the organizer domain model into the response DTO.
 """
 
-from api.schemas.organizer_request_schemas import OrganizerResponse
+from api.schemas.organizer_response_schemas import OrganizerResponse
 from application.domain.enums.plans import company_limit
 from application.domain.models.organizer import Organizer
 

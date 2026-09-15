@@ -71,7 +71,7 @@ class TestUsersController(TestCase):
         response = self.client.get("/users/verify", params={"token": "invalid_token"})
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()["detail"], "Erro interno do servidor")
+        self.assertEqual(response.json()["detail"], "Internal Server Error")
         self.mock_service.verify_user_email.assert_called_once_with("invalid_token")
 
     def test_delete_user_success(self):

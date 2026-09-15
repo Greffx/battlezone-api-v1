@@ -73,7 +73,7 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_success(self):
         """Test verify_user_email with valid token"""
-        token_payload = {"sub": self.user["email"], "type": "email_verification"}
+        token_payload = {"sub": self.user["email"]}
         token = jwt.encode(token_payload, "secret", algorithm="HS256")
 
         with patch(
@@ -89,7 +89,7 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_user_not_found(self):
         """Test verify_user_email raises ProcessingError if user not found"""
-        token_payload = {"sub": self.user["email"], "type": "email_verification"}
+        token_payload = {"sub": self.user["email"]}
         token = jwt.encode(token_payload, "secret", algorithm="HS256")
 
         with patch(

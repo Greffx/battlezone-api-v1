@@ -1,5 +1,5 @@
 """
-@module: company request
+@module: company request schemas
 """
 
 import re
@@ -73,26 +73,3 @@ class CompanyUpdateRequest(ApiModel):
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
     is_headquarters: Optional[bool] = None
     address: Optional[AddressRequest] = None
-
-
-class AddressResponse(ApiModel):
-    """Address as returned by the API."""
-
-    street: str
-    city: str
-    state: str
-    zip_code: str
-
-
-class CompanyResponse(ApiModel):
-    """Company as returned by the API."""
-
-    id: int
-    organizer_id: int
-    name: str
-    email: Optional[EmailStr] = None
-    cnpj: str
-    phone: Optional[str] = None
-    is_headquarters: bool
-    active: bool
-    address: AddressResponse

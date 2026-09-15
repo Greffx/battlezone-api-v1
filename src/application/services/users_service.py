@@ -7,7 +7,6 @@ from typing import Optional
 
 import jwt
 
-from application.domain.enums.token_types import TokenType
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
@@ -48,7 +47,7 @@ class UsersService:
         user_check = self.get_user_by_email(email=email)
 
         if user_check:
-            raise InvalidEmailException("Este email já está em uso.")
+            raise InvalidEmailException("This email is already in use.")
 
         hashed_password = self._security_service.hash_password(password)
 
@@ -92,21 +91,18 @@ class UsersService:
         try:
             token = jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
 
-            if token.get("type") != TokenType.EMAIL_VERIFICATION:
-                raise InvalidEmailException("Este token não é um link de confirmação.")
-
             user = self.get_user_by_email(token.get("sub"))
             if not user:
-                raise UserException("Usuário não encontrado.")
+                raise UserException("User not found.")
 
             self._repo.activate_user(user)
             logger.info("Email verification successful.")
 
             return True
         except jwt.ExpiredSignatureError as exc:
-            raise InvalidEmailException("Token expirado.") from exc
+            raise InvalidEmailException("Expired token.") from exc
         except jwt.InvalidTokenError as exc:
-            raise InvalidEmailException("Token inválido.") from exc
+            raise InvalidEmailException("Invalid token.") from exc
 
     def user_login(self, password: str, email: str = None, username: str = None):
         """User login by email/username and password
@@ -128,8 +124,8 @@ class UsersService:
             user = self._repo.get_by_username(username=username)
 
         if not user:
-            logger.error("Usuário não encontrado.")
-            raise UserException("Usuário não encontrado.")
+            logger.error("User not found.")
+            raise UserException("User not found.")
 
         response = self._security_service.verify_password(
             plain_password=password, hashed_password=user.password
@@ -137,7 +133,7 @@ class UsersService:
 
         if not response:
             logger.error("User login failed.")
-            raise UserException("Usuário não encontrado.")
+            raise UserException("User not found.")
 
         token = self._security_service.create_json_web_token(email=user.email, time=60)
         logger.info("Usuário logado com sucesso.")
@@ -156,7 +152,7 @@ class UsersService:
         logger.debug("Deleting user: %s", user)
 
         if not user:
-            raise UserException("Usuário não encontrado.")
+            raise UserException("User not found.")
 
         return self._repo.delete(email=email)
 
@@ -187,8 +183,6 @@ class UsersService:
         Args:
             email (str): recipient email
         """
-        token = self._security_service.create_json_web_token(
-            email=email, time=30, token_type=TokenType.EMAIL_VERIFICATION
-        )
+        token = self._security_service.create_json_web_token(email=email, time=30)
         self._resend_client.send_verification_email(email=email, token=token)
         logger.info("Email verification sent successful.")

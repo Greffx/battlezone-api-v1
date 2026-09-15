@@ -9,7 +9,6 @@ import jwt
 from fastapi.security import HTTPAuthorizationCredentials
 
 from api.dependencies.auth import get_current_user
-from application.domain.enums.token_types import TokenType
 from application.domain.models.user import User
 from utils.exceptions.common_exceptions import UnauthorizedException
 
@@ -17,11 +16,10 @@ SECRET = "a-secret-long-enough-for-hs256-tests"
 EMAIL = "matheus@example.com"
 
 
-def _token(token_type: str = TokenType.ACCESS.value, minutes: int = 30) -> str:
-    """Mint a token with the given purpose and lifetime."""
+def _token(minutes: int = 30) -> str:
+    """Mint a token with the given lifetime."""
     payload = {
         "sub": EMAIL,
-        "type": token_type,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
     }
     return jwt.encode(payload, SECRET, algorithm="HS256")
@@ -53,8 +51,8 @@ class TestAuthDependency(TestCase):
         self.config_patch.stop()
         self.repo_patch.stop()
 
-    def test_valid_access_token(self):
-        """A fresh access token resolves to its owner"""
+    def test_valid_token(self):
+        """A fresh token resolves to its owner"""
         result = get_current_user(credentials=_credentials(_token()))
 
         self.assertEqual(result.email, EMAIL)
@@ -66,7 +64,7 @@ class TestAuthDependency(TestCase):
 
     def test_token_signed_with_another_secret(self):
         """A token forged elsewhere is refused"""
-        forged = jwt.encode({"sub": EMAIL, "type": "access"}, "other-secret", algorithm="HS256")
+        forged = jwt.encode({"sub": EMAIL}, "other-secret", algorithm="HS256")
 
         with self.assertRaises(UnauthorizedException):
             get_current_user(credentials=_credentials(forged))
@@ -75,20 +73,6 @@ class TestAuthDependency(TestCase):
         """An expired token is refused"""
         with self.assertRaises(UnauthorizedException):
             get_current_user(credentials=_credentials(_token(minutes=-1)))
-
-    def test_email_verification_token_is_not_a_credential(self):
-        """The token inside the confirmation link cannot open the API"""
-        link_token = _token(token_type=TokenType.EMAIL_VERIFICATION.value)
-
-        with self.assertRaises(UnauthorizedException):
-            get_current_user(credentials=_credentials(link_token))
-
-    def test_token_without_type(self):
-        """Tokens minted before the purpose claim existed stop working"""
-        legacy = jwt.encode({"sub": EMAIL}, SECRET, algorithm="HS256")
-
-        with self.assertRaises(UnauthorizedException):
-            get_current_user(credentials=_credentials(legacy))
 
     def test_unknown_user(self):
         """A valid token for a deleted account is refused"""

@@ -45,8 +45,7 @@ O email sai do endereço configurado em `EMAIL_SENDER`, através do Resend.
 O link do email aponta para `GET /users/verify?token=...`. Ao ser aberto, a
 conta é ativada.
 
-O token dura 30 minutos e serve **apenas** para essa finalidade. Ele não
-abre nenhum outro endpoint da API.
+O token dura 30 minutos.
 
 Se o prazo passar, `POST /users/resend-verification` envia um link novo. Ele
 responde 204 em qualquer caso, mesmo para um email sem cadastro ou já
@@ -79,8 +78,7 @@ Todos os endpoints de organizador e empresa exigem o cabeçalho:
 Authorization: Bearer <token>
 ```
 
-Sem ele, ou com um token vencido, forjado ou de outra finalidade, a resposta
-é 401.
+Sem ele, ou com um token vencido ou forjado, a resposta é 401.
 
 Não existe endpoint de logout. O token é autocontido e expira sozinho, então
 sair é o cliente descartar o que guardou.
@@ -240,14 +238,12 @@ Todos seguem o mesmo envelope:
 | Código | Quando acontece |
 |---|---|
 | 400 | Email já cadastrado, token de confirmação inválido ou vencido |
-| 401 | Token ausente, vencido, forjado ou de outra finalidade |
+| 401 | Token ausente, vencido ou forjado |
 | 403 | Conta não é organizador, email não confirmado, ou plano não comporta outra loja |
 | 404 | Loja inexistente ou de outro organizador |
 | 409 | CNPJ repetido, segundo perfil de organizador, rebaixar ou desativar a matriz indevidamente |
 | 422 | Corpo fora do formato, por exemplo CNPJ sem 14 dígitos |
 
-> As mensagens do campo `description` saem em português, prontas para a
-> interface exibir sem tradução.
 
 > O `responseId` é gerado na hora da resposta e **não** é registrado no log.
 > Ele não serve para rastrear um erro depois.

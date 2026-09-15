@@ -41,5 +41,5 @@ def login(request: UserLoginRequest) -> JSONResponse:
     except UserException as exc:
         raise HTTPException(
             status_code=HTTPStatus.UNAUTHORIZED,
-            detail="Email ou senha inválidos.",
+            detail="Invalid email/username or password",
         ) from exc

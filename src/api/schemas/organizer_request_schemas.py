@@ -1,5 +1,5 @@
 """
-@module: organizer request
+@module: organizer request schemas
 """
 
 from typing import Optional
@@ -35,14 +35,3 @@ class PlanRequest(ApiModel):
     """Body used to change the subscription plan of the organizer."""
 
     plan: Plan
-
-
-class OrganizerResponse(ApiModel):
-    """Organizer profile as returned by the API."""
-
-    id: int
-    name: str
-    email: EmailStr
-    phone: Optional[str] = None
-    plan: Plan
-    company_limit: Optional[int] = None

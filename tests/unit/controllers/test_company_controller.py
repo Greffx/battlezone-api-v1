@@ -99,14 +99,14 @@ class TestCompanyController(TestCase):
         """The plan limit surfaces as 403 with the reason in the body"""
         mock_service = MagicMock()
         mock_service.create_company.side_effect = PlanLimitException(
-            "O plano normal permite 1 empresa(s) ativa(s)."
+            "The normal plan allows 1 active company(ies)."
         )
         mock_service_cls.return_value = mock_service
 
         response = self.client.post("/companies", json=PAYLOAD)
 
         self.assertEqual(response.status_code, 403)
-        self.assertIn("plano normal", response.json()["resultData"]["description"])
+        self.assertIn("normal plan", response.json()["resultData"]["description"])
 
     @patch("api.controllers.company_controller.CompaniesService")
     def test_get_companies_success(self, mock_service_cls):
@@ -124,7 +124,7 @@ class TestCompanyController(TestCase):
     def test_get_company_of_another_organizer(self, mock_service_cls):
         """A company of someone else answers 404"""
         mock_service = MagicMock()
-        mock_service.get_company.side_effect = NotFoundException("Empresa não encontrada.")
+        mock_service.get_company.side_effect = NotFoundException("Company not found.")
         mock_service_cls.return_value = mock_service
 
         response = self.client.get("/companies/999")

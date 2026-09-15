@@ -10,10 +10,10 @@ from api.dependencies.auth import get_current_user
 from api.mappers import organizer_mapper
 from api.schemas.organizer_request_schemas import (
     OrganizerRequest,
-    OrganizerResponse,
     OrganizerUpdateRequest,
     PlanRequest,
 )
+from api.schemas.organizer_response_schemas import OrganizerResponse
 from application.domain.models.user import User
 from application.services.organizers_service import OrganizersService
 

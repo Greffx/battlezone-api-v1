@@ -8,11 +8,8 @@ from fastapi import APIRouter, Depends, Response
 
 from api.dependencies.auth import get_current_user
 from api.mappers import company_mapper
-from api.schemas.company_request_schemas import (
-    CompanyRequest,
-    CompanyResponse,
-    CompanyUpdateRequest,
-)
+from api.schemas.company_request_schemas import CompanyRequest, CompanyUpdateRequest
+from api.schemas.company_response_schemas import CompanyResponse
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
 

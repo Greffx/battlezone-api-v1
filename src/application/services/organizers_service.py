@@ -48,7 +48,7 @@ class OrganizersService:
             ConflictException: the user already has an organizer profile
         """
         if self._repo.get_by_user_id(user_id=user.id):
-            raise ConflictException("Este usuário já tem um perfil de organizador.")
+            raise ConflictException("This user already has an organizer profile.")
 
         organizer = Organizer(
             user_id=user.id,
@@ -84,7 +84,7 @@ class OrganizersService:
         organizer = self.get_profile(user=user)
 
         if not organizer:
-            raise ForbiddenException("Esta conta não é de um organizador.")
+            raise ForbiddenException("This account is not an organizer.")
 
         return organizer
 

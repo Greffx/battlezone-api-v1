@@ -67,7 +67,7 @@ class CompaniesService:
         actives = self._assert_plan_allows_new_company(organizer)
 
         if self._repo.cnpj_exists(cnpj=cnpj):
-            raise ConflictException("Este CNPJ já está cadastrado.")
+            raise ConflictException("This cnpj is already registered.")
 
         company = Company(
             organizer_id=organizer.id,
@@ -154,7 +154,7 @@ class CompaniesService:
 
         if is_headquarters is False and company.is_headquarters:
             raise ConflictException(
-                "Promova outra empresa a matriz em vez de rebaixar esta."
+                "Promote another company to headquarters instead of demoting this one."
             )
 
         company.name = name or company.name
@@ -192,7 +192,7 @@ class CompaniesService:
 
         if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
             raise ConflictException(
-                "Promova outra empresa a matriz antes de desativar esta."
+                "Promote another company to headquarters before deactivating this one."
             )
 
         logger.info("Deactivating company %s.", company_id)
@@ -213,8 +213,8 @@ class CompaniesService:
 
         if limit is not None and actives >= limit:
             raise PlanLimitException(
-                f"O plano {organizer.plan.value} permite {limit} empresa(s) ativa(s). "
-                f"Troque de plano para adicionar outra."
+                f"The {organizer.plan.value} plan allows {limit} active "
+                f"company(ies). Upgrade the plan to add another one."
             )
 
         return actives
@@ -233,6 +233,6 @@ class CompaniesService:
         company = self._repo.get_by_id(company_id=company_id)
 
         if not company or company.organizer_id != organizer.id:
-            raise NotFoundException("Empresa não encontrada.")
+            raise NotFoundException("Company not found.")
 
         return company

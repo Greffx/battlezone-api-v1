@@ -7,11 +7,8 @@ domain models. Controllers stay limited to handling the request.
 
 from typing import Optional
 
-from api.schemas.company_request_schemas import (
-    AddressRequest,
-    AddressResponse,
-    CompanyResponse,
-)
+from api.schemas.company_request_schemas import AddressRequest
+from api.schemas.company_response_schemas import AddressResponse, CompanyResponse
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 

@@ -53,7 +53,7 @@ def verify_user_email(token: str) -> Response:
 
     #todo: alterar
     raise HTTPException(
-        status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Erro interno do servidor"
+        status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail="Internal Server Error"
     )
 
 
