@@ -5,7 +5,6 @@
 import logging
 from typing import Optional
 
-from application.domain.enums.plans import company_limit
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
@@ -209,11 +208,11 @@ class CompaniesService:
             PlanLimitException: the plan does not allow another company
         """
         actives = self._repo.count_active_by_organizer(organizer_id=organizer.id)
-        limit = company_limit(organizer.plan)
+        limit = organizer.plan.company_limit
 
         if limit is not None and actives >= limit:
             raise PlanLimitException(
-                f"The {organizer.plan.value} plan allows {limit} active "
+                f"The {organizer.plan.name} plan allows {limit} active "
                 f"company(ies). Upgrade the plan to add another one."
             )
 

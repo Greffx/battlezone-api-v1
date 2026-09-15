@@ -7,20 +7,19 @@ from typing import Optional
 from pydantic import EmailStr, Field
 
 from api.schemas.common_schemas import ApiModel
-from application.domain.enums.plans import Plan
 
 
 class OrganizerRequest(ApiModel):
     """Body used to create the organizer profile of the logged in user.
 
-    Every field is optional: what is left out falls back to the data already
-    on the user account.
+    Every field is optional: contact data falls back to the user account and
+    the plan falls back to the cheapest active one.
     """
 
     name: Optional[str] = Field(default=None, min_length=3, max_length=255)
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
-    plan: Plan = Plan.NORMAL
+    plan_id: Optional[int] = Field(default=None, gt=0)
 
 
 class OrganizerUpdateRequest(ApiModel):
@@ -34,4 +33,4 @@ class OrganizerUpdateRequest(ApiModel):
 class PlanRequest(ApiModel):
     """Body used to change the subscription plan of the organizer."""
 
-    plan: Plan
+    plan_id: int = Field(gt=0)

@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 from api.controllers.auth_controller import auth_controller
 from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
+from api.controllers.plan_controller import plan_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
@@ -36,6 +37,7 @@ app.include_router(user_controller)
 app.include_router(auth_controller)
 app.include_router(organizer_controller)
 app.include_router(company_controller)
+app.include_router(plan_controller)
 
 
 @app.exception_handler(Exception)

@@ -15,7 +15,7 @@ Para infraestrutura e deploy, veja [infraestrutura.md](infraestrutura.md).
 | **Organizador** | O perfil que permite a um usuário administrar lojas e, no futuro, torneios. Um usuário tem no máximo um perfil de organizador. |
 | **Empresa** | A loja física. Pertence a exatamente um organizador. Identificada pelo CNPJ, único em toda a plataforma. No wireframe aparece como "loja" ou "unidade". |
 | **Matriz** | A loja principal de um organizador. Existe no máximo uma por organizador. |
-| **Plano** | A assinatura do organizador. Define quantas lojas ativas ele pode manter. |
+| **Plano** | A assinatura do organizador. Uma entidade própria, com nome, preço, periodicidade, limite de lojas e se ainda é oferecido. |
 
 A relação entre eles:
 
@@ -101,17 +101,23 @@ O perfil pode ser consultado em `GET /organizers/me` e alterado em
 
 ### 3.1 Planos e o limite de lojas
 
-| Plano | Lojas ativas | Preço de referência |
-|---|---|---|
-| `normal` | 1 | R$ 39 por mês |
-| `gold` | 3 | R$ 79 por mês |
-| `diamond` | ilimitadas | R$ 199 por mês |
+Os planos ficam na tabela `plano` e são listados por `GET /plans`, que é
+público para a página de preços funcionar antes do cadastro. A carga inicial
+traz três:
 
-Todo organizador começa no `normal`. A troca é feita por
-`PUT /organizers/me/plan`, e o efeito é imediato.
+| id | Nome | Lojas ativas | Preço | Periodicidade |
+|---|---|---|---|---|
+| 1 | Normal | 1 | R$ 39,00 | mensal |
+| 2 | Gold | 3 | R$ 79,00 | mensal |
+| 3 | Diamante | ilimitadas | R$ 199,00 | mensal |
 
-A resposta do perfil devolve o limite junto, em `companyLimit`. No Diamante
-ele vem nulo, que é como "sem limite" é representado.
+O organizador escolhe um plano informando `planId`, no cadastro do perfil
+ou em `PUT /organizers/me/plan`. Sem informar, cai no plano ativo mais
+barato. Um plano com `active` falso deixa de ser oferecido, mas quem já
+está nele continua.
+
+A resposta do perfil devolve o plano inteiro, aninhado em `plan`, com o
+`companyLimit`. Nulo significa sem limite.
 
 > O limite conta apenas lojas **ativas**. Desativar uma loja devolve a vaga.
 
@@ -210,7 +216,8 @@ existe.
 | POST | `/organizers` | sim | Cria o perfil de organizador |
 | GET | `/organizers/me` | sim | Consulta o perfil e o limite do plano |
 | PUT | `/organizers/me` | sim | Altera os dados de contato |
-| PUT | `/organizers/me/plan` | sim | Troca o plano |
+| PUT | `/organizers/me/plan` | sim | Troca o plano pelo `planId` |
+| GET | `/plans` | não | Lista os planos oferecidos |
 | POST | `/companies` | sim | Cadastra uma loja |
 | GET | `/companies` | sim | Lista as lojas, matriz primeiro |
 | GET | `/companies/{id}` | sim | Consulta uma loja |

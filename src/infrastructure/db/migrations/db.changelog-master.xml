@@ -7,5 +7,6 @@
 
     <include file="changelogs/001-create-schema.xml" relativeToChangelogFile="true"/>
     <include file="changelogs/002-organizador-empresa.xml" relativeToChangelogFile="true"/>
+    <include file="changelogs/003-plano.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

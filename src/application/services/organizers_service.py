@@ -5,9 +5,9 @@
 import logging
 from typing import Optional
 
-from application.domain.enums.plans import Plan
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
+from application.services.plans_service import PlansService
 from infrastructure.repositories.organizers_repository import OrganizersRepository
 from utils.exceptions.common_exceptions import (
     ConflictException,
@@ -20,8 +20,13 @@ logger = logging.getLogger(__name__)
 class OrganizersService:
     """Organizer service class"""
 
-    def __init__(self, repo: Optional[OrganizersRepository] = None):
+    def __init__(
+        self,
+        repo: Optional[OrganizersRepository] = None,
+        plans_service: Optional[PlansService] = None,
+    ):
         self._repo = repo or OrganizersRepository()
+        self._plans_service = plans_service or PlansService()
 
     def create_profile(
         self,
@@ -30,25 +35,34 @@ class OrganizersService:
         name: Optional[str] = None,
         email: Optional[str] = None,
         phone: Optional[str] = None,
-        plan: Plan = Plan.NORMAL,
+        plan_id: Optional[int] = None,
     ) -> Organizer:
         """Create the organizer profile of a user
 
-        Fields left out fall back to the data already on the user account.
+        Contact fields left out fall back to the data already on the user
+        account. Without a plan, the cheapest active one is assigned.
 
         Args:
             user (User): logged in user
             name (Optional[str]): display name of the organizer
             email (Optional[str]): contact email
             phone (Optional[str]): contact phone
-            plan (Plan): subscription plan, defaults to the free tier
+            plan_id (Optional[int]): chosen plan
         Returns:
             Organizer: created organizer
         Raises:
-            ConflictException: the user already has an organizer profile
+            ConflictException: the user already has an organizer profile, or
+                the chosen plan is no longer offered
+            NotFoundException: the chosen plan does not exist
         """
         if self._repo.get_by_user_id(user_id=user.id):
             raise ConflictException("This user already has an organizer profile.")
+
+        plan = (
+            self._plans_service.get_available(plan_id=plan_id)
+            if plan_id is not None
+            else self._plans_service.get_default()
+        )
 
         organizer = Organizer(
             user_id=user.id,
@@ -58,7 +72,7 @@ class OrganizersService:
             plan=plan,
         )
 
-        logger.info("Creating organizer profile.")
+        logger.info("Creating organizer profile on plan %s.", plan.name)
         return self._repo.create(organizer=organizer)
 
     def get_profile(self, user: User) -> Optional[Organizer]:
@@ -116,18 +130,21 @@ class OrganizersService:
         logger.info("Updating organizer profile.")
         return self._repo.update(organizer=organizer)
 
-    def change_plan(self, user: User, plan: Plan) -> Organizer:
+    def change_plan(self, user: User, plan_id: int) -> Organizer:
         """Change the subscription plan of the organizer
 
         Args:
             user (User): logged in user
-            plan (Plan): new plan
+            plan_id (int): id of the new plan
         Returns:
             Organizer: organizer as stored
         Raises:
             ForbiddenException: the user is not an organizer
+            NotFoundException: the plan does not exist
+            ConflictException: the plan is no longer offered
         """
         organizer = self.require_profile(user=user)
+        plan = self._plans_service.get_available(plan_id=plan_id)
 
-        logger.info("Changing organizer plan to %s.", plan.value)
-        return self._repo.update_plan(organizer_id=organizer.id, plan=plan)
+        logger.info("Changing organizer plan to %s.", plan.name)
+        return self._repo.update_plan(organizer_id=organizer.id, plan_id=plan.id)

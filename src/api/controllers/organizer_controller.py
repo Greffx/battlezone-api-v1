@@ -42,7 +42,7 @@ def post_organizer(
         name=request.name,
         email=request.email,
         phone=request.phone,
-        plan=request.plan,
+        plan_id=request.plan_id,
     )
 
     return organizer_mapper.to_response(organizer)
@@ -110,4 +110,4 @@ def put_my_plan(
         ForbiddenException: 403 when the account is not an organizer
     """
     service = OrganizersService()
-    return organizer_mapper.to_response(service.change_plan(user=user, plan=request.plan))
+    return organizer_mapper.to_response(service.change_plan(user=user, plan_id=request.plan_id))

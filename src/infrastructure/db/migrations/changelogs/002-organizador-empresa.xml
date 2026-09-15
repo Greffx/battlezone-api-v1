@@ -62,6 +62,10 @@
     <!-- EMPRESA: the address is mandatory                                      -->
     <!-- ===================================================================== -->
     <changeSet id="015-empresa-endereco-obrigatorio" author="matheus">
+        <preConditions onFail="HALT"
+                       onFailMessage="Companies without address exist. Give each one an address, or remove them, before running this migration.">
+            <sqlCheck expectedResult="0">SELECT COUNT(*) FROM empresa WHERE id_endereco IS NULL</sqlCheck>
+        </preConditions>
         <addNotNullConstraint tableName="empresa"
                               columnName="id_endereco"
                               columnDataType="BIGINT"/>
