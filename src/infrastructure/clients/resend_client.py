@@ -22,7 +22,7 @@ class ResendClient:
             email (str): email
             token (str): secret ass token
         """
-        link = f"{ApiConfig.verification_link()}/users/verify?token={token}"
+        link = f"{ApiConfig.verification_link()}/verifyEmail?token={token}"
 
         resend.api_key = ApiConfig.resend_api_key()
         resend.Emails.send(
