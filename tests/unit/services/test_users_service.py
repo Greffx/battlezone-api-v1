@@ -16,7 +16,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 
-@pytest.mark.usefixtures("user")
+@pytest.mark.usefixtures("user", "activate_user")
 class TestUsersService(TestCase):
     """Test UsersService class"""
 
@@ -142,7 +142,7 @@ class TestUsersService(TestCase):
 
     def test_user_login_success_email(self):
         """Test login with email returns token"""
-        user_obj = User(**self.user)
+        user_obj = User(**self.activate_user)
         self.repo.get_by_email.return_value = user_obj
         self.security_service.verify_password.return_value = True
         self.security_service.create_json_web_token.return_value = "fake_token"
@@ -162,7 +162,8 @@ class TestUsersService(TestCase):
 
     def test_user_login_success_username(self):
         """Test login with username returns token"""
-        user_obj = User(**self.user)
+        user_obj = User(**self.activate_user)
+
         self.repo.get_by_username.return_value = user_obj
         self.security_service.verify_password.return_value = True
         self.security_service.create_json_web_token.return_value = "fake_token"
@@ -182,7 +183,7 @@ class TestUsersService(TestCase):
 
     def test_user_login_invalid_password(self):
         """Test login raises UserException if password invalid"""
-        user_obj = User(**self.user)
+        user_obj = User(**self.activate_user)
         self.repo.get_by_email.return_value = user_obj
         self.security_service.verify_password.return_value = False
 
