@@ -120,6 +120,9 @@ class UsersService:
         if email:
             user = self._repo.get_by_email(email=email)
 
+        if not user.status:
+            raise UserException("Login not verify")
+
         if username:
             user = self._repo.get_by_username(username=username)
 
