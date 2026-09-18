@@ -16,18 +16,19 @@ from api.controllers.plan_controller import plan_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
-from logging_config import setup_logging
+# from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
 
-setup_logging()
+# setup_logging()
 
 app = FastAPI()
 
 logger = logging.getLogger(__name__)
 
+# todo: liberar algumas coisas
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["https://battlezone-bay.vercel.app", "http://localhost:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
