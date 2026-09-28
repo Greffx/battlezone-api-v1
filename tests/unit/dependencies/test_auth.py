@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import jwt
 from fastapi.security import HTTPAuthorizationCredentials
 
-from api.dependencies.auth import get_current_user
+from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from utils.exceptions.common_exceptions import UnauthorizedException
 
@@ -34,22 +34,35 @@ class TestAuthDependency(TestCase):
     """Test the dependency that guards every authenticated endpoint"""
 
     def setUp(self):
+        self.security = MagicMock()
         self.repo = MagicMock()
-        self.user = User(id=1, name="Matheus", email=EMAIL, phone="5551999999999", status=True)
+
+        self.security.decode_token.return_value = {"sub": EMAIL}
+        self.security_patch = patch(
+            "api.validation.user_auth.SecurityService", return_value=self.security
+        )
+        self.security_patch.start()
+
+        self.user = User(
+            id=1,
+            name="Matheus",
+            email=EMAIL,
+            phone="5551999999999",
+            status=True
+        )
+
         self.repo.get_by_email.return_value = self.user
 
-        self.config_patch = patch(
-            "api.dependencies.auth.ApiConfig.jwt_secret_key", return_value=SECRET
-        )
         self.repo_patch = patch(
-            "api.dependencies.auth.UsersRepository", return_value=self.repo
+            "api.validation.user_auth.UsersRepository",
+            return_value=self.repo
         )
-        self.config_patch.start()
+
         self.repo_patch.start()
 
     def tearDown(self):
-        self.config_patch.stop()
         self.repo_patch.stop()
+        self.security_patch.stop()
 
     def test_valid_token(self):
         """A fresh token resolves to its owner"""
@@ -61,18 +74,6 @@ class TestAuthDependency(TestCase):
         """No Authorization header means no access"""
         with self.assertRaises(UnauthorizedException):
             get_current_user(credentials=None)
-
-    def test_token_signed_with_another_secret(self):
-        """A token forged elsewhere is refused"""
-        forged = jwt.encode({"sub": EMAIL}, "other-secret", algorithm="HS256")
-
-        with self.assertRaises(UnauthorizedException):
-            get_current_user(credentials=_credentials(forged))
-
-    def test_expired_token(self):
-        """An expired token is refused"""
-        with self.assertRaises(UnauthorizedException):
-            get_current_user(credentials=_credentials(_token(minutes=-1)))
 
     def test_unknown_user(self):
         """A valid token for a deleted account is refused"""

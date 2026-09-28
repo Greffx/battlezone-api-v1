@@ -1,0 +1,28 @@
+{
+  "subscription": {
+    "id": 1,
+    "status": "active",
+    "started_at": "2026-01-01T00:00:00",
+    "expires_at": "2026-02-01T00:00:00",
+    "created_at": "2026-01-01T00:00:00"
+  },
+  "subscription_with_joins": {
+    "id": 1,
+    "organizador_id": 7,
+    "id_usuario": 1,
+    "nome": "Gilson",
+    "email": "gilson@email.com",
+    "telefone": "555199999999",
+    "plano_id": 1,
+    "plano_nome": "Normal",
+    "plano_preco": 39.0,
+    "plano_billing_period": "monthly",
+    "plano_company_limit": 1,
+    "plano_active": true,
+    "status": "active",
+    "started_at": "2026-01-01T00:00:00",
+    "expires_at": "2026-02-01T00:00:00",
+    "created_at": "2026-01-01T00:00:00",
+    "payment_reference": null
+  }
+}

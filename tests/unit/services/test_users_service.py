@@ -103,21 +103,20 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_expired_token(self):
         """Test verify_user_email raises InvalidEmailException if token expired"""
-        with patch(
-            "application.services.users_service.jwt.decode",
-            side_effect=jwt.ExpiredSignatureError,
-        ):
-            with self.assertRaises(InvalidEmailException):
-                self.sut.verify_user_email("fake_token")
+        self.security_service.decode_token.side_effect = InvalidEmailException(
+            "Expired token."
+        )
+
+        with self.assertRaises(InvalidEmailException):
+            self.sut.verify_user_email("fake_token")
 
     def test_verify_user_email_invalid_token(self):
         """Test verify_user_email raises InvalidEmailException if token invalid"""
-        with patch(
-            "application.services.users_service.jwt.decode",
-            side_effect=jwt.InvalidTokenError,
-        ):
-            with self.assertRaises(InvalidEmailException):
-                self.sut.verify_user_email("fake_token")
+        self.security_service.decode_token.side_effect = InvalidEmailException(
+            "Invalid token."
+        )
+        with self.assertRaises(InvalidEmailException):
+            self.sut.verify_user_email("fake_token")
 
     def test_delete_user_success(self):
         """Test delete_user successfully deletes user"""

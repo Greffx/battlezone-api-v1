@@ -21,7 +21,7 @@ class AddressResponse(ApiModel):
 class CompanyResponse(ApiModel):
     """Company as returned by the API."""
 
-    id: int
+    id: Optional[int] = None
     organizer_id: int
     name: str
     email: Optional[EmailStr] = None

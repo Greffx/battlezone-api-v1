@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, Response
 
-from api.dependencies.auth import get_current_user
+from api.validation.user_auth import get_current_user
 from api.mappers import company_mapper
 from api.schemas.company_request_schemas import CompanyRequest, CompanyUpdateRequest
 from api.schemas.company_response_schemas import CompanyResponse
@@ -21,14 +21,14 @@ def post_company(
     request: CompanyRequest,
     user: User = Depends(get_current_user),
 ) -> CompanyResponse:
-    """Create a company for the logged in organizer
+    """Create a company for the logged-in organizer
 
     How many active companies are allowed comes from the plan: one on normal,
     three on gold, unlimited on diamond. The address is mandatory.
 
     Args:
         request (CompanyRequest): company data with its address
-        user (User): logged in user
+        user (User): logged-in user
     Returns:
         CompanyResponse: created company
     Raises:
@@ -53,10 +53,10 @@ def post_company(
 
 @company_controller.get("", response_model=list[CompanyResponse])
 def get_companies(user: User = Depends(get_current_user)) -> list[CompanyResponse]:
-    """List the companies of the logged in organizer, headquarters first
+    """List the companies of the logged-in organizer, headquarters first
 
     Args:
-        user (User): logged in user
+        user (User): logged-in user
     Returns:
         list[CompanyResponse]: companies of the organizer
     Raises:
@@ -71,11 +71,11 @@ def get_company(
     company_id: int,
     user: User = Depends(get_current_user),
 ) -> CompanyResponse:
-    """Get one company of the logged in organizer
+    """Get one company of the logged-in organizer
 
     Args:
         company_id (int): company id
-        user (User): logged in user
+        user (User): logged-in user
     Returns:
         CompanyResponse: company with its address
     Raises:
@@ -91,12 +91,12 @@ def put_company(
     request: CompanyUpdateRequest,
     user: User = Depends(get_current_user),
 ) -> CompanyResponse:
-    """Update a company of the logged in organizer
+    """Update a company of the logged-in organizer
 
     Args:
         company_id (int): company id
         request (CompanyUpdateRequest): fields to change
-        user (User): logged in user
+        user (User): logged-in user
     Returns:
         CompanyResponse: company as stored
     Raises:
@@ -123,14 +123,14 @@ def delete_company(
     company_id: int,
     user: User = Depends(get_current_user),
 ) -> Response:
-    """Deactivate a company of the logged in organizer
+    """Deactivate a company of the logged-in organizer
 
     The record is kept, so tournaments and history stay readable, and the plan
     slot is freed for another company.
 
     Args:
         company_id (int): company id
-        user (User): logged in user
+        user (User): logged-in user
     Returns:
         Response: empty 204 response
     Raises:

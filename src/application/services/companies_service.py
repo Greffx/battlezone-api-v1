@@ -8,13 +8,16 @@ from typing import Optional
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
+from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from application.services.organizers_service import OrganizersService
+from application.services.subscriptions_service import SubscriptionsService
 from infrastructure.repositories.companies_repository import CompaniesRepository
 from utils.exceptions.common_exceptions import (
     ConflictException,
     NotFoundException,
     PlanLimitException,
+    ForbiddenException,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,9 +30,11 @@ class CompaniesService:
         self,
         repo: Optional[CompaniesRepository] = None,
         organizers_service: Optional[OrganizersService] = None,
+        subscriptions_service: Optional[SubscriptionsService] = None,
     ):
         self._repo = repo or CompaniesRepository()
         self._organizers_service = organizers_service or OrganizersService()
+        self._subscriptions_service = subscriptions_service or SubscriptionsService()
 
     def create_company(
         self,
@@ -42,13 +47,13 @@ class CompaniesService:
         is_headquarters: bool = False,
         address: Address,
     ) -> Company:
-        """Create a company for the logged in organizer
+        """Create a company for the logged-in organizer
 
-        The plan of the organizer caps how many active companies are allowed.
+        The subscriptions.json plan caps how many active companies are allowed.
         The first company of an organizer always becomes the headquarters.
 
         Args:
-            user (User): logged in user
+            user (User): logged-in user object
             name (str): company name
             cnpj (str): company cnpj, unique across the platform
             email (Optional[str]): contact email
@@ -63,7 +68,14 @@ class CompaniesService:
             ConflictException: the cnpj already belongs to another company
         """
         organizer = self._organizers_service.require_profile(user=user)
-        actives = self._assert_plan_allows_new_company(organizer)
+        subscription = self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        )
+
+        if not subscription.can_use_platform():
+            raise ForbiddenException("The subscriptions.json is inactive.")
+
+        actives = self._validate_company_limit(organizer=organizer, subscription=subscription)
 
         if self._repo.cnpj_exists(cnpj=cnpj):
             raise ConflictException("This cnpj is already registered.")
@@ -89,10 +101,10 @@ class CompaniesService:
         return created
 
     def list_companies(self, user: User) -> list[Company]:
-        """List the companies of the logged in organizer
+        """List the companies of the logged-in organizer
 
         Args:
-            user (User): logged in user
+            user (User): logged-in user
         Returns:
             list[Company]: companies of the organizer
         Raises:
@@ -102,10 +114,10 @@ class CompaniesService:
         return self._repo.list_by_organizer(organizer_id=organizer.id)
 
     def get_company(self, user: User, company_id: int) -> Company:
-        """Get one company of the logged in organizer
+        """Get one company of the logged-in organizer
 
         Args:
-            user (User): logged in user
+            user (User): logged-in user
             company_id (int): company id
         Returns:
             Company: company with its address
@@ -127,14 +139,14 @@ class CompaniesService:
         is_headquarters: Optional[bool] = None,
         address: Optional[Address] = None,
     ) -> Company:
-        """Update a company of the logged in organizer
+        """Update a company of the logged-in organizer
 
         The cnpj is not editable, since it identifies the company. The
         headquarters is never demoted on its own: promoting another company
         demotes it, which keeps exactly one headquarters per organizer.
 
         Args:
-            user (User): logged in user
+            user (User): logged-in user
             company_id (int): company id
             name (Optional[str]): new name
             email (Optional[str]): new contact email
@@ -173,13 +185,13 @@ class CompaniesService:
         return updated
 
     def deactivate_company(self, user: User, company_id: int) -> None:
-        """Deactivate a company of the logged in organizer
+        """Deactivate a company of the logged-in organizer
 
         The record is kept, so tournaments and history stay readable. A freed
         slot counts back towards the plan limit.
 
         Args:
-            user (User): logged in user
+            user (User): logged-in user
             company_id (int): company id
         Raises:
             ForbiddenException: the user is not an organizer
@@ -197,23 +209,26 @@ class CompaniesService:
         logger.info("Deactivating company %s.", company_id)
         self._repo.deactivate(company_id=company_id)
 
-    def _assert_plan_allows_new_company(self, organizer: Organizer) -> int:
+    def _validate_company_limit(self, organizer: Organizer, subscription: Subscription) -> int:
         """Check the plan limit and return how many active companies exist.
 
         Args:
             organizer (Organizer): organizer that wants a new company
+            subscription (Subscription): subscriptions.json that is being checked
         Returns:
             int: number of active companies before the new one
         Raises:
             PlanLimitException: the plan does not allow another company
         """
         actives = self._repo.count_active_by_organizer(organizer_id=organizer.id)
-        limit = organizer.plan.company_limit
 
-        if limit is not None and actives >= limit:
+        plan = subscription.plan
+
+        if plan.company_limit is not None and actives >= plan.company_limit:
             raise PlanLimitException(
-                f"The {organizer.plan.name} plan allows {limit} active "
-                f"company(ies). Upgrade the plan to add another one."
+                f"The {plan.name} plan allows "
+                f"{plan.company_limit} active company(ies). "
+                f"Upgrade the plan to add another one."
             )
 
         return actives
@@ -222,7 +237,7 @@ class CompaniesService:
         """Load a company and refuse when it is not owned by the organizer.
 
         Args:
-            organizer (Organizer): logged in organizer
+            organizer (Organizer): logged-in organizer
             company_id (int): company id
         Returns:
             Company: company with its address

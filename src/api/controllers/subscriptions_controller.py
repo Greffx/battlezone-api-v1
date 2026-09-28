@@ -1,0 +1,69 @@
+"""
+@module: subscriptions_controller
+"""
+
+from http import HTTPStatus
+
+from fastapi import APIRouter, Depends
+
+from api.mappers import subscription_mapper
+from api.schemas.subscription_request_schemas import SubscriptionRequest
+from api.schemas.subscription_response_schemas import SubscriptionResponse
+from api.validation.user_auth import get_current_user
+from application.domain.models.user import User
+from application.services.organizers_service import OrganizersService
+from application.services.subscriptions_service import SubscriptionsService
+
+subscriptions_controller = APIRouter()
+
+
+@subscriptions_controller.post("/subscriptions", status_code=HTTPStatus.CREATED)
+def create_subscription(
+    request: SubscriptionRequest,
+    user: User = Depends(get_current_user),
+) -> SubscriptionResponse:
+    """
+    Create a subscriptions.json for the logged-in organizer.
+
+    Args:
+        request (SubscriptionRequest): selected plan
+        user (User): logged-in user
+
+    Returns:
+        SubscriptionResponse: created subscriptions.json
+    """
+    organizer_service = OrganizersService()
+    organizer = organizer_service.require_profile(user=user)
+
+    subscription = SubscriptionsService().create_subscription(
+        organizer=organizer,
+        plan_id=request.plan_id,
+    )
+
+    return subscription_mapper.to_response(subscription)
+
+
+@subscriptions_controller.get(
+    "/subscriptions/me",
+    response_model=SubscriptionResponse,
+)
+def get_my_subscription(
+    user: User = Depends(get_current_user),
+) -> SubscriptionResponse:
+    """Get a subscriptions.json for the logged-in organizer.
+
+    Args:
+        user (User): logged-in user
+    Returns:
+        SubscriptionResponse: created subscriptions.json
+    """
+
+    organizer_service = OrganizersService()
+    organizer = organizer_service.require_profile(
+        user=user,
+    )
+
+    subscription_service = SubscriptionsService()
+    subscription = subscription_service.get_subscription_by_organizer_id(organizer.id)
+
+    return subscription_mapper.to_response(subscription)

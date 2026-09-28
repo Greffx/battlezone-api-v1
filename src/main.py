@@ -14,6 +14,7 @@ from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
 from api.controllers.plan_controller import plan_controller
 from api.controllers.status_controller import status_controller
+from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
 # from logging_config import setup_logging
@@ -39,6 +40,7 @@ app.include_router(auth_controller)
 app.include_router(organizer_controller)
 app.include_router(company_controller)
 app.include_router(plan_controller)
+app.include_router(subscriptions_controller)
 
 
 @app.exception_handler(Exception)

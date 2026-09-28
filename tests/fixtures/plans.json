@@ -1,0 +1,10 @@
+{
+  "plan": {
+    "id": 1,
+    "name": "Normal",
+    "price": 39.0,
+    "billing_period": "monthly",
+    "company_limit": 1,
+    "active": true
+  }
+}

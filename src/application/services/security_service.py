@@ -7,6 +7,7 @@ import jwt
 from passlib.context import CryptContext
 
 from utils.config import ApiConfig
+from utils.exceptions.common_exceptions import InvalidEmailException
 
 
 class SecurityService:
@@ -51,3 +52,19 @@ class SecurityService:
         payload = {"sub": email, "exp": expire}
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def decode_token(token: str) -> bool:
+        """decode token
+
+        Args:
+            token (str): coded jwt token
+        Returns:
+            bool: True or False
+        """
+        try:
+            return jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
+        except jwt.ExpiredSignatureError as exc:
+            raise InvalidEmailException("Expired token.") from exc
+        except jwt.InvalidTokenError as exc:
+            raise InvalidEmailException("Invalid token.") from exc
