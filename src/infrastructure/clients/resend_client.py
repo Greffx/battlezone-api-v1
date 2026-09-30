@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 class ResendClient:
-    """Resend client to send emails e stuff"""
+    """Resend client to send emails and stuff"""
 
     @staticmethod
     def send_verification_email(email: str, token: str):

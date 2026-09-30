@@ -19,3 +19,8 @@ class SubscriptionResponse(ApiModel):
     started_at: datetime
     expires_at: datetime
     created_at: datetime
+
+class CreateSubscriptionResponse(ApiModel):
+    """Create subscription response schema"""
+    subscription: SubscriptionResponse
+    checkout_url: str

@@ -13,9 +13,6 @@ from application.domain.models.subscription import (
 def to_response(
     subscription: Subscription,
 ) -> SubscriptionResponse:
-    """
-    Convert subscriptions.json domain object to response schema
-    """
 
     return SubscriptionResponse(
         id=subscription.id,

@@ -13,6 +13,7 @@ class Company(BaseModel):
     """Company, or store, managed by an organizer. Always has an address."""
 
     id: Optional[int] = None
+    #ROOT/OWNER
     organizer_id: int
     name: str
     email: Optional[EmailStr] = None
@@ -27,8 +28,8 @@ class Company(BaseModel):
         """From a dictionary representation of the model class
 
         Args:
-            data (dict): row of the company, optionally joined with its address
-            address (Optional[Address]): address already loaded, when the row
+            data (dict): row of the company
+            address(Optional[Address]): address already loaded, when the row
                 does not carry the joined address columns
         """
         if address is None:

@@ -17,10 +17,11 @@ class Plan(BaseModel):
 
     id: Optional[int] = None
     name: str
-    price: Decimal
+    price: int
     billing_period: str
     company_limit: Optional[int] = None
     active: bool = True
+    abacate_product_id: str = None
 
     @classmethod
     def from_dict(cls, data: dict, prefix: str = ""):
@@ -41,4 +42,5 @@ class Plan(BaseModel):
             company_limit=col("limite_empresas") if prefix + "limite_empresas" in data
             else col("company_limit"),
             active=bool(col("ativo") if col("ativo") is not None else col("active")),
+            abacate_product_id=col("abacate_product_id") or col("abacate_product_id"),
         )

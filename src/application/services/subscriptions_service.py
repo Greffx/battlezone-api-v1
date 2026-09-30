@@ -10,6 +10,7 @@ from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.subscription import Subscription
 from application.services.plans_service import PlansService
+from infrastructure.clients.abacate_pay_client import AbacatePayClient
 from infrastructure.repositories.organizers_repository import (
     OrganizersRepository,
 )
@@ -31,25 +32,27 @@ class SubscriptionsService:
         subscriptions_repository: Optional[SubscriptionsRepository] = None,
         organizers_repository: Optional[OrganizersRepository] = None,
         plans_service: Optional[PlansService] = None,
+        abacate_pay_client: Optional[AbacatePayClient] = None,
     ):
         self._subscriptions_repository = (
             subscriptions_repository or SubscriptionsRepository()
         )
         self._plans_service = plans_service or PlansService()
         self._organizers_repository = organizers_repository or OrganizersRepository()
+        self._abacate_pay_client = abacate_pay_client or AbacatePayClient()
 
     def create_subscription(
         self,
         organizer: Organizer,
         plan_id: int,
-    ) -> Subscription:
+    ) -> dict:
         """Create subscriptions.json
 
         Args:
             organizer (Organizer): organizer object
             plan_id (int): plan id
         Returns:
-            Subscription object
+            dict with subscription info and checkout info
         Raises:
             SubscriptionException if any validation fails
         """
@@ -70,20 +73,31 @@ class SubscriptionsService:
 
         now = datetime.now()
 
+        checkout = self._abacate_pay_client.create_checkout(
+            product_id=plan.abacate_product_id,
+            external_id=f"organizer-{organizer.id}"
+        )
+
+        print(checkout)
+
         subscription = Subscription(
             organizer=organizer,
             plan=plan,
-            status=SubscriptionStatus.TRIAL,
+            status=SubscriptionStatus.PENDING,
             started_at=now,
             expires_at=now + timedelta(days=30),
             created_at=now,
+            payment_reference=checkout["data"]["id"]
         )
 
         subscription = self._subscriptions_repository.create(subscription=subscription)
 
         logger.info("Subscription created successfully.")
 
-        return subscription
+        return {
+            "subscription": subscription,
+            "checkout": checkout,
+        }
 
     def get_subscription_by_id(
         self,
