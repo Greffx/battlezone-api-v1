@@ -3,35 +3,48 @@
 """
 
 CREATE_ORGANIZER = """
-    INSERT INTO organizador (id_usuario, nome, email, telefone)
-    VALUES (%(user_id)s, %(name)s, %(email)s, %(phone)s)
+    INSERT INTO organizer (
+        user_id,
+        name,
+        email,
+        phone
+    )
+    VALUES (
+        %(user_id)s,
+        %(name)s,
+        %(email)s,
+        %(phone)s
+    )
     RETURNING id
 """
 
 UPDATE_ORGANIZER = """
-    UPDATE organizador
-    SET nome = %(name)s, email = %(email)s, telefone = %(phone)s
+    UPDATE organizer
+    SET
+        name = %(name)s,
+        email = %(email)s,
+        phone = %(phone)s
     WHERE id = %(id)s
 """
 
 GET_ORGANIZER_BY_ID = """
     SELECT
         id,
-        id_usuario,
-        nome,
+        user_id,
+        name,
         email,
-        telefone
-    FROM organizador
+        phone
+    FROM organizer
     WHERE id = %(id)s
 """
 
 GET_ORGANIZER_BY_USER = """
     SELECT
         id,
-        id_usuario,
-        nome,
+        user_id,
+        name,
         email,
-        telefone
-    FROM organizador
-    WHERE id_usuario = %(user_id)s
+        phone
+    FROM organizer
+    WHERE user_id = %(user_id)s
 """

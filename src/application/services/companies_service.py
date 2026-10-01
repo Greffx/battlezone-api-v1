@@ -73,7 +73,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions.json is inactive.")
+            raise ForbiddenException("The subscriptions is inactive.")
 
         actives = self._validate_company_limit(organizer=organizer, subscription=subscription)
 

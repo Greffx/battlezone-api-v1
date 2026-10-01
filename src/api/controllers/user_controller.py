@@ -9,10 +9,10 @@ from fastapi import APIRouter, HTTPException, Response
 from api.schemas.user_request_schemas import ResendVerificationRequest, UserRequest
 from application.services.users_service import UsersService
 
-user_controller = APIRouter()
+user_controller = APIRouter(prefix="/users", tags=["users"])
 
 
-@user_controller.post("/users")
+@user_controller.post("")
 def post_user(request: UserRequest) -> Response:
     """Post new user
 
@@ -33,7 +33,7 @@ def post_user(request: UserRequest) -> Response:
     return Response(status_code=HTTPStatus.CREATED)
 
 
-@user_controller.get("/users/verify")
+@user_controller.get("/verify")
 def verify_user_email(token: str) -> Response:
     """Verify email by jwt token
 
@@ -57,7 +57,7 @@ def verify_user_email(token: str) -> Response:
     )
 
 
-@user_controller.delete("/users/{email}/deactivate")
+@user_controller.delete("/{email}/deactivate")
 def delete_user(email: str) -> Response:
     """Logical delete user
 
@@ -73,7 +73,7 @@ def delete_user(email: str) -> Response:
     return Response(status_code=HTTPStatus.NO_CONTENT)
 
 
-@user_controller.post("/users/resend-verification", status_code=HTTPStatus.NO_CONTENT)
+@user_controller.post("/resend-verification", status_code=HTTPStatus.NO_CONTENT)
 def resend_verification(request: ResendVerificationRequest) -> Response:
     """Resend the email confirmation link
 

@@ -5,6 +5,8 @@
 import logging
 from typing import Optional
 
+from application.domain.models.organizer import Organizer
+from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
 from infrastructure.db.queries.subscription_queries import (
     CREATE_SUBSCRIPTION,
@@ -24,7 +26,7 @@ class SubscriptionsRepository:
     def __init__(self, connection: Optional[DbUtils] = None):
         self._conn = connection or DbUtils.connect()
 
-    def create(self, subscription: Subscription) -> Subscription:
+    def create(self, subscription: Subscription) -> Optional[Subscription]:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -47,7 +49,7 @@ class SubscriptionsRepository:
                 row = cur.fetchone()
                 self._conn.commit()
 
-                return Subscription.from_dict(row)
+                return self._build_subscription(row=row)
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
@@ -67,7 +69,10 @@ class SubscriptionsRepository:
                 )
                 row = cur.fetchone()
 
-                return Subscription.from_dict(row) if row else None
+                if row is None:
+                    return None
+
+                return self._build_subscription(row=row)
         except Exception as exc:
             logger.exception(exc)
             raise RepositoryException(
@@ -86,7 +91,10 @@ class SubscriptionsRepository:
                 )
                 row = cur.fetchone()
 
-                return Subscription.from_dict(row) if row else None
+                if row is None:
+                    return None
+
+                return self._build_subscription(row=row)
         except Exception as exc:
             logger.exception(exc)
             raise RepositoryException(
@@ -96,7 +104,7 @@ class SubscriptionsRepository:
     def update(
         self,
         subscription: Subscription,
-    ) -> Subscription:
+    ) -> Optional[Subscription]:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -115,10 +123,45 @@ class SubscriptionsRepository:
                 row = cur.fetchone()
                 self._conn.commit()
 
-                return Subscription.from_dict(row)
+                return self._build_subscription(row=row)
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while updating subscriptions.json: {exc}"
             ) from exc
+
+    @staticmethod
+    def _build_subscription(row: dict) -> Subscription:
+        """Helper method to build subscription object.
+
+        Args:
+            row (dict): subscription row
+        Returns:
+            Subscription: subscription object
+        """
+        organizer = Organizer.model_validate(
+            {
+                "id": row["organizer_id"],
+                "user_id": row["user_id"],
+                "name": row["name"],
+                "email": row["email"],
+                "phone": row["phone"],
+            }
+        )
+
+        plan = Plan.model_validate(
+            {
+                "id": row["plan_id"],
+                "name": row["plan_name"],
+                "price": row["plan_price"],
+                "billing_period": row["plan_billing_period"],
+                "company_limit": row["plan_company_limit"],
+                "abacate_product_id": row["abacate_product_id"],
+                "active": row["plan_active"],
+            }
+        )
+
+        return Subscription.model_validate(
+            {**row, "organizer": organizer, "plan": plan}
+        )

@@ -53,7 +53,7 @@ class UsersRepository:
                 self._conn.commit()
 
                 logger.debug("User created successfully on repo.")
-                return User.from_dict(row)
+                return User.model_validate(row)
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while creating user: {exc}") from exc
@@ -70,9 +70,9 @@ class UsersRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(GET_USER_BY_EMAIL, (email,))
+                cur.execute(GET_USER_BY_EMAIL, {"email": email})
                 row = cur.fetchone()
-                return User.from_dict(row) if row else None
+                return User.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(
@@ -141,7 +141,7 @@ class UsersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_USER_BY_USERNAME, {"username": username})
                 row = cur.fetchone()
-                return User.from_dict(row) if row else None
+                return User.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(

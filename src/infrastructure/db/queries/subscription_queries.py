@@ -1,11 +1,11 @@
 """
-@module: subscriptions.json queries
+@module: subscription queries
 """
 
 CREATE_SUBSCRIPTION = """
-    INSERT INTO assinatura (
-        id_organizador,
-        id_plano,
+    INSERT INTO subscription (
+        organizer_id,
+        plan_id,
         status,
         started_at,
         expires_at,
@@ -29,25 +29,29 @@ GET_SUBSCRIPTION_BY_ID = """
         s.started_at,
         s.expires_at,
         s.created_at,
+        s.payment_reference,
 
-        o.id AS organizador_id,
-        o.id_usuario,
-        o.nome,
+        o.id AS organizer_id,
+        o.user_id,
+        o.name,
         o.email,
-        o.telefone,
+        o.phone,
 
-        p.id AS plano_id,
-        p.nome AS plano_nome,
-        p.preco AS plano_preco,
-        p.periodicidade AS plano_periodicidade,
-        p.limite_empresas AS plano_limite_empresas,
-        p.ativo AS plano_ativo
+        p.id AS plan_id,
+        p.name AS plan_name,
+        p.price AS plan_price,
+        p.billing_period AS plan_billing_period,
+        p.company_limit AS plan_company_limit,
+        p.abacate_product_id,
+        p.active AS plan_active
 
-    FROM assinatura s
-    JOIN organizador o
-        ON o.id = s.id_organizador
-    JOIN plano p
-        ON p.id = s.id_plano
+    FROM subscription s
+
+    JOIN organizer o
+        ON o.id = s.organizer_id
+
+    JOIN plan p
+        ON p.id = s.plan_id
 
     WHERE s.id = %(id)s
 """
@@ -59,33 +63,37 @@ GET_SUBSCRIPTION_BY_ORGANIZER = """
         s.started_at,
         s.expires_at,
         s.created_at,
+        s.payment_reference,
 
-        o.id AS organizador_id,
-        o.id_usuario,
-        o.nome,
+        o.id AS organizer_id,
+        o.user_id,
+        o.name,
         o.email,
-        o.telefone,
+        o.phone,
 
-        p.id AS plano_id,
-        p.nome AS plano_nome,
-        p.preco AS plano_preco,
-        p.periodicidade AS plano_periodicidade,
-        p.limite_empresas AS plano_limite_empresas,
-        p.ativo AS plano_ativo
+        p.id AS plan_id,
+        p.name AS plan_name,
+        p.price AS plan_price,
+        p.billing_period AS plan_billing_period,
+        p.company_limit AS plan_company_limit,
+        p.abacate_product_id,
+        p.active AS plan_active
 
-    FROM assinatura s
-    JOIN organizador o
-        ON o.id = s.id_organizador
-    JOIN plano p
-        ON p.id = s.id_plano
+    FROM subscription s
 
-    WHERE s.id_organizador = %(organizer_id)s
+    JOIN organizer o
+        ON o.id = s.organizer_id
+
+    JOIN plan p
+        ON p.id = s.plan_id
+
+    WHERE s.organizer_id = %(organizer_id)s
 """
 
 UPDATE_SUBSCRIPTION = """
-    UPDATE assinatura
+    UPDATE subscription
     SET
-        id_plano = %(plan_id)s,
+        plan_id = %(plan_id)s,
         status = %(status)s,
         expires_at = %(expires_at)s
     WHERE id = %(id)s

@@ -3,6 +3,7 @@
 """
 
 from datetime import datetime
+from typing import Optional
 
 from api.schemas.common_schemas import ApiModel
 
@@ -23,4 +24,4 @@ class SubscriptionResponse(ApiModel):
 class CreateSubscriptionResponse(ApiModel):
     """Create subscription response schema"""
     subscription: SubscriptionResponse
-    checkout_url: str
+    checkout_url: Optional[str] = None

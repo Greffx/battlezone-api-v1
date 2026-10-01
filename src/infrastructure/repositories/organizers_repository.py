@@ -49,7 +49,7 @@ class OrganizersRepository:
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer_id})
                 row = cur.fetchone()
                 self._conn.commit()
-                return Organizer.from_dict(row)
+                return Organizer.model_validate(row)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -69,7 +69,7 @@ class OrganizersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer_id})
                 row = cur.fetchone()
-                return Organizer.from_dict(row) if row else None
+                return Organizer.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching organizer by id: {exc}") from exc
@@ -88,7 +88,7 @@ class OrganizersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_ORGANIZER_BY_USER, {"user_id": user_id})
                 row = cur.fetchone()
-                return Organizer.from_dict(row) if row else None
+                return Organizer.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching organizer by user: {exc}") from exc
@@ -117,7 +117,7 @@ class OrganizersRepository:
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer.id})
                 row = cur.fetchone()
                 self._conn.commit()
-                return Organizer.from_dict(row)
+                return Organizer.model_validate(row)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)

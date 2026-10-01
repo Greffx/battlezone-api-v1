@@ -5,6 +5,7 @@
 import logging
 from typing import Optional
 
+from application.domain.enums.roles import Roles
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from infrastructure.repositories.organizers_repository import OrganizersRepository
@@ -49,11 +50,13 @@ class OrganizersService:
         if self._repo.get_by_user_id(user_id=user.id):
             raise ConflictException("This user already has an organizer profile.")
 
+        #TODO: como só tem o organizer, tem que ver como vai ser as roles e criação dos lojistas.
         organizer = Organizer(
             user_id=user.id,
             name=name or user.name,
             email=email or user.email,
             phone=phone or user.phone,
+            role=Roles.OWNER
         )
 
         logger.info("Creating organizer profile.")

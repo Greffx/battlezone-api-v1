@@ -17,10 +17,10 @@ from application.domain.models.user import User
 from application.services.organizers_service import OrganizersService
 from application.services.subscriptions_service import SubscriptionsService
 
-subscriptions_controller = APIRouter()
+subscriptions_controller = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
 
 
-@subscriptions_controller.post("/subscriptions", status_code=HTTPStatus.CREATED)
+@subscriptions_controller.post("", status_code=HTTPStatus.CREATED)
 def create_subscription(
     request: SubscriptionRequest,
     user: User = Depends(get_current_user),
@@ -43,14 +43,18 @@ def create_subscription(
         plan_id=request.plan_id,
     )
 
+    checkout = result.get("checkout")
+
     return CreateSubscriptionResponse(
         subscription=subscription_mapper.to_response(result["subscription"]),
-        checkout_url=result["checkout"]["url"],
+        checkout_url=(
+            checkout["data"]["url"] if checkout and checkout.get("data") else None
+        ),
     )
 
 
 @subscriptions_controller.get(
-    "/subscriptions/me",
+    "/me",
     response_model=SubscriptionResponse,
 )
 def get_my_subscription(

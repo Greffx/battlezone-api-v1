@@ -10,4 +10,4 @@ class Roles(StrEnum):
     """
 
     PLAYER = "player"
-    MANAGER = "manager"
+    OWNER = "owner"

@@ -46,7 +46,7 @@ class SubscriptionsService:
         organizer: Organizer,
         plan_id: int,
     ) -> dict:
-        """Create subscriptions.json
+        """Create subscriptions
 
         Args:
             organizer (Organizer): organizer object
@@ -69,13 +69,32 @@ class SubscriptionsService:
         )
 
         if existing_subscription:
-            raise SubscriptionException("Organizer already has a subscriptions.json.")
+            logger.info("Subscription already exists.")
+            raise SubscriptionException("Organizer already has a subscriptions.")
 
         now = datetime.now()
 
+        # trial plan we are going to take care of it, no need to get payment gateway involve
+        if not plan.abacate_product_id:
+            subscription = Subscription(
+                organizer=organizer,
+                plan=plan,
+                status=SubscriptionStatus.ACTIVE,
+                started_at=now,
+                expires_at=now + timedelta(days=30),
+                created_at=now,
+                payment_reference=None,
+            )
+
+            subscription = self._subscriptions_repository.create(subscription)
+
+            return {
+                "subscription": subscription,
+                "checkout": None,
+            }
+
         checkout = self._abacate_pay_client.create_checkout(
-            product_id=plan.abacate_product_id,
-            external_id=f"organizer-{organizer.id}"
+            product_id=plan.abacate_product_id, external_id=f"organizer-{organizer.id}"
         )
 
         print(checkout)
@@ -87,7 +106,7 @@ class SubscriptionsService:
             started_at=now,
             expires_at=now + timedelta(days=30),
             created_at=now,
-            payment_reference=checkout["data"]["id"]
+            payment_reference=checkout["data"]["id"],
         )
 
         subscription = self._subscriptions_repository.create(subscription=subscription)
@@ -103,10 +122,10 @@ class SubscriptionsService:
         self,
         subscription_id: int,
     ) -> Subscription:
-        """Get subscriptions.json by id
+        """Get subscriptions by id
 
         Args:
-            subscription_id (int): subscriptions.json id
+            subscription_id (int): subscriptions id
         Returns:
             Subscription object
         Raises:
@@ -126,7 +145,7 @@ class SubscriptionsService:
         self,
         organizer_id: int,
     ) -> Subscription:
-        """Get subscriptions.json by organizer
+        """Get subscriptions by organizer
 
         Args:
             organizer_id (int): organizer id
@@ -149,12 +168,12 @@ class SubscriptionsService:
         self,
         organizer_id: int,
     ) -> Subscription:
-        """Activate subscriptions.json
+        """Activate subscriptions
 
         Args:
             organizer_id (int): organizer id
         Returns:
-            Activated subscriptions.json object
+            Activated subscriptions object
         """
 
         subscription = self.get_subscription_by_organizer_id(organizer_id)
@@ -167,12 +186,12 @@ class SubscriptionsService:
         self,
         organizer_id: int,
     ) -> bool:
-        """Validate subscriptions.json
+        """Validate subscriptions
 
         Args:
             organizer_id (int): organizer id
         Returns:
-            subscriptions.json validation status
+            subscriptions validation status
         """
 
         subscription = self.get_subscription_by_organizer_id(organizer_id)

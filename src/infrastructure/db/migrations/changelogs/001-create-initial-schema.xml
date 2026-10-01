@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <changeSet id="001-create-users" author="matheus">
+    <createTable tableName="users">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="name" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="email" type="VARCHAR(255)">
+        <constraints nullable="false" unique="true" uniqueConstraintName="uq_user_email"/>
+      </column>
+      <column name="phone" type="VARCHAR(20)"/>
+      <column name="status" type="BOOLEAN" defaultValueBoolean="true">
+        <constraints nullable="false"/>
+      </column>
+      <column name="password" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <rollback>
+      <dropTable tableName="users"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="002-create-address" author="matheus">
+    <createTable tableName="address">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="street" type="VARCHAR(255)"/>
+      <column name="city" type="VARCHAR(120)"/>
+      <column name="state" type="VARCHAR(2)"/>
+      <column name="zip_code" type="VARCHAR(9)"/>
+    </createTable>
+    <rollback>
+      <dropTable tableName="address"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="003-create-organizer" author="matheus">
+    <createTable tableName="organizer">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="user_id" type="BIGINT">
+        <constraints nullable="false" foreignKeyName="fk_organizer_user" references="users(id)"/>
+      </column>
+      <column name="name" type="VARCHAR(255)"/>
+      <column name="email" type="VARCHAR(255)"/>
+      <column name="phone" type="VARCHAR(20)"/>
+      <column name="role" type="VARCHAR(30)"/>
+    </createTable>
+    <rollback>
+      <dropTable tableName="organizer"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="004-create-company" author="matheus">
+    <createTable tableName="company">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="address_id" type="BIGINT">
+        <constraints foreignKeyName="fk_company_address" references="address(id)"/>
+      </column>
+      <column name="name" type="VARCHAR(255)"/>
+      <column name="email" type="VARCHAR(255)"/>
+      <column name="cnpj" type="VARCHAR(18)">
+        <constraints unique="true" uniqueConstraintName="uq_company_cnpj"/>
+      </column>
+    </createTable>
+    <rollback>
+      <dropTable tableName="company"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="005-create-player" author="matheus">
+    <createTable tableName="player">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="user_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_user" references="users(id)"/>
+      </column>
+      <column name="address_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_address" references="address(id)"/>
+      </column>
+      <column name="name" type="VARCHAR(255)"/>
+      <column name="email" type="VARCHAR(255)"/>
+      <column name="phone" type="VARCHAR(20)"/>
+      <column name="score" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="wins" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="losses" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <rollback>
+      <dropTable tableName="player"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="006-create-achievement" author="matheus">
+    <createTable tableName="achievement">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints foreignKeyName="fk_achievement_player" references="player(id)"/>
+      </column>
+      <column name="name" type="VARCHAR(255)"/>
+      <column name="description" type="TEXT"/>
+      <column name="acquired_at" type="TIMESTAMP"/>
+    </createTable>
+    <rollback>
+      <dropTable tableName="achievement"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="007-create-ranking" author="matheus">
+    <createTable tableName="ranking">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints nullable="false" foreignKeyName="fk_ranking_player" references="player(id)"/>
+      </column>
+      <column name="score" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <rollback>
+      <dropTable tableName="ranking"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="008-create-tournament" author="matheus">
+    <createTable tableName="tournament">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="organizer_id" type="BIGINT">
+        <constraints nullable="false" foreignKeyName="fk_tournament_organizer"
+                     references="organizer(id)"/>
+      </column>
+      <column name="address_id" type="BIGINT">
+        <constraints foreignKeyName="fk_tournament_address" references="address(id)"/>
+      </column>
+      <column name="name" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="category" type="VARCHAR(60)"/>
+      <column name="players_qty" type="INTEGER"/>
+      <column name="start_date" type="TIMESTAMP"/>
+      <column name="end_date" type="TIMESTAMP"/>
+      <column name="registrations" type="BOOLEAN" defaultValueBoolean="true">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <rollback>
+      <dropTable tableName="tournament"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="009-create-registration" author="matheus">
+    <createTable tableName="registration">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints nullable="false" foreignKeyName="fk_registration_player" references="player(id)"/>
+      </column>
+      <column name="tournament_id" type="BIGINT">
+        <constraints nullable="false" foreignKeyName="fk_registration_tournament"
+                     references="tournament(id)"/>
+      </column>
+      <column name="status" type="VARCHAR(30)"/>
+      <column name="registered_at" type="TIMESTAMP"/>
+    </createTable>
+    <addUniqueConstraint tableName="registration"
+                         columnNames="player_id, tournament_id"
+                         constraintName="uq_registration_player_tournament"/>
+    <rollback>
+      <dropTable tableName="registration"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
