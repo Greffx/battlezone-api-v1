@@ -38,6 +38,7 @@ def login(request: UserLoginRequest) -> JSONResponse:
         return JSONResponse(
             status_code=HTTPStatus.OK, content={"token": token, "token_type": "bearer"}
         )
+    #todo: criar exc general handler
     except UserException as exc:
         raise HTTPException(
             status_code=HTTPStatus.UNAUTHORIZED,

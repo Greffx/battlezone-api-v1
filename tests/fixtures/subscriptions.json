@@ -4,7 +4,8 @@
     "status": "active",
     "started_at": "2026-01-01T00:00:00",
     "expires_at": "2026-02-01T00:00:00",
-    "created_at": "2026-01-01T00:00:00"
+    "created_at": "2026-01-01T00:00:00",
+    "payment_reference": "mock_payment_reference"
   },
   "subscription_with_joins": {
     "id": 1,

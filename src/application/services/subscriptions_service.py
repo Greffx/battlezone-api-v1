@@ -97,8 +97,6 @@ class SubscriptionsService:
             product_id=plan.abacate_product_id, external_id=f"organizer-{organizer.id}"
         )
 
-        print(checkout)
-
         subscription = Subscription(
             organizer=organizer,
             plan=plan,
@@ -164,19 +162,28 @@ class SubscriptionsService:
 
         return subscription
 
-    def activate_subscription(
+    def activate_subscription_by_payment_reference(
         self,
-        organizer_id: int,
+        payment_reference: str,
     ) -> Subscription:
-        """Activate subscriptions
+        """Activate subscription by payment reference
 
         Args:
-            organizer_id (int): organizer id
+            payment_reference (str): payment reference
         Returns:
-            Activated subscriptions object
+            Subscription object
+        Raises:
+            SubscriptionException if any validation fails
         """
 
-        subscription = self.get_subscription_by_organizer_id(organizer_id)
+        subscription = self._subscriptions_repository.get_by_payment_reference(
+            payment_reference=payment_reference
+        )
+
+        if not subscription:
+            raise SubscriptionException("Subscription not found.")
+
+        #monthly like, need to think if we need annually
         subscription.status = SubscriptionStatus.ACTIVE
         subscription.expires_at = datetime.now() + timedelta(days=30)
 

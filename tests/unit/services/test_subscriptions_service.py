@@ -184,7 +184,7 @@ class TestSubscriptionsService(TestCase):
             self.subscription_model
         )
 
-        result = self.sut.activate_subscription(
+        result = self.sut.activate_subscription_by_payment_reference(
             self.organizer_model.id
         )
 

@@ -17,6 +17,7 @@ from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
+from api.webhooks.abacate_pay_webhooks import abacate_pay_webhook
 # from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
 
@@ -41,6 +42,7 @@ app.include_router(organizer_controller)
 app.include_router(company_controller)
 app.include_router(plan_controller)
 app.include_router(subscriptions_controller)
+app.include_router(abacate_pay_webhook)
 
 
 @app.exception_handler(Exception)

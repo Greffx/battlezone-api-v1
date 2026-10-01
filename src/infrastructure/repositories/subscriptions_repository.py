@@ -13,6 +13,7 @@ from infrastructure.db.queries.subscription_queries import (
     GET_SUBSCRIPTION_BY_ID,
     GET_SUBSCRIPTION_BY_ORGANIZER,
     UPDATE_SUBSCRIPTION,
+    GET_SUBSCRIPTION_BY_PAYMENT_REFERENCE,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -27,6 +28,15 @@ class SubscriptionsRepository:
         self._conn = connection or DbUtils.connect()
 
     def create(self, subscription: Subscription) -> Optional[Subscription]:
+        """Creates subscription.
+
+        Args:
+            subscription (Subscription): subscription object
+        Returns:
+            Optional[Subscription]: subscription object
+        Raises:
+            RepositoryException: when subscription is invalid
+        """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -38,6 +48,7 @@ class SubscriptionsRepository:
                         "started_at": subscription.started_at,
                         "expires_at": subscription.expires_at,
                         "created_at": subscription.created_at,
+                        "payment_reference": subscription.payment_reference,
                     },
                 )
                 subscription_id = cur.fetchone()["id"]
@@ -61,6 +72,15 @@ class SubscriptionsRepository:
         self,
         subscription_id: int,
     ) -> Optional[Subscription]:
+        """Gets subscription by id.
+
+        Args:
+            subscription_id (int): subscription id
+        Returns:
+            Optional[Subscription]: subscription object
+        Raises:
+            RepositoryException: when subscription_id is invalid
+        """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -83,6 +103,15 @@ class SubscriptionsRepository:
         self,
         organizer_id: int,
     ) -> Optional[Subscription]:
+        """Gets subscription by organizer id.
+
+        Args:
+            organizer_id (int): organizer id
+        Returns:
+            Optional[Subscription]: subscription object
+        Raises:
+            RepositoryException: when organizer_id is invalid
+        """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -104,7 +133,16 @@ class SubscriptionsRepository:
     def update(
         self,
         subscription: Subscription,
-    ) -> Optional[Subscription]:
+    ) -> Subscription:
+        """Updates subscription.
+
+        Args:
+            subscription (Subscription): subscription object
+        Returns:
+            Optional[Subscription]: subscription object
+        Raises:
+            RepositoryException: when subscription is invalid
+        """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -129,6 +167,39 @@ class SubscriptionsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while updating subscriptions.json: {exc}"
+            ) from exc
+
+    def get_by_payment_reference(
+        self,
+        payment_reference: str,
+    ) -> Optional[Subscription]:
+        """Gets subscription by payment reference.
+
+        Args:
+            payment_reference (str): payment reference
+        Returns:
+            Optional[Subscription]: subscription object
+        Raises:
+            RepositoryException: when payment reference is invalid
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    GET_SUBSCRIPTION_BY_PAYMENT_REFERENCE,
+                    {"payment_reference": payment_reference},
+                )
+
+                row = cur.fetchone()
+
+                if row is None:
+                    return None
+
+                return self._build_subscription(row=row)
+
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while searching subscription by payment reference: {exc}"
             ) from exc
 
     @staticmethod
