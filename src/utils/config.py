@@ -53,3 +53,9 @@ class ApiConfig:
     def email_sender(cls):
         """Email sender"""
         return os.getenv("EMAIL_SENDER", "onboarding@resend.dev")
+
+    @classmethod
+    def abacate_pay_key(cls):
+        """AbatePay key"""
+        return os.getenv("ABACATE_PAY_KEY")
+

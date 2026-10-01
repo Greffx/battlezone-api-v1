@@ -1,0 +1,229 @@
+"""
+@module: test_subscriptions_service
+"""
+
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from application.domain.models.organizer import Organizer
+from application.domain.models.plan import Plan
+from application.domain.models.subscription import Subscription
+from application.services.subscriptions_service import (
+    SubscriptionsService,
+)
+from utils.exceptions.common_exceptions import (
+    SubscriptionException,
+)
+
+
+@pytest.mark.usefixtures(
+    "user",
+    "plan",
+    "organizer",
+    "subscription",
+    "subscription_with_joins",
+)
+class TestSubscriptionsService(TestCase):
+    """Test SubscriptionsService class"""
+
+    def setUp(self):
+        self.subscriptions_repository = MagicMock()
+        self.organizers_repository = MagicMock()
+        self.plans_service = MagicMock()
+
+        self.sut = SubscriptionsService(
+            subscriptions_repository=self.subscriptions_repository,
+            organizers_repository=self.organizers_repository,
+            plans_service=self.plans_service,
+        )
+
+        self.plan_model = Plan(**self.plan)
+        self.organizer_model = Organizer(**self.organizer)
+
+        self.subscription_model = Subscription(
+            **{
+                **self.subscription,
+                "status": self.subscription["status"],
+            },
+            organizer=self.organizer_model,
+            plan=self.plan_model,
+        )
+
+    def test_create_subscription_success(self):
+        """Test creating subscription successfully"""
+
+        self.plans_service.get_available.return_value = self.plan_model
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = None
+
+        self.subscriptions_repository.create.return_value = (
+            self.subscription_model
+        )
+
+        result = self.sut.create_subscription(
+            organizer=self.organizer_model,
+            plan_id=self.plan_model.id,
+        )
+
+        self.assertIsNotNone(result)
+
+        self.plans_service.get_available.assert_called_once_with(
+            plan_id=self.plan_model.id
+        )
+
+        self.subscriptions_repository.create.assert_called_once()
+
+    def test_create_subscription_plan_not_found(self):
+        """Test create subscription with nonexistent plan"""
+
+        self.plans_service.get_available.return_value = None
+
+        with self.assertRaises(SubscriptionException):
+            self.sut.create_subscription(
+                organizer=self.organizer_model,
+                plan_id=999,
+            )
+
+    def test_create_subscription_plan_inactive(self):
+        """Test create subscription with inactive plan"""
+
+        inactive_plan = Plan(
+            **{
+                **self.plan,
+                "active": False,
+            }
+        )
+
+        self.plans_service.get_available.return_value = (
+            inactive_plan
+        )
+
+        with self.assertRaises(SubscriptionException):
+            self.sut.create_subscription(
+                organizer=self.organizer_model,
+                plan_id=inactive_plan.id,
+            )
+
+    def test_create_subscription_already_exists(self):
+        """Test organizer already has subscription"""
+
+        self.plans_service.get_available.return_value = self.plan_model
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = (
+            self.subscription_model
+        )
+
+        with self.assertRaises(SubscriptionException):
+            self.sut.create_subscription(
+                organizer=self.organizer_model,
+                plan_id=self.plan_model.id,
+            )
+
+    def test_get_subscription_by_id_success(self):
+        """Test get subscription by id"""
+
+        self.subscriptions_repository.get_by_id.return_value = (
+            self.subscription_model
+        )
+
+        result = self.sut.get_subscription_by_id(1)
+
+        self.assertIsNotNone(result)
+
+        self.subscriptions_repository.get_by_id.assert_called_once_with(
+            subscription_id=1
+        )
+
+    def test_get_subscription_by_id_not_found(self):
+        """Test get subscription by id not found"""
+
+        self.subscriptions_repository.get_by_id.return_value = None
+
+        with self.assertRaises(SubscriptionException):
+            self.sut.get_subscription_by_id(1)
+
+    def test_get_subscription_by_organizer_success(self):
+        """Test get subscription by organizer"""
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = (
+            self.subscription_model
+        )
+
+        result = self.sut.get_subscription_by_organizer_id(
+            self.organizer_model.id
+        )
+
+        self.assertIsNotNone(result)
+
+        self.subscriptions_repository.get_by_organizer_id.assert_called_once_with(
+            organizer_id=self.organizer_model.id
+        )
+
+    def test_get_subscription_by_organizer_not_found(self):
+        """Test get subscription by organizer not found"""
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = None
+
+        with self.assertRaises(SubscriptionException):
+            self.sut.get_subscription_by_organizer_id(
+                self.organizer_model.id
+            )
+
+    def test_activate_subscription_success(self):
+        """Test activate subscription"""
+
+        self.subscription_model.status = "trial"
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = (
+            self.subscription_model
+        )
+
+        self.subscriptions_repository.update.return_value = (
+            self.subscription_model
+        )
+
+        result = self.sut.activate_subscription_by_payment_reference(
+            self.organizer_model.id
+        )
+
+        self.assertIsNotNone(result)
+
+        self.subscriptions_repository.update.assert_called_once()
+
+    def test_validate_subscription_true(self):
+        """Test validate active subscription"""
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = (
+            self.subscription_model
+        )
+
+        with patch.object(
+            Subscription,
+            "can_use_platform",
+            return_value=True,
+        ):
+            result = self.sut.validate_subscription(
+                organizer_id=self.organizer_model.id
+            )
+
+        self.assertTrue(result)
+
+    def test_validate_subscription_false(self):
+        """Test validate invalid subscription"""
+
+        self.subscriptions_repository.get_by_organizer_id.return_value = (
+            self.subscription_model
+        )
+
+        with patch.object(
+            Subscription,
+            "can_use_platform",
+            return_value=False,
+        ):
+            result = self.sut.validate_subscription(
+                organizer_id=self.organizer_model.id
+            )
+
+        self.assertFalse(result)

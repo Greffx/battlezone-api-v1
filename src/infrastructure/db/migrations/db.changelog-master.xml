@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog
-        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
-        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="
+            http://www.liquibase.org/xml/ns/dbchangelog
             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
-    <include file="changelogs/001-create-schema.xml" relativeToChangelogFile="true"/>
-    <include file="changelogs/002-organizador-empresa.xml" relativeToChangelogFile="true"/>
-    <include file="changelogs/003-plano.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/001-create-initial-schema.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/002-create-organizer-company.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/003-create-plan.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/004-create-subscription.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

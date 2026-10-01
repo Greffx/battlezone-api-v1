@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from api.dependencies.auth import get_current_user
+from api.validation.user_auth import get_current_user
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.user import User

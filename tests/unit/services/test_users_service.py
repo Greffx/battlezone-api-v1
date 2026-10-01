@@ -73,51 +73,45 @@ class TestUsersService(TestCase):
 
     def test_verify_user_email_success(self):
         """Test verify_user_email with valid token"""
-        token_payload = {"sub": self.user["email"]}
-        token = jwt.encode(token_payload, "secret", algorithm="HS256")
 
-        with patch(
-            "application.services.users_service.ApiConfig.jwt_secret_key",
-            return_value="secret",
-        ):
-            self.repo.get_by_email.return_value = User(**self.user)
+        self.security_service.decode_token.return_value = {"sub": self.user["email"]}
 
-            result = self.sut.verify_user_email(token)
+        self.repo.get_by_email.return_value = User(**self.user)
 
-            self.assertTrue(result)
-            self.repo.activate_user.assert_called_once()
+        result = self.sut.verify_user_email("fake_token")
+
+        self.assertTrue(result)
+
+        self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
+
+        self.repo.activate_user.assert_called_once()
 
     def test_verify_user_email_user_not_found(self):
-        """Test verify_user_email raises ProcessingError if user not found"""
-        token_payload = {"sub": self.user["email"]}
-        token = jwt.encode(token_payload, "secret", algorithm="HS256")
+        """Test verify_user_email raises UserException if user not found"""
 
-        with patch(
-            "application.services.users_service.ApiConfig.jwt_secret_key",
-            return_value="secret",
-        ):
-            self.repo.get_by_email.return_value = None
+        self.security_service.decode_token.return_value = {"sub": self.user["email"]}
 
-            with self.assertRaises(UserException):
-                self.sut.verify_user_email(token)
+        self.repo.get_by_email.return_value = None
+
+        with self.assertRaises(UserException):
+            self.sut.verify_user_email("fake_token")
 
     def test_verify_user_email_expired_token(self):
         """Test verify_user_email raises InvalidEmailException if token expired"""
-        with patch(
-            "application.services.users_service.jwt.decode",
-            side_effect=jwt.ExpiredSignatureError,
-        ):
-            with self.assertRaises(InvalidEmailException):
-                self.sut.verify_user_email("fake_token")
+        self.security_service.decode_token.side_effect = InvalidEmailException(
+            "Expired token."
+        )
+
+        with self.assertRaises(InvalidEmailException):
+            self.sut.verify_user_email("fake_token")
 
     def test_verify_user_email_invalid_token(self):
         """Test verify_user_email raises InvalidEmailException if token invalid"""
-        with patch(
-            "application.services.users_service.jwt.decode",
-            side_effect=jwt.InvalidTokenError,
-        ):
-            with self.assertRaises(InvalidEmailException):
-                self.sut.verify_user_email("fake_token")
+        self.security_service.decode_token.side_effect = InvalidEmailException(
+            "Invalid token."
+        )
+        with self.assertRaises(InvalidEmailException):
+            self.sut.verify_user_email("fake_token")
 
     def test_delete_user_success(self):
         """Test delete_user successfully deletes user"""

@@ -1,16 +1,19 @@
 """
 @module: test_companies_service
 """
+from datetime import datetime, timedelta
 from unittest import TestCase
 from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
 
+from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
 from application.domain.models.plan import Plan
+from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
 from utils.exceptions.common_exceptions import (
@@ -42,9 +45,12 @@ class TestCompaniesService(TestCase):
     def setUp(self):
         self.repo = MagicMock()
         self.organizers_service = MagicMock()
+        self.subscriptions_service = MagicMock()
+
         self.sut = CompaniesService(
             repo=self.repo,
             organizers_service=self.organizers_service,
+            subscriptions_service=self.subscriptions_service,
         )
 
     def _login_as(self, plan: Plan = NORMAL) -> User:
@@ -54,8 +60,19 @@ class TestCompaniesService(TestCase):
             user_id=self.user["id"],
             name=self.user["name"],
             email=self.user["email"],
-            plan=plan,
         )
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            Subscription(
+                id=1,
+                organizer=self.organizers_service.require_profile.return_value,
+                plan=plan,
+                status=SubscriptionStatus.ACTIVE,
+                started_at=datetime.now(),
+                expires_at=datetime.now() + timedelta(days=30),
+                created_at=datetime.now(),
+            )
+        )
+
         return User(**self.user)
 
     @staticmethod

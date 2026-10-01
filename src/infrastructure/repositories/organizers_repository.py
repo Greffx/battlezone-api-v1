@@ -8,10 +8,9 @@ from typing import Optional
 from application.domain.models.organizer import Organizer
 from infrastructure.db.queries.organizer_queries import (
     CREATE_ORGANIZER,
-    GET_ORGANIZER_BY_ID,
-    GET_ORGANIZER_BY_USER,
     UPDATE_ORGANIZER,
-    UPDATE_ORGANIZER_PLAN,
+    GET_ORGANIZER_BY_ID,
+    GET_ORGANIZER_BY_USER
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -29,9 +28,9 @@ class OrganizersRepository:
         """Create a new organizer profile
 
         Args:
-            organizer (Organizer): organizer to persist, with its plan chosen
+            organizer (Organizer): organizer to persist
         Returns:
-            Organizer: organizer with the generated id and the plan loaded
+            Organizer: organizer with the generated id
         Raises:
             RepositoryException: when the insert fails
         """
@@ -44,14 +43,13 @@ class OrganizersRepository:
                         "name": organizer.name,
                         "email": organizer.email,
                         "phone": organizer.phone,
-                        "plan_id": organizer.plan.id,
                     },
                 )
                 organizer_id = cur.fetchone()["id"]
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer_id})
                 row = cur.fetchone()
                 self._conn.commit()
-                return Organizer.from_dict(row)
+                return Organizer.model_validate(row)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -71,7 +69,7 @@ class OrganizersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer_id})
                 row = cur.fetchone()
-                return Organizer.from_dict(row) if row else None
+                return Organizer.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching organizer by id: {exc}") from exc
@@ -90,7 +88,7 @@ class OrganizersRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_ORGANIZER_BY_USER, {"user_id": user_id})
                 row = cur.fetchone()
-                return Organizer.from_dict(row) if row else None
+                return Organizer.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching organizer by user: {exc}") from exc
@@ -119,31 +117,8 @@ class OrganizersRepository:
                 cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer.id})
                 row = cur.fetchone()
                 self._conn.commit()
-                return Organizer.from_dict(row)
+                return Organizer.model_validate(row)
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(f"Error while updating organizer: {exc}") from exc
-
-    def update_plan(self, organizer_id: int, plan_id: int) -> Organizer:
-        """Change the subscription plan of an organizer
-
-        Args:
-            organizer_id (int): organizer id
-            plan_id (int): id of the new plan
-        Returns:
-            Organizer: organizer as stored, with the new plan loaded
-        Raises:
-            RepositoryException: when the update fails
-        """
-        try:
-            with self._conn.cursor() as cur:
-                cur.execute(UPDATE_ORGANIZER_PLAN, {"id": organizer_id, "plan_id": plan_id})
-                cur.execute(GET_ORGANIZER_BY_ID, {"id": organizer_id})
-                row = cur.fetchone()
-                self._conn.commit()
-                return Organizer.from_dict(row)
-        except Exception as exc:
-            self._conn.rollback()
-            logger.error(exc)
-            raise RepositoryException(f"Error while updating organizer plan: {exc}") from exc

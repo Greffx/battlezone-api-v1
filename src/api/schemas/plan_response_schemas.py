@@ -10,7 +10,7 @@ from api.schemas.common_schemas import ApiModel
 class PlanResponse(ApiModel):
     """Subscription plan as returned by the API."""
 
-    id: int
+    id: Optional[int] = None
     name: str
     price: float
     billing_period: str

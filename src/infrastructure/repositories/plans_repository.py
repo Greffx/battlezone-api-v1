@@ -34,7 +34,7 @@ class PlansRepository:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(LIST_ACTIVE_PLANS)
-                return [Plan.from_dict(row) for row in cur.fetchall()]
+                return [Plan.model_validate(row) for row in cur.fetchall()]
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while listing plans: {exc}") from exc
@@ -53,7 +53,7 @@ class PlansRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_PLAN_BY_ID, {"id": plan_id})
                 row = cur.fetchone()
-                return Plan.from_dict(row) if row else None
+                return Plan.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching plan by id: {exc}") from exc
@@ -70,7 +70,7 @@ class PlansRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_DEFAULT_PLAN)
                 row = cur.fetchone()
-                return Plan.from_dict(row) if row else None
+                return Plan.model_validate(row) if row else None
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching default plan: {exc}") from exc

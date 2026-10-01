@@ -3,82 +3,144 @@
 """
 
 CREATE_ADDRESS = """
-    INSERT INTO endereco (rua, cidade, estado, cep)
+    INSERT INTO address (street, city, state, zip_code)
     VALUES (%(street)s, %(city)s, %(state)s, %(zip_code)s)
-    RETURNING id, rua, cidade, estado, cep
+    RETURNING id, street, city, state, zip_code
 """
 
 UPDATE_ADDRESS = """
-    UPDATE endereco
-    SET rua = %(street)s, cidade = %(city)s, estado = %(state)s, cep = %(zip_code)s
+    UPDATE address
+    SET street = %(street)s,
+        city = %(city)s,
+        state = %(state)s,
+        zip_code = %(zip_code)s
     WHERE id = %(id)s
-    RETURNING id, rua, cidade, estado, cep
+    RETURNING id, street, city, state, zip_code
 """
 
 CREATE_COMPANY = """
-    INSERT INTO empresa (
-        id_organizador, id_endereco, nome, email, cnpj, telefone, matriz, ativo
+    INSERT INTO company (
+        organizer_id,
+        address_id,
+        name,
+        email,
+        cnpj,
+        phone,
+        is_headquarters,
+        active
     )
     VALUES (
-        %(organizer_id)s, %(address_id)s, %(name)s, %(email)s, %(cnpj)s,
-        %(phone)s, %(is_headquarters)s, TRUE
+        %(organizer_id)s,
+        %(address_id)s,
+        %(name)s,
+        %(email)s,
+        %(cnpj)s,
+        %(phone)s,
+        %(is_headquarters)s,
+        TRUE
     )
-    RETURNING id, id_organizador, id_endereco, nome, email, cnpj, telefone, matriz, ativo
+    RETURNING
+        id,
+        organizer_id,
+        address_id,
+        name,
+        email,
+        cnpj,
+        phone,
+        is_headquarters,
+        active
 """
 
 GET_COMPANY_BY_ID = """
-    SELECT e.id, e.id_organizador, e.id_endereco, e.nome, e.email, e.cnpj,
-           e.telefone, e.matriz, e.ativo,
-           en.rua, en.cidade, en.estado, en.cep
-    FROM empresa e
-    LEFT JOIN endereco en ON en.id = e.id_endereco
-    WHERE e.id = %(id)s
+    SELECT
+        c.id,
+        c.organizer_id,
+        c.address_id,
+        c.name,
+        c.email,
+        c.cnpj,
+        c.phone,
+        c.is_headquarters,
+        c.active,
+        a.street,
+        a.city,
+        a.state,
+        a.zip_code
+    FROM company c
+    LEFT JOIN address a ON a.id = c.address_id
+    WHERE c.id = %(id)s
 """
 
 CNPJ_EXISTS = """
     SELECT 1
-    FROM empresa
+    FROM company
     WHERE cnpj = %(cnpj)s
 """
 
 LIST_COMPANIES_BY_ORGANIZER = """
-    SELECT e.id, e.id_organizador, e.id_endereco, e.nome, e.email, e.cnpj,
-           e.telefone, e.matriz, e.ativo,
-           en.rua, en.cidade, en.estado, en.cep
-    FROM empresa e
-    LEFT JOIN endereco en ON en.id = e.id_endereco
-    WHERE e.id_organizador = %(organizer_id)s
-    ORDER BY e.matriz DESC, e.id
+    SELECT
+        c.id,
+        c.organizer_id,
+        c.address_id,
+        c.name,
+        c.email,
+        c.cnpj,
+        c.phone,
+        c.is_headquarters,
+        c.active,
+        a.street,
+        a.city,
+        a.state,
+        a.zip_code
+    FROM company c
+    LEFT JOIN address a ON a.id = c.address_id
+    WHERE c.organizer_id = %(organizer_id)s
+    ORDER BY c.is_headquarters DESC, c.id
 """
 
 COUNT_ACTIVE_COMPANIES_BY_ORGANIZER = """
     SELECT COUNT(*) AS total
-    FROM empresa
-    WHERE id_organizador = %(organizer_id)s AND ativo = TRUE
+    FROM company
+    WHERE organizer_id = %(organizer_id)s
+      AND active = TRUE
 """
 
 UPDATE_COMPANY = """
-    UPDATE empresa
-    SET nome = %(name)s, email = %(email)s, telefone = %(phone)s, matriz = %(is_headquarters)s
+    UPDATE company
+    SET
+        name = %(name)s,
+        email = %(email)s,
+        phone = %(phone)s,
+        is_headquarters = %(is_headquarters)s
     WHERE id = %(id)s
-    RETURNING id, id_organizador, id_endereco, nome, email, cnpj, telefone, matriz, ativo
+    RETURNING
+        id,
+        organizer_id,
+        address_id,
+        name,
+        email,
+        cnpj,
+        phone,
+        is_headquarters,
+        active
 """
 
 SET_COMPANY_ADDRESS = """
-    UPDATE empresa
-    SET id_endereco = %(address_id)s
+    UPDATE company
+    SET address_id = %(address_id)s
     WHERE id = %(id)s
 """
 
 DEACTIVATE_COMPANY = """
-    UPDATE empresa
-    SET ativo = FALSE
+    UPDATE company
+    SET active = FALSE
     WHERE id = %(id)s
-    RETURNING id, ativo
+    RETURNING id, active
 """
 
 CLEAR_HEADQUARTERS = """
-    UPDATE empresa
-    SET matriz = FALSE
-    WHERE id_organizador = %(organizer_id)s AND id <> %(id)s
+    UPDATE company
+    SET is_headquarters = FALSE
+    WHERE organizer_id = %(organizer_id)s
+      AND id <> %(id)s
 """

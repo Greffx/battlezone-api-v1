@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <changeSet id="013-create-subscription-entity" author="Greff">
+    <createTable tableName="subscription">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true"/>
+      </column>
+      <column name="organizer_id" type="BIGINT">
+        <constraints nullable="false"
+                     foreignKeyName="fk_subscription_organizer"
+                     references="organizer(id)"/>
+      </column>
+      <column name="plan_id" type="BIGINT">
+        <constraints nullable="false"
+                     foreignKeyName="fk_subscription_plan"
+                     references="plan(id)"/>
+      </column>
+      <column name="status" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="started_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="created_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="expires_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="payment_reference" type="VARCHAR(255)">
+        <constraints nullable="true"/>
+      </column>
+    </createTable>
+    <createIndex
+      tableName="subscription"
+      indexName="idx_subscription_organizer">
+      <column name="organizer_id"/>
+    </createIndex>
+    <addUniqueConstraint
+      tableName="subscription"
+      columnNames="organizer_id"
+      constraintName="uq_subscription_organizer"/>
+    <rollback>
+      <dropTable tableName="subscription"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

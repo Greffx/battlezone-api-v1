@@ -3,22 +3,43 @@
 """
 
 LIST_ACTIVE_PLANS = """
-    SELECT id, nome, preco, periodicidade, limite_empresas, ativo
-    FROM plano
-    WHERE ativo = TRUE
-    ORDER BY preco, id
+    SELECT
+        id,
+        name,
+        price,
+        billing_period,
+        company_limit,
+        abacate_product_id,
+        active
+    FROM plan
+    WHERE active = TRUE
+    ORDER BY price, id
 """
 
 GET_PLAN_BY_ID = """
-    SELECT id, nome, preco, periodicidade, limite_empresas, ativo
-    FROM plano
+    SELECT
+        id,
+        name,
+        price,
+        billing_period,
+        company_limit,
+        abacate_product_id,
+        active
+    FROM plan
     WHERE id = %(id)s
 """
 
 GET_DEFAULT_PLAN = """
-    SELECT id, nome, preco, periodicidade, limite_empresas, ativo
-    FROM plano
-    WHERE ativo = TRUE
-    ORDER BY preco, id
+    SELECT
+        id,
+        name,
+        price,
+        billing_period,
+        company_limit,
+        abacate_product_id,
+        active
+    FROM plan
+    WHERE active = TRUE
+    ORDER BY price, id
     LIMIT 1
 """

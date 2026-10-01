@@ -45,7 +45,7 @@ class CompaniesRepository:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(CREATE_ADDRESS, company.address.model_dump(exclude={"id"}))
-                address = Address.from_dict(cur.fetchone())
+                address = Address.model_validate(cur.fetchone())
 
                 cur.execute(
                     CREATE_COMPANY,
@@ -61,7 +61,12 @@ class CompaniesRepository:
                 )
                 row = cur.fetchone()
                 self._conn.commit()
-                return Company.from_dict(row, address=address)
+                return Company.model_validate(
+                    {
+                        **row,
+                        "address": address,
+                    }
+                )
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -81,10 +86,26 @@ class CompaniesRepository:
             with self._conn.cursor() as cur:
                 cur.execute(GET_COMPANY_BY_ID, {"id": company_id})
                 row = cur.fetchone()
-                return Company.from_dict(row) if row else None
+
+                if not row:
+                    return None
+
+                address = Address.model_validate(
+                    {
+                        "id": row["address_id"],
+                        "street": row["street"],
+                        "city": row["city"],
+                        "state": row["state"],
+                        "zip_code": row["zip_code"],
+                    }
+                )
+
+                return Company.model_validate({**row, "address": address})
         except Exception as exc:
             logger.error(exc)
-            raise RepositoryException(f"Error while searching company by id: {exc}") from exc
+            raise RepositoryException(
+                f"Error while searching company by id: {exc}"
+            ) from exc
 
     def cnpj_exists(self, cnpj: str) -> bool:
         """Check whether a cnpj is already registered
@@ -117,7 +138,29 @@ class CompaniesRepository:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(LIST_COMPANIES_BY_ORGANIZER, {"organizer_id": organizer_id})
-                return [Company.from_dict(row) for row in cur.fetchall()]
+                companies = []
+
+                for row in cur.fetchall():
+                    address = Address.model_validate(
+                        {
+                            "id": row["address_id"],
+                            "street": row["street"],
+                            "city": row["city"],
+                            "state": row["state"],
+                            "zip_code": row["zip_code"],
+                        }
+                    )
+
+                    companies.append(
+                        Company.model_validate(
+                            {
+                                **row,
+                                "address": address,
+                            }
+                        )
+                    )
+
+                return companies
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while listing companies: {exc}") from exc
@@ -134,7 +177,9 @@ class CompaniesRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(COUNT_ACTIVE_COMPANIES_BY_ORGANIZER, {"organizer_id": organizer_id})
+                cur.execute(
+                    COUNT_ACTIVE_COMPANIES_BY_ORGANIZER, {"organizer_id": organizer_id}
+                )
                 return int(cur.fetchone()["total"])
         except Exception as exc:
             logger.error(exc)
@@ -170,7 +215,12 @@ class CompaniesRepository:
                     stored_address = self._upsert_address(cur, company, address)
 
                 self._conn.commit()
-                return Company.from_dict(row, address=stored_address)
+                return Company.model_validate(
+                    {
+                        **row,
+                        "address": stored_address,
+                    }
+                )
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
@@ -191,7 +241,9 @@ class CompaniesRepository:
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
-            raise RepositoryException(f"Error while deactivating company: {exc}") from exc
+            raise RepositoryException(
+                f"Error while deactivating company: {exc}"
+            ) from exc
 
     def clear_other_headquarters(self, organizer_id: int, company_id: int) -> None:
         """Keep a single headquarters per organizer
@@ -204,12 +256,16 @@ class CompaniesRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(CLEAR_HEADQUARTERS, {"organizer_id": organizer_id, "id": company_id})
+                cur.execute(
+                    CLEAR_HEADQUARTERS, {"organizer_id": organizer_id, "id": company_id}
+                )
                 self._conn.commit()
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
-            raise RepositoryException(f"Error while clearing headquarters: {exc}") from exc
+            raise RepositoryException(
+                f"Error while clearing headquarters: {exc}"
+            ) from exc
 
     @staticmethod
     def _upsert_address(cur, company: Company, address: Address) -> Address:
@@ -220,11 +276,11 @@ class CompaniesRepository:
         """
         payload = address.model_dump(exclude={"id"})
 
-        if company.address.id:
+        if company.address and company.address.id:
             cur.execute(UPDATE_ADDRESS, {**payload, "id": company.address.id})
-            return Address.from_dict(cur.fetchone())
+            return Address.model_validate(cur.fetchone())
 
         cur.execute(CREATE_ADDRESS, payload)
-        created = Address.from_dict(cur.fetchone())
+        created = Address.model_validate(cur.fetchone())
         cur.execute(SET_COMPANY_ADDRESS, {"id": company.id, "address_id": created.id})
         return created

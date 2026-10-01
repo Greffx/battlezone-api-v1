@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <changeSet id="012-create-plan" author="matheus">
+    <createTable tableName="plan">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="name" type="VARCHAR(60)">
+        <constraints
+          nullable="false"
+          unique="true"
+          uniqueConstraintName="uq_plan_name"/>
+      </column>
+      <column name="price" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <column name="billing_period" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="company_limit" type="INTEGER"/>
+      <column name="abacate_product_id" type="VARCHAR(255)">
+        <constraints nullable="true"/>
+      </column>
+      <column name="active" type="BOOLEAN" defaultValueBoolean="true">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <insert tableName="plan">
+      <column name="name" value="Trial"/>
+      <column name="price" valueNumeric="0000"/>
+      <column name="billing_period" value="monthly"/>
+      <column name="company_limit" valueNumeric="1"/>
+      <column name="active" valueBoolean="true"/>
+    </insert>
+    <insert tableName="plan">
+      <column name="name" value="Normal"/>
+      <column name="price" valueNumeric="4990"/>
+      <column name="billing_period" value="monthly"/>
+      <column name="company_limit" valueNumeric="3"/>
+      <column name="active" valueBoolean="true"/>
+      <column name="abacate_product_id" value="prod_Z6cpwZD1cN4GGSX3UxMaHA50"/>
+    </insert>
+    <insert tableName="plan">
+      <column name="name" value="Gold"/>
+      <column name="price" valueNumeric="19900"/>
+      <column name="billing_period" value="monthly"/>
+      <column name="company_limit"/>
+      <column name="active" valueBoolean="true"/>
+      <column name="abacate_product_id" value="prod_Aenwz21juaWjG0k1AB1DkFUQ"/>
+    </insert>
+    <rollback>
+      <dropTable tableName="plan"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

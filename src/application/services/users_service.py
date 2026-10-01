@@ -5,13 +5,10 @@
 import logging
 from typing import Optional
 
-import jwt
-
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.users_repository import UsersRepository
-from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import (
     InvalidEmailException,
     UserException,
@@ -88,21 +85,16 @@ class UsersService:
             ExpiredTokenError: This token is expired
             InvalidEmailException: This email is invalid
         """
-        try:
-            token = jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
+        token = self._security_service.decode_token(token=token)
 
-            user = self.get_user_by_email(token.get("sub"))
-            if not user:
-                raise UserException("User not found.")
+        user = self.get_user_by_email(token.get("sub"))
+        if not user:
+            raise UserException("User not found.")
 
-            self._repo.activate_user(user)
-            logger.info("Email verification successful.")
+        self._repo.activate_user(user)
+        logger.info("Email verification successful.")
 
-            return True
-        except jwt.ExpiredSignatureError as exc:
-            raise InvalidEmailException("Expired token.") from exc
-        except jwt.InvalidTokenError as exc:
-            raise InvalidEmailException("Invalid token.") from exc
+        return True
 
     def user_login(self, password: str, email: str = None, username: str = None):
         """User login by email/username and password
