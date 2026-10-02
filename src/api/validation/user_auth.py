@@ -11,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.repositories.users_repository import UsersRepository
-from utils.exceptions.common_exceptions import UnauthorizedException
+from utils.exceptions.common_exceptions import InvalidEmailException, UnauthorizedException
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,12 @@ def get_current_user(
         raise UnauthorizedException("Missing bearer token.")
 
     security = SecurityService()
-    decoded_token = security.decode_token(token=credentials.credentials)
+
+    # decode_token raises the 400 used by email confirmation; here it must be a 401
+    try:
+        decoded_token = security.decode_token(token=credentials.credentials)
+    except InvalidEmailException as exc:
+        raise UnauthorizedException(exc.error_message) from exc
 
     user = UsersRepository().get_by_email(email=decoded_token.get("sub"))
 

@@ -126,7 +126,7 @@ class CompaniesService:
             NotFoundException: the company does not exist or belongs to someone else
         """
         organizer = self._organizers_service.require_profile(user=user)
-        return self._require_own_company(organizer=organizer, company_id=company_id)
+        return self.require_own_company(organizer=organizer, company_id=company_id)
 
     def update_company(
         self,
@@ -161,7 +161,7 @@ class CompaniesService:
             ConflictException: the headquarters cannot be demoted directly
         """
         organizer = self._organizers_service.require_profile(user=user)
-        company = self._require_own_company(organizer=organizer, company_id=company_id)
+        company = self.require_own_company(organizer=organizer, company_id=company_id)
 
         if is_headquarters is False and company.is_headquarters:
             raise ConflictException(
@@ -199,7 +199,7 @@ class CompaniesService:
             ConflictException: the headquarters still has other active companies
         """
         organizer = self._organizers_service.require_profile(user=user)
-        company = self._require_own_company(organizer=organizer, company_id=company_id)
+        company = self.require_own_company(organizer=organizer, company_id=company_id)
 
         if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
             raise ConflictException(
@@ -233,7 +233,7 @@ class CompaniesService:
 
         return actives
 
-    def _require_own_company(self, organizer: Organizer, company_id: int) -> Company:
+    def require_own_company(self, organizer: Organizer, company_id: int) -> Company:
         """Load a company and refuse when it is not owned by the organizer.
 
         Args:
@@ -266,7 +266,7 @@ class CompaniesService:
             NotFoundException: the company does not exist or belongs to someone else
         """
         organizer = self._organizers_service.require_profile(user=user)
-        company = self._require_own_company(organizer=organizer, company_id=company_id)
+        company = self.require_own_company(organizer=organizer, company_id=company_id)
         # Already active: nothing to do, and it must not count against the limit.
         if company.active:
             return

@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
-from utils.exceptions.common_exceptions import UnauthorizedException
+from utils.exceptions.common_exceptions import InvalidEmailException, UnauthorizedException
 
 SECRET = "a-secret-long-enough-for-hs256-tests"
 EMAIL = "matheus@example.com"
@@ -74,6 +74,17 @@ class TestAuthDependency(TestCase):
         """No Authorization header means no access"""
         with self.assertRaises(UnauthorizedException):
             get_current_user(credentials=None)
+
+    def test_expired_or_invalid_token(self):
+        """A token that fails to decode answers 401, not the 400 of email confirmation"""
+        for message in ("Expired token.", "Invalid token."):
+            self.security.decode_token.side_effect = InvalidEmailException(message)
+
+            with self.assertRaises(UnauthorizedException) as ctx:
+                get_current_user(credentials=_credentials("not-a-valid-token"))
+
+            self.assertEqual(ctx.exception.status_code, 401)
+            self.assertEqual(ctx.exception.error_message, message)
 
     def test_unknown_user(self):
         """A valid token for a deleted account is refused"""

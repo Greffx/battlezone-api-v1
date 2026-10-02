@@ -11,4 +11,5 @@
   <include file="changelogs/003-create-plan.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/004-create-subscription.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/005-add-user-deleted-at.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/006-alter-tournament.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

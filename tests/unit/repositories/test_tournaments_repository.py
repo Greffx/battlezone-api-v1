@@ -1,0 +1,154 @@
+"""
+@module: test_tournaments_repository
+"""
+
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import MagicMock
+
+import pytest
+
+from application.domain.enums.card_game import CardGame
+from application.domain.enums.tournament_status import TournamentStatus
+from infrastructure.repositories.tournaments_repository import TournamentsRepository
+from utils.exceptions.common_exceptions import RepositoryException
+
+
+@pytest.mark.usefixtures("tournament_row")
+class TestTournamentsRepository(TestCase):
+    """Tests for TournamentsRepository"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+
+        self.sut = TournamentsRepository(connection=self._conn_mock)
+
+    def _stored(self):
+        """Build the tournament the repository rebuilds from the fixture row."""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+        return self.sut.get_by_id(tournament_id=30)
+
+    def test_get_by_id_builds_company_and_address(self):
+        """The joined columns become the nested company and address"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.get_by_id(tournament_id=30)
+
+        self.assertEqual(result.id, 30)
+        self.assertEqual(result.game, CardGame.YUGIOH)
+        self.assertEqual(result.status, TournamentStatus.OPEN)
+        self.assertEqual(result.company.id, 10)
+        self.assertEqual(result.company.organizer_id, 7)
+        self.assertEqual(result.company.address.city, "Porto Alegre")
+
+    def test_get_by_id_not_found(self):
+        """A missing row answers None"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_by_id(tournament_id=404))
+
+    def test_get_by_id_exception(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_by_id(tournament_id=30)
+
+    def test_create_tournament_success(self):
+        """Create inserts, reloads the joined row and commits"""
+        tournament = self._stored()
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.side_effect = [{"id": 30}, self.tournament_row]
+
+        result = self.sut.create(tournament=tournament)
+
+        self.assertEqual(result.id, 30)
+        self.assertEqual(self._cursor_mock.execute.call_count, 2)
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["company_id"], 10)
+        self.assertEqual(params["game"], "yugioh")
+        self.assertEqual(params["status"], "open")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_create_tournament_exception(self):
+        """A failed insert rolls back and raises RepositoryException"""
+        tournament = self._stored()
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.create(tournament=tournament)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_list_open_sends_filters_and_page(self):
+        """Filters travel as plain values and the page becomes limit and offset"""
+        now = datetime(2099, 1, 1)
+        self._cursor_mock.fetchall.return_value = [self.tournament_row]
+
+        result = self.sut.list_open(
+            now=now, game=CardGame.YUGIOH, city="Porto Alegre", limit=20, offset=40
+        )
+
+        self.assertEqual(len(result), 1)
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(
+            params,
+            {"now": now, "game": "yugioh", "city": "Porto Alegre", "limit": 20, "offset": 40},
+        )
+
+    def test_list_open_without_filters(self):
+        """Missing filters are sent as None, so the query ignores them"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.sut.list_open(now=datetime(2099, 1, 1), limit=20, offset=0)
+
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertIsNone(params["game"])
+        self.assertIsNone(params["city"])
+
+    def test_list_by_organizer_sends_filters(self):
+        """The organizer filter is always present, the others are optional"""
+        self._cursor_mock.fetchall.return_value = [self.tournament_row]
+
+        result = self.sut.list_by_organizer(
+            organizer_id=7, company_id=10, status=TournamentStatus.DRAFT
+        )
+
+        self.assertEqual(len(result), 1)
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(params, {"organizer_id": 7, "company_id": 10, "status": "draft"})
+
+    def test_update_tournament_success(self):
+        """Update writes the editable fields, reloads and commits"""
+        tournament = self._stored().model_copy(update={"name": "Cup do Bairro - Final"})
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["id"], 30)
+        self.assertEqual(params["name"], "Cup do Bairro - Final")
+        self.assertNotIn("status", params)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_status_success(self):
+        """Status changes store the enum value"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update_status(tournament_id=30, status=TournamentStatus.CANCELLED)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params, {"id": 30, "status": "cancelled"})
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_status_exception(self):
+        """A failed status change rolls back"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.update_status(tournament_id=30, status=TournamentStatus.OPEN)
+
+        self._conn_mock.rollback.assert_called_once()

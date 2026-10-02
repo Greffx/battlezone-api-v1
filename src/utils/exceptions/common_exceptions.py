@@ -142,3 +142,14 @@ class SubscriptionException(BaseApiException):
         error_message: str,
     ):
         super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+
+class TournamentException(BaseApiException):
+    """
+    TournamentException class, raised when the tournament data breaks a rule
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST)
