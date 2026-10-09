@@ -1,7 +1,6 @@
 """
 @module: user_controller
 """
-from email.utils import unquote
 from http import HTTPStatus
 
 from fastapi import APIRouter, HTTPException, Response, Depends

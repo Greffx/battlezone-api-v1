@@ -29,12 +29,14 @@ GET_USER_BY_EMAIL = """
     SELECT *
     FROM users
     WHERE email = %(email)s
+      AND deleted_at IS NULL
 """
 
 GET_USER_BY_USERNAME = """
     SELECT *
     FROM users
     WHERE name = %(username)s
+      AND deleted_at IS NULL
 """
 
 ACTIVATE_USER = """
@@ -45,14 +47,16 @@ ACTIVATE_USER = """
 
 LOGICAL_DELETE_USER = """
     UPDATE users
-    SET status = FALSE
+    SET deleted_at = NOW()
     WHERE id = %(id)s
-    RETURNING status
+      AND deleted_at IS NULL
+    RETURNING id
 """
 
 GET_ALL_USERS = """
     SELECT *
     FROM users
+    WHERE deleted_at IS NULL
 """
 
 EMAIL_EXISTS = """

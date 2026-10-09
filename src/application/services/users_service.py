@@ -42,9 +42,8 @@ class UsersService:
         Raises:
             InvalidEmailException: This email is already in use
         """
-        user_check = self.get_user_by_email(email=email)
-
-        if user_check:
+        # Inclui contas excluídas: o email continua reservado (uq_user_email).
+        if self._repo.email_exists(email=email):
             raise InvalidEmailException("This email is already in use.")
 
         hashed_password = self._security_service.hash_password(password)
@@ -145,7 +144,11 @@ class UsersService:
         return token
 
     def delete_user(self, user: User) -> bool:
-        """Delete user by email
+        """Logical delete of a user (fills deleted_at)
+
+        The account stops being found by login, token validation and the
+        verification resend, so it cannot be restored by confirming the email
+        again. The `status` field keeps meaning only "email confirmed".
 
         Args:
             user (User): User object

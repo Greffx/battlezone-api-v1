@@ -89,8 +89,8 @@ class TestUsersController(TestCase):
         self.assertEqual(response.status_code, 204)
         self.mock_service.delete_user.assert_called_once_with(user=self.logged_user)
 
-    def test_delete_user_not_found(self):
-        """DELETE /users/me returns 400"""
+    def test_delete_user_error(self):
+        """DELETE /users/me returns 400 when the service fails"""
         self.mock_service.delete_user.side_effect = UserException("User not found.")
 
         response = self.client.delete("/users/me")
