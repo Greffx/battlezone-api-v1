@@ -34,7 +34,7 @@ class TestUsersService(TestCase):
 
     def test_create_user_success(self):
         """Test creating user successfully"""
-        self.repo.get_by_email.return_value = None
+        self.repo.email_exists.return_value = False
         self.security_service.hash_password.return_value = "hashed_pwd"
 
         self.sut.create_user(
@@ -52,7 +52,7 @@ class TestUsersService(TestCase):
 
     def test_create_user_email_in_use(self):
         """Test create_user raises ProcessingError if email exists"""
-        self.repo.get_by_email.return_value = User(**self.user)
+        self.repo.email_exists.return_value = True
 
         with self.assertRaises(InvalidEmailException):
             self.sut.create_user(

@@ -89,6 +89,13 @@ class TestUsersRepository(TestCase):
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_called_once()
 
+    def test_delete_user_already_deleted(self):
+        """Deleting an already deleted user changes no row"""
+        self._cursor_mock.rowcount = 0
+        result = self.sut.delete(user_id=1)
+
+        self.assertFalse(result)
+
     def test_get_by_username_success(self):
         """Test get_by_username returns user"""
         self._cursor_mock.fetchone.return_value = self.user
@@ -125,3 +132,11 @@ class TestUsersRepository(TestCase):
         result = self.sut.email_exists("test@email.com")
 
         self.assertTrue(result)
+
+    def test_email_exists_returns_false(self):
+        """Test email_exists returns False when nobody uses the email"""
+        self._cursor_mock.fetchone.return_value = None
+
+        result = self.sut.email_exists("free@email.com")
+
+        self.assertFalse(result)
