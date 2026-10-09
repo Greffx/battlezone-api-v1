@@ -11,6 +11,7 @@ import pytest
 from application.domain.models.user import User
 from application.services.users_service import UsersService
 from utils.exceptions.common_exceptions import (
+    EmailNotVerifiedException,
     InvalidEmailException,
     UserException,
 )
@@ -186,6 +187,30 @@ class TestUsersService(TestCase):
 
         self.repo.get_by_email.assert_called_once_with(email=self.user["email"])
         self.security_service.verify_password.assert_called_once()
+        self.security_service.create_json_web_token.assert_not_called()
+
+    def test_user_login_email_not_verified(self):
+        """Right credentials on an unconfirmed account raise EmailNotVerifiedException"""
+        self.user["status"] = False
+        self.repo.get_by_email.return_value = User(**self.user)
+        self.security_service.verify_password.return_value = True
+
+        with self.assertRaises(EmailNotVerifiedException):
+            self.sut.user_login(
+                email=self.user["email"], password=self.user["password"]
+            )
+
+        self.security_service.create_json_web_token.assert_not_called()
+
+    def test_user_login_email_not_verified_wrong_password(self):
+        """Wrong password on an unconfirmed account does not reveal the account"""
+        self.user["status"] = False
+        self.repo.get_by_email.return_value = User(**self.user)
+        self.security_service.verify_password.return_value = False
+
+        with self.assertRaises(UserException):
+            self.sut.user_login(email=self.user["email"], password="wrong_password")
+
         self.security_service.create_json_web_token.assert_not_called()
 
     def test_resend_verification_email_success(self):

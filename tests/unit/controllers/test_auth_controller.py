@@ -9,7 +9,10 @@ from fastapi.testclient import TestClient
 
 from api.controllers import auth_controller
 from main import app
-from utils.exceptions.common_exceptions import UserException
+from utils.exceptions.common_exceptions import (
+    EmailNotVerifiedException,
+    UserException,
+)
 
 
 class TestAuthController(TestCase):
@@ -78,3 +81,16 @@ class TestAuthController(TestCase):
             username=None,
             password="wrong",
         )
+
+    def test_login_email_not_verified(self):
+        """Test POST /login returns 403 with its own message when email is not confirmed"""
+        message = "Email não confirmado. Verifique sua caixa de entrada ou peça um novo link."
+        self.mock_service.user_login.side_effect = EmailNotVerifiedException(message)
+
+        payload = {"email": "eduardo@example.com", "password": "12345678"}
+
+        response = self.client.post("/login", json=payload)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["resultData"]["code"], 403)
+        self.assertEqual(response.json()["resultData"]["description"], message)
