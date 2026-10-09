@@ -144,21 +144,16 @@ class UsersService:
 
         return token
 
-    def delete_user(self, email: str) -> bool:
+    def delete_user(self, user: User) -> bool:
         """Delete user by email
 
         Args:
-            email (str): User email
+            user (User): User object
         Returns:
             bool: True if deleted, else False
         """
-        user = self.get_user_by_email(email=email)
         logger.debug("Deleting user: %s", user)
-
-        if not user:
-            raise UserException("User not found.")
-
-        return self._repo.delete(email=email)
+        return self._repo.delete(user_id=user.id)
 
     def resend_verification_email(self, email: str) -> None:
         """Resend the confirmation link to an account not yet confirmed

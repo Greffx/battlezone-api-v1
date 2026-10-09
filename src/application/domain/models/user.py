@@ -1,7 +1,7 @@
 """
 @module: user domain
 """
-
+from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, EmailStr
@@ -16,3 +16,4 @@ class User(BaseModel):
     status: bool
     email: EmailStr
     password: Optional[str] = None
+    deleted_at: Optional[datetime] = None

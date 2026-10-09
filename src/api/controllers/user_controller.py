@@ -4,9 +4,11 @@
 from email.utils import unquote
 from http import HTTPStatus
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Response, Depends
 
 from api.schemas.user_request_schemas import ResendVerificationRequest, UserRequest
+from api.validation.user_auth import get_current_user
+from application.domain.models.user import User
 from application.services.users_service import UsersService
 
 user_controller = APIRouter(prefix="/users", tags=["users"])
@@ -57,18 +59,17 @@ def verify_user_email(token: str) -> Response:
     )
 
 
-@user_controller.delete("/{email}/deactivate")
-def delete_user(email: str) -> Response:
-    """Logical delete user
+@user_controller.delete("/me", status_code=HTTPStatus.NO_CONTENT)
+def logical_delete_user(user: User = Depends(get_current_user)) -> Response:
+    """Logical delete of the logged-in user's account
 
     Args:
-        email (str): user email
+        user (User): logged-in user (from the bearer token)
     Returns:
-        bool: true or false
+        Response: empty 204 response
     """
     service = UsersService()
-
-    service.delete_user(email=unquote(email))
+    service.delete_user(user=user)
 
     return Response(status_code=HTTPStatus.NO_CONTENT)
 

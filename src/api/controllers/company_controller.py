@@ -117,7 +117,7 @@ def put_company(
 
     return company_mapper.to_response(company)
 
-
+#todo: reativar
 @company_controller.delete("/{company_id}", status_code=HTTPStatus.NO_CONTENT)
 def delete_company(
     company_id: int,
@@ -141,3 +141,15 @@ def delete_company(
     service.deactivate_company(user=user, company_id=company_id)
 
     return Response(status_code=HTTPStatus.NO_CONTENT)
+
+@company_controller.patch("/{company_id}", status_code=HTTPStatus.NO_CONTENT)
+def activate_company(
+    company_id: int,
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Activate a company of the logged-in organizer"""
+    service = CompaniesService()
+    service.activate_company(user=user, company_id=company_id)
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
+

@@ -13,6 +13,7 @@ from infrastructure.db.queries.user_queries import (
     GET_ALL_USERS,
     ACTIVATE_USER,
     GET_USER_BY_USERNAME,
+    EMAIL_EXISTS,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -93,20 +94,21 @@ class UsersRepository:
             logger.error(exc)
             raise RepositoryException(f"Error while activating user: {exc}") from exc
 
-    def delete(self, email: str) -> bool:
+    def delete(self, user_id: int) -> bool:
         """Logical deletes a user
 
         Args:
-            email (str): user email
+            user_id (int): user id
         Raises:
             RepositoryException: custom exception while deleting user
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(LOGICAL_DELETE_USER, {"email": email})
+                cur.execute(LOGICAL_DELETE_USER, {"id": user_id})
                 self._conn.commit()
-                return True
+                return cur.rowcount == 1
         except Exception as exc:
+            self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(f"Error while deleting user: {exc}") from exc
 
@@ -147,3 +149,13 @@ class UsersRepository:
             raise RepositoryException(
                 f"Error while searching user by email: {exc}"
             ) from exc
+
+    def email_exists(self, email: str) -> bool:
+        """Whether the email is taken, including deleted accounts"""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(EMAIL_EXISTS, {"email": email})
+                return cur.fetchone() is not None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while checking email: {exc}") from exc

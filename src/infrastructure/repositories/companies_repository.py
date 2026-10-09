@@ -19,6 +19,7 @@ from infrastructure.db.queries.company_queries import (
     SET_COMPANY_ADDRESS,
     UPDATE_ADDRESS,
     UPDATE_COMPANY,
+    ACTIVATE_COMPANY,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -266,6 +267,26 @@ class CompaniesRepository:
             raise RepositoryException(
                 f"Error while clearing headquarters: {exc}"
             ) from exc
+
+    def activate(self, company_id: int) -> None:
+        """Activate a company, keeping its history and freeing a plan slot
+
+        Args:
+            company_id (int): company id
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(ACTIVATE_COMPANY, {"id": company_id})
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while deactivating company: {exc}"
+            ) from exc
+
 
     @staticmethod
     def _upsert_address(cur, company: Company, address: Address) -> Address:

@@ -138,6 +138,13 @@ DEACTIVATE_COMPANY = """
     RETURNING id, active
 """
 
+ACTIVATE_COMPANY = """
+    UPDATE company
+    SET active = True
+    WHERE id = %(id)s
+    RETURNING id, active
+"""
+
 CLEAR_HEADQUARTERS = """
     UPDATE company
     SET is_headquarters = FALSE

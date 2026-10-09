@@ -10,5 +10,5 @@
   <include file="changelogs/002-create-organizer-company.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/003-create-plan.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/004-create-subscription.xml" relativeToChangelogFile="true"/>
-
+  <include file="changelogs/005-add-user-deleted-at.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

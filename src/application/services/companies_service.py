@@ -250,3 +250,25 @@ class CompaniesService:
             raise NotFoundException("Company not found.")
 
         return company
+
+    def activate_company(self, user: User, company_id: int) -> None:
+        """Activate a company of the logged-in organizer
+
+        Args:
+            user (User): logged-in user
+            company_id (int): company id
+        Raises:
+            ForbiddenException: the user is not an organizer
+            NotFoundException: the company does not exist or belongs to someone else
+            ConflictException: the headquarters still has other active companies
+        """
+        organizer = self._organizers_service.require_profile(user=user)
+        company = self._require_own_company(organizer=organizer, company_id=company_id)
+
+        if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
+            raise ConflictException(
+                "Promote another company to headquarters before activating this one."
+            )
+
+        logger.info("Activating company %s.", company_id)
+        self._repo.activate(company_id=company_id)

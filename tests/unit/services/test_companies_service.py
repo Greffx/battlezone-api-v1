@@ -246,3 +246,58 @@ class TestCompaniesService(TestCase):
 
         self.assertEqual(len(result), 1)
         self.repo.list_by_organizer.assert_called_once_with(organizer_id=ORGANIZER_ID)
+
+    def test_activate_company_succeeds(self):
+        """An inactive company can be activated."""
+
+        user = self._login_as(GOLD)
+
+        company = self._company(
+            company_id=1,
+            active=False,
+            is_headquarters=False,
+        )
+
+        self.repo.get_by_id.return_value = company
+
+        self.sut.activate_company(
+            user=user,
+            company_id=1,
+        )
+
+        self.repo.activate.assert_called_once_with(
+            company_id=1,
+        )
+
+    def test_activate_company_of_another_organizer_is_not_found(self):
+        """A foreign company cannot be activated."""
+
+        user = self._login_as(GOLD)
+
+        self.repo.get_by_id.return_value = self._company(
+            organizer_id=OTHER_ORGANIZER_ID,
+            active=False,
+        )
+
+        with self.assertRaises(NotFoundException):
+            self.sut.activate_company(
+                user=user,
+                company_id=1,
+            )
+
+        self.repo.activate.assert_not_called()
+
+    def test_activate_missing_company_is_not_found(self):
+        """An unknown company id returns 404."""
+
+        user = self._login_as(GOLD)
+
+        self.repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.activate_company(
+                user=user,
+                company_id=999,
+            )
+
+        self.repo.activate.assert_not_called()

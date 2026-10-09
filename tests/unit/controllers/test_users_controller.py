@@ -4,13 +4,16 @@
 from unittest import TestCase
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
+from api.validation.user_auth import get_current_user
+from application.domain.models.user import User
 from main import app
 from api.controllers import user_controller
 from utils.exceptions.common_exceptions import UserException
 
-
+@pytest.mark.usefixtures("activate_user")
 class TestUsersController(TestCase):
     """Test class for the users controller"""
 
@@ -19,6 +22,9 @@ class TestUsersController(TestCase):
         self.client = TestClient(app)
 
         user_controller.UsersService = lambda: self.mock_service
+
+        self.logged_user = User.model_validate(self.activate_user)
+        app.dependency_overrides[get_current_user] = lambda: self.logged_user
 
     def test_post_user_success(self):
         """Test POST /users returns 201 when user is created"""
@@ -75,24 +81,22 @@ class TestUsersController(TestCase):
         self.mock_service.verify_user_email.assert_called_once_with("invalid_token")
 
     def test_delete_user_success(self):
-        """Test DELETE /users/{email}/deactivate returns 204 when user deleted"""
-        self.mock_service.delete_user.return_value = True
+        """DELETE /users/me returns 204"""
+        self.mock_service.delete_user.return_value = None
 
-        response = self.client.delete("/users/mock%40example.com/deactivate")
+        response = self.client.delete("/users/me")
 
         self.assertEqual(response.status_code, 204)
-        self.mock_service.delete_user.assert_called_once_with(email="mock@example.com")
+        self.mock_service.delete_user.assert_called_once_with(user=self.logged_user)
 
     def test_delete_user_not_found(self):
-        """Test DELETE /users/{email}/deactivate raises exception when user not found"""
+        """DELETE /users/me returns 400"""
         self.mock_service.delete_user.side_effect = UserException("User not found.")
 
-        response = self.client.delete("/users/notfound%40example.com/deactivate")
+        response = self.client.delete("/users/me")
 
         self.assertEqual(response.status_code, 400)
-        self.mock_service.delete_user.assert_called_once_with(
-            email="notfound@example.com"
-        )
+        self.mock_service.delete_user.assert_called_once_with(user=self.logged_user)
 
     def test_resend_verification_success(self):
         """POST /users/resend-verification answers 204 and triggers the resend"""

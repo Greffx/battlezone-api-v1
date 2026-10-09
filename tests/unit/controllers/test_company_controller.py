@@ -11,7 +11,8 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.user import User
 from main import app
-from utils.exceptions.common_exceptions import NotFoundException, PlanLimitException
+from utils.exceptions.common_exceptions import NotFoundException, PlanLimitException, \
+    ConflictException
 
 LOGGED_USER = User(
     id=1,
@@ -158,3 +159,48 @@ class TestCompanyController(TestCase):
 
         self.assertEqual(response.status_code, 204)
         mock_service.deactivate_company.assert_called_once_with(user=LOGGED_USER, company_id=10)
+
+    @patch("api.controllers.company_controller.CompaniesService")
+    def test_patch_company_success(self, mock_service_cls):
+        """PATCH /companies/{id} answers 204 and activates the record"""
+
+        mock_service = MagicMock()
+        mock_service.activate_company.return_value = None
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.patch("/companies/10")
+
+        self.assertEqual(response.status_code, 204)
+
+        mock_service.activate_company.assert_called_once_with(
+            user=LOGGED_USER,
+            company_id=10,
+        )
+
+    @patch("api.controllers.company_controller.CompaniesService")
+    def test_patch_company_not_found(self, mock_service_cls):
+        """Activating an unknown company answers 404"""
+
+        mock_service = MagicMock()
+        mock_service.activate_company.side_effect = NotFoundException(
+            "Company not found."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.patch("/companies/999")
+
+        self.assertEqual(response.status_code, 404)
+
+    @patch("api.controllers.company_controller.CompaniesService")
+    def test_patch_company_conflict(self, mock_service_cls):
+        """Business rule conflicts answer 409"""
+
+        mock_service = MagicMock()
+        mock_service.activate_company.side_effect = ConflictException(
+            "Cannot activate company."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.patch("/companies/10")
+
+        self.assertEqual(response.status_code, 409)

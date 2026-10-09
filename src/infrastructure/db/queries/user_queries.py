@@ -46,11 +46,17 @@ ACTIVATE_USER = """
 LOGICAL_DELETE_USER = """
     UPDATE users
     SET status = FALSE
-    WHERE email = %(email)s
+    WHERE id = %(id)s
     RETURNING status
 """
 
 GET_ALL_USERS = """
     SELECT *
     FROM users
+"""
+
+EMAIL_EXISTS = """
+    SELECT 1
+    FROM users
+    WHERE email = %(email)s
 """

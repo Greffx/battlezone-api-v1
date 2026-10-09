@@ -81,9 +81,11 @@ class TestUsersRepository(TestCase):
 
     def test_delete_user_success(self):
         """Test logical delete user successfully"""
-        result = self.sut.delete(email="email mock")
+        self._cursor_mock.rowcount = 1
+        result = self.sut.delete(user_id=1)
 
         self.assertTrue(result)
+
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_called_once()
 
@@ -114,3 +116,12 @@ class TestUsersRepository(TestCase):
             self.sut.get_by_username("erroruser")
 
         self._cursor_mock.execute.assert_called_once()
+
+    def test_email_exists_returns_true(self):
+        """Test email_exists returns True"""
+
+        self._cursor_mock.fetchone.return_value = {"email": "test@email.com"}
+
+        result = self.sut.email_exists("test@email.com")
+
+        self.assertTrue(result)
