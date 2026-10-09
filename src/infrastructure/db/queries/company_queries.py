@@ -151,3 +151,9 @@ CLEAR_HEADQUARTERS = """
     WHERE organizer_id = %(organizer_id)s
       AND id <> %(id)s
 """
+
+SET_HEADQUARTERS = """
+    UPDATE company
+    SET is_headquarters = %(is_headquarters)s
+    WHERE id = %(id)s
+"""

@@ -237,6 +237,43 @@ class TestCompaniesService(TestCase):
 
         self.repo.deactivate.assert_called_once_with(company_id=1)
 
+    def test_activate_only_company_becomes_headquarters(self):
+        """With no other active company, the reactivated one is the headquarters"""
+        user = self._login_as(GOLD)
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=False)
+
+        self.sut.activate_company(user=user, company_id=1)
+
+        self.repo.activate.assert_called_once_with(company_id=1)
+        self.repo.set_headquarters.assert_called_once_with(company_id=1, is_headquarters=True)
+        self.repo.clear_other_headquarters.assert_called_once_with(
+            organizer_id=ORGANIZER_ID, company_id=1
+        )
+
+    def test_activate_old_headquarters_keeps_the_current_one(self):
+        """An old headquarters comes back as a plain company when another one is active"""
+        user = self._login_as(GOLD)
+        self.repo.count_active_by_organizer.return_value = 2
+        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=True)
+
+        self.sut.activate_company(user=user, company_id=1)
+
+        self.repo.activate.assert_called_once_with(company_id=1)
+        self.repo.set_headquarters.assert_called_once_with(company_id=1, is_headquarters=False)
+        self.repo.clear_other_headquarters.assert_not_called()
+
+    def test_activate_plain_company_with_siblings_keeps_headquarters(self):
+        """A plain company joining active siblings does not touch the headquarters"""
+        user = self._login_as(GOLD)
+        self.repo.count_active_by_organizer.return_value = 1
+        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=False)
+
+        self.sut.activate_company(user=user, company_id=1)
+
+        self.repo.activate.assert_called_once_with(company_id=1)
+        self.repo.set_headquarters.assert_not_called()
+
     def test_list_companies_uses_the_logged_organizer(self):
         """Listing never leaks companies of other organizers"""
         user = self._login_as()

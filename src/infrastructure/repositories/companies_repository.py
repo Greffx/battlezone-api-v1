@@ -9,6 +9,7 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from infrastructure.db.queries.company_queries import (
     CLEAR_HEADQUARTERS,
+    SET_HEADQUARTERS,
     CNPJ_EXISTS,
     COUNT_ACTIVE_COMPANIES_BY_ORGANIZER,
     CREATE_ADDRESS,
@@ -266,6 +267,29 @@ class CompaniesRepository:
             logger.error(exc)
             raise RepositoryException(
                 f"Error while clearing headquarters: {exc}"
+            ) from exc
+
+    def set_headquarters(self, company_id: int, is_headquarters: bool) -> None:
+        """Set or unset the headquarters flag of a single company
+
+        Args:
+            company_id (int): company id
+            is_headquarters (bool): new value of the flag
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_HEADQUARTERS,
+                    {"id": company_id, "is_headquarters": is_headquarters},
+                )
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while setting headquarters: {exc}"
             ) from exc
 
     def activate(self, company_id: int) -> None:
