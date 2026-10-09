@@ -18,6 +18,7 @@ from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ForbiddenException,
     NotFoundException,
     PlanLimitException,
 )
@@ -251,6 +252,7 @@ class TestCompaniesService(TestCase):
         """An inactive company can be activated."""
 
         user = self._login_as(GOLD)
+        self.repo.count_active_by_organizer.return_value = 0
 
         company = self._company(
             company_id=1,
@@ -299,5 +301,38 @@ class TestCompaniesService(TestCase):
                 user=user,
                 company_id=999,
             )
+
+        self.repo.activate.assert_not_called()
+
+    def test_activate_company_over_plan_limit_is_refused(self):
+        """Reactivating cannot bypass the plan limit"""
+        user = self._login_as(NORMAL)
+        self.repo.count_active_by_organizer.return_value = 1
+        self.repo.get_by_id.return_value = self._company(active=False)
+
+        with self.assertRaises(PlanLimitException):
+            self.sut.activate_company(user=user, company_id=1)
+
+        self.repo.activate.assert_not_called()
+
+    def test_activate_company_with_inactive_subscription_is_refused(self):
+        """An expired subscription cannot reactivate companies"""
+        user = self._login_as(GOLD)
+        subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+        subscription.expires_at = datetime.now() - timedelta(days=1)
+        self.repo.get_by_id.return_value = self._company(active=False)
+
+        with self.assertRaises(ForbiddenException):
+            self.sut.activate_company(user=user, company_id=1)
+
+        self.repo.activate.assert_not_called()
+
+    def test_activate_already_active_company_is_a_no_op(self):
+        """An active company is left alone and does not count against the limit"""
+        user = self._login_as(NORMAL)
+        self.repo.count_active_by_organizer.return_value = 1
+        self.repo.get_by_id.return_value = self._company(active=True)
+
+        self.sut.activate_company(user=user, company_id=1)
 
         self.repo.activate.assert_not_called()

@@ -269,7 +269,7 @@ class CompaniesRepository:
             ) from exc
 
     def activate(self, company_id: int) -> None:
-        """Activate a company, keeping its history and freeing a plan slot
+        """Activate a company again, taking back a plan slot
 
         Args:
             company_id (int): company id
@@ -284,7 +284,7 @@ class CompaniesRepository:
             self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(
-                f"Error while deactivating company: {exc}"
+                f"Error while activating company: {exc}"
             ) from exc
 
 
