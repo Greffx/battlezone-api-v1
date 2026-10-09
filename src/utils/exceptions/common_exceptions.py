@@ -87,6 +87,18 @@ class ForbiddenException(BaseApiException):
     ):
         super().__init__(error_message, HTTPStatus.FORBIDDEN)
 
+class EmailNotVerifiedException(BaseApiException):
+    """
+    EmailNotVerifiedException class, raised when the credentials are right
+    but the account email was not confirmed yet
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.FORBIDDEN)
+
 class NotFoundException(BaseApiException):
     """
     NotFoundException class

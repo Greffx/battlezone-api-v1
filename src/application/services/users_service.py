@@ -10,6 +10,7 @@ from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import (
+    EmailNotVerifiedException,
     InvalidEmailException,
     UserException,
 )
@@ -105,6 +106,9 @@ class UsersService:
             password (str): optional Password
         Returns:
             Optional[str]: Token if login successful, else None
+        Raises:
+            UserException: user not found or wrong password
+            EmailNotVerifiedException: right credentials, email not confirmed
         """
         logger.info("Logging realizado pelo email.")
         user = None
@@ -119,9 +123,6 @@ class UsersService:
             logger.error("User not found.")
             raise UserException("User not found.")
 
-        if not user.status:
-            raise UserException("Login not verify")
-
         response = self._security_service.verify_password(
             plain_password=password, hashed_password=user.password
         )
@@ -129,6 +130,14 @@ class UsersService:
         if not response:
             logger.error("User login failed.")
             raise UserException("User not found.")
+
+        # Checked after the password, so only the account owner learns that
+        # the account exists and is waiting for the email confirmation.
+        if not user.status:
+            logger.info("Login refused: email not verified.")
+            raise EmailNotVerifiedException(
+                "Email não confirmado. Verifique sua caixa de entrada ou peça um novo link."
+            )
 
         token = self._security_service.create_json_web_token(email=user.email, time=60)
         logger.info("Usuário logado com sucesso.")

@@ -66,9 +66,22 @@ devolve o token de acesso:
 O token vale 1 hora. Credencial errada responde 401 com a mesma mensagem,
 sem dizer se o problema foi o usuário ou a senha.
 
-> O login **não** verifica se o email foi confirmado. Uma conta pendente
-> recebe o token normalmente, mas é barrada com 401 assim que tentar usar
-> qualquer endpoint de organizador ou empresa.
+Se o email e a senha estiverem certos mas a conta ainda não tiver confirmado
+o email, a resposta é **403** com uma mensagem própria, para o cliente poder
+oferecer o reenvio do link:
+
+```json
+{
+  "resultData": {
+    "code": 403,
+    "description": "Email não confirmado. Verifique sua caixa de entrada ou peça um novo link.",
+    "responseId": "..."
+  }
+}
+```
+
+A senha é conferida antes do status da conta, então quem não sabe a senha
+continua recebendo o 401 genérico e não descobre que a conta existe.
 
 ### 2.4 Usando o token
 
