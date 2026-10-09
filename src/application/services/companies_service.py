@@ -264,7 +264,6 @@ class CompaniesService:
             ForbiddenException: the user is not an organizer or the subscription is inactive
             PlanLimitException: the plan does not allow another active company
             NotFoundException: the company does not exist or belongs to someone else
-            ConflictException: the headquarters still has other active companies
         """
         organizer = self._organizers_service.require_profile(user=user)
         company = self._require_own_company(organizer=organizer, company_id=company_id)
@@ -281,10 +280,18 @@ class CompaniesService:
 
         self._validate_company_limit(organizer=organizer, subscription=subscription)
 
-        if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
-            raise ConflictException(
-                "Promote another company to headquarters before activating this one."
-            )
+        actives = self._repo.count_active_by_organizer(organizer_id=organizer.id)
 
         logger.info("Activating company %s.", company_id)
         self._repo.activate(company_id=company_id)
+
+        # The organizer must end up with exactly one active headquarters.
+        if actives == 0:
+            # Only active company: it becomes the headquarters.
+            self._repo.set_headquarters(company_id=company_id, is_headquarters=True)
+            self._repo.clear_other_headquarters(
+                organizer_id=organizer.id, company_id=company_id
+            )
+        elif company.is_headquarters and not company.active:
+            # Another company is already the active headquarters: keep it.
+            self._repo.set_headquarters(company_id=company_id, is_headquarters=False)

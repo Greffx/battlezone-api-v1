@@ -117,7 +117,7 @@ def put_company(
 
     return company_mapper.to_response(company)
 
-#todo: reativar
+
 @company_controller.delete("/{company_id}", status_code=HTTPStatus.NO_CONTENT)
 def delete_company(
     company_id: int,
