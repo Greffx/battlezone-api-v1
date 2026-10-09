@@ -254,16 +254,32 @@ class CompaniesService:
     def activate_company(self, user: User, company_id: int) -> None:
         """Activate a company of the logged-in organizer
 
+        Reactivating takes a plan slot again, so it follows the same rules as
+        creating a company: active subscription and company limit.
+
         Args:
             user (User): logged-in user
             company_id (int): company id
         Raises:
-            ForbiddenException: the user is not an organizer
+            ForbiddenException: the user is not an organizer or the subscription is inactive
+            PlanLimitException: the plan does not allow another active company
             NotFoundException: the company does not exist or belongs to someone else
             ConflictException: the headquarters still has other active companies
         """
         organizer = self._organizers_service.require_profile(user=user)
         company = self._require_own_company(organizer=organizer, company_id=company_id)
+        # Already active: nothing to do, and it must not count against the limit.
+        if company.active:
+            return
+
+        subscription = self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        )
+
+        if not subscription.can_use_platform():
+            raise ForbiddenException("The subscriptions is inactive.")
+
+        self._validate_company_limit(organizer=organizer, subscription=subscription)
 
         if company.is_headquarters and self._repo.count_active_by_organizer(organizer.id) > 1:
             raise ConflictException(
