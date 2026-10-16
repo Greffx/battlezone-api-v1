@@ -43,7 +43,7 @@
       <column name="billing_period" value="monthly"/>
       <column name="company_limit" valueNumeric="3"/>
       <column name="active" valueBoolean="true"/>
-      <column name="abacate_product_id" value="prod_xtcpPPCPzJuypAYwx2drNGcg"/>
+      <column name="abacate_product_id" value="prod_2W50zqrNEwhYZ6Ds0E2FKJJm"/>
     </insert>
     <insert tableName="plan">
       <column name="name" value="Gold"/>
@@ -51,7 +51,7 @@
       <column name="billing_period" value="monthly"/>
       <column name="company_limit"/>
       <column name="active" valueBoolean="true"/>
-      <column name="abacate_product_id" value="prod_Nb05JacXWp4CEd1xDRN3TBZp"/>
+      <column name="abacate_product_id" value="prod_uszMAuMw2BLXSjU2ntQHEkpj"/>
     </insert>
     <rollback>
       <dropTable tableName="plan"/>
