@@ -116,6 +116,7 @@ class TestTournamentsService(TestCase):
         self.companies_service = MagicMock()
         self.subscriptions_service = MagicMock()
 
+        self.companies_service.has_active_company.return_value = True
         self.companies_service.require_own_company.return_value = _company()
         self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
             _subscription()
@@ -147,6 +148,16 @@ class TestTournamentsService(TestCase):
         with self.assertRaises(ConflictException):
             self.sut.create_tournament(ORGANIZER, **_create_kwargs())
 
+        self.repo.create.assert_not_called()
+
+    def test_create_tournament_without_any_company(self):
+        """An organizer with no active store is told to register one"""
+        self.companies_service.has_active_company.return_value = False
+
+        with self.assertRaises(ConflictException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs())
+
+        self.companies_service.require_own_company.assert_not_called()
         self.repo.create.assert_not_called()
 
     def test_create_tournament_with_company_of_another_organizer(self):

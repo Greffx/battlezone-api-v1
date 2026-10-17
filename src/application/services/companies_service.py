@@ -233,6 +233,16 @@ class CompaniesService:
 
         return actives
 
+    def has_active_company(self, organizer: Organizer) -> bool:
+        """Whether the organizer keeps at least one active company.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+        Returns:
+            bool: True when at least one company is active
+        """
+        return self._repo.count_active_by_organizer(organizer_id=organizer.id) > 0
+
     def require_own_company(self, organizer: Organizer, company_id: int) -> Company:
         """Load a company and refuse when it is not owned by the organizer.
 

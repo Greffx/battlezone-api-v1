@@ -130,9 +130,15 @@ class TournamentsService:
         Raises:
             ForbiddenException: the subscription is inactive
             NotFoundException: the company does not exist or belongs to someone else
-            ConflictException: the company is deactivated
+            ConflictException: the organizer has no active company, or the
+                chosen company is deactivated
             TournamentException: the dates or the structure are inconsistent
         """
+        # Checked before the ownership lookup so an organizer with no company
+        # reads "register a company" instead of a misleading "not found".
+        if not self._companies_service.has_active_company(organizer=organizer):
+            raise ConflictException("Register a company before creating a tournament.")
+
         company = self._companies_service.require_own_company(
             organizer=organizer, company_id=company_id
         )
