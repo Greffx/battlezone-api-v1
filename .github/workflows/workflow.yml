@@ -96,6 +96,11 @@ jobs:
 
       - name: Conectar ao EC2 e atualizar
         run: |
+          eval $(ssh-agent -s)
+          ssh-add ~/.ssh/id_rsa
+
+          # A flag -A repassa a chave para a sessão remota no EC2
+          
           ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
