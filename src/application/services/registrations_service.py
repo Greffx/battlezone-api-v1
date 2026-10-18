@@ -1,0 +1,518 @@
+"""
+@module: registration service class
+"""
+
+import logging
+from datetime import datetime
+from typing import Optional
+
+from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.organizer import Organizer
+from application.domain.models.player import Player
+from application.domain.models.registration import HOLD_DURATION, Registration
+from application.domain.models.tournament import Tournament
+from application.domain.models.user import User
+from application.interfaces.task_scheduler import TaskScheduler
+from application.services.notifications_service import NotificationsService
+from application.services.organizers_service import OrganizersService
+from application.services.tournaments_service import TournamentsService
+from infrastructure.clients.resend_client import ResendClient
+from infrastructure.repositories.players_repository import PlayersRepository
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
+from utils.datetime_utils import now
+from utils.exceptions.common_exceptions import (
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+)
+
+logger = logging.getLogger(__name__)
+
+# What the organizer is allowed to do to a registration: wave a player in on
+# the day of the tournament, or take the seat back.
+MANAGEABLE_STATUSES = (RegistrationStatus.CHECKED_IN, RegistrationStatus.CANCELLED)
+
+
+class RegistrationsService:
+    """Registration service class
+
+    The player side receives the logged-in user and turns it into a player on
+    the first registration. The organizer side receives the organizer already
+    resolved by the get_current_organizer guard.
+    """
+
+    def __init__(
+        self,
+        repo: Optional[RegistrationsRepository] = None,
+        *,
+        tournaments_service: Optional[TournamentsService] = None,
+        players_repo: Optional[PlayersRepository] = None,
+        organizers_service: Optional[OrganizersService] = None,
+        notifications_service: Optional[NotificationsService] = None,
+        resend_client: Optional[ResendClient] = None,
+    ):
+        self._repo = repo or RegistrationsRepository()
+        self._tournaments_service = tournaments_service or TournamentsService()
+        self._players_repo = players_repo or PlayersRepository()
+        self._organizers_service = organizers_service or OrganizersService()
+        self._notifications_service = notifications_service or NotificationsService()
+        self._resend_client = resend_client or ResendClient()
+
+    def register(self, user: User, tournament_id: int) -> Registration:
+        """Sign the logged-in user up for a tournament
+
+        The player profile is created here on the first registration, so an
+        account never fills a form to play.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            Registration: registration, confirmed or waitlisted
+        Raises:
+            ForbiddenException: the account is an organizer, and the two
+                profiles are mutually exclusive
+            NotFoundException: the tournament does not exist
+            ConflictException: the tournament is not accepting registrations,
+                the user already has a live registration, or the tournament and
+                its waitlist are both full
+        """
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if not tournament.accepts_registrations():
+            raise ConflictException("This tournament is not accepting registrations.")
+
+        # Asked before get_or_create_by_user, which would hand the organizer
+        # the very player profile that keeps the two roles apart.
+        if self._organizers_service.get_profile(user=user):
+            raise ForbiddenException("An organizer account cannot sign up as a player.")
+
+        player = self._players_repo.get_or_create_by_user(user=user)
+        existing = self._repo.get_by_player_and_tournament(
+            player_id=player.id, tournament_id=tournament.id
+        )
+
+        if existing and existing.status != RegistrationStatus.CANCELLED:
+            raise ConflictException("You are already registered for this tournament.")
+
+        reference = now()
+        status = self._status_for_new_registration(tournament=tournament, reference=reference)
+
+        logger.info(
+            "Registering player %s in tournament %s as %s.",
+            player.id,
+            tournament.id,
+            status.value,
+        )
+
+        if existing:
+            # The unique constraint on (player_id, tournament_id) leaves no
+            # room for a second row, so signing up again revives this one.
+            return self._repo.reactivate(
+                registration_id=existing.id, status=status, registered_at=reference
+            )
+
+        return self._repo.create(
+            registration=Registration(
+                player=player,
+                tournament_id=tournament.id,
+                status=status,
+                registered_at=reference,
+            )
+        )
+
+    def cancel_own_registration(
+        self, user: User, tournament_id: int, *, tasks: TaskScheduler
+    ) -> None:
+        """Give the seat of the logged-in user back
+
+        Nobody is promoted automatically: the whole waitlist is told at once
+        and the seat goes to whoever claims it first.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+        Raises:
+            NotFoundException: the tournament or the registration does not exist
+            ConflictException: the registration was already cancelled
+        """
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+
+        if registration.status == RegistrationStatus.CANCELLED:
+            raise ConflictException("This registration was already cancelled.")
+
+        freed_a_seat = registration.occupies_seat(now())
+
+        logger.info("Cancelling registration %s.", registration.id)
+        self._repo.update_status(
+            registration_id=registration.id, status=RegistrationStatus.CANCELLED
+        )
+
+        if freed_a_seat:
+            self._announce_free_seat(tournament=tournament, tasks=tasks)
+
+    def claim_seat(self, user: User, tournament_id: int) -> Registration:
+        """Take the free seat for the logged-in user and hold it
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            Registration: registration holding the seat, with its deadline
+        Raises:
+            NotFoundException: the tournament or the registration does not exist
+            ConflictException: the user is not on the waitlist, or somebody
+                else took the last seat first
+        """
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+
+        if registration.status != RegistrationStatus.WAITLISTED:
+            raise ConflictException("Only a waitlisted player can claim a seat.")
+
+        reference = now()
+        held = self._repo.claim_seat(
+            registration_id=registration.id,
+            tournament_id=tournament.id,
+            max_players=tournament.max_players,
+            now=reference,
+            held_until=reference + HOLD_DURATION,
+        )
+
+        if not held:
+            raise ConflictException(
+                "Another player claimed the seat first. You are still on the waitlist."
+            )
+
+        logger.info("Registration %s holds a seat until %s.", held.id, held.held_until)
+        return held
+
+    def confirm_own_registration(self, user: User, tournament_id: int) -> Registration:
+        """Turn the held seat of the logged-in user into a confirmed registration
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            Registration: confirmed registration
+        Raises:
+            NotFoundException: the tournament or the registration does not exist
+            ConflictException: the registration is not holding a seat, or the
+                hold expired and the player went back to the waitlist
+        """
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+
+        if registration.status != RegistrationStatus.HELD:
+            raise ConflictException("Only a held seat can be confirmed.")
+
+        if not registration.has_valid_hold(now()):
+            logger.info("The hold of registration %s expired.", registration.id)
+            self._repo.update_status(
+                registration_id=registration.id, status=RegistrationStatus.WAITLISTED
+            )
+            raise ConflictException("The hold expired and you are back on the waitlist.")
+
+        # TODO: the entry fee payment plugs in right here. Confirming is only a
+        # status change today, and becomes "paid, therefore confirmed" once the
+        # charge exists. The hold is already the time the player has to pay.
+        logger.info("Confirming registration %s.", registration.id)
+        confirmed = self._repo.update_status(
+            registration_id=registration.id, status=RegistrationStatus.CONFIRMED
+        )
+
+        self._notify_quietly(
+            user_id=registration.player.user_id,
+            notification_type=NotificationType.REGISTRATION_CONFIRMED,
+            title="Inscrição confirmada",
+            body=f"Sua vaga em {tournament.name} está confirmada.",
+            link=f"/tournaments/{tournament.id}",
+        )
+
+        return confirmed
+
+    def list_tournament_registrations(
+        self,
+        organizer: Organizer,
+        tournament_id: int,
+        *,
+        status: Optional[RegistrationStatus] = None,
+    ) -> list[Registration]:
+        """List who signed up for a tournament of the logged-in organizer
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+            status (Optional[RegistrationStatus]): only registrations in this status
+        Returns:
+            list[Registration]: registrations with their players, oldest first
+        Raises:
+            NotFoundException: the tournament does not exist or belongs to someone else
+        """
+        tournament = self._tournaments_service.get_my_tournament(
+            organizer=organizer, tournament_id=tournament_id
+        )
+
+        return self._repo.list_by_tournament(tournament_id=tournament.id, status=status)
+
+    def update_registration(
+        self,
+        organizer: Organizer,
+        tournament_id: int,
+        registration_id: int,
+        *,
+        status: RegistrationStatus,
+        tasks: TaskScheduler,
+    ) -> Registration:
+        """Check a player in, or remove one, in a tournament of the logged-in organizer
+
+        Removing a player frees the seat, which tells the waitlist the same way
+        a player giving up their own seat does.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+            registration_id (int): registration id
+            status (RegistrationStatus): checked in to wave the player in, or
+                cancelled to take the seat back
+            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+        Returns:
+            Registration: registration as stored
+        Raises:
+            NotFoundException: the tournament belongs to someone else, or the
+                registration does not belong to this tournament
+            ConflictException: the status is not one the organizer manages, the
+                player is not confirmed yet, or the seat was already taken back
+        """
+        tournament = self._tournaments_service.get_my_tournament(
+            organizer=organizer, tournament_id=tournament_id
+        )
+
+        if status not in MANAGEABLE_STATUSES:
+            raise ConflictException("An organizer can only check in or remove a player.")
+
+        registration = self._repo.get_by_id(registration_id=registration_id)
+
+        if not registration or registration.tournament_id != tournament.id:
+            raise NotFoundException("Registration not found.")
+
+        if status == RegistrationStatus.CHECKED_IN:
+            return self._check_in(registration=registration)
+
+        return self._remove(registration=registration, tournament=tournament, tasks=tasks)
+
+    def _check_in(self, registration: Registration) -> Registration:
+        """Wave a confirmed player in on the day of the tournament.
+
+        Args:
+            registration (Registration): registration of the player
+        Returns:
+            Registration: registration as stored
+        Raises:
+            ConflictException: the player is not confirmed
+        """
+        if registration.status != RegistrationStatus.CONFIRMED:
+            raise ConflictException("Only a confirmed player can check in.")
+
+        logger.info("Checking registration %s in.", registration.id)
+        return self._repo.update_status(
+            registration_id=registration.id, status=RegistrationStatus.CHECKED_IN
+        )
+
+    def _remove(
+        self, registration: Registration, *, tournament: Tournament, tasks: TaskScheduler
+    ) -> Registration:
+        """Take the seat of a player back and tell the waitlist about it.
+
+        Args:
+            registration (Registration): registration of the player
+            tournament (Tournament): tournament the seat belongs to
+            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+        Returns:
+            Registration: registration as stored
+        Raises:
+            ConflictException: the registration was already cancelled
+        """
+        if registration.status == RegistrationStatus.CANCELLED:
+            raise ConflictException("This registration was already cancelled.")
+
+        freed_a_seat = registration.occupies_seat(now())
+
+        logger.info("Removing registration %s from tournament %s.", registration.id, tournament.id)
+        removed = self._repo.update_status(
+            registration_id=registration.id, status=RegistrationStatus.CANCELLED
+        )
+
+        if freed_a_seat:
+            self._announce_free_seat(tournament=tournament, tasks=tasks)
+
+        return removed
+
+    def _status_for_new_registration(
+        self, tournament: Tournament, reference: datetime
+    ) -> RegistrationStatus:
+        """Decide whether the player gets a seat or a place in the queue.
+
+        Args:
+            tournament (Tournament): tournament being signed up for
+            reference (datetime): reference time of the registration
+        Returns:
+            RegistrationStatus: confirmed while there are seats, waitlisted after that
+        Raises:
+            ConflictException: the tournament is full and keeps no waitlist, or
+                the waitlist reached its own limit
+        """
+        occupied = self._repo.count_occupied_seats(
+            tournament_id=tournament.id, now=reference
+        )
+
+        if occupied < tournament.max_players:
+            return RegistrationStatus.CONFIRMED
+
+        if not tournament.allows_waitlist:
+            raise ConflictException(
+                "This tournament is full and does not keep a waitlist."
+            )
+
+        # Half the seats, rounded down: a queue longer than that stops being a
+        # queue and starts being a promise the tournament cannot keep.
+        waitlist_limit = tournament.max_players // 2
+
+        if self._repo.count_waitlisted(tournament_id=tournament.id) >= waitlist_limit:
+            raise ConflictException("This tournament is full and so is its waitlist.")
+
+        return RegistrationStatus.WAITLISTED
+
+    def _announce_free_seat(self, tournament: Tournament, *, tasks: TaskScheduler) -> None:
+        """Tell the whole waitlist, at once, that a seat opened.
+
+        Everybody hears about it instead of one player being promoted, so the
+        seat goes to whoever shows up first. Players told recently are skipped:
+        a run of cancellations would otherwise mail the same person ten times.
+
+        Args:
+            tournament (Tournament): tournament with the free seat
+            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+        """
+        reference = now()
+        waiting = self._repo.list_waitlisted(tournament_id=tournament.id)
+
+        for registration in waiting:
+            if not registration.can_be_notified_about_seat(reference):
+                continue
+
+            # The cancellation is already stored, so nothing in here may turn a
+            # request that worked into a 500.
+            try:
+                self._repo.mark_waitlist_notified(
+                    registration_id=registration.id, notified_at=reference
+                )
+                self._notifications_service.notify(
+                    user_id=registration.player.user_id,
+                    notification_type=NotificationType.WAITLIST_SEAT_OPEN,
+                    title="Abriu uma vaga",
+                    body=f"Uma vaga abriu em {tournament.name}. "
+                    f"Quem garantir primeiro fica com ela.",
+                    link=f"/tournaments/{tournament.id}",
+                )
+                tasks.add_task(
+                    self._send_seat_email, registration=registration, tournament=tournament
+                )
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.error(
+                    "Could not tell player %s about the free seat: %s",
+                    registration.player.id,
+                    exc,
+                )
+
+    def _send_seat_email(self, registration: Registration, tournament: Tournament) -> None:
+        """Mail one waitlisted player about the free seat, as best effort.
+
+        It runs after the response: the player already has the notification in
+        the bell, and a mail provider outage cannot undo a cancellation that is
+        already stored.
+
+        Args:
+            registration (Registration): waitlisted registration being told
+            tournament (Tournament): tournament with the free seat
+        """
+        if not registration.player.email:
+            logger.warning("Player %s has no email on file.", registration.player.id)
+            return
+
+        try:
+            email_id = self._resend_client.send_waitlist_seat_email(
+                email=registration.player.email,
+                player_name=registration.player.name,
+                tournament_name=tournament.name,
+                tournament_id=tournament.id,
+            )
+
+            if email_id:
+                self._repo.set_waitlist_email_id(
+                    registration_id=registration.id, email_id=email_id
+                )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error(
+                "Could not email player %s about the free seat: %s", registration.player.id, exc
+            )
+
+    def _notify_quietly(
+        self,
+        *,
+        user_id: int,
+        notification_type: NotificationType,
+        title: str,
+        body: str,
+        link: str,
+    ) -> None:
+        """Put a notification in the bell without risking the request.
+
+        The status change it talks about is already stored, so a failure here
+        is logged instead of answered.
+
+        Args:
+            user_id (int): user the notification belongs to
+            notification_type (NotificationType): what happened
+            title (str): headline shown in the bell
+            body (str): longer text of the notification
+            link (str): path inside the app the bell takes the user to
+        """
+        try:
+            self._notifications_service.notify(
+                user_id=user_id,
+                notification_type=notification_type,
+                title=title,
+                body=body,
+                link=link,
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not notify user %s: %s", user_id, exc)
+
+    def _require_own_registration(self, user: User, tournament_id: int) -> Registration:
+        """Load the registration of the logged-in user in a tournament.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            Registration: registration of the user
+        Raises:
+            NotFoundException: the user never signed up for this tournament
+        """
+        player: Optional[Player] = self._players_repo.get_by_user_id(user_id=user.id)
+        registration = (
+            self._repo.get_by_player_and_tournament(
+                player_id=player.id, tournament_id=tournament_id
+            )
+            if player
+            else None
+        )
+
+        if not registration:
+            raise NotFoundException("Registration not found.")
+
+        return registration

@@ -12,3 +12,6 @@ class CardGame(StrEnum):
     POKEMON = "pokemon"
     YUGIOH = "yugioh"
     MAGIC = "magic"
+    ONE_PIECE = "one_piece"
+    RIFTBOUND = "riftbound"
+    LORCANA = "lorcana"

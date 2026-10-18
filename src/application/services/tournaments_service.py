@@ -15,6 +15,7 @@ from application.domain.models.tournament import Tournament
 from application.services.companies_service import CompaniesService
 from application.services.subscriptions_service import SubscriptionsService
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
+from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
@@ -25,6 +26,10 @@ from utils.exceptions.common_exceptions import (
 logger = logging.getLogger(__name__)
 
 TOP_CUT_SIZES = (2, 4, 8, 16, 32, 64)
+
+# Only the competitive categories play by a format with a legal deck, so only
+# they can demand the list. A casual night would just be turning players away.
+DECKLIST_CATEGORIES = (TournamentCategory.CUP, TournamentCategory.REGIONAL)
 
 
 class TournamentsService:
@@ -49,23 +54,38 @@ class TournamentsService:
         *,
         game: Optional[CardGame] = None,
         city: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius_km: Optional[float] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> list[Tournament]:
         """List the tournaments players can sign up for, soonest first
 
+        With a position the order becomes nearest first, the start date breaks
+        ties, and the radius cuts what is too far. A position needs both
+        coordinates: one of them alone measures nothing and is ignored, which
+        the API layer already refuses outright.
+
         Args:
             game (Optional[CardGame]): only tournaments of this game
             city (Optional[str]): only tournaments in this city
+            latitude (Optional[float]): latitude the player searches from
+            longitude (Optional[float]): longitude the player searches from
+            radius_km (Optional[float]): how far to look, no limit when None
             page (int): page number, starting at 1
             page_size (int): tournaments per page
         Returns:
-            list[Tournament]: open tournaments
+            list[Tournament]: open tournaments, carrying their distance when
+                there was a position to measure it from
         """
         return self._repo.list_open(
-            now=datetime.now(),
+            now=now(),
             game=game,
             city=city,
+            latitude=latitude,
+            longitude=longitude,
+            radius_km=radius_km,
             limit=page_size,
             offset=(page - 1) * page_size,
         )
@@ -88,6 +108,27 @@ class TournamentsService:
 
         return tournament
 
+    def require_tournament(self, tournament_id: int) -> Tournament:
+        """Get a tournament by id, in whatever status it is in
+
+        Used by the flows that have to answer with a rule of their own instead
+        of hiding the tournament, such as signing up for one that stopped
+        accepting registrations.
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            Tournament: tournament in any status
+        Raises:
+            NotFoundException: the tournament does not exist
+        """
+        tournament = self._repo.get_by_id(tournament_id=tournament_id)
+
+        if not tournament:
+            raise NotFoundException("Tournament not found.")
+
+        return tournament
+
     def create_tournament(
         self,
         organizer: Organizer,
@@ -102,6 +143,8 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: int,
         entry_fee: int = 0,
+        requires_decklist: bool = False,
+        allows_waitlist: bool = False,
         starts_at: datetime,
         ends_at: datetime,
         registration_closes_at: datetime,
@@ -122,6 +165,8 @@ class TournamentsService:
             top_cut (Optional[int]): players that advance to the elimination phase
             max_players (int): player limit
             entry_fee (int): entry fee in cents
+            requires_decklist (bool): whether players hand in a decklist to sign up
+            allows_waitlist (bool): whether a full tournament keeps a waitlist
             starts_at (datetime): start of the tournament
             ends_at (datetime): end of the tournament
             registration_closes_at (datetime): registration deadline
@@ -132,7 +177,8 @@ class TournamentsService:
             NotFoundException: the company does not exist or belongs to someone else
             ConflictException: the organizer has no active company, or the
                 chosen company is deactivated
-            TournamentException: the dates or the structure are inconsistent
+            TournamentException: the dates or the structure are inconsistent, or
+                the category cannot require a decklist
         """
         # Checked before the ownership lookup so an organizer with no company
         # reads "register a company" instead of a misleading "not found".
@@ -159,6 +205,8 @@ class TournamentsService:
             top_cut=top_cut,
             max_players=max_players,
             entry_fee=entry_fee,
+            requires_decklist=requires_decklist,
+            allows_waitlist=allows_waitlist,
             starts_at=starts_at,
             ends_at=ends_at,
             registration_closes_at=registration_closes_at,
@@ -185,9 +233,14 @@ class TournamentsService:
         Returns:
             list[Tournament]: tournaments of the organizer, in every status
         """
-        return self._repo.list_by_organizer(
-            organizer_id=organizer.id, company_id=company_id, status=status
+        tournaments = self._repo.list_by_organizer(
+            organizer_id=organizer.id, company_id=company_id
         )
+
+        if status is None:
+            return tournaments
+
+        return [t for t in tournaments if t.effective_status() == status]
 
     def get_my_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
         """Get one tournament of the logged-in organizer
@@ -216,6 +269,8 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: Optional[int] = None,
         entry_fee: Optional[int] = None,
+        requires_decklist: Optional[bool] = None,
+        allows_waitlist: Optional[bool] = None,
         starts_at: Optional[datetime] = None,
         ends_at: Optional[datetime] = None,
         registration_closes_at: Optional[datetime] = None,
@@ -237,6 +292,8 @@ class TournamentsService:
             top_cut (Optional[int]): new top cut size
             max_players (Optional[int]): new player limit
             entry_fee (Optional[int]): new entry fee in cents
+            requires_decklist (Optional[bool]): whether players now hand in a decklist
+            allows_waitlist (Optional[bool]): whether a full tournament now keeps a waitlist
             starts_at (Optional[datetime]): new start
             ends_at (Optional[datetime]): new end
             registration_closes_at (Optional[datetime]): new registration deadline
@@ -245,7 +302,8 @@ class TournamentsService:
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is no longer editable
-            TournamentException: the dates or the structure are inconsistent
+            TournamentException: the dates or the structure are inconsistent, or
+                the category cannot require a decklist
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -268,6 +326,10 @@ class TournamentsService:
                 "top_cut": top_cut,
                 "max_players": max_players or tournament.max_players,
                 "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
+                "requires_decklist": requires_decklist if requires_decklist is not None
+                else tournament.requires_decklist,
+                "allows_waitlist": allows_waitlist if allows_waitlist is not None
+                else tournament.allows_waitlist,
                 "starts_at": starts_at or tournament.starts_at,
                 "ends_at": ends_at or tournament.ends_at,
                 "registration_closes_at": registration_closes_at
@@ -301,7 +363,7 @@ class TournamentsService:
         if not tournament.company.active:
             raise ConflictException("This company is deactivated.")
 
-        if tournament.registration_closes_at <= datetime.now():
+        if tournament.registration_closes_at <= now():
             raise ConflictException("The registration deadline has already passed.")
 
         self._require_active_subscription(organizer_id=tournament.company.organizer_id)
@@ -367,7 +429,7 @@ class TournamentsService:
 
     @staticmethod
     def _validate(tournament: Tournament, start_must_be_future: bool) -> None:
-        """Check that the schedule and the structure make sense together.
+        """Check that the schedule, the category and the structure make sense together.
 
         Args:
             tournament (Tournament): tournament about to be stored
@@ -375,7 +437,7 @@ class TournamentsService:
         Raises:
             TournamentException: the first rule the tournament breaks
         """
-        if start_must_be_future and tournament.starts_at <= datetime.now():
+        if start_must_be_future and tournament.starts_at <= now():
             raise TournamentException("The tournament must start in the future.")
 
         if tournament.ends_at <= tournament.starts_at:
@@ -384,9 +446,16 @@ class TournamentsService:
         if tournament.registration_closes_at > tournament.starts_at:
             raise TournamentException("Registrations must close before the tournament starts.")
 
+        if tournament.requires_decklist and tournament.category not in DECKLIST_CATEGORIES:
+            raise TournamentException(
+                f"Only {", ".join(DECKLIST_CATEGORIES)} tournaments can require a decklist."
+            )
+
         if tournament.structure != TournamentStructure.SWISS_TOP_CUT:
             if tournament.top_cut is not None:
                 raise TournamentException("A top cut only applies to swiss with top cut.")
+
+            TournamentsService._validate_round_robin(tournament)
             return
 
         if tournament.top_cut not in TOP_CUT_SIZES:
@@ -396,3 +465,34 @@ class TournamentsService:
 
         if tournament.top_cut >= tournament.max_players:
             raise TournamentException("The top cut must be smaller than the player limit.")
+
+    @staticmethod
+    def _validate_round_robin(tournament: Tournament) -> None:
+        """Check that a round robin plays everyone against everyone.
+
+        The number of rounds is not a free choice here: with an even field each
+        player meets the other n-1, and an odd field needs one more round so
+        the bye rotates.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: the number of rounds does not cover the field
+        """
+        if tournament.structure != TournamentStructure.ROUND_ROBIN:
+            return
+
+        if tournament.rounds is None:
+            return
+
+        expected = (
+            tournament.max_players - 1
+            if tournament.max_players % 2 == 0
+            else tournament.max_players
+        )
+
+        if tournament.rounds != expected:
+            raise TournamentException(
+                f"A round robin with {tournament.max_players} players "
+                f"needs exactly {expected} rounds."
+            )

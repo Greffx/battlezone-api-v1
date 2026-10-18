@@ -1,0 +1,29 @@
+{
+  "registration_row": {
+    "id": 50,
+    "tournament_id": 30,
+    "status": "confirmed",
+    "registered_at": "2099-09-01T10:00:00",
+    "held_until": null,
+    "waitlist_notified_at": null,
+    "waitlist_email_id": null,
+    "player_id": 40,
+    "player_user_id": 1,
+    "player_name": "Gilson",
+    "player_email": "gilson@email.com",
+    "player_phone": "555199999999",
+    "player_score": 12,
+    "player_wins": 3,
+    "player_losses": 1
+  },
+  "notification_row": {
+    "id": 70,
+    "user_id": 1,
+    "type": "waitlist_seat_open",
+    "title": "Abriu uma vaga",
+    "body": "Uma vaga abriu em Cup do Bairro - Etapa 1.",
+    "link": "/tournaments/30",
+    "read_at": null,
+    "created_at": "2099-09-01T10:00:00"
+  }
+}

@@ -2,13 +2,15 @@
 @module: tournament_controller
 """
 
-from typing import Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse
 
 from api.mappers import tournament_mapper
+from api.schemas.tournament_request_schemas import TournamentSearchRequest
 from api.schemas.tournament_response_schemas import TournamentPublicResponse
-from application.domain.enums.card_game import CardGame
+from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
 tournament_controller = APIRouter(prefix="/tournaments", tags=["tournaments"])
@@ -16,26 +18,35 @@ tournament_controller = APIRouter(prefix="/tournaments", tags=["tournaments"])
 
 @tournament_controller.get("", response_model=list[TournamentPublicResponse])
 def get_open_tournaments(
-    game: Optional[CardGame] = None,
-    city: Optional[str] = Query(default=None, min_length=2, max_length=120),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
+    search: Annotated[TournamentSearchRequest, Query()],
 ) -> list[TournamentPublicResponse]:
     """List the tournaments players can sign up for, soonest first
 
     Public on purpose: players browse tournaments before signing in.
 
+    Sending latitude and longitude switches the answer to nearest first, cut
+    to radiusKm, with the distance on every tournament. Half a position, or a
+    value outside its range, answers 422 instead.
+
     Args:
-        game (Optional[CardGame]): only tournaments of this game
-        city (Optional[str]): only tournaments in this city
-        page (int): page number, starting at 1
-        page_size (int): tournaments per page
+        search (TournamentSearchRequest): game, city, position, radius and page
     Returns:
         list[TournamentPublicResponse]: open tournaments
     """
     service = TournamentsService()
 
-    tournaments = service.list_open(game=game, city=city, page=page, page_size=page_size)
+    tournaments = service.list_open(
+        game=search.game,
+        city=search.city,
+        latitude=search.latitude,
+        longitude=search.longitude,
+        # The radius measures from the player, so with nobody to measure from
+        # there is nothing for it to cut and sending the default anyway would
+        # only mislead whoever reads the query log.
+        radius_km=search.radius_km if search.has_position() else None,
+        page=search.page,
+        page_size=search.page_size,
+    )
 
     return [tournament_mapper.to_public_response(tournament) for tournament in tournaments]
 
@@ -53,3 +64,20 @@ def get_open_tournament(tournament_id: int) -> TournamentPublicResponse:
     """
     service = TournamentsService()
     return tournament_mapper.to_public_response(service.get_open(tournament_id=tournament_id))
+
+
+@tournament_controller.get("/{tournament_id}/image")
+def get_tournament_image(tournament_id: int) -> FileResponse:
+    """Serve the art of a tournament
+
+    Public like the tournament itself, and a single URL whatever the format
+    the organizer uploaded, so the client never has to guess an extension.
+
+    Args:
+        tournament_id (int): tournament id
+    Returns:
+        FileResponse: the image file
+    Raises:
+        NotFoundException: 404 when the tournament has no art
+    """
+    return FileResponse(TournamentImagesService().find(tournament_id=tournament_id))

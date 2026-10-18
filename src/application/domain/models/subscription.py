@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.plan import Plan
+from utils.datetime_utils import now
 
 
 class Subscription(BaseModel):
@@ -27,7 +28,7 @@ class Subscription(BaseModel):
     def is_active(self) -> bool:
         return (
             self.status == SubscriptionStatus.ACTIVE
-            and self.expires_at > datetime.now()
+            and self.expires_at > now()
         )
 
     def can_use_platform(self) -> bool:
@@ -37,5 +38,5 @@ class Subscription(BaseModel):
                 SubscriptionStatus.TRIAL,
                 SubscriptionStatus.ACTIVE,
             )
-            and self.expires_at > datetime.now()
+            and self.expires_at > now()
         )

@@ -5,22 +5,89 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_structure import TournamentStructure
+from utils.datetime_utils import APP_TIMEZONE
 
 DATE_FIELDS = ("starts_at", "ends_at", "registration_closes_at")
 
+# A city is a short drive across, so this covers a player willing to travel
+# without having to say so.
+DEFAULT_RADIUS_KM = 50.0
+# Far enough to cover a state, and short of asking for the whole country: past
+# this the answer stops being "near me" and turns into the full listing with a
+# sort nobody reads to the end.
+MAX_RADIUS_KM = 500.0
+
 
 def _to_local_naive(value: Optional[datetime]) -> Optional[datetime]:
-    """Drop the timezone, since the database stores timestamps without one."""
+    """Move the date to the platform timezone and drop the zone.
+
+    The columns are TIMESTAMP without a zone, so a client that sends an offset
+    has to be converted before the zone is dropped. Converting to the timezone
+    of the machine instead would put a container on UTC three hours ahead of
+    the store that typed the time.
+
+    Args:
+        value (Optional[datetime]): date as the client sent it
+    Returns:
+        Optional[datetime]: same instant in the platform timezone, naive
+    """
     if value is None or value.tzinfo is None:
         return value
 
-    return value.astimezone().replace(tzinfo=None)
+    return value.astimezone(APP_TIMEZONE).replace(tzinfo=None)
+
+
+class TournamentSearchRequest(ApiModel):
+    """Query string of the public listing: what to look for and from where.
+
+    Every filter travels in one model because that is the only shape FastAPI
+    reads a Pydantic model out of a query string in: the model has to be the
+    single query parameter of the handler. It also gives the pair of
+    coordinates somewhere to be checked together.
+
+    Sending no position is the normal case, and then the listing answers
+    soonest first, exactly as it always has.
+    """
+
+    game: Optional[CardGame] = None
+    city: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    radius_km: float = Field(default=DEFAULT_RADIUS_KM, gt=0, le=MAX_RADIUS_KM)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def coordinates_travel_together(self) -> "TournamentSearchRequest":
+        """Refuse half a position.
+
+        A lone coordinate is a client bug, and serving it by quietly dropping
+        the one that arrived would hand back the plain listing as if it had
+        been sorted by distance.
+
+        Returns:
+            TournamentSearchRequest: the search itself, unchanged
+        Raises:
+            ValueError: only one of the two coordinates was sent
+        """
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be sent together.")
+
+        return self
+
+    def has_position(self) -> bool:
+        """Whether the search carries a position to measure distances from.
+
+        Returns:
+            bool: True when both coordinates were sent
+        """
+        return self.latitude is not None and self.longitude is not None
 
 
 class TournamentRequest(ApiModel):
@@ -36,6 +103,8 @@ class TournamentRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: int = Field(ge=2, le=1024)
     entry_fee: int = Field(default=0, ge=0)
+    requires_decklist: bool = False
+    allows_waitlist: bool = False
     starts_at: datetime
     ends_at: datetime
     registration_closes_at: datetime
@@ -59,6 +128,8 @@ class TournamentUpdateRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: Optional[int] = Field(default=None, ge=2, le=1024)
     entry_fee: Optional[int] = Field(default=None, ge=0)
+    requires_decklist: Optional[bool] = None
+    allows_waitlist: Optional[bool] = None
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     registration_closes_at: Optional[datetime] = None

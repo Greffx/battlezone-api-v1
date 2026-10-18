@@ -67,3 +67,6 @@ liquibase.generated.properties
 
 # Claude Code - config local pessoal desta maquina (nao commitar)
 .claude/settings.local.json
+
+# Arte dos torneios: fica em disco, fora do versionamento
+media/

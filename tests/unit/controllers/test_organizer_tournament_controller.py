@@ -49,6 +49,7 @@ PAYLOAD = {
     "topCut": 8,
     "maxPlayers": 32,
     "entryFee": 4000,
+    "requiresDecklist": True,
     "startsAt": "2099-10-05T14:00:00",
     "endsAt": "2099-10-05T20:00:00",
     "registrationClosesAt": "2099-10-03T23:59:00",
@@ -76,6 +77,7 @@ def _tournament(**overrides) -> Tournament:
         "top_cut": 8,
         "max_players": 32,
         "entry_fee": 4000,
+        "requires_decklist": True,
         "starts_at": datetime(2099, 10, 5, 14),
         "ends_at": datetime(2099, 10, 5, 20),
         "registration_closes_at": datetime(2099, 10, 3, 23, 59),
@@ -155,11 +157,43 @@ class TestOrganizerTournamentController(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["status"], "draft")
         self.assertEqual(response.json()["companyName"], "Loja Ferro")
+        self.assertTrue(response.json()["requiresDecklist"])
 
         kwargs = mock_service.create_tournament.call_args.kwargs
         self.assertEqual(kwargs["company_id"], 10)
         self.assertEqual(kwargs["game"], CardGame.YUGIOH)
         self.assertEqual(kwargs["starts_at"], datetime(2099, 10, 5, 14))
+        self.assertTrue(kwargs["requires_decklist"])
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_without_the_decklist_flag(self, mock_service_cls):
+        """Leaving the flag out reaches the service as False, never as None"""
+        mock_service = MagicMock()
+        mock_service.create_tournament.return_value = _tournament(requires_decklist=False)
+        mock_service_cls.return_value = mock_service
+        payload = {key: value for key, value in PAYLOAD.items() if key != "requiresDecklist"}
+
+        response = self.client.post("/organizers/me/tournaments", json=payload)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(response.json()["requiresDecklist"])
+        self.assertFalse(mock_service.create_tournament.call_args.kwargs["requires_decklist"])
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_casual_tournament_requiring_a_decklist(self, mock_service_cls):
+        """A category that cannot demand a decklist surfaces as 400"""
+        mock_service = MagicMock()
+        mock_service.create_tournament.side_effect = TournamentException(
+            "Only cup, regional tournaments can require a decklist."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.post(
+            "/organizers/me/tournaments", json={**PAYLOAD, "category": "casual"}
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("decklist", response.json()["resultData"]["description"])
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_drops_the_timezone(self, mock_service_cls):
@@ -248,6 +282,22 @@ class TestOrganizerTournamentController(TestCase):
         kwargs = mock_service.update_tournament.call_args.kwargs
         self.assertEqual(kwargs["name"], "Cup do Bairro - Final")
         self.assertIsNone(kwargs["starts_at"])
+        self.assertIsNone(kwargs["requires_decklist"])
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_forwards_the_decklist_flag(self, mock_service_cls):
+        """Turning the flag off sends False, which the service tells from an omission"""
+        mock_service = MagicMock()
+        mock_service.update_tournament.return_value = _tournament(requires_decklist=False)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.put(
+            "/organizers/me/tournaments/30", json={"requiresDecklist": False}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["requiresDecklist"])
+        self.assertIs(mock_service.update_tournament.call_args.kwargs["requires_decklist"], False)
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_finished_tournament(self, mock_service_cls):

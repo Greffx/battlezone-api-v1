@@ -16,3 +16,21 @@ class ZipCodeLookupResponse(ApiModel):
     city: str
     state: str
     zip_code: str
+
+
+class ZipCodePositionResponse(ApiModel):
+    """Point a zip code sits on, used as the position of the person.
+
+    The coordinates are floats here, and Decimal in the domain: this is what
+    the client sends straight back as the `latitude` and `longitude` of the
+    listing, which reads them as numbers.
+
+    The city and the state travel along so the screen can name the place it
+    is showing tournaments around, without a second request.
+    """
+
+    latitude: float
+    longitude: float
+    city: str
+    state: str
+    zip_code: str

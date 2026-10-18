@@ -87,19 +87,30 @@ class TournamentsRepository:
         now: datetime,
         game: Optional[CardGame] = None,
         city: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius_km: Optional[float] = None,
         limit: int,
         offset: int,
     ) -> list[Tournament]:
         """List the tournaments still accepting registrations, soonest first
 
+        A position turns the order into nearest first and lets the radius cut
+        the result. Without one the query measures nothing, every distance
+        comes back NULL and the order falls back to the start date.
+
         Args:
             now (datetime): reference time for the registration deadline
             game (Optional[CardGame]): only tournaments of this game
             city (Optional[str]): only tournaments in this city, case insensitive
+            latitude (Optional[float]): latitude the player searches from
+            longitude (Optional[float]): longitude the player searches from
+            radius_km (Optional[float]): how far to look, no limit when None
             limit (int): page size
             offset (int): rows to skip
         Returns:
-            list[Tournament]: open tournaments of active companies
+            list[Tournament]: open tournaments of active companies, carrying
+                their distance when there was a position to measure it from
         Raises:
             RepositoryException: when the query fails
         """
@@ -111,6 +122,9 @@ class TournamentsRepository:
                         "now": now,
                         "game": game.value if game else None,
                         "city": city,
+                        "latitude": latitude,
+                        "longitude": longitude,
+                        "radius_km": radius_km,
                         "limit": limit,
                         "offset": offset,
                     },
@@ -125,14 +139,15 @@ class TournamentsRepository:
         organizer_id: int,
         *,
         company_id: Optional[int] = None,
-        status: Optional[TournamentStatus] = None,
     ) -> list[Tournament]:
         """List the tournaments of every company of an organizer, latest first
+
+        Filtering by status happens in the service, because the status is
+        derived from the clock and not from the stored column.
 
         Args:
             organizer_id (int): organizer id
             company_id (Optional[int]): only tournaments of this company
-            status (Optional[TournamentStatus]): only tournaments in this status
         Returns:
             list[Tournament]: tournaments of the organizer
         Raises:
@@ -145,7 +160,6 @@ class TournamentsRepository:
                     {
                         "organizer_id": organizer_id,
                         "company_id": company_id,
-                        "status": status.value if status else None,
                     },
                 )
                 return [self._build_tournament(row=row) for row in cur.fetchall()]
@@ -229,6 +243,8 @@ class TournamentsRepository:
             "top_cut": tournament.top_cut,
             "max_players": tournament.max_players,
             "entry_fee": tournament.entry_fee,
+            "requires_decklist": tournament.requires_decklist,
+            "allows_waitlist": tournament.allows_waitlist,
             "starts_at": tournament.starts_at,
             "ends_at": tournament.ends_at,
             "registration_closes_at": tournament.registration_closes_at,

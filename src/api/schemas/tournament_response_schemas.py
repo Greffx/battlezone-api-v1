@@ -23,7 +23,10 @@ class TournamentResponse(ApiModel):
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int
+    occupied_seats: int
     entry_fee: int
+    requires_decklist: bool
+    allows_waitlist: bool
     starts_at: datetime
     ends_at: datetime
     registration_closes_at: datetime
@@ -50,8 +53,16 @@ class TournamentPublicResponse(ApiModel):
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int
+    occupied_seats: int
     entry_fee: int
+    requires_decklist: bool
+    allows_waitlist: bool
     starts_at: datetime
     ends_at: datetime
     registration_closes_at: datetime
     store: TournamentStoreResponse
+    # Kilometres from the position the player searched with, already rounded.
+    # None when the search carried no position, and when the store has no
+    # coordinates on file. The coordinates themselves never leave the server:
+    # the client is told how far, not where.
+    distance_km: Optional[float] = None

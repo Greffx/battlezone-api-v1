@@ -221,6 +221,106 @@ class TestTournamentsService(TestCase):
                 ORGANIZER, **_create_kwargs(structure=TournamentStructure.SWISS, top_cut=8)
             )
 
+    def test_create_round_robin_with_an_even_field(self):
+        """Everyone meets the other n-1 players"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.ROUND_ROBIN,
+                top_cut=None,
+                max_players=8,
+                rounds=7,
+            ),
+        )
+
+        self.assertEqual(tournament.rounds, 7)
+
+    def test_create_round_robin_with_an_odd_field(self):
+        """An odd field needs one extra round so the bye rotates"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.ROUND_ROBIN,
+                top_cut=None,
+                max_players=7,
+                rounds=7,
+            ),
+        )
+
+        self.assertEqual(tournament.rounds, 7)
+
+    def test_create_round_robin_with_too_few_rounds(self):
+        """Stopping early means somebody never played somebody"""
+        with self.assertRaises(TournamentException):
+            self.sut.create_tournament(
+                ORGANIZER,
+                **_create_kwargs(
+                    structure=TournamentStructure.ROUND_ROBIN,
+                    top_cut=None,
+                    max_players=8,
+                    rounds=4,
+                ),
+            )
+
+    def test_create_round_robin_without_rounds(self):
+        """Leaving the rounds open is allowed, the organizer fills it later"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.ROUND_ROBIN,
+                top_cut=None,
+                max_players=8,
+                rounds=None,
+            ),
+        )
+
+        self.assertIsNone(tournament.rounds)
+
+    def test_create_cup_requiring_a_decklist(self):
+        """A cup is competitive, so it can ask players for the list"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER, **_create_kwargs(requires_decklist=True)
+        )
+
+        self.assertTrue(tournament.requires_decklist)
+
+    def test_create_regional_requiring_a_decklist(self):
+        """A regional can ask players for the list too"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(category=TournamentCategory.REGIONAL, requires_decklist=True),
+        )
+
+        self.assertTrue(tournament.requires_decklist)
+
+    def test_create_casual_requiring_a_decklist_is_refused(self):
+        """A casual night cannot demand a decklist, and the message says who can"""
+        with self.assertRaises(TournamentException) as context:
+            self.sut.create_tournament(
+                ORGANIZER,
+                **_create_kwargs(category=TournamentCategory.CASUAL, requires_decklist=True),
+            )
+
+        self.assertIn("cup", str(context.exception))
+        self.assertIn("regional", str(context.exception))
+        self.repo.create.assert_not_called()
+
+    def test_create_casual_without_a_decklist(self):
+        """The categories that cannot demand a list are still free to run"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER, **_create_kwargs(category=TournamentCategory.CASUAL)
+        )
+
+        self.assertFalse(tournament.requires_decklist)
+
+    def test_create_league_requiring_a_decklist_is_refused(self):
+        """Leagues and pre releases are refused by the same rule"""
+        for category in (TournamentCategory.LEAGUE, TournamentCategory.PRE_RELEASE):
+            with self.subTest(category=category), self.assertRaises(TournamentException):
+                self.sut.create_tournament(
+                    ORGANIZER, **_create_kwargs(category=category, requires_decklist=True)
+                )
+
     def test_list_open_turns_the_page_into_an_offset(self):
         """Page 3 of 20 skips the first 40 tournaments"""
         self.repo.list_open.return_value = []
@@ -231,6 +331,36 @@ class TestTournamentsService(TestCase):
         self.assertEqual(kwargs["offset"], 40)
         self.assertEqual(kwargs["limit"], 20)
         self.assertEqual(kwargs["game"], CardGame.MAGIC)
+
+    def test_list_open_forwards_the_position_and_the_radius(self):
+        """What the player shared reaches the query that measures distances"""
+        self.repo.list_open.return_value = []
+
+        self.sut.list_open(latitude=-30.0165494, longitude=-51.1106630, radius_km=10)
+
+        kwargs = self.repo.list_open.call_args.kwargs
+        self.assertEqual(kwargs["latitude"], -30.0165494)
+        self.assertEqual(kwargs["longitude"], -51.1106630)
+        self.assertEqual(kwargs["radius_km"], 10)
+
+    def test_list_open_without_a_position_asks_for_no_distance(self):
+        """The plain listing sends nothing to measure from and no radius"""
+        self.repo.list_open.return_value = []
+
+        self.sut.list_open(city="Porto Alegre")
+
+        kwargs = self.repo.list_open.call_args.kwargs
+        self.assertIsNone(kwargs["latitude"])
+        self.assertIsNone(kwargs["longitude"])
+        self.assertIsNone(kwargs["radius_km"])
+
+    def test_list_open_answers_with_the_distance_the_query_measured(self):
+        """The distance travels on the tournament, like the occupied seats"""
+        self.repo.list_open.return_value = [_tournament(distance_km=1.5657537966966995)]
+
+        result = self.sut.list_open(latitude=-30.0165494, longitude=-51.1106630)
+
+        self.assertEqual(result[0].distance_km, 1.5657537966966995)
 
     def test_get_open_returns_open_tournament(self):
         """Players see a tournament open for registration"""
@@ -273,7 +403,7 @@ class TestTournamentsService(TestCase):
 
         self.assertEqual(len(result), 1)
         self.repo.list_by_organizer.assert_called_once_with(
-            organizer_id=ORGANIZER_ID, company_id=10, status=None
+            organizer_id=ORGANIZER_ID, company_id=10
         )
 
     def test_get_my_tournament_of_another_organizer(self):
@@ -354,6 +484,39 @@ class TestTournamentsService(TestCase):
 
         with self.assertRaises(TournamentException):
             self.sut.update_tournament(ORGANIZER, 30, ends_at=stored.starts_at - timedelta(hours=1))
+
+    def test_update_turning_on_the_decklist(self):
+        """A cup can start asking for the list after it was created"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, requires_decklist=True)
+
+        self.assertTrue(result.requires_decklist)
+
+    def test_update_keeps_the_stored_decklist_flag(self):
+        """Omitting the flag keeps what is stored instead of clearing it"""
+        self.repo.get_by_id.return_value = _tournament(requires_decklist=True)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, name="Cup do Bairro - Final")
+
+        self.assertTrue(result.requires_decklist)
+
+    def test_update_turning_off_the_decklist(self):
+        """False is a value, not an omission, so it clears the flag"""
+        self.repo.get_by_id.return_value = _tournament(requires_decklist=True)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, requires_decklist=False)
+
+        self.assertFalse(result.requires_decklist)
+
+    def test_update_to_a_category_that_cannot_require_a_decklist(self):
+        """Moving a tournament that asks for a list to casual is refused"""
+        self.repo.get_by_id.return_value = _tournament(requires_decklist=True)
+
+        with self.assertRaises(TournamentException):
+            self.sut.update_tournament(ORGANIZER, 30, category=TournamentCategory.CASUAL)
+
+        self.repo.update.assert_not_called()
 
     def test_publish_draft_opens_it(self):
         """Publishing a draft makes it open for registrations"""

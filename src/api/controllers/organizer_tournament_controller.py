@@ -5,7 +5,7 @@
 from http import HTTPStatus
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 
 from api.mappers import tournament_mapper
 from api.schemas.tournament_request_schemas import TournamentRequest, TournamentUpdateRequest
@@ -13,6 +13,7 @@ from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
+from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
 organizer_tournament_controller = APIRouter(
@@ -43,7 +44,8 @@ def post_tournament(
             subscription is inactive
         NotFoundException: 404 when the company does not belong to the organizer
         ConflictException: 409 when the company is deactivated
-        TournamentException: 400 when the dates or the structure are inconsistent
+        TournamentException: 400 when the dates or the structure are inconsistent,
+            or the category cannot require a decklist
     """
     service = TournamentsService()
 
@@ -59,6 +61,8 @@ def post_tournament(
         top_cut=request.top_cut,
         max_players=request.max_players,
         entry_fee=request.entry_fee,
+        requires_decklist=request.requires_decklist,
+        allows_waitlist=request.allows_waitlist,
         starts_at=request.starts_at,
         ends_at=request.ends_at,
         registration_closes_at=request.registration_closes_at,
@@ -129,7 +133,8 @@ def put_tournament(
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
         ConflictException: 409 when the tournament is no longer editable
-        TournamentException: 400 when the dates or the structure are inconsistent
+        TournamentException: 400 when the dates or the structure are inconsistent,
+            or the category cannot require a decklist
     """
     service = TournamentsService()
 
@@ -145,6 +150,8 @@ def put_tournament(
         top_cut=request.top_cut,
         max_players=request.max_players,
         entry_fee=request.entry_fee,
+        requires_decklist=request.requires_decklist,
+        allows_waitlist=request.allows_waitlist,
         starts_at=request.starts_at,
         ends_at=request.ends_at,
         registration_closes_at=request.registration_closes_at,
@@ -177,6 +184,41 @@ def publish_tournament(
     return tournament_mapper.to_response(
         service.publish_tournament(organizer=organizer, tournament_id=tournament_id)
     )
+
+
+@organizer_tournament_controller.put(
+    "/{tournament_id}/image", status_code=HTTPStatus.NO_CONTENT
+)
+def put_tournament_image(
+    tournament_id: int,
+    file: UploadFile = File(...),
+    organizer: Organizer = Depends(get_current_organizer),
+) -> Response:
+    """Replace the art of a tournament of the logged-in organizer
+
+    The file goes to disk named after the tournament, so nothing about it is
+    stored in the database.
+
+    Args:
+        tournament_id (int): tournament id
+        file (UploadFile): jpeg, png or webp, up to 2 MB
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        Response: empty 204 response
+    Raises:
+        NotFoundException: 404 when the tournament does not belong to the organizer
+        TournamentException: 400 when the file is not an accepted image
+    """
+    service = TournamentsService()
+    tournament = service.get_my_tournament(organizer=organizer, tournament_id=tournament_id)
+
+    TournamentImagesService().save(
+        tournament_id=tournament.id,
+        content=file.file.read(),
+        content_type=file.content_type or "",
+    )
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
 
 
 @organizer_tournament_controller.delete(

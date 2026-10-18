@@ -10,10 +10,12 @@ from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
 from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
+from application.services.addresses_service import AddressesService
 from application.services.organizers_service import OrganizersService
 from application.services.subscriptions_service import SubscriptionsService
 from infrastructure.repositories.companies_repository import CompaniesRepository
 from utils.exceptions.common_exceptions import (
+    BaseApiException,
     ConflictException,
     NotFoundException,
     PlanLimitException,
@@ -31,10 +33,12 @@ class CompaniesService:
         repo: Optional[CompaniesRepository] = None,
         organizers_service: Optional[OrganizersService] = None,
         subscriptions_service: Optional[SubscriptionsService] = None,
+        addresses_service: Optional[AddressesService] = None,
     ):
         self._repo = repo or CompaniesRepository()
         self._organizers_service = organizers_service or OrganizersService()
         self._subscriptions_service = subscriptions_service or SubscriptionsService()
+        self._addresses_service = addresses_service or AddressesService()
 
     def create_company(
         self,
@@ -51,6 +55,9 @@ class CompaniesService:
 
         The subscriptions.json plan caps how many active companies are allowed.
         The first company of an organizer always becomes the headquarters.
+
+        The coordinates of the address are geocoded here from the address
+        itself and never taken from the request body.
 
         Args:
             user (User): logged-in user object
@@ -87,7 +94,7 @@ class CompaniesService:
             email=email,
             phone=phone,
             is_headquarters=is_headquarters or actives == 0,
-            address=address,
+            address=self._locate(address),
         )
 
         logger.info("Creating company for organizer %s.", organizer.id)
@@ -145,6 +152,9 @@ class CompaniesService:
         headquarters is never demoted on its own: promoting another company
         demotes it, which keeps exactly one headquarters per organizer.
 
+        A new address is geocoded again, so moving a store moves its position
+        as well.
+
         Args:
             user (User): logged-in user
             company_id (int): company id
@@ -175,7 +185,10 @@ class CompaniesService:
             company.is_headquarters = is_headquarters
 
         logger.info("Updating company %s.", company_id)
-        updated = self._repo.update(company=company, address=address)
+        updated = self._repo.update(
+            company=company,
+            address=self._locate(address) if address else None,
+        )
 
         if updated.is_headquarters:
             self._repo.clear_other_headquarters(
@@ -208,6 +221,50 @@ class CompaniesService:
 
         logger.info("Deactivating company %s.", company_id)
         self._repo.deactivate(company_id=company_id)
+
+    def _locate(self, address: Address) -> Address:
+        """Fill the coordinates of an address by geocoding it.
+
+        Whatever the client sent as latitude and longitude is dropped: the
+        position is derived here, so a store cannot place itself wherever it
+        wants in the distance ranking.
+
+        Geocoding is best effort. An outage, or an address the geocoder does
+        not know, leaves the coordinates empty, because registering a store
+        must not depend on a third party being up. There is no coarser
+        fallback on purpose: a position taken from the zip code would land on
+        the centre of the city and mix precisions, and a store at a wrong
+        distance is worse than one with no distance at all. The backfill
+        script picks those rows up later.
+
+        Args:
+            address (Address): address as it came from the client
+        Returns:
+            Address: same address with the coordinates the geocoder answered,
+                or with both empty when it cannot be located
+        """
+        try:
+            latitude, longitude = self._addresses_service.locate(address=address)
+        except BaseApiException as exc:
+            logger.error(
+                "Could not geocode the address of zip code %s, "
+                "storing it without coordinates: %s",
+                address.zip_code,
+                exc,
+            )
+            return address.model_copy(update={"latitude": None, "longitude": None})
+
+        if latitude is None or longitude is None:
+            logger.info(
+                "The geocoder does not know the address of zip code %s.", address.zip_code
+            )
+
+        return address.model_copy(
+            update={
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+        )
 
     def _validate_company_limit(self, organizer: Organizer, subscription: Subscription) -> int:
         """Check the plan limit and return how many active companies exist.
