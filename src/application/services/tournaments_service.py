@@ -10,10 +10,24 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
+from application.domain.enums.prize_kind import PrizeKind
 from application.domain.models.organizer import Organizer
+from application.domain.models.ranking_points import (
+    MAX_PLACEMENT,
+    MIN_PLACEMENT,
+    points_for,
+    scores_ranking_points,
+)
+from application.domain.models.registration import Registration
+from application.domain.models.registration_placement import (
+    PlacementAward,
+    RegistrationPlacement,
+)
 from application.domain.models.tournament import Tournament
+from application.domain.models.tournament_prize import TournamentPrize
 from application.services.companies_service import CompaniesService
 from application.services.subscriptions_service import SubscriptionsService
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
@@ -31,6 +45,10 @@ TOP_CUT_SIZES = (2, 4, 8, 16, 32, 64)
 # they can demand the list. A casual night would just be turning players away.
 DECKLIST_CATEGORIES = (TournamentCategory.CUP, TournamentCategory.REGIONAL)
 
+# MIN_PLACEMENT and MAX_PLACEMENT come from the points table: a placement only
+# exists where there are points for it, so the prizes of a tournament and its
+# final standings are checked against the same five places.
+
 
 class TournamentsService:
     """Tournament service class
@@ -44,10 +62,15 @@ class TournamentsService:
         repo: Optional[TournamentsRepository] = None,
         companies_service: Optional[CompaniesService] = None,
         subscriptions_service: Optional[SubscriptionsService] = None,
+        registrations_repo: Optional[RegistrationsRepository] = None,
     ):
         self._repo = repo or TournamentsRepository()
         self._companies_service = companies_service or CompaniesService()
         self._subscriptions_service = subscriptions_service or SubscriptionsService()
+        # Read straight from the registrations, not through their service: that
+        # one already depends on this service to resolve the tournament, and
+        # closing a tournament only needs to know who played in it.
+        self._registrations_repo = registrations_repo or RegistrationsRepository()
 
     def list_open(
         self,
@@ -143,6 +166,7 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: int,
         entry_fee: int = 0,
+        prizes: Optional[list[TournamentPrize]] = None,
         requires_decklist: bool = False,
         allows_waitlist: bool = False,
         starts_at: datetime,
@@ -165,6 +189,8 @@ class TournamentsService:
             top_cut (Optional[int]): players that advance to the elimination phase
             max_players (int): player limit
             entry_fee (int): entry fee in cents
+            prizes (Optional[list[TournamentPrize]]): what the top placements
+                take home, one entry per rewarded placement
             requires_decklist (bool): whether players hand in a decklist to sign up
             allows_waitlist (bool): whether a full tournament keeps a waitlist
             starts_at (datetime): start of the tournament
@@ -177,8 +203,9 @@ class TournamentsService:
             NotFoundException: the company does not exist or belongs to someone else
             ConflictException: the organizer has no active company, or the
                 chosen company is deactivated
-            TournamentException: the dates or the structure are inconsistent, or
-                the category cannot require a decklist
+            TournamentException: the dates or the structure are inconsistent,
+                the category cannot require a decklist, or a prize breaks a
+                rule of its own
         """
         # Checked before the ownership lookup so an organizer with no company
         # reads "register a company" instead of a misleading "not found".
@@ -205,6 +232,7 @@ class TournamentsService:
             top_cut=top_cut,
             max_players=max_players,
             entry_fee=entry_fee,
+            prizes=self._ordered_prizes(prizes or []),
             requires_decklist=requires_decklist,
             allows_waitlist=allows_waitlist,
             starts_at=starts_at,
@@ -269,6 +297,7 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: Optional[int] = None,
         entry_fee: Optional[int] = None,
+        prizes: Optional[list[TournamentPrize]] = None,
         requires_decklist: Optional[bool] = None,
         allows_waitlist: Optional[bool] = None,
         starts_at: Optional[datetime] = None,
@@ -279,6 +308,12 @@ class TournamentsService:
 
         Omitted fields keep the stored value. The company is not editable.
         Moving away from swiss with top cut drops the stored top cut.
+
+        The prize list is replaced as a whole, not merged placement by
+        placement: the list that arrives is what the tournament ends up with,
+        and an empty list clears the prizes. Diffing by placement would make
+        removing one impossible, since an omitted placement would read as
+        "keep it". Omitting the field altogether still keeps what is stored.
 
         Args:
             organizer (Organizer): logged-in organizer
@@ -292,6 +327,8 @@ class TournamentsService:
             top_cut (Optional[int]): new top cut size
             max_players (Optional[int]): new player limit
             entry_fee (Optional[int]): new entry fee in cents
+            prizes (Optional[list[TournamentPrize]]): prize list that replaces
+                the stored one; None keeps it, an empty list clears it
             requires_decklist (Optional[bool]): whether players now hand in a decklist
             allows_waitlist (Optional[bool]): whether a full tournament now keeps a waitlist
             starts_at (Optional[datetime]): new start
@@ -302,8 +339,9 @@ class TournamentsService:
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is no longer editable
-            TournamentException: the dates or the structure are inconsistent, or
-                the category cannot require a decklist
+            TournamentException: the dates or the structure are inconsistent,
+                the category cannot require a decklist, or a prize breaks a
+                rule of its own
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -326,6 +364,8 @@ class TournamentsService:
                 "top_cut": top_cut,
                 "max_players": max_players or tournament.max_players,
                 "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
+                "prizes": self._ordered_prizes(prizes) if prizes is not None
+                else tournament.prizes,
                 "requires_decklist": requires_decklist if requires_decklist is not None
                 else tournament.requires_decklist,
                 "allows_waitlist": allows_waitlist if allows_waitlist is not None
@@ -373,6 +413,67 @@ class TournamentsService:
             tournament_id=tournament_id, status=TournamentStatus.OPEN
         )
 
+    def finish_tournament(
+        self,
+        organizer: Organizer,
+        tournament_id: int,
+        *,
+        placements: list[RegistrationPlacement],
+    ) -> Tournament:
+        """Close a tournament of the logged-in organizer and pay the ranking points
+
+        The standings are the list of who finished in the top five. Each line
+        points at a registration of this tournament, the points of its
+        placement are worked out from the category, and everything is written
+        in one transaction: the placements, the scores and the status.
+
+        The list may be shorter than five places, and it may be empty: a
+        tournament with four players has no fifth place, and a tournament
+        nobody scored in is still a tournament that ended. What it may not do
+        is score the same place, the same registration or the same player
+        twice.
+
+        It is allowed from the moment the tournament starts until it is
+        closed, which includes a tournament whose end date has passed: the
+        standings are usually typed the next day, not between the last round
+        and the handshake.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+            placements (list[RegistrationPlacement]): final standings, which
+                may be partial or empty
+        Returns:
+            Tournament: tournament as stored, now finished
+        Raises:
+            NotFoundException: the tournament does not exist or belongs to
+                someone else, or a placement points at a registration that is
+                not part of it
+            ConflictException: the tournament has not started yet, was already
+                finished or was cancelled, or a placed registration is not an
+                active one
+            TournamentException: a placement is outside the top five, or the
+                standings repeat a placement, a registration or a player
+        """
+        tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+
+        self._require_finishable(tournament)
+        self._validate_placements(placements)
+
+        awards = self._price_placements(tournament=tournament, placements=placements)
+
+        logger.info(
+            "Finishing tournament %s with %s placement(s).", tournament_id, len(awards)
+        )
+        finished = self._repo.finish(tournament_id=tournament_id, awards=awards)
+
+        if not finished:
+            # Somebody closed it between the check and the write. The guard in
+            # the update is what caught it, so no points were paid twice.
+            raise ConflictException("This tournament was already finished.")
+
+        return finished
+
     def cancel_tournament(self, organizer: Organizer, tournament_id: int) -> None:
         """Cancel a tournament of the logged-in organizer
 
@@ -392,6 +493,160 @@ class TournamentsService:
 
         logger.info("Cancelling tournament %s.", tournament_id)
         self._repo.update_status(tournament_id=tournament_id, status=TournamentStatus.CANCELLED)
+
+    def _price_placements(
+        self, *, tournament: Tournament, placements: list[RegistrationPlacement]
+    ) -> list[PlacementAward]:
+        """Turn the standings into the rows the transaction writes.
+
+        Each line is resolved against the registrations of the tournament, so
+        a placement can only go to somebody who really played it, and the
+        points come from the category of the tournament.
+
+        Args:
+            tournament (Tournament): tournament being closed
+            placements (list[RegistrationPlacement]): standings as they arrived
+        A tournament below the player floor of its category still records
+        its standings, but every award comes out worth zero.
+
+        Returns:
+            list[PlacementAward]: placements with their player and their points
+        Raises:
+            NotFoundException: a registration is not part of this tournament
+            ConflictException: a registration is not an active one
+            TournamentException: the same player holds two placements
+        """
+        if not placements:
+            return []
+
+        registrations = {
+            registration.id: registration
+            for registration in self._registrations_repo.list_by_tournament(
+                tournament_id=tournament.id
+            )
+        }
+
+        # A small turnout closes the tournament and records who won, but pays
+        # nothing: without a floor, a "regional" between two friends would
+        # hand its winner 300 points, and the ranking would end up measuring
+        # who runs tournaments instead of who plays them. Casual has no floor.
+        players = sum(1 for entry in registrations.values() if entry.is_active())
+        pays = scores_ranking_points(tournament.category, players)
+
+        if not pays:
+            logger.info(
+                "Tournament %s closed with %s player(s): below the floor of its "
+                "category, so the placements are recorded without points.",
+                tournament.id,
+                players,
+            )
+
+        awards: list[PlacementAward] = []
+        placed_players: set[int] = set()
+
+        for placement in placements:
+            registration = self._require_placeable(
+                registrations.get(placement.registration_id)
+            )
+
+            if registration.player.id in placed_players:
+                raise TournamentException(
+                    "The same player cannot hold more than one placement."
+                )
+
+            placed_players.add(registration.player.id)
+            awards.append(
+                PlacementAward(
+                    registration_id=registration.id,
+                    player_id=registration.player.id,
+                    placement=placement.placement,
+                    points=(
+                        points_for(tournament.category, placement.placement)
+                        if pays
+                        else 0
+                    ),
+                )
+            )
+
+        return awards
+
+    @staticmethod
+    def _require_finishable(tournament: Tournament) -> None:
+        """Refuse a tournament whose standings cannot be typed in.
+
+        Args:
+            tournament (Tournament): tournament being closed
+        Raises:
+            ConflictException: the tournament was already finished, was
+                cancelled, or has not started yet
+        """
+        if tournament.status == TournamentStatus.FINISHED:
+            raise ConflictException("This tournament was already finished.")
+
+        if tournament.status == TournamentStatus.CANCELLED:
+            raise ConflictException("A cancelled tournament cannot be finished.")
+
+        if not tournament.can_be_finished():
+            raise ConflictException(
+                "Only a tournament that has already started can be finished."
+            )
+
+    @staticmethod
+    def _validate_placements(placements: list[RegistrationPlacement]) -> None:
+        """Check that the standings hand each place, and each registration, out once.
+
+        Args:
+            placements (list[RegistrationPlacement]): standings as they arrived
+        Raises:
+            TournamentException: the first rule the standings break
+        """
+        taken: set[int] = set()
+        listed: set[int] = set()
+
+        for placement in placements:
+            if not MIN_PLACEMENT <= placement.placement <= MAX_PLACEMENT:
+                raise TournamentException(
+                    f"A placement must be between {MIN_PLACEMENT} and {MAX_PLACEMENT}."
+                )
+
+            if placement.placement in taken:
+                raise TournamentException(
+                    f"There is more than one registration for placement "
+                    f"{placement.placement}."
+                )
+
+            if placement.registration_id in listed:
+                raise TournamentException(
+                    f"Registration {placement.registration_id} appears in more "
+                    "than one placement."
+                )
+
+            taken.add(placement.placement)
+            listed.add(placement.registration_id)
+
+    @staticmethod
+    def _require_placeable(registration: Optional[Registration]) -> Registration:
+        """Refuse a placement that cannot be given to this registration.
+
+        Args:
+            registration (Optional[Registration]): registration of the
+                placement, or None when the tournament has no such row
+        Returns:
+            Registration: registration the placement can be written to
+        Raises:
+            NotFoundException: the registration is not part of this tournament
+            ConflictException: the player cancelled, is waiting in the queue,
+                or never confirmed the seat they were holding
+        """
+        if not registration:
+            raise NotFoundException("Registration not found.")
+
+        if not registration.is_active():
+            raise ConflictException(
+                "Only a confirmed or checked-in player can be given a placement."
+            )
+
+        return registration
 
     def _require_own_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
         """Load a tournament and refuse when it is not owned by the organizer.
@@ -437,6 +692,8 @@ class TournamentsService:
         Raises:
             TournamentException: the first rule the tournament breaks
         """
+        TournamentsService._validate_prizes(tournament.prizes)
+
         if start_must_be_future and tournament.starts_at <= now():
             raise TournamentException("The tournament must start in the future.")
 
@@ -465,6 +722,100 @@ class TournamentsService:
 
         if tournament.top_cut >= tournament.max_players:
             raise TournamentException("The top cut must be smaller than the player limit.")
+
+    @staticmethod
+    def _validate_prizes(prizes: list[TournamentPrize]) -> None:
+        """Check that the prize list pays each placement once, and pays it something.
+
+        Args:
+            prizes (list[TournamentPrize]): prizes about to be stored
+        Raises:
+            TournamentException: the first rule the list breaks
+        """
+        rewarded: set[int] = set()
+
+        for prize in prizes:
+            if not MIN_PLACEMENT <= prize.placement <= MAX_PLACEMENT:
+                raise TournamentException(
+                    f"A prize placement must be between {MIN_PLACEMENT} "
+                    f"and {MAX_PLACEMENT}."
+                )
+
+            if prize.placement in rewarded:
+                raise TournamentException(
+                    f"There is more than one prize for placement {prize.placement}."
+                )
+
+            rewarded.add(prize.placement)
+
+            if prize.kind == PrizeKind.MONEY:
+                TournamentsService._validate_money_prize(prize)
+            else:
+                TournamentsService._validate_product_prize(prize)
+
+    @staticmethod
+    def _validate_money_prize(prize: TournamentPrize) -> None:
+        """Check a prize paid in money.
+
+        The amount is the whole prize, so it has to be there, and a
+        description alongside it would be a second prize nobody reads.
+
+        Args:
+            prize (TournamentPrize): prize of kind money
+        Raises:
+            TournamentException: the amount is missing or negative, or a
+                description was sent with it
+        """
+        if prize.amount_cents is None or prize.amount_cents < 0:
+            raise TournamentException(
+                f"The money prize of placement {prize.placement} needs an "
+                "amount in cents of zero or more."
+            )
+
+        if prize.description is not None:
+            raise TournamentException(
+                f"The money prize of placement {prize.placement} cannot "
+                "carry a description."
+            )
+
+    @staticmethod
+    def _validate_product_prize(prize: TournamentPrize) -> None:
+        """Check a prize handed over as a product.
+
+        The description is the whole prize here, so blank is as empty as
+        missing, and an amount alongside it would claim money that is not
+        part of the deal.
+
+        Args:
+            prize (TournamentPrize): prize of kind product
+        Raises:
+            TournamentException: the description is missing or blank, or an
+                amount was sent with it
+        """
+        if not (prize.description or "").strip():
+            raise TournamentException(
+                f"The product prize of placement {prize.placement} needs a description."
+            )
+
+        if prize.amount_cents is not None:
+            raise TournamentException(
+                f"The product prize of placement {prize.placement} cannot "
+                "carry an amount."
+            )
+
+    @staticmethod
+    def _ordered_prizes(prizes: list[TournamentPrize]) -> list[TournamentPrize]:
+        """Sort the prizes by placement, the order everything downstream reads them in.
+
+        The client may send them in any order, and the first place still comes
+        first in the response and on the screen.
+
+        Args:
+            prizes (list[TournamentPrize]): prizes as they arrived
+        Returns:
+            list[TournamentPrize]: same prizes, first place first
+        """
+        return sorted(prizes, key=lambda prize: prize.placement)
 
     @staticmethod
     def _validate_round_robin(tournament: Tournament) -> None:

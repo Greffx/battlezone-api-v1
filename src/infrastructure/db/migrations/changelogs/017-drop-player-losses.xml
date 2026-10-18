@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- `losses` never had anything to store. Nothing in the system records a
+       match result: closing a tournament writes the final placements, not
+       the rounds, so the only outcome it can state is who won. A defeat
+       would have to be counted somewhere, and there is nowhere.
+
+       The column sat at zero for every player, which is worse than absent —
+       a screen reading it would report "0 defeats" as if that were a fact
+       about the player rather than about the schema.
+
+       The rollback puts the column back, not its contents. Nothing is lost:
+       every row held the default. If per-match results ever arrive, they
+       bring their own table and this column is not what they need. -->
+  <changeSet id="028-drop-player-losses" author="matheus">
+    <dropColumn tableName="player" columnName="losses"/>
+
+    <rollback>
+      <addColumn tableName="player">
+        <column name="losses" type="INTEGER" defaultValueNumeric="0">
+          <constraints nullable="false"/>
+        </column>
+      </addColumn>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

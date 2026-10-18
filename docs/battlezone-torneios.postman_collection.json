@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "BattleZone - Torneios",
-    "description": "CRUD de torneios da BattleZone, inscricoes de jogador, fila de espera e notificacoes.\n\n## Como usar\n1. Ajuste a variavel `baseUrl` (padrao: http://127.0.0.1:8000).\n2. Rode **Login** - ele grava o `token` sozinho; as demais requisicoes ja o enviam.\n3. Preencha `companyId` com uma loja ativa sua antes de criar torneio.\n4. As requisicoes que agem sobre um torneio usam a variavel `tournamentId`.\n\n## Convencoes da API\n- **Datas** viajam sem fuso (`2026-11-07T14:00:00`) e sao interpretadas em America/Sao_Paulo. Nao mande `Z` nem offset: o backend converte, mas o certo e o horario local.\n- **Dinheiro** em centavos inteiros (`entryFee: 4000` = R$ 40,00).\n- **Posse** responde 404, nao 403, para torneio de outro organizador: 403 confirmaria que o id existe.\n- **Status** e derivado do relogio. So `draft`, `open` e `cancelled` sao gravados; `closed`, `in_progress` e `finished` saem das datas no momento da leitura.\n\nImporta no Bruno por *Import > Postman Collection*.",
+    "description": "CRUD de torneios da BattleZone, inscricoes de jogador, fila de espera e notificacoes.\n\n## Como usar\n1. Ajuste a variavel `baseUrl` (padrao: http://127.0.0.1:8000).\n2. Rode **Login** - ele grava o `token` sozinho; as demais requisicoes ja o enviam.\n3. Preencha `companyId` com uma loja ativa sua antes de criar torneio.\n4. As requisicoes que agem sobre um torneio usam a variavel `tournamentId`.\n\n## Convencoes da API\n- **Datas** viajam sem fuso (`2026-11-07T14:00:00`) e sao interpretadas em America/Sao_Paulo. Nao mande `Z` nem offset: o backend converte, mas o certo e o horario local.\n- **Dinheiro** em centavos inteiros (`entryFee: 4000` = R$ 40,00).\n- **Posse** responde 404, nao 403, para torneio de outro organizador: 403 confirmaria que o id existe.\n- **Status** e derivado do relogio. So `draft`, `open`, `cancelled` e `finished` sao gravados (este ultimo quando o organizador encerra o torneio e lanca as colocacoes); `closed`, `in_progress` e `finished` tambem saem das datas no momento da leitura. O torneio do organizador responde os dois: `status` derivado e `storedStatus` gravado.\n\nImporta no Bruno por *Import > Postman Collection*.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -181,7 +181,7 @@
                 "{{tournamentId}}"
               ]
             },
-            "description": "",
+            "description": "\n\nTraz `rankingPoints`: quanto vale cada colocacao de 1 a 5 no ranking deste torneio, derivado da categoria. E o que a tela de inscricao mostra ao jogador antes de ele entrar.",
             "auth": {
               "type": "noauth"
             }
@@ -398,6 +398,42 @@
                   "description": "PNG/JPG/WEBP, ate 2 MB"
                 }
               ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Encerrar torneio (lancar colocacoes)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/finish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "finish"
+              ]
+            },
+            "description": "Encerra o torneio e lanca o resultado final. Corpo: `placements`, uma entrada por colocacao premiada, cada uma com a **inscricao** (`registrationId`, nao o id do jogador) e a `placement` de 1 a 5.\n\nNuma transacao so: grava a colocacao em cada inscricao, soma os pontos do ranking no `score` de cada jogador e passa o status **gravado** do torneio para `finished`.\n\nPontos = base da colocacao x peso da categoria, arredondando meio ponto para cima. Base: 1o=100, 2o=70, 3o=50, 4o=35, 5o=25. Peso: `regional`=3.0, `cup`=2.0, `league`=1.5, `pre_release`=1.0, `casual`=0.5. Ex.: 1o lugar num `cup` = 200; 5o num `regional` = 75. A tabela pronta de cada torneio vem em `rankingPoints` no GET /tournaments/{id}.\n\nVale com o status **derivado** em `in_progress` ou `finished` (da para lancar o resultado no dia seguinte), desde que o status gravado ainda nao seja `finished` nem `cancelled`. Rascunho, aberto e inscricoes encerradas sao recusados.\n\nA lista pode ser parcial (torneio com menos de cinco inscritos) e pode vir vazia (`{\"placements\": []}`), o que encerra o torneio sem pontuar ninguem. As inscricoes tem de ser deste torneio e estar ativas (`confirmed` ou `checked_in`), as colocacoes vao de 1 a 5 sem repetir e o mesmo jogador nao pode ocupar duas.\n\nEncerrar nao se desfaz: a segunda chamada responde 409 e nao pontua de novo.\n\n400 colocacao fora do top cinco ou repetida, ou o mesmo jogador em duas | 404 torneio de outro organizador, ou inscricao que nao e deste torneio | 409 torneio que ainda nao comecou, ja encerrado ou cancelado, ou inscricao que nao esta ativa.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"placements\": [\n    {\n      \"registrationId\": 1,\n      \"placement\": 1\n    },\n    {\n      \"registrationId\": 2,\n      \"placement\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           },
           "response": []

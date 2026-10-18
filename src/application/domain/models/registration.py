@@ -33,6 +33,10 @@ class Registration(BaseModel):
     player: Player
     tournament_id: int
     status: RegistrationStatus = RegistrationStatus.CONFIRMED
+    # Where the player finished, 1 to 5, written when the organizer closes the
+    # tournament. None for everybody who did not score, which is most of the
+    # field and every registration of a tournament that has not ended yet.
+    placement: Optional[int] = None
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
     waitlist_notified_at: Optional[datetime] = None
@@ -53,10 +57,23 @@ class Registration(BaseModel):
         Returns:
             bool: True when the registration holds a seat
         """
-        if self.status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN):
+        if self.is_active():
             return True
 
         return self.has_valid_hold(now)
+
+    def is_active(self) -> bool:
+        """Whether the player is really in the tournament, and not waiting or out.
+
+        Confirmed and checked in are the two statuses of somebody who played:
+        a cancelled registration gave the seat back, and a waitlisted or
+        holding one never had it for the whole tournament. It is the rule that
+        decides who can be given a placement when the standings are typed in.
+
+        Returns:
+            bool: True when the registration is a seat in use
+        """
+        return self.status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN)
 
     def has_valid_hold(self, now: Optional[datetime] = None) -> bool:
         """Whether the player is holding a seat and still has time to confirm it.

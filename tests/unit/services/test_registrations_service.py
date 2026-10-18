@@ -16,6 +16,10 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
+from application.domain.models.player_registration import (
+    PlayerRegistration,
+    TournamentSummary,
+)
 from application.domain.models.registration import Registration
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
@@ -77,6 +81,24 @@ def _registration(**overrides) -> Registration:
     }
     data.update(overrides)
     return Registration(**data)
+
+
+def _player_registration(**overrides) -> PlayerRegistration:
+    """Build a registration of the logged-in player next to its tournament."""
+    return PlayerRegistration(
+        registration=_registration(**overrides),
+        tournament=TournamentSummary(
+            id=TOURNAMENT_ID,
+            name="Cup do Bairro",
+            game=CardGame.YUGIOH,
+            category=TournamentCategory.CUP,
+            entry_fee=4000,
+            starts_at=datetime(2099, 10, 5, 14),
+            ends_at=datetime(2099, 10, 5, 20),
+            store_name="Loja Ferro",
+            store_city="Porto Alegre",
+        ),
+    )
 
 
 def _waiting(player_id: int, **overrides) -> Registration:
@@ -253,6 +275,62 @@ class TestRegistrationsService(TestCase):
 
         self.players_repo.get_or_create_by_user.assert_not_called()
         self.repo.create.assert_not_called()
+
+    def test_get_my_registration(self):
+        """The registration of the logged-in player in that tournament comes back"""
+        self.repo.get_by_player_and_tournament.return_value = _registration()
+
+        result = self.sut.get_my_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.id, 50)
+        self.players_repo.get_by_user_id.assert_called_once_with(user_id=USER.id)
+        self.repo.get_by_player_and_tournament.assert_called_once_with(
+            player_id=PLAYER.id, tournament_id=TOURNAMENT_ID
+        )
+
+    def test_get_my_registration_without_one(self):
+        """A player who never signed up for this tournament answers 404"""
+        self.repo.get_by_player_and_tournament.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_registration(USER, tournament_id=TOURNAMENT_ID)
+
+    def test_get_my_registration_of_an_account_that_never_played(self):
+        """An account with no player profile answers 404 and reads nothing"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.get_by_player_and_tournament.assert_not_called()
+
+    def test_list_my_registrations(self):
+        """The list of the logged-in player is read by their player id"""
+        self.repo.list_by_player.return_value = [_player_registration()]
+
+        result = self.sut.list_my_registrations(USER)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].registration.id, 50)
+        self.assertEqual(result[0].tournament.name, "Cup do Bairro")
+        self.repo.list_by_player.assert_called_once_with(player_id=PLAYER.id)
+
+    def test_list_my_registrations_of_somebody_who_never_played(self):
+        """An account with no player profile has an empty list, not a 404"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        self.assertEqual(self.sut.list_my_registrations(USER), [])
+        self.repo.list_by_player.assert_not_called()
+
+    def test_list_my_registrations_refuses_an_organizer(self):
+        """An organizer account answers 403"""
+        self.organizers_service.get_profile.return_value = ORGANIZER
+
+        with self.assertRaises(ForbiddenException):
+            self.sut.list_my_registrations(USER)
+
+        self.players_repo.get_by_user_id.assert_not_called()
+        self.repo.list_by_player.assert_not_called()
 
     def test_cancel_own_registration_tells_the_whole_waitlist(self):
         """Giving a seat back notifies and emails everybody in the queue"""

@@ -19,6 +19,7 @@ from api.controllers.organizer_registration_controller import (
 )
 from api.controllers.organizer_tournament_controller import organizer_tournament_controller
 from api.controllers.plan_controller import plan_controller
+from api.controllers.player_controller import player_controller
 from api.controllers.registration_controller import registration_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
@@ -54,6 +55,7 @@ app.include_router(subscriptions_controller)
 app.include_router(tournament_controller)
 app.include_router(organizer_tournament_controller)
 app.include_router(registration_controller)
+app.include_router(player_controller)
 app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)
 app.include_router(abacate_pay_webhook)

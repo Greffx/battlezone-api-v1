@@ -7,7 +7,10 @@ from typing import Optional
 
 from application.domain.models.player import Player
 from application.domain.models.user import User
+from application.domain.models.ranking_entry import RankingEntry
 from infrastructure.db.queries.player_queries import (
+    GET_PLAYER_POSITION,
+    LIST_RANKING,
     CREATE_PLAYER,
     GET_PLAYER_BY_USER,
     PLAYER_EXISTS_BY_USER,
@@ -107,3 +110,42 @@ class PlayersRepository:
             self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(f"Error while creating player: {exc}") from exc
+
+    def list_ranking(self, limit: int) -> list[RankingEntry]:
+        """Read the public ranking, best first
+
+        Args:
+            limit (int): how many places to read
+        Returns:
+            list[RankingEntry]: players who scored, in order
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_RANKING, {"limit": limit})
+
+                return [RankingEntry.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while listing the ranking: {exc}") from exc
+
+    def get_position(self, player_id: int) -> Optional[int]:
+        """Where a player stands in the ranking
+
+        Args:
+            player_id (int): player id
+        Returns:
+            Optional[int]: position, or None when the player has not scored
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_PLAYER_POSITION, {"player_id": player_id})
+                row = cur.fetchone()
+
+                return row["position"] if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while reading the position: {exc}") from exc

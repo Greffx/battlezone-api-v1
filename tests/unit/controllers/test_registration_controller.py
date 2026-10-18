@@ -57,6 +57,7 @@ class TestRegistrationController(TestCase):
         """Hit every player route once and collect the responses."""
         return [
             self.client.post("/tournaments/30/registrations", headers=headers),
+            self.client.get("/tournaments/30/registrations/me", headers=headers),
             self.client.delete("/tournaments/30/registrations/me", headers=headers),
             self.client.post("/tournaments/30/registrations/me/claim", headers=headers),
             self.client.post("/tournaments/30/registrations/me/confirm", headers=headers),
@@ -69,7 +70,7 @@ class TestRegistrationController(TestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [401] * 4)
+        self.assertEqual([r.status_code for r in responses], [401] * 5)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -79,7 +80,7 @@ class TestRegistrationController(TestCase):
 
         responses = self._call_every_route(headers={"Authorization": "Bearer forged.token"})
 
-        self.assertEqual([r.status_code for r in responses], [401] * 4)
+        self.assertEqual([r.status_code for r in responses], [401] * 5)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -139,6 +140,58 @@ class TestRegistrationController(TestCase):
         response = self.client.post("/tournaments/30/registrations")
 
         self.assertEqual(response.status_code, 403)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_get_my_registration_success(self, mock_service_cls):
+        """GET answers the registration of the logged-in user in that tournament"""
+        mock_service = MagicMock()
+        mock_service.get_my_registration.return_value = _registration()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30/registrations/me")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["id"], 50)
+        self.assertEqual(body["tournamentId"], 30)
+        self.assertEqual(body["playerId"], 40)
+        self.assertEqual(body["status"], "confirmed")
+        self.assertEqual(body["registeredAt"], "2099-09-01T10:00:00")
+        self.assertIsNone(body["heldUntil"])
+        mock_service.get_my_registration.assert_called_once_with(
+            LOGGED_USER, tournament_id=30
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_get_my_registration_holding_a_seat(self, mock_service_cls):
+        """A held seat answers with the deadline the player has to confirm it"""
+        mock_service = MagicMock()
+        mock_service.get_my_registration.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30/registrations/me")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "held")
+        self.assertEqual(response.json()["heldUntil"], "2099-09-01T10:15:00")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_get_my_registration_without_one(self, mock_service_cls):
+        """A user who never signed up answers 404, which the screen expects"""
+        mock_service = MagicMock()
+        mock_service.get_my_registration.side_effect = NotFoundException(
+            "Registration not found."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30/registrations/me")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json()["resultData"]["description"], "Registration not found."
+        )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_delete_my_registration_success(self, mock_service_cls):

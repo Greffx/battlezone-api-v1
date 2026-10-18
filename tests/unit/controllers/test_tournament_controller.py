@@ -11,12 +11,14 @@ from fastapi.testclient import TestClient
 
 from api.schemas.tournament_request_schemas import DEFAULT_RADIUS_KM, MAX_RADIUS_KM
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.tournament import Tournament
+from application.domain.models.tournament_prize import TournamentPrize
 from main import app
 from utils.exceptions.common_exceptions import NotFoundException
 
@@ -262,6 +264,48 @@ class TestTournamentController(TestCase):
         mock_service.get_open.assert_called_once_with(tournament_id=30)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournament_answers_the_prizes(self, mock_service_cls):
+        """The detail is where players read what the top five take home"""
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament(
+            prizes=[
+                TournamentPrize(placement=1, kind=PrizeKind.MONEY, amount_cents=50000),
+                TournamentPrize(
+                    placement=2,
+                    kind=PrizeKind.PRODUCT,
+                    description="Booster box de Phantom Nightmare",
+                ),
+            ]
+        )
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/tournaments/30").json()
+
+        self.assertEqual(
+            body["prizes"],
+            [
+                {"placement": 1, "kind": "money", "amountCents": 50000, "description": None},
+                {
+                    "placement": 2,
+                    "kind": "product",
+                    "amountCents": None,
+                    "description": "Booster box de Phantom Nightmare",
+                },
+            ],
+        )
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournaments_leaves_the_prizes_out(self, mock_service_cls):
+        """The listing does not load them, so the card never promises one"""
+        mock_service = MagicMock()
+        mock_service.list_open.return_value = [_tournament()]
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/tournaments").json()
+
+        self.assertEqual(body[0]["prizes"], [])
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_not_open(self, mock_service_cls):
         """A draft or cancelled tournament answers 404 to players"""
         mock_service = MagicMock()
@@ -271,3 +315,65 @@ class TestTournamentController(TestCase):
         response = self.client.get("/tournaments/30")
 
         self.assertEqual(response.status_code, 404)
+
+
+class TestPublicRankingPoints(TestCase):
+    """What the detail tells a player about playing for the ranking"""
+
+    def setUp(self):
+        self.client = TestClient(app)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_detail_answers_the_points_of_each_placement(self, mock_service_cls):
+        """A cup doubles the base, and the screen shows it before signing up"""
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["rankingPoints"],
+            [
+                {"placement": 1, "points": 200},
+                {"placement": 2, "points": 140},
+                {"placement": 3, "points": 100},
+                {"placement": 4, "points": 70},
+                {"placement": 5, "points": 50},
+            ],
+        )
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_points_follow_the_category(self, mock_service_cls):
+        """The same places are worth more in a regional than in a cup"""
+        mock_service = MagicMock()
+        # The builder of this module fixes the category, and here it is the
+        # whole point of the test, so the copy is what changes it.
+        mock_service.get_open.return_value = _tournament().model_copy(
+            update={"category": TournamentCategory.REGIONAL}
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(
+            [entry["points"] for entry in response.json()["rankingPoints"]],
+            [300, 210, 150, 105, 75],
+        )
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_points_are_derived_and_not_stored(self, mock_service_cls):
+        """Nothing about them is read from the database, so the listing has them too"""
+        mock_service = MagicMock()
+        mock_service.list_open.return_value = [
+            _tournament().model_copy(update={"category": TournamentCategory.CASUAL})
+        ]
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments")
+
+        self.assertEqual(
+            [entry["points"] for entry in response.json()[0]["rankingPoints"]],
+            [50, 35, 25, 18, 13],
+        )

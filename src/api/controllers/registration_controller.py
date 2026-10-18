@@ -48,6 +48,33 @@ def post_registration(
     return registration_mapper.to_response(registration)
 
 
+@registration_controller.get(
+    "/{tournament_id}/registrations/me", response_model=RegistrationResponse
+)
+def get_my_registration(
+    tournament_id: int,
+    user: User = Depends(get_current_user),
+) -> RegistrationResponse:
+    """Get the registration of the logged-in user in a tournament
+
+    A player who never signed up is an ordinary answer, not a failure: the 404
+    is what tells the screen to offer the registration instead of the seat.
+
+    Args:
+        tournament_id (int): tournament id
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        RegistrationResponse: registration of the user in that tournament
+    Raises:
+        NotFoundException: 404 when the user never signed up for this tournament
+    """
+    service = RegistrationsService()
+
+    return registration_mapper.to_response(
+        service.get_my_registration(user, tournament_id=tournament_id)
+    )
+
+
 @registration_controller.delete(
     "/{tournament_id}/registrations/me", status_code=HTTPStatus.NO_CONTENT
 )

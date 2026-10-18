@@ -10,6 +10,7 @@ from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
+from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import HOLD_DURATION, Registration
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
@@ -121,6 +122,46 @@ class RegistrationsService:
                 registered_at=reference,
             )
         )
+
+    def get_my_registration(self, user: User, tournament_id: int) -> Registration:
+        """Get the registration of the logged-in user in a tournament
+
+        The tournament itself is not loaded first: no registration can point
+        at one that does not exist, so a wrong id already answers 404.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            Registration: registration of the user in that tournament
+        Raises:
+            NotFoundException: the user never signed up for this tournament
+        """
+        return self._require_own_registration(user=user, tournament_id=tournament_id)
+
+    def list_my_registrations(self, user: User) -> list[PlayerRegistration]:
+        """List every registration of the logged-in user, latest first
+
+        Args:
+            user (User): logged-in user
+        Returns:
+            list[PlayerRegistration]: registrations with a summary of the
+                tournament each one is for, empty when the user never played
+        Raises:
+            ForbiddenException: the account is an organizer, and the two
+                profiles are mutually exclusive
+        """
+        if self._organizers_service.get_profile(user=user):
+            raise ForbiddenException("An organizer account has no player registrations.")
+
+        player: Optional[Player] = self._players_repo.get_by_user_id(user_id=user.id)
+
+        # The profile is only created by the first registration, so an account
+        # that never signed up has nothing to list rather than nothing to find.
+        if not player:
+            return []
+
+        return self._repo.list_by_player(player_id=player.id)
 
     def cancel_own_registration(
         self, user: User, tournament_id: int, *, tasks: TaskScheduler

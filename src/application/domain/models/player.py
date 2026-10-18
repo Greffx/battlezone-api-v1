@@ -22,4 +22,3 @@ class Player(BaseModel):
     phone: Optional[str] = None
     score: int = 0
     wins: int = 0
-    losses: int = 0

@@ -8,6 +8,10 @@ from typing import Optional
 
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
+from application.domain.models.player_registration import (
+    PlayerRegistration,
+    TournamentSummary,
+)
 from application.domain.models.registration import Registration
 from infrastructure.db.queries.registration_queries import (
     COUNT_OCCUPIED_SEATS,
@@ -15,6 +19,7 @@ from infrastructure.db.queries.registration_queries import (
     CREATE_REGISTRATION,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
+    LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LIST_WAITLISTED_REGISTRATIONS,
     MARK_WAITLIST_NOTIFIED,
@@ -151,6 +156,28 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while listing registrations by tournament: {exc}"
+            ) from exc
+
+    def list_by_player(self, player_id: int) -> list[PlayerRegistration]:
+        """List every registration of a player, latest first
+
+        Args:
+            player_id (int): player id
+        Returns:
+            list[PlayerRegistration]: registrations with a summary of the
+                tournament each one is for
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_REGISTRATIONS_BY_PLAYER, {"player_id": player_id})
+
+                return [self._build_player_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing registrations by player: {exc}"
             ) from exc
 
     def list_waitlisted(self, tournament_id: int) -> list[Registration]:
@@ -398,6 +425,30 @@ class RegistrationsRepository:
                 f"Error while storing the waitlist email id: {exc}"
             ) from exc
 
+    @classmethod
+    def _build_player_registration(cls, row: dict) -> PlayerRegistration:
+        """Build the registration and the summary of its tournament from one row.
+
+        Args:
+            row (dict): registration row joined with its tournament and store
+        Returns:
+            PlayerRegistration: registration paired with its tournament
+        """
+        return PlayerRegistration(
+            registration=cls._build_registration(row=row),
+            tournament=TournamentSummary(
+                id=row["tournament_id"],
+                name=row["tournament_name"],
+                game=row["tournament_game"],
+                category=row["tournament_category"],
+                entry_fee=row["tournament_entry_fee"],
+                starts_at=row["tournament_starts_at"],
+                ends_at=row["tournament_ends_at"],
+                store_name=row["store_name"],
+                store_city=row["store_city"],
+            ),
+        )
+
     @staticmethod
     def _build_registration(row: dict) -> Registration:
         """Build the registration from a row joined with its player.
@@ -416,7 +467,6 @@ class RegistrationsRepository:
                 "phone": row["player_phone"],
                 "score": row["player_score"],
                 "wins": row["player_wins"],
-                "losses": row["player_losses"],
             }
         )
 

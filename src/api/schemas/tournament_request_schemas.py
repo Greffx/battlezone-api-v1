@@ -9,6 +9,7 @@ from pydantic import Field, field_validator, model_validator
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_structure import TournamentStructure
 from utils.datetime_utils import APP_TIMEZONE
@@ -90,6 +91,51 @@ class TournamentSearchRequest(ApiModel):
         return self.latitude is not None and self.longitude is not None
 
 
+class TournamentPrizeRequest(ApiModel):
+    """One prize of the tournament: what a placement takes home.
+
+    Only the shape is checked here. Which field goes with which kind, the
+    range of the placement and the repeated placements are rules of the
+    tournament, so the service checks them and answers 400 with the message
+    that names the offending placement, instead of the 422 a field constraint
+    would produce.
+    """
+
+    placement: int
+    kind: PrizeKind
+    # Money in cents, the same unit as the entry fee.
+    amount_cents: Optional[int] = None
+    description: Optional[str] = Field(default=None, max_length=255)
+
+
+class RegistrationPlacementRequest(ApiModel):
+    """One line of the final standings: a registration and where it finished.
+
+    The player is named by their registration and not by their id, because the
+    organizer is reading the list of who signed up for this tournament, and a
+    player with no registration in it has no placement to be given.
+
+    Only the shape is checked here. Belonging to the tournament, being an
+    active registration, the range of the placement and the repeats are rules
+    of the tournament, so the service answers them with the message that names
+    what is wrong instead of the 422 of a field constraint.
+    """
+
+    registration_id: int = Field(gt=0)
+    placement: int
+
+
+class TournamentFinishRequest(ApiModel):
+    """Body used to close a tournament: the final standings, top five.
+
+    The list may be shorter than five, for a tournament with fewer players
+    than that, and it may be left out altogether, which closes the tournament
+    without scoring anybody.
+    """
+
+    placements: list[RegistrationPlacementRequest] = []
+
+
 class TournamentRequest(ApiModel):
     """Body used to create a tournament. It starts as a draft."""
 
@@ -103,6 +149,9 @@ class TournamentRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: int = Field(ge=2, le=1024)
     entry_fee: int = Field(default=0, ge=0)
+    # What the top placements take home, in any order. A placement with no
+    # prize is simply not in the list, and no list at all means no prizes.
+    prizes: Optional[list[TournamentPrizeRequest]] = None
     requires_decklist: bool = False
     allows_waitlist: bool = False
     starts_at: datetime
@@ -117,7 +166,11 @@ class TournamentRequest(ApiModel):
 
 
 class TournamentUpdateRequest(ApiModel):
-    """Body used to update a tournament. The company is not editable."""
+    """Body used to update a tournament. The company is not editable.
+
+    The prize list is the one field that is replaced instead of merged: see
+    TournamentsService.update_tournament.
+    """
 
     name: Optional[str] = Field(default=None, min_length=3, max_length=255)
     description: Optional[str] = Field(default=None, max_length=2000)
@@ -128,6 +181,9 @@ class TournamentUpdateRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: Optional[int] = Field(default=None, ge=2, le=1024)
     entry_fee: Optional[int] = Field(default=None, ge=0)
+    # The list that arrives replaces the stored one as a whole, so an empty
+    # list clears the prizes. Omitting the field keeps what is stored.
+    prizes: Optional[list[TournamentPrizeRequest]] = None
     requires_decklist: Optional[bool] = None
     allows_waitlist: Optional[bool] = None
     starts_at: Optional[datetime] = None

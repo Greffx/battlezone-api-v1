@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- What the top five take home. A prize is either money, in cents like
+       entry_fee, or a product the store hands over, such as a booster box.
+       One row per place, instead of columns on the tournament, because the
+       two kinds carry different data and a column pair per place would leave
+       half of them null on every row.
+
+       A row only exists for a place the organizer actually set a prize for,
+       so there is no "no prize" value to encode: the place is simply absent.
+
+       kind is a plain VARCHAR, the same way status and category are stored on
+       tournament: the PrizeKind enum of the domain is what defines the values,
+       and a database enum would need a migration of its own to grow. -->
+  <changeSet id="026-tournament-prizes" author="matheus">
+    <createTable tableName="tournament_prize">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="tournament_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_tournament_prize_tournament"
+          references="tournament(id)"/>
+      </column>
+      <!-- 1 to 5: the ranking rules do not pay past the top five -->
+      <column name="placement" type="SMALLINT">
+        <constraints nullable="false"/>
+      </column>
+      <!-- 'money' or 'product' -->
+      <column name="kind" type="VARCHAR(10)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Filled when kind = 'money', in cents, and null for a product -->
+      <column name="amount_cents" type="INTEGER"/>
+      <!-- Filled when kind = 'product', and null for money -->
+      <column name="description" type="VARCHAR(255)"/>
+    </createTable>
+
+    <!-- One prize per place: a second row for the same placement would be two
+         answers to "what does the winner get".
+
+         This is also the index the reads use. Every one of them asks for the
+         prizes of one tournament, or of a handful of them, always by
+         tournament_id and always in placement order, which is exactly the
+         order of this unique index. A separate index on tournament_id would
+         be the same index with the last column cut off, paid for on every
+         write and never chosen by the planner. -->
+    <addUniqueConstraint
+      tableName="tournament_prize"
+      columnNames="tournament_id, placement"
+      constraintName="uq_tournament_prize_placement"/>
+
+    <rollback>
+      <dropTable tableName="tournament_prize"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

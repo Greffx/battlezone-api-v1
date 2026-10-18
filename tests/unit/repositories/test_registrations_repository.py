@@ -8,7 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.enums.tournament_category import TournamentCategory
 from infrastructure.db.queries.registration_queries import COUNT_OCCUPIED_SEATS
 from infrastructure.db.queries.tournament_queries import LOCK_TOURNAMENT
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
@@ -17,7 +19,7 @@ from utils.exceptions.common_exceptions import RepositoryException
 NOW = datetime(2099, 10, 1, 12)
 
 
-@pytest.mark.usefixtures("registration_row")
+@pytest.mark.usefixtures("registration_row", "player_registration_row")
 class TestRegistrationsRepository(TestCase):
     """Tests for RegistrationsRepository"""
 
@@ -110,6 +112,39 @@ class TestRegistrationsRepository(TestCase):
 
         params = self._cursor_mock.execute.call_args.args[1]
         self.assertIsNone(params["status"])
+
+    def test_list_by_player_builds_the_tournament_summary(self):
+        """The joined tournament and store become the summary of the row"""
+        self._cursor_mock.fetchall.return_value = [self.player_registration_row]
+
+        result = self.sut.list_by_player(player_id=40)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].registration.id, 50)
+        self.assertEqual(result[0].registration.player.id, 40)
+        self.assertEqual(result[0].tournament.id, 30)
+        self.assertEqual(result[0].tournament.name, "Cup do Bairro")
+        self.assertEqual(result[0].tournament.game, CardGame.YUGIOH)
+        self.assertEqual(result[0].tournament.category, TournamentCategory.CUP)
+        self.assertEqual(result[0].tournament.entry_fee, 4000)
+        self.assertEqual(result[0].tournament.store_name, "Loja Ferro")
+        self.assertEqual(result[0].tournament.store_city, "Porto Alegre")
+
+    def test_list_by_player_is_read_with_the_player_alone(self):
+        """The list travels with the player id as a named parameter"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.assertEqual(self.sut.list_by_player(player_id=40), [])
+
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(params, {"player_id": 40})
+
+    def test_list_by_player_exception(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_by_player(player_id=40)
 
     def test_list_waitlisted(self):
         """The waitlist is read with the tournament alone"""

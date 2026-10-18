@@ -19,4 +19,7 @@
   <include file="changelogs/011-create-notification.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/012-registration-hold.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/013-address-coordinates.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/015-tournament-prizes.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/016-registration-placement.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/017-drop-player-losses.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

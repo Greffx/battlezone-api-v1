@@ -29,6 +29,7 @@ _TOURNAMENT_COLUMNS = """
         t.created_at,
 
         seats.occupied_seats,
+        queue.waitlisted_count,
 
         c.id AS company_id,
         c.organizer_id AS company_organizer_id,
@@ -69,6 +70,15 @@ _TOURNAMENT_SOURCE = """
             OR (r.status = 'held' AND r.held_until > LOCALTIMESTAMP)
           )
     ) seats ON TRUE
+
+    -- Quem espera na fila nao ocupa vaga, entao conta a parte. O numero
+    -- diz a posicao de quem entrar agora, que e o que a tela promete.
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS waitlisted_count
+        FROM registration r
+        WHERE r.tournament_id = t.id
+          AND r.status = 'waitlisted'
+    ) queue ON TRUE
 """
 
 # Reads that take no position have no distance to report, and say so instead of
@@ -240,6 +250,18 @@ UPDATE_TOURNAMENT_STATUS = """
     WHERE id = %(id)s
 """
 
+# The status change that closes a tournament, and the guard that makes closing
+# it idempotent. The WHERE is what refuses the second call instead of a read
+# before the write: two clicks on "finish" would both read "open" and both pay
+# the ranking points. The row count says whether this call is the one that
+# closed it, and the repository answers nothing when it is not.
+FINISH_TOURNAMENT = """
+    UPDATE tournament
+    SET status = 'finished'
+    WHERE id = %(id)s
+      AND status NOT IN ('finished', 'cancelled')
+"""
+
 # Taken inside the transaction that claims a seat. Two players clicking at the
 # same instant both count the seats, and without serializing them both would
 # read the same free seat and get in. Locking the tournament row makes the
@@ -249,4 +271,56 @@ LOCK_TOURNAMENT = """
     FROM tournament
     WHERE id = %(id)s
     FOR UPDATE
+"""
+
+# The prizes live in their own table because a prize is either money or a
+# product, and never both. They are read apart from the tournament instead of
+# joined into it: a join would repeat the whole tournament row once per prize,
+# and the public listing skips them altogether.
+_PRIZE_COLUMNS = """
+    SELECT
+        id,
+        tournament_id,
+        placement,
+        kind,
+        amount_cents,
+        description
+    FROM tournament_prize
+"""
+
+LIST_PRIZES_BY_TOURNAMENT = _PRIZE_COLUMNS + """
+    WHERE tournament_id = %(tournament_id)s
+    ORDER BY placement
+"""
+
+# One trip for a whole page of tournaments, so the organizer listing does not
+# fire a query per row. The caller groups the rows by tournament_id.
+LIST_PRIZES_BY_TOURNAMENTS = _PRIZE_COLUMNS + """
+    WHERE tournament_id = ANY(%(tournament_ids)s)
+    ORDER BY tournament_id, placement
+"""
+
+CREATE_TOURNAMENT_PRIZE = """
+    INSERT INTO tournament_prize (
+        tournament_id,
+        placement,
+        kind,
+        amount_cents,
+        description
+    )
+    VALUES (
+        %(tournament_id)s,
+        %(placement)s,
+        %(kind)s,
+        %(amount_cents)s,
+        %(description)s
+    )
+    RETURNING id
+"""
+
+# An edit replaces the whole prize list, so the old rows go first. Both
+# statements run on the cursor that writes the tournament, under its commit.
+DELETE_TOURNAMENT_PRIZES = """
+    DELETE FROM tournament_prize
+    WHERE tournament_id = %(tournament_id)s
 """

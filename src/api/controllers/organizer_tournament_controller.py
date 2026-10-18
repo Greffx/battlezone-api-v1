@@ -8,7 +8,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 
 from api.mappers import tournament_mapper
-from api.schemas.tournament_request_schemas import TournamentRequest, TournamentUpdateRequest
+from api.schemas.tournament_request_schemas import (
+    TournamentFinishRequest,
+    TournamentRequest,
+    TournamentUpdateRequest,
+)
 from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
@@ -34,6 +38,9 @@ def post_tournament(
 
     The tournament starts as a draft and stays hidden from players until published.
 
+    The prizes travel as a list, one entry per rewarded placement, and each
+    one is either money in cents or a product the store hands over.
+
     Args:
         request (TournamentRequest): tournament data with the hosting company
         organizer (Organizer): logged-in organizer, resolved by the guard
@@ -45,7 +52,8 @@ def post_tournament(
         NotFoundException: 404 when the company does not belong to the organizer
         ConflictException: 409 when the company is deactivated
         TournamentException: 400 when the dates or the structure are inconsistent,
-            or the category cannot require a decklist
+            the category cannot require a decklist, or a prize breaks a rule
+            of its own
     """
     service = TournamentsService()
 
@@ -61,6 +69,7 @@ def post_tournament(
         top_cut=request.top_cut,
         max_players=request.max_players,
         entry_fee=request.entry_fee,
+        prizes=tournament_mapper.to_prizes(request.prizes),
         requires_decklist=request.requires_decklist,
         allows_waitlist=request.allows_waitlist,
         starts_at=request.starts_at,
@@ -124,6 +133,12 @@ def put_tournament(
 ) -> TournamentResponse:
     """Update a tournament of the logged-in organizer
 
+    An omitted field keeps the stored value, with one documented exception:
+    the prize list is replaced as a whole. The list that arrives is what the
+    tournament ends up with, an empty list clears the prizes, and only
+    leaving the field out keeps the stored ones. Merging placement by
+    placement would leave no way to remove a prize.
+
     Args:
         tournament_id (int): tournament id
         request (TournamentUpdateRequest): fields to change
@@ -134,7 +149,8 @@ def put_tournament(
         NotFoundException: 404 when the tournament does not belong to the organizer
         ConflictException: 409 when the tournament is no longer editable
         TournamentException: 400 when the dates or the structure are inconsistent,
-            or the category cannot require a decklist
+            the category cannot require a decklist, or a prize breaks a rule
+            of its own
     """
     service = TournamentsService()
 
@@ -150,6 +166,7 @@ def put_tournament(
         top_cut=request.top_cut,
         max_players=request.max_players,
         entry_fee=request.entry_fee,
+        prizes=tournament_mapper.to_prizes(request.prizes),
         requires_decklist=request.requires_decklist,
         allows_waitlist=request.allows_waitlist,
         starts_at=request.starts_at,
@@ -184,6 +201,58 @@ def publish_tournament(
     return tournament_mapper.to_response(
         service.publish_tournament(organizer=organizer, tournament_id=tournament_id)
     )
+
+
+@organizer_tournament_controller.post(
+    "/{tournament_id}/finish", response_model=TournamentResponse
+)
+def finish_tournament(
+    tournament_id: int,
+    request: TournamentFinishRequest,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> TournamentResponse:
+    """Close a tournament of the logged-in organizer and pay the ranking points
+
+    The body carries the final standings, one entry per rewarded placement:
+    `{"placements": [{"registrationId": 12, "placement": 1}]}`. Each entry
+    names a registration of this tournament, not a player, because that is
+    what the organizer has in front of them.
+
+    The list may be shorter than the top five, for a tournament with fewer
+    players, and `{"placements": []}` — or no body field at all — closes the
+    tournament without scoring anybody. The points of each placement come
+    from the category of the tournament, and the same call writes the
+    placements, adds the points to the score of each player and closes the
+    tournament, all or nothing.
+
+    Closing is final: a second call answers 409 instead of paying twice.
+
+    Args:
+        tournament_id (int): tournament id
+        request (TournamentFinishRequest): final standings, may be empty
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        TournamentResponse: tournament as stored, now finished
+    Raises:
+        ForbiddenException: 403 when the account is not an organizer
+        NotFoundException: 404 when the tournament does not belong to the
+            organizer, or a placement names a registration that is not part
+            of it
+        ConflictException: 409 when the tournament has not started yet, was
+            already finished or was cancelled, or a placed registration is
+            not an active one
+        TournamentException: 400 when a placement is outside the top five, or
+            the standings repeat a placement, a registration or a player
+    """
+    service = TournamentsService()
+
+    tournament = service.finish_tournament(
+        organizer,
+        tournament_id,
+        placements=tournament_mapper.to_placements(request.placements),
+    )
+
+    return tournament_mapper.to_response(tournament)
 
 
 @organizer_tournament_controller.put(
