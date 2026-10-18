@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The Abacate Pay product ids changed twice, and both times the seed in
+       012-create-plan was edited in place. That never reaches a database
+       that already ran it: an insert is marked as executed and is not
+       replayed, so every existing environment still holds the ids from the
+       day it was first seeded. Only an update carries the new values.
+
+       The numbering jumps to 025 on purpose: BP-12 is bringing changesets
+       015 to 024, and reusing one of those would collide when it merges. -->
+  <changeSet id="025-update-plan-products" author="matheus">
+    <preConditions onFail="HALT">
+      <!-- The seed must be there. Updating nothing and reporting success is
+           how a wrong product id survives a deploy unnoticed. -->
+      <sqlCheck expectedResult="2">
+        SELECT count(*) FROM plan WHERE name IN ('Normal', 'Gold')
+      </sqlCheck>
+    </preConditions>
+
+    <update tableName="plan">
+      <column name="abacate_product_id" value="prod_2W50zqrNEwhYZ6Ds0E2FKJJm"/>
+      <where>name = 'Normal'</where>
+    </update>
+
+    <update tableName="plan">
+      <column name="abacate_product_id" value="prod_uszMAuMw2BLXSjU2ntQHEkpj"/>
+      <where>name = 'Gold'</where>
+    </update>
+
+    <!-- No rollback: the id this replaces is not the same in every database
+         (production is two generations behind the local ones), so there is no
+         single previous value to restore. Writing one would put the wrong id
+         back somewhere. -->
+    <rollback/>
+  </changeSet>
+
+</databaseChangeLog>
