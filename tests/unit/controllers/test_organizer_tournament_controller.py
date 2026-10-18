@@ -22,6 +22,7 @@ from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 from application.domain.models.user import User
 from main import app
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
@@ -648,7 +649,7 @@ class TestStoredStatus(TestCase):
         self, mock_service_cls
     ):
         """`status` comes from the clock, `storedStatus` from the column"""
-        ended = datetime.now() - timedelta(days=2)
+        ended = datetime_utils.now() - timedelta(days=2)
         mock_service = MagicMock()
         mock_service.get_my_tournament.return_value = _tournament(
             status=TournamentStatus.OPEN,

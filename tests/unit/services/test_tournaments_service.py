@@ -24,6 +24,7 @@ from application.domain.models.subscription import Subscription
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 from application.services.tournaments_service import TournamentsService
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
@@ -54,7 +55,7 @@ def _company(**overrides) -> Company:
 
 def _schedule(days_ahead: int = 10) -> dict:
     """Build a consistent schedule in the future."""
-    starts_at = datetime.now().replace(microsecond=0) + timedelta(days=days_ahead)
+    starts_at = datetime_utils.now().replace(microsecond=0) + timedelta(days=days_ahead)
     return {
         "starts_at": starts_at,
         "ends_at": starts_at + timedelta(hours=6),
@@ -116,7 +117,7 @@ def _product(placement: int, description: str) -> TournamentPrize:
 
 def _subscription(status: SubscriptionStatus = SubscriptionStatus.ACTIVE) -> Subscription:
     """Build a subscription of the logged-in organizer."""
-    now = datetime.now()
+    now = datetime_utils.now()
     return Subscription(
         id=1,
         organizer=ORGANIZER,
@@ -130,7 +131,7 @@ def _subscription(status: SubscriptionStatus = SubscriptionStatus.ACTIVE) -> Sub
 
 def _played_schedule(hours_ago: int = 1) -> dict:
     """Build the schedule of a tournament that is being played right now."""
-    starts_at = datetime.now().replace(microsecond=0) - timedelta(hours=hours_ago)
+    starts_at = datetime_utils.now().replace(microsecond=0) - timedelta(hours=hours_ago)
     return {
         "starts_at": starts_at,
         "ends_at": starts_at + timedelta(hours=6),
@@ -152,7 +153,7 @@ def _registration(registration_id: int, player_id: int, **overrides) -> Registra
         "player": Player(id=player_id, user_id=player_id, name=f"Jogador {player_id}"),
         "tournament_id": 30,
         "status": RegistrationStatus.CONFIRMED,
-        "registered_at": datetime.now(),
+        "registered_at": datetime_utils.now(),
     }
     data.update(overrides)
     return Registration(**data)
@@ -436,7 +437,7 @@ class TestTournamentsService(TestCase):
     def test_get_open_hides_closed_registration(self):
         """Once the deadline passes, players no longer see the tournament"""
         schedule = _schedule()
-        schedule["registration_closes_at"] = datetime.now() - timedelta(minutes=1)
+        schedule["registration_closes_at"] = datetime_utils.now() - timedelta(minutes=1)
         self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN, **schedule)
 
         with self.assertRaises(NotFoundException):
@@ -753,7 +754,7 @@ class TestTournamentsService(TestCase):
     def test_publish_after_deadline_is_refused(self):
         """A draft whose deadline already passed cannot open"""
         schedule = _schedule()
-        schedule["registration_closes_at"] = datetime.now() - timedelta(minutes=1)
+        schedule["registration_closes_at"] = datetime_utils.now() - timedelta(minutes=1)
         self.repo.get_by_id.return_value = _tournament(**schedule)
 
         with self.assertRaises(ConflictException):
@@ -927,7 +928,7 @@ class TestFinishTournament(TestCase):
     def test_a_tournament_with_closed_registrations_cannot_be_finished(self):
         """The deadline passing is not the tournament being played"""
         schedule = _schedule(days_ahead=1)
-        schedule["registration_closes_at"] = datetime.now() - timedelta(hours=1)
+        schedule["registration_closes_at"] = datetime_utils.now() - timedelta(hours=1)
         self.repo.get_by_id.return_value = _tournament(
             status=TournamentStatus.OPEN, **schedule
         )
@@ -1037,7 +1038,7 @@ class TestFinishTournament(TestCase):
                 50,
                 40,
                 status=RegistrationStatus.HELD,
-                held_until=datetime.now() + timedelta(minutes=10),
+                held_until=datetime_utils.now() + timedelta(minutes=10),
             )
         ]
 

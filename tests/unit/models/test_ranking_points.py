@@ -19,6 +19,7 @@ from application.domain.models.ranking_points import (
     ranking_table,
 )
 from application.domain.models.tournament import Tournament
+from utils import datetime_utils
 
 COMPANY = Company(
     id=10,
@@ -33,7 +34,7 @@ COMPANY = Company(
 
 def _tournament(**overrides) -> Tournament:
     """Build a tournament that already happened."""
-    starts_at = datetime.now().replace(microsecond=0) - timedelta(days=2)
+    starts_at = datetime_utils.now().replace(microsecond=0) - timedelta(days=2)
     data = {
         "id": 30,
         "company": COMPANY,
@@ -135,7 +136,7 @@ class TestTournamentCanBeFinished(TestCase):
 
     def test_a_tournament_whose_dates_passed_can_still_be_finished(self):
         """The standings are typed the next day, not between rounds"""
-        ended = datetime.now() - timedelta(days=5)
+        ended = datetime_utils.now() - timedelta(days=5)
         tournament = _tournament(
             starts_at=ended, ends_at=ended + timedelta(hours=6)
         )
@@ -149,7 +150,7 @@ class TestTournamentCanBeFinished(TestCase):
 
     def test_an_open_tournament_has_no_standings_yet(self):
         """Registrations are open and the first round has not been played"""
-        starts_at = datetime.now() + timedelta(days=10)
+        starts_at = datetime_utils.now() + timedelta(days=10)
         tournament = _tournament(
             starts_at=starts_at,
             ends_at=starts_at + timedelta(hours=6),
@@ -161,11 +162,11 @@ class TestTournamentCanBeFinished(TestCase):
 
     def test_closed_registrations_are_not_a_played_tournament(self):
         """The deadline passed but the tournament has not started"""
-        starts_at = datetime.now() + timedelta(hours=2)
+        starts_at = datetime_utils.now() + timedelta(hours=2)
         tournament = _tournament(
             starts_at=starts_at,
             ends_at=starts_at + timedelta(hours=6),
-            registration_closes_at=datetime.now() - timedelta(hours=1),
+            registration_closes_at=datetime_utils.now() - timedelta(hours=1),
         )
 
         self.assertEqual(tournament.effective_status(), TournamentStatus.CLOSED)

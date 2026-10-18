@@ -16,6 +16,7 @@ from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ExternalServiceException,
@@ -76,9 +77,9 @@ class TestCompaniesService(TestCase):
                 organizer=self.organizers_service.require_profile.return_value,
                 plan=plan,
                 status=SubscriptionStatus.ACTIVE,
-                started_at=datetime.now(),
-                expires_at=datetime.now() + timedelta(days=30),
-                created_at=datetime.now(),
+                started_at=datetime_utils.now(),
+                expires_at=datetime_utils.now() + timedelta(days=30),
+                created_at=datetime_utils.now(),
             )
         )
 
@@ -476,7 +477,7 @@ class TestCompaniesService(TestCase):
         """An expired subscription cannot reactivate companies"""
         user = self._login_as(GOLD)
         subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
-        subscription.expires_at = datetime.now() - timedelta(days=1)
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
         self.repo.get_by_id.return_value = self._company(active=False)
 
         with self.assertRaises(ForbiddenException):
