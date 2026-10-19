@@ -3,6 +3,7 @@
 import os
 import sys
 import logging
+import tempfile
 from pyliquibase import Pyliquibase
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -18,7 +19,6 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
-GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
 
 
 def _build_properties() -> str:
@@ -47,11 +47,18 @@ def _build_properties() -> str:
         ]
     )
 
-    with open(GENERATED_PROPERTIES, "w", encoding="utf-8") as handle:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        suffix=".properties",
+        prefix="liquibase.generated.",
+        delete=False,
+    ) as handle:
         handle.write(content)
+        generated_properties = handle.name
 
-    logger.info("Arquivo de propriedades gerado em %s", GENERATED_PROPERTIES)
-    return GENERATED_PROPERTIES
+    logger.info("Arquivo de propriedades gerado em %s", generated_properties)
+    return generated_properties
 
 
 def main() -> None:
