@@ -50,6 +50,23 @@ class TestUsersService(TestCase):
             token=self.security_service.create_json_web_token.return_value,
         )
 
+    def test_create_user_survives_a_failing_email(self):
+        """The account is kept when the confirmation email cannot be sent"""
+        self.repo.email_exists.return_value = False
+        self.security_service.hash_password.return_value = "hashed_pwd"
+        self.resend_client.send_verification_email.side_effect = RuntimeError(
+            "API key is invalid"
+        )
+
+        self.sut.create_user(
+            username=self.user["name"],
+            phone=self.user["phone"],
+            password=self.user["password"],
+            email=self.user["email"],
+        )
+
+        self.repo.create.assert_called_once()
+
     def test_create_user_email_in_use(self):
         """Test create_user raises ProcessingError if email exists"""
         self.repo.email_exists.return_value = True

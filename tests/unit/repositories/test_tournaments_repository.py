@@ -1,0 +1,628 @@
+"""
+@module: test_tournaments_repository
+"""
+
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import MagicMock
+
+import pytest
+
+from application.domain.enums.card_game import CardGame
+from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.registration_placement import PlacementAward
+from application.domain.models.tournament_prize import TournamentPrize
+from application.domain.enums.prize_kind import PrizeKind
+from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
+from infrastructure.db.queries.registration_queries import SET_REGISTRATION_PLACEMENT
+from infrastructure.db.queries.tournament_queries import (
+    CREATE_TOURNAMENT_PRIZE,
+    DELETE_TOURNAMENT_PRIZES,
+    FINISH_TOURNAMENT,
+    GET_TOURNAMENT_BY_ID,
+    LIST_OPEN_TOURNAMENTS,
+    LIST_PRIZES_BY_TOURNAMENT,
+    LIST_PRIZES_BY_TOURNAMENTS,
+)
+from infrastructure.repositories.tournaments_repository import TournamentsRepository
+from utils.exceptions.common_exceptions import RepositoryException
+
+
+@pytest.mark.usefixtures("tournament_row")
+class TestTournamentsRepository(TestCase):
+    """Tests for TournamentsRepository"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+
+        self.sut = TournamentsRepository(connection=self._conn_mock)
+
+    def _stored(self):
+        """Build the tournament the repository rebuilds from the fixture row."""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+        return self.sut.get_by_id(tournament_id=30)
+
+    @staticmethod
+    def _prize_row(**overrides) -> dict:
+        """Build a tournament_prize row as the cursor hands it over."""
+        row = {
+            "id": 1,
+            "tournament_id": 30,
+            "placement": 1,
+            "kind": "money",
+            "amount_cents": 50000,
+            "description": None,
+        }
+        row.update(overrides)
+        return row
+
+    def _executed(self, query: str) -> list:
+        """The parameters of every call the cursor got for one query."""
+        return [
+            call.args[1]
+            for call in self._cursor_mock.execute.call_args_list
+            if call.args[0] == query
+        ]
+
+    def test_get_by_id_builds_company_and_address(self):
+        """The joined columns become the nested company and address"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.get_by_id(tournament_id=30)
+
+        self.assertEqual(result.id, 30)
+        self.assertEqual(result.game, CardGame.YUGIOH)
+        self.assertEqual(result.status, TournamentStatus.OPEN)
+        self.assertTrue(result.requires_decklist)
+        self.assertEqual(result.company.id, 10)
+        self.assertEqual(result.company.organizer_id, 7)
+        self.assertEqual(result.company.address.city, "Porto Alegre")
+
+    def test_get_by_id_not_found(self):
+        """A missing row answers None"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_by_id(tournament_id=404))
+
+    def test_get_by_id_exception(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_by_id(tournament_id=30)
+
+    def test_create_tournament_success(self):
+        """Create inserts, reloads the joined row and commits"""
+        tournament = self._stored()
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.side_effect = [{"id": 30}, self.tournament_row]
+
+        result = self.sut.create(tournament=tournament)
+
+        self.assertEqual(result.id, 30)
+        # Insert, reload and the prize read, which a tournament with no prizes
+        # still pays for: the reload has to answer the stored list either way.
+        self.assertEqual(self._cursor_mock.execute.call_count, 3)
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["company_id"], 10)
+        self.assertEqual(params["game"], "yugioh")
+        self.assertEqual(params["status"], "open")
+        self.assertTrue(params["requires_decklist"])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_create_tournament_exception(self):
+        """A failed insert rolls back and raises RepositoryException"""
+        tournament = self._stored()
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.create(tournament=tournament)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_list_open_sends_filters_and_page(self):
+        """Filters travel as plain values and the page becomes limit and offset"""
+        now = datetime(2099, 1, 1)
+        self._cursor_mock.fetchall.return_value = [self.tournament_row]
+
+        result = self.sut.list_open(
+            now=now, game=CardGame.YUGIOH, city="Porto Alegre", limit=20, offset=40
+        )
+
+        self.assertEqual(len(result), 1)
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(
+            params,
+            {
+                "now": now,
+                "game": "yugioh",
+                "city": "Porto Alegre",
+                "latitude": None,
+                "longitude": None,
+                "radius_km": None,
+                "limit": 20,
+                "offset": 40,
+            },
+        )
+
+    def test_list_open_without_filters(self):
+        """Missing filters are sent as None, so the query ignores them"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.sut.list_open(now=datetime(2099, 1, 1), limit=20, offset=0)
+
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertIsNone(params["game"])
+        self.assertIsNone(params["city"])
+        self.assertIsNone(params["latitude"])
+        self.assertIsNone(params["longitude"])
+        self.assertIsNone(params["radius_km"])
+
+    def test_list_open_sends_the_position_and_the_radius(self):
+        """The coordinates and the radius are what the distance query needs"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.sut.list_open(
+            now=datetime(2099, 1, 1),
+            latitude=-30.0165494,
+            longitude=-51.1106630,
+            radius_km=10,
+            limit=20,
+            offset=0,
+        )
+
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(params["latitude"], -30.0165494)
+        self.assertEqual(params["longitude"], -51.1106630)
+        self.assertEqual(params["radius_km"], 10)
+
+    def test_list_open_reads_the_measured_distance(self):
+        """The distance column lands on the tournament the row builds"""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.tournament_row, "distance_km": 1.5657537966966995}
+        ]
+
+        result = self.sut.list_open(
+            now=datetime(2099, 1, 1),
+            latitude=-30.0165494,
+            longitude=-51.1106630,
+            limit=20,
+            offset=0,
+        )
+
+        self.assertEqual(result[0].distance_km, 1.5657537966966995)
+
+    def test_list_open_keeps_a_store_with_no_coordinates(self):
+        """A store the geocoder never located still answers, with no distance"""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.tournament_row, "distance_km": None}
+        ]
+
+        result = self.sut.list_open(
+            now=datetime(2099, 1, 1),
+            latitude=-30.0165494,
+            longitude=-51.1106630,
+            radius_km=10,
+            limit=20,
+            offset=0,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertIsNone(result[0].distance_km)
+
+    def test_list_by_organizer_sends_filters(self):
+        """The organizer filter is always present, the company one is optional"""
+        self._cursor_mock.fetchall.side_effect = [[self.tournament_row], []]
+
+        result = self.sut.list_by_organizer(organizer_id=7, company_id=10)
+
+        self.assertEqual(len(result), 1)
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params, {"organizer_id": 7, "company_id": 10})
+
+    def test_update_tournament_success(self):
+        """Update writes the editable fields, reloads and commits"""
+        tournament = self._stored().model_copy(update={"name": "Cup do Bairro - Final"})
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["id"], 30)
+        self.assertEqual(params["name"], "Cup do Bairro - Final")
+        self.assertTrue(params["requires_decklist"])
+        self.assertNotIn("status", params)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_tournament_turning_off_the_decklist(self):
+        """Clearing the flag travels to the query as False, not as a missing key"""
+        tournament = self._stored().model_copy(update={"requires_decklist": False})
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertIn("requires_decklist", params)
+        self.assertFalse(params["requires_decklist"])
+
+    def test_get_by_id_builds_the_prizes(self):
+        """The prize rows become the prize list of the tournament"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+        self._cursor_mock.fetchall.return_value = [
+            self._prize_row(),
+            self._prize_row(
+                id=2,
+                placement=2,
+                kind="product",
+                amount_cents=None,
+                description="Booster box de Phantom Nightmare",
+            ),
+        ]
+
+        result = self.sut.get_by_id(tournament_id=30)
+
+        self.assertEqual(len(result.prizes), 2)
+        self.assertEqual(result.prizes[0].kind, PrizeKind.MONEY)
+        self.assertEqual(result.prizes[0].amount_cents, 50000)
+        self.assertIsNone(result.prizes[0].description)
+        self.assertEqual(result.prizes[1].kind, PrizeKind.PRODUCT)
+        self.assertEqual(result.prizes[1].description, "Booster box de Phantom Nightmare")
+        self.assertIsNone(result.prizes[1].amount_cents)
+        self.assertEqual(
+            self._executed(LIST_PRIZES_BY_TOURNAMENT), [{"tournament_id": 30}]
+        )
+
+    def test_create_writes_one_row_per_prize(self):
+        """Each prize of the tournament becomes a row, with the kind stored as text"""
+        tournament = self._stored().model_copy(
+            update={
+                "prizes": [
+                    TournamentPrize(placement=1, kind=PrizeKind.MONEY, amount_cents=50000),
+                    TournamentPrize(
+                        placement=2,
+                        kind=PrizeKind.PRODUCT,
+                        description="Booster box de Phantom Nightmare",
+                    ),
+                ]
+            }
+        )
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.side_effect = [{"id": 30}, self.tournament_row]
+
+        self.sut.create(tournament=tournament)
+
+        self.assertEqual(
+            self._executed(CREATE_TOURNAMENT_PRIZE),
+            [
+                {
+                    "tournament_id": 30,
+                    "placement": 1,
+                    "kind": "money",
+                    "amount_cents": 50000,
+                    "description": None,
+                },
+                {
+                    "tournament_id": 30,
+                    "placement": 2,
+                    "kind": "product",
+                    "amount_cents": None,
+                    "description": "Booster box de Phantom Nightmare",
+                },
+            ],
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_replaces_the_whole_prize_list(self):
+        """The stored prizes are deleted before the new ones are written"""
+        tournament = self._stored().model_copy(
+            update={
+                "prizes": [
+                    TournamentPrize(placement=1, kind=PrizeKind.MONEY, amount_cents=80000)
+                ]
+            }
+        )
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+        self.assertLess(
+            queries.index(DELETE_TOURNAMENT_PRIZES), queries.index(CREATE_TOURNAMENT_PRIZE)
+        )
+        self.assertEqual(
+            self._executed(DELETE_TOURNAMENT_PRIZES), [{"tournament_id": 30}]
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_with_an_empty_prize_list_only_deletes(self):
+        """Clearing the prizes writes no row back"""
+        tournament = self._stored().model_copy(update={"prizes": []})
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        self.assertEqual(self._executed(DELETE_TOURNAMENT_PRIZES), [{"tournament_id": 30}])
+        self.assertEqual(self._executed(CREATE_TOURNAMENT_PRIZE), [])
+
+    def test_list_by_organizer_reads_every_prize_in_one_trip(self):
+        """One query for the whole page, and each prize lands on its tournament"""
+        other_row = {**self.tournament_row, "id": 31}
+        self._cursor_mock.fetchall.side_effect = [
+            [self.tournament_row, other_row],
+            [
+                self._prize_row(),
+                self._prize_row(id=2, tournament_id=31, placement=1, amount_cents=10000),
+                self._prize_row(
+                    id=3,
+                    tournament_id=31,
+                    placement=2,
+                    kind="product",
+                    amount_cents=None,
+                    description="Deck estruturado",
+                ),
+            ],
+        ]
+
+        result = self.sut.list_by_organizer(organizer_id=7)
+
+        self.assertEqual(
+            self._executed(LIST_PRIZES_BY_TOURNAMENTS), [{"tournament_ids": [30, 31]}]
+        )
+        self.assertEqual(len(result[0].prizes), 1)
+        self.assertEqual(result[0].prizes[0].amount_cents, 50000)
+        self.assertEqual(len(result[1].prizes), 2)
+        self.assertEqual(result[1].prizes[1].description, "Deck estruturado")
+
+    def test_list_by_organizer_with_no_tournaments_asks_for_no_prize(self):
+        """An empty page has nothing to group, and no array type to send either"""
+        self._cursor_mock.fetchall.side_effect = [[]]
+
+        self.assertEqual(self.sut.list_by_organizer(organizer_id=7), [])
+        self.assertEqual(self._executed(LIST_PRIZES_BY_TOURNAMENTS), [])
+
+    def test_list_open_does_not_load_the_prizes(self):
+        """The public listing pays for one query, and answers with no prize"""
+        self._cursor_mock.fetchall.return_value = [self.tournament_row]
+
+        result = self.sut.list_open(now=datetime(2099, 1, 1), limit=20, offset=0)
+
+        self.assertEqual(result[0].prizes, [])
+        self.assertEqual(self._cursor_mock.execute.call_count, 1)
+
+    def test_update_status_success(self):
+        """Status changes store the enum value"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update_status(tournament_id=30, status=TournamentStatus.CANCELLED)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params, {"id": 30, "status": "cancelled"})
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_status_exception(self):
+        """A failed status change rolls back"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.update_status(tournament_id=30, status=TournamentStatus.OPEN)
+
+        self._conn_mock.rollback.assert_called_once()
+
+
+class TestListOpenTournamentsQuery(TestCase):
+    """What the SQL itself promises, which no mocked cursor can show"""
+
+    def test_the_distance_is_computed_once(self):
+        """A lateral, so the SELECT, the WHERE and the ORDER BY share one formula"""
+        self.assertEqual(LIST_OPEN_TOURNAMENTS.count("acos("), 1)
+        self.assertIn("geo.distance_km", LIST_OPEN_TOURNAMENTS)
+
+    def test_the_cosine_is_clamped_before_acos(self):
+        """A store exactly where the player is must answer 0, not a domain error"""
+        self.assertIn("least(1, greatest(-1,", LIST_OPEN_TOURNAMENTS)
+
+    def test_the_numeric_coordinates_are_cast_for_radians(self):
+        """latitude and longitude are NUMERIC and radians() takes a double"""
+        self.assertIn("radians(a.latitude::double precision)", LIST_OPEN_TOURNAMENTS)
+        self.assertIn("radians(a.longitude::double precision)", LIST_OPEN_TOURNAMENTS)
+
+    def test_a_store_with_no_coordinates_survives_the_radius(self):
+        """Our missing geocoding must not delete the organizer's tournament"""
+        self.assertIn("geo.distance_km IS NULL", LIST_OPEN_TOURNAMENTS)
+
+    def test_the_order_puts_the_nearest_first_and_the_unknown_last(self):
+        """One order serves both cases: with no position every distance is NULL"""
+        self.assertIn(
+            "ORDER BY geo.distance_km ASC NULLS LAST, t.starts_at, t.id",
+            LIST_OPEN_TOURNAMENTS,
+        )
+
+    def test_the_other_reads_measure_no_distance(self):
+        """Only the public listing takes a position, so the rest report none"""
+        self.assertIn("NULL::double precision AS distance_km", GET_TOURNAMENT_BY_ID)
+        self.assertNotIn("acos(", GET_TOURNAMENT_BY_ID)
+
+
+@pytest.mark.usefixtures("tournament_row")
+class TestFinishTournament(TestCase):
+    """The transaction that closes a tournament and pays the ranking points"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        self._cursor_mock.rowcount = 1
+
+        self.sut = TournamentsRepository(connection=self._conn_mock)
+
+    def _rowcount_per_query(self, **by_query) -> None:
+        """Make the cursor report a row count that depends on the statement.
+
+        The repository reads rowcount after each write to decide whether the
+        row it meant to touch was really there, so a test of that decision has
+        to answer per statement instead of once for the whole transaction.
+        """
+        counts = {
+            "finish": by_query.get("finish", 1),
+            "placement": by_query.get("placement", 1),
+        }
+
+        def execute(query, params=None):  # pylint: disable=unused-argument
+            if query == FINISH_TOURNAMENT:
+                self._cursor_mock.rowcount = counts["finish"]
+            elif query == SET_REGISTRATION_PLACEMENT:
+                self._cursor_mock.rowcount = counts["placement"]
+            else:
+                self._cursor_mock.rowcount = 1
+
+        self._cursor_mock.execute.side_effect = execute
+
+    def _executed(self, query: str) -> list:
+        """The parameters of every call the cursor got for one query."""
+        return [
+            call.args[1]
+            for call in self._cursor_mock.execute.call_args_list
+            if call.args[0] == query
+        ]
+
+    @staticmethod
+    def _award(**overrides) -> PlacementAward:
+        """Build one priced placement."""
+        data = {
+            "registration_id": 50,
+            "player_id": 40,
+            "placement": 1,
+            "points": 200,
+        }
+        data.update(overrides)
+        return PlacementAward(**data)
+
+    def test_only_the_champion_takes_a_win(self):
+        """`wins` counts tournaments won, and only one player wins one.
+
+        Nothing in the system records a match result, so a first place is the
+        only win it can honestly report. Second place scores points and no
+        win, and nobody takes a loss for placing.
+        """
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(
+            tournament_id=30,
+            awards=[
+                self._award(),
+                self._award(registration_id=51, player_id=41, placement=2, points=140),
+            ],
+        )
+
+        wins = [params["wins"] for params in self._executed(ADD_PLAYER_RESULT)]
+
+        self.assertEqual(wins, [1, 0])
+
+    def test_finish_writes_the_standings_and_the_points(self):
+        """One placement is one registration updated and one score raised"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.finish(
+            tournament_id=30,
+            awards=[
+                self._award(),
+                self._award(registration_id=51, player_id=41, placement=2, points=140),
+            ],
+        )
+
+        self.assertEqual(result.id, 30)
+        self.assertEqual(
+            self._executed(SET_REGISTRATION_PLACEMENT),
+            [
+                {"id": 50, "tournament_id": 30, "placement": 1},
+                {"id": 51, "tournament_id": 30, "placement": 2},
+            ],
+        )
+        self.assertEqual(
+            self._executed(ADD_PLAYER_RESULT),
+            [{"id": 40, "points": 200, "wins": 1}, {"id": 41, "points": 140, "wins": 0}],
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_finish_closes_the_tournament_before_paying(self):
+        """The guarded update is the lock, so nothing is paid before it lands"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(tournament_id=30, awards=[self._award()])
+
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+        self.assertEqual(queries[0], FINISH_TOURNAMENT)
+        self.assertEqual(self._executed(FINISH_TOURNAMENT), [{"id": 30}])
+        self.assertLess(
+            queries.index(FINISH_TOURNAMENT), queries.index(ADD_PLAYER_RESULT)
+        )
+
+    def test_finish_without_standings_only_closes_the_tournament(self):
+        """A tournament that scored nobody still ends, and nobody gains points"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.finish(tournament_id=30, awards=[])
+
+        self.assertEqual(result.id, 30)
+        self.assertEqual(self._executed(SET_REGISTRATION_PLACEMENT), [])
+        self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_an_already_finished_tournament_writes_nothing(self):
+        """The guard matched no row: this call is not the one that closed it"""
+        self._rowcount_per_query(finish=0)
+
+        result = self.sut.finish(tournament_id=30, awards=[self._award()])
+
+        self.assertIsNone(result)
+        self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_a_placement_that_matches_no_row_gives_up_on_everything(self):
+        """Points with no placement behind them would be unrecoverable"""
+        self._rowcount_per_query(placement=0)
+
+        with self.assertRaises(RepositoryException):
+            self.sut.finish(tournament_id=30, awards=[self._award()])
+
+        self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_finish_exception(self):
+        """A failed transaction rolls back and raises RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.finish(tournament_id=30, awards=[self._award()])
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+
+class TestFinishTournamentQueries(TestCase):
+    """What the statements themselves promise, which no mocked cursor shows"""
+
+    def test_closing_a_tournament_is_guarded_by_its_status(self):
+        """The WHERE is what makes a second call pay nothing"""
+        self.assertIn("status = 'finished'", FINISH_TOURNAMENT)
+        self.assertIn("AND status NOT IN ('finished', 'cancelled')", FINISH_TOURNAMENT)
+
+    def test_a_placement_only_lands_on_an_active_row_of_the_tournament(self):
+        """Defence in depth: the service checked it, the statement checks again"""
+        self.assertIn("AND tournament_id = %(tournament_id)s", SET_REGISTRATION_PLACEMENT)
+        self.assertIn(
+            "AND status IN ('confirmed', 'checked_in')", SET_REGISTRATION_PLACEMENT
+        )
+
+    def test_the_points_are_added_by_the_database(self):
+        """Reading the score into Python and writing it back would lose points"""
+        self.assertIn("score = score + %(points)s", ADD_PLAYER_RESULT)
+        self.assertIn("wins = wins + %(wins)s", ADD_PLAYER_RESULT)

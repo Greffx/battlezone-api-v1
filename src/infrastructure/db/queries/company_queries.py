@@ -3,9 +3,30 @@
 """
 
 CREATE_ADDRESS = """
-    INSERT INTO address (street, city, state, zip_code)
-    VALUES (%(street)s, %(city)s, %(state)s, %(zip_code)s)
-    RETURNING id, street, city, state, zip_code
+    INSERT INTO address (
+        street,
+        city,
+        state,
+        zip_code,
+        latitude,
+        longitude
+    )
+    VALUES (
+        %(street)s,
+        %(city)s,
+        %(state)s,
+        %(zip_code)s,
+        %(latitude)s,
+        %(longitude)s
+    )
+    RETURNING
+        id,
+        street,
+        city,
+        state,
+        zip_code,
+        latitude,
+        longitude
 """
 
 UPDATE_ADDRESS = """
@@ -13,9 +34,49 @@ UPDATE_ADDRESS = """
     SET street = %(street)s,
         city = %(city)s,
         state = %(state)s,
-        zip_code = %(zip_code)s
+        zip_code = %(zip_code)s,
+        latitude = %(latitude)s,
+        longitude = %(longitude)s
     WHERE id = %(id)s
-    RETURNING id, street, city, state, zip_code
+    RETURNING
+        id,
+        street,
+        city,
+        state,
+        zip_code,
+        latitude,
+        longitude
+"""
+
+LIST_ADDRESSES_WITHOUT_COORDINATES = """
+    SELECT
+        id,
+        street,
+        city,
+        state,
+        zip_code
+    FROM address
+    WHERE latitude IS NULL
+       OR longitude IS NULL
+    ORDER BY id
+"""
+
+LIST_ADDRESSES = """
+    SELECT
+        id,
+        street,
+        city,
+        state,
+        zip_code
+    FROM address
+    ORDER BY id
+"""
+
+SET_ADDRESS_COORDINATES = """
+    UPDATE address
+    SET latitude = %(latitude)s,
+        longitude = %(longitude)s
+    WHERE id = %(id)s
 """
 
 CREATE_COMPANY = """
@@ -65,7 +126,9 @@ GET_COMPANY_BY_ID = """
         a.street,
         a.city,
         a.state,
-        a.zip_code
+        a.zip_code,
+        a.latitude,
+        a.longitude
     FROM company c
     LEFT JOIN address a ON a.id = c.address_id
     WHERE c.id = %(id)s
@@ -91,7 +154,9 @@ LIST_COMPANIES_BY_ORGANIZER = """
         a.street,
         a.city,
         a.state,
-        a.zip_code
+        a.zip_code,
+        a.latitude,
+        a.longitude
     FROM company c
     LEFT JOIN address a ON a.id = c.address_id
     WHERE c.organizer_id = %(organizer_id)s

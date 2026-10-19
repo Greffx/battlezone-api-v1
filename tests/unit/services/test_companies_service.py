@@ -16,8 +16,10 @@ from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     NotFoundException,
     PlanLimitException,
@@ -25,7 +27,11 @@ from utils.exceptions.common_exceptions import (
 
 ORGANIZER_ID = 7
 OTHER_ORGANIZER_ID = 99
-ADDRESS = Address(street="Av Ipiranga", city="Porto Alegre", state="RS", zip_code="90160091")
+ADDRESS = Address(
+    street="Av Ipiranga, 100", city="Porto Alegre", state="RS", zip_code="90160091"
+)
+LATITUDE = Decimal("-30.048233")
+LONGITUDE = Decimal("-51.225717")
 
 
 def _plan(company_limit, name="Normal") -> Plan:
@@ -47,11 +53,14 @@ class TestCompaniesService(TestCase):
         self.repo = MagicMock()
         self.organizers_service = MagicMock()
         self.subscriptions_service = MagicMock()
+        self.addresses_service = MagicMock()
+        self.addresses_service.locate.return_value = (LATITUDE, LONGITUDE)
 
         self.sut = CompaniesService(
             repo=self.repo,
             organizers_service=self.organizers_service,
             subscriptions_service=self.subscriptions_service,
+            addresses_service=self.addresses_service,
         )
 
     def _login_as(self, plan: Plan = NORMAL) -> User:
@@ -68,9 +77,9 @@ class TestCompaniesService(TestCase):
                 organizer=self.organizers_service.require_profile.return_value,
                 plan=plan,
                 status=SubscriptionStatus.ACTIVE,
-                started_at=datetime.now(),
-                expires_at=datetime.now() + timedelta(days=30),
-                created_at=datetime.now(),
+                started_at=datetime_utils.now(),
+                expires_at=datetime_utils.now() + timedelta(days=30),
+                created_at=datetime_utils.now(),
             )
         )
 
@@ -113,7 +122,119 @@ class TestCompaniesService(TestCase):
             user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
         )
 
-        self.assertEqual(self.repo.create.call_args.kwargs["company"].address, ADDRESS)
+        stored = self.repo.create.call_args.kwargs["company"].address
+
+        self.assertEqual(stored.street, ADDRESS.street)
+        self.assertEqual(stored.zip_code, ADDRESS.zip_code)
+
+    def test_create_company_stores_the_geocoded_coordinates(self):
+        """The server geocodes the full address and stores the point it answers"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
+
+        self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
+        )
+
+        stored = self.repo.create.call_args.kwargs["company"].address
+
+        self.assertEqual(stored.latitude, LATITUDE)
+        self.assertEqual(stored.longitude, LONGITUDE)
+        self.addresses_service.locate.assert_called_once_with(address=ADDRESS)
+
+    def test_create_company_ignores_coordinates_sent_by_the_client(self):
+        """A store cannot place itself: the geocoder wins over the request body"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
+        forged = ADDRESS.model_copy(
+            update={"latitude": Decimal("0.0"), "longitude": Decimal("0.0")}
+        )
+
+        self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=forged
+        )
+
+        stored = self.repo.create.call_args.kwargs["company"].address
+
+        self.assertEqual(stored.latitude, LATITUDE)
+        self.assertEqual(stored.longitude, LONGITUDE)
+
+    def test_create_company_when_the_geocoder_is_down(self):
+        """A geocoder outage cannot block a store registration"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
+        self.addresses_service.locate.side_effect = ExternalServiceException(
+            "The geocoding service is unavailable. Try again later."
+        )
+
+        result = self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
+        )
+
+        self.assertEqual(result.name, "Loja Ferro")
+        self.assertIsNone(result.address.latitude)
+        self.assertIsNone(result.address.longitude)
+
+    def test_create_company_when_the_address_is_not_found(self):
+        """An address the geocoder does not know leaves the coordinates empty"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
+        self.addresses_service.locate.return_value = (None, None)
+
+        result = self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
+        )
+
+        self.assertIsNone(result.address.latitude)
+        self.assertIsNone(result.address.longitude)
+
+    def test_create_company_never_falls_back_to_the_zip_code(self):
+        """A coarse position is worse than none, so there is no second source"""
+        user = self._login_as()
+        self.repo.count_active_by_organizer.return_value = 0
+        self.repo.cnpj_exists.return_value = False
+        self.repo.create.side_effect = lambda company: company
+        self.addresses_service.locate.return_value = (None, None)
+
+        result = self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
+        )
+
+        self.assertIsNone(result.address.latitude)
+        self.assertIsNone(result.address.longitude)
+        self.addresses_service.find_by_zip_code.assert_not_called()
+
+    def test_update_company_locates_the_new_address(self):
+        """Moving a store moves its position too"""
+        user = self._login_as(GOLD)
+        self.repo.get_by_id.return_value = self._company()
+        self.repo.update.side_effect = lambda company, address: company
+
+        self.sut.update_company(user, 1, address=ADDRESS)
+
+        stored = self.repo.update.call_args.kwargs["address"]
+
+        self.assertEqual(stored.latitude, LATITUDE)
+        self.assertEqual(stored.longitude, LONGITUDE)
+
+    def test_update_company_without_an_address_skips_the_lookup(self):
+        """Renaming a store does not call the geocoder"""
+        user = self._login_as(GOLD)
+        self.repo.get_by_id.return_value = self._company()
+        self.repo.update.side_effect = lambda company, address: company
+
+        self.sut.update_company(user, 1, name="Loja Ferro 2")
+
+        self.addresses_service.locate.assert_not_called()
+        self.assertIsNone(self.repo.update.call_args.kwargs["address"])
 
     def test_normal_plan_blocks_second_company(self):
         """Normal allows a single active company"""
@@ -356,7 +477,7 @@ class TestCompaniesService(TestCase):
         """An expired subscription cannot reactivate companies"""
         user = self._login_as(GOLD)
         subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
-        subscription.expires_at = datetime.now() - timedelta(days=1)
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
         self.repo.get_by_id.return_value = self._company(active=False)
 
         with self.assertRaises(ForbiddenException):

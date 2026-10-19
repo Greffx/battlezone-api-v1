@@ -92,15 +92,7 @@ class CompaniesRepository:
                 if not row:
                     return None
 
-                address = Address.model_validate(
-                    {
-                        "id": row["address_id"],
-                        "street": row["street"],
-                        "city": row["city"],
-                        "state": row["state"],
-                        "zip_code": row["zip_code"],
-                    }
-                )
+                address = self._build_address(row)
 
                 return Company.model_validate({**row, "address": address})
         except Exception as exc:
@@ -143,15 +135,7 @@ class CompaniesRepository:
                 companies = []
 
                 for row in cur.fetchall():
-                    address = Address.model_validate(
-                        {
-                            "id": row["address_id"],
-                            "street": row["street"],
-                            "city": row["city"],
-                            "state": row["state"],
-                            "zip_code": row["zip_code"],
-                        }
-                    )
+                    address = self._build_address(row)
 
                     companies.append(
                         Company.model_validate(
@@ -311,6 +295,27 @@ class CompaniesRepository:
                 f"Error while activating company: {exc}"
             ) from exc
 
+
+    @staticmethod
+    def _build_address(row: dict) -> Address:
+        """Build the address of a company out of the joined columns.
+
+        Args:
+            row (dict): row of a company joined with its address
+        Returns:
+            Address: address of the company, coordinates included
+        """
+        return Address.model_validate(
+            {
+                "id": row["address_id"],
+                "street": row["street"],
+                "city": row["city"],
+                "state": row["state"],
+                "zip_code": row["zip_code"],
+                "latitude": row["latitude"],
+                "longitude": row["longitude"],
+            }
+        )
 
     @staticmethod
     def _upsert_address(cur, company: Company, address: Address) -> Address:

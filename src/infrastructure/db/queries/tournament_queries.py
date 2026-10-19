@@ -1,0 +1,326 @@
+"""
+@module: tournament queries
+"""
+
+# Every read joins the company and its address, so the domain tournament always
+# carries them. The column list and the source are separate constants because
+# the public listing has to slot its distance column and the lateral that
+# computes it in between, and still share one copy of everything else.
+#
+# The list ends on a comma: each query closes it with its own distance column.
+_TOURNAMENT_COLUMNS = """
+    SELECT
+        t.id,
+        t.name,
+        t.description,
+        t.game,
+        t.category,
+        t.structure,
+        t.rounds,
+        t.top_cut,
+        t.max_players,
+        t.entry_fee,
+        t.requires_decklist,
+        t.allows_waitlist,
+        t.starts_at,
+        t.ends_at,
+        t.registration_closes_at,
+        t.status,
+        t.created_at,
+
+        seats.occupied_seats,
+        queue.waitlisted_count,
+
+        c.id AS company_id,
+        c.organizer_id AS company_organizer_id,
+        c.name AS company_name,
+        c.email AS company_email,
+        c.cnpj AS company_cnpj,
+        c.phone AS company_phone,
+        c.is_headquarters AS company_is_headquarters,
+        c.active AS company_active,
+
+        a.id AS address_id,
+        a.street,
+        a.city,
+        a.state,
+        a.zip_code,
+"""
+
+_TOURNAMENT_SOURCE = """
+    FROM tournament t
+
+    JOIN company c
+        ON c.id = t.company_id
+
+    JOIN address a
+        ON a.id = c.address_id
+
+    -- Mirrors COUNT_OCCUPIED_SEATS and Registration.occupies_seat. A lateral
+    -- instead of a subquery in the SELECT so the WHERE can filter by it too,
+    -- and so a list costs one trip rather than one per row. LOCALTIMESTAMP,
+    -- not NOW(), because the column has no timezone and the session already
+    -- runs on the platform one.
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS occupied_seats
+        FROM registration r
+        WHERE r.tournament_id = t.id
+          AND (
+            r.status IN ('confirmed', 'checked_in')
+            OR (r.status = 'held' AND r.held_until > LOCALTIMESTAMP)
+          )
+    ) seats ON TRUE
+
+    -- Quem espera na fila nao ocupa vaga, entao conta a parte. O numero
+    -- diz a posicao de quem entrar agora, que e o que a tela promete.
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS waitlisted_count
+        FROM registration r
+        WHERE r.tournament_id = t.id
+          AND r.status = 'waitlisted'
+    ) queue ON TRUE
+"""
+
+# Reads that take no position have no distance to report, and say so instead of
+# leaving the column out, so every row the repository builds has the same shape.
+_NO_DISTANCE_COLUMN = """
+        NULL::double precision AS distance_km
+"""
+
+_DISTANCE_COLUMN = """
+        geo.distance_km
+"""
+
+# Haversine in kilometres between the player and the store, 6371 being the
+# Earth radius. No PostGIS needed. It lives in a lateral, like the seat count:
+# the SELECT, the WHERE and the ORDER BY all read one column instead of each
+# carrying its own copy of the formula, free to drift from the others.
+#
+# latitude and longitude are NUMERIC and radians() takes a double, hence the
+# casts. least and greatest clamp the cosine into the [-1, 1] that acos
+# accepts: for a store sitting exactly where the player is, the floating point
+# sum lands a hair above 1 and acos answers "input is out of range" instead of 0.
+#
+# The subquery answers nothing when there is no position to measure from, or
+# when the store was never located, so distance_km comes out NULL rather than a
+# misleading zero.
+_DISTANCE_LATERAL = """
+    LEFT JOIN LATERAL (
+        SELECT 6371 * acos(
+            least(1, greatest(-1,
+                cos(radians(%(latitude)s::double precision))
+                * cos(radians(a.latitude::double precision))
+                * cos(
+                    radians(a.longitude::double precision)
+                    - radians(%(longitude)s::double precision)
+                  )
+                + sin(radians(%(latitude)s::double precision))
+                * sin(radians(a.latitude::double precision))
+            ))
+        ) AS distance_km
+        WHERE %(latitude)s IS NOT NULL
+          AND %(longitude)s IS NOT NULL
+          AND a.latitude IS NOT NULL
+          AND a.longitude IS NOT NULL
+    ) geo ON TRUE
+"""
+
+TOURNAMENT_WITH_COMPANY = _TOURNAMENT_COLUMNS + _NO_DISTANCE_COLUMN + _TOURNAMENT_SOURCE
+
+CREATE_TOURNAMENT = """
+    INSERT INTO tournament (
+        company_id,
+        name,
+        description,
+        game,
+        category,
+        structure,
+        rounds,
+        top_cut,
+        max_players,
+        entry_fee,
+        requires_decklist,
+        allows_waitlist,
+        starts_at,
+        ends_at,
+        registration_closes_at,
+        status
+    )
+    VALUES (
+        %(company_id)s,
+        %(name)s,
+        %(description)s,
+        %(game)s,
+        %(category)s,
+        %(structure)s,
+        %(rounds)s,
+        %(top_cut)s,
+        %(max_players)s,
+        %(entry_fee)s,
+        %(requires_decklist)s,
+        %(allows_waitlist)s,
+        %(starts_at)s,
+        %(ends_at)s,
+        %(registration_closes_at)s,
+        %(status)s
+    )
+    RETURNING id
+"""
+
+GET_TOURNAMENT_BY_ID = TOURNAMENT_WITH_COMPANY + """
+    WHERE t.id = %(id)s
+"""
+
+# Mirrors Tournament.effective_status for the open case: published, company
+# active and deadline still ahead. Paging has to happen in SQL, so this one
+# condition lives in both places.
+_LIST_OPEN_FILTERS = """
+    WHERE t.status = 'open'
+      AND c.active = TRUE
+      AND t.registration_closes_at > %(now)s
+      -- Explicit, even though the validation already keeps the deadline at or
+      -- before the start: a row edited outside the API must not put a running
+      -- or finished tournament back in front of players.
+      AND t.starts_at > %(now)s
+      -- A full tournament only stays listed when it can still take people on
+      -- the waitlist. Without a queue, showing it is offering what is gone.
+      AND (t.allows_waitlist = TRUE OR seats.occupied_seats < t.max_players)
+      AND (%(game)s IS NULL OR t.game = %(game)s)
+      AND (%(city)s IS NULL OR LOWER(a.city) = LOWER(%(city)s))
+      -- Nothing to cut without a position: then every distance is NULL and the
+      -- radius is ignored. A NULL distance also means a store the geocoder
+      -- never located, and that one stays in the result. The missing
+      -- coordinate is our gap, not the organizer's, and a tournament that
+      -- vanishes from every nearby search without a word is worse than one
+      -- listed with an unknown distance, which the client can label or hide.
+      AND (
+        geo.distance_km IS NULL
+        OR %(radius_km)s IS NULL
+        OR geo.distance_km <= %(radius_km)s
+      )
+    -- With a position the nearest store comes first and the start date breaks
+    -- ties. Without one every distance is NULL, every row ties, and this is
+    -- the plain soonest-first order the endpoint has always answered with.
+    -- Either way the stores with no coordinates sort at the end.
+    ORDER BY geo.distance_km ASC NULLS LAST, t.starts_at, t.id
+    LIMIT %(limit)s
+    OFFSET %(offset)s
+"""
+
+LIST_OPEN_TOURNAMENTS = (
+    _TOURNAMENT_COLUMNS
+    + _DISTANCE_COLUMN
+    + _TOURNAMENT_SOURCE
+    + _DISTANCE_LATERAL
+    + _LIST_OPEN_FILTERS
+)
+
+# No status filter here on purpose: the status is derived from the clock, so
+# filtering the stored column would answer with the wrong set. The service
+# filters the result through Tournament.effective_status instead.
+LIST_TOURNAMENTS_BY_ORGANIZER = TOURNAMENT_WITH_COMPANY + """
+    WHERE c.organizer_id = %(organizer_id)s
+      AND (%(company_id)s IS NULL OR t.company_id = %(company_id)s)
+    ORDER BY t.starts_at DESC, t.id DESC
+"""
+
+UPDATE_TOURNAMENT = """
+    UPDATE tournament
+    SET
+        name = %(name)s,
+        description = %(description)s,
+        game = %(game)s,
+        category = %(category)s,
+        structure = %(structure)s,
+        rounds = %(rounds)s,
+        top_cut = %(top_cut)s,
+        max_players = %(max_players)s,
+        entry_fee = %(entry_fee)s,
+        requires_decklist = %(requires_decklist)s,
+        allows_waitlist = %(allows_waitlist)s,
+        starts_at = %(starts_at)s,
+        ends_at = %(ends_at)s,
+        registration_closes_at = %(registration_closes_at)s
+    WHERE id = %(id)s
+"""
+
+UPDATE_TOURNAMENT_STATUS = """
+    UPDATE tournament
+    SET status = %(status)s
+    WHERE id = %(id)s
+"""
+
+# The status change that closes a tournament, and the guard that makes closing
+# it idempotent. The WHERE is what refuses the second call instead of a read
+# before the write: two clicks on "finish" would both read "open" and both pay
+# the ranking points. The row count says whether this call is the one that
+# closed it, and the repository answers nothing when it is not.
+FINISH_TOURNAMENT = """
+    UPDATE tournament
+    SET status = 'finished'
+    WHERE id = %(id)s
+      AND status NOT IN ('finished', 'cancelled')
+"""
+
+# Taken inside the transaction that claims a seat. Two players clicking at the
+# same instant both count the seats, and without serializing them both would
+# read the same free seat and get in. Locking the tournament row makes the
+# second one wait and count again, after the first one already took the seat.
+LOCK_TOURNAMENT = """
+    SELECT id
+    FROM tournament
+    WHERE id = %(id)s
+    FOR UPDATE
+"""
+
+# The prizes live in their own table because a prize is either money or a
+# product, and never both. They are read apart from the tournament instead of
+# joined into it: a join would repeat the whole tournament row once per prize,
+# and the public listing skips them altogether.
+_PRIZE_COLUMNS = """
+    SELECT
+        id,
+        tournament_id,
+        placement,
+        kind,
+        amount_cents,
+        description
+    FROM tournament_prize
+"""
+
+LIST_PRIZES_BY_TOURNAMENT = _PRIZE_COLUMNS + """
+    WHERE tournament_id = %(tournament_id)s
+    ORDER BY placement
+"""
+
+# One trip for a whole page of tournaments, so the organizer listing does not
+# fire a query per row. The caller groups the rows by tournament_id.
+LIST_PRIZES_BY_TOURNAMENTS = _PRIZE_COLUMNS + """
+    WHERE tournament_id = ANY(%(tournament_ids)s)
+    ORDER BY tournament_id, placement
+"""
+
+CREATE_TOURNAMENT_PRIZE = """
+    INSERT INTO tournament_prize (
+        tournament_id,
+        placement,
+        kind,
+        amount_cents,
+        description
+    )
+    VALUES (
+        %(tournament_id)s,
+        %(placement)s,
+        %(kind)s,
+        %(amount_cents)s,
+        %(description)s
+    )
+    RETURNING id
+"""
+
+# An edit replaces the whole prize list, so the old rows go first. Both
+# statements run on the cursor that writes the tournament, under its commit.
+DELETE_TOURNAMENT_PRIZES = """
+    DELETE FROM tournament_prize
+    WHERE tournament_id = %(tournament_id)s
+"""

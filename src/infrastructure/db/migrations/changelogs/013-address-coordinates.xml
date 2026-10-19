@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- Where the store actually is, so players can be shown what is near them
+       instead of what happens to share a city name. Filled from the zip code
+       lookup, which already runs when an address is typed. -->
+  <changeSet id="024-address-coordinates" author="matheus">
+    <addColumn tableName="address">
+      <!-- Seven decimals is about a centimetre, far beyond what a zip code
+           resolves. Nullable on purpose: not every zip code is pinpointed,
+           and an address without coordinates still has to be storable. -->
+      <column name="latitude" type="NUMERIC(10,7)"/>
+      <column name="longitude" type="NUMERIC(10,7)"/>
+    </addColumn>
+
+    <!-- Distance is computed, so there is nothing to index on its own. What
+         pays off is skipping the rows with no coordinates at all. -->
+    <createIndex tableName="address" indexName="idx_address_located">
+      <column name="latitude"/>
+      <column name="longitude"/>
+    </createIndex>
+
+    <rollback>
+      <dropIndex tableName="address" indexName="idx_address_located"/>
+      <dropColumn tableName="address" columnName="longitude"/>
+      <dropColumn tableName="address" columnName="latitude"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
