@@ -12,7 +12,7 @@ dist/
 
 # Compiled Java class files
 *.class
-
+media/**
 # Compiled Python bytecode
 *.py[cod]
 
