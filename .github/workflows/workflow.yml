@@ -46,6 +46,7 @@ jobs:
         run: |
           curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
+
       - name: Configurar SSH
         run: |
           mkdir -p ~/.ssh
@@ -59,11 +60,14 @@ jobs:
             StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
+
       - name: Rodar migrations no banco (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
+          git pull origin main
+          sudo rm -f src/infrastructure/db/migrations/liquibase.generated.properties || true
           set -a; . ./.env; set +a
           source venv/bin/activate
           python src/infrastructure/db/migrations/run_migrations.py update
@@ -98,9 +102,6 @@ jobs:
         run: |
           eval $(ssh-agent -s)
           ssh-add ~/.ssh/id_rsa
-
-          # A flag -A repassa a chave para a sessão remota no EC2
-          
           ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
