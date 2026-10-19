@@ -1,0 +1,14 @@
+"""
+@module: notification type enums
+"""
+from enum import StrEnum
+
+
+class NotificationType(StrEnum):
+    """
+    Enum for what the bell is telling the user about
+    """
+
+    WAITLIST_SEAT_OPEN = "waitlist_seat_open"
+    REGISTRATION_CONFIRMED = "registration_confirmed"
+    TOURNAMENT_CANCELLED = "tournament_cancelled"

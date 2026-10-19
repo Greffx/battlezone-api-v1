@@ -12,9 +12,18 @@ from starlette.responses import JSONResponse
 from api.controllers.auth_controller import auth_controller
 from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
+from api.controllers.address_controller import address_controller
+from api.controllers.notification_controller import notification_controller
+from api.controllers.organizer_registration_controller import (
+    organizer_registration_controller,
+)
+from api.controllers.organizer_tournament_controller import organizer_tournament_controller
 from api.controllers.plan_controller import plan_controller
+from api.controllers.player_controller import player_controller
+from api.controllers.registration_controller import registration_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
+from api.controllers.tournament_controller import tournament_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
 from api.webhooks.abacate_pay_webhooks import abacate_pay_webhook
@@ -40,8 +49,15 @@ app.include_router(user_controller)
 app.include_router(auth_controller)
 app.include_router(organizer_controller)
 app.include_router(company_controller)
+app.include_router(address_controller)
 app.include_router(plan_controller)
 app.include_router(subscriptions_controller)
+app.include_router(tournament_controller)
+app.include_router(organizer_tournament_controller)
+app.include_router(registration_controller)
+app.include_router(player_controller)
+app.include_router(organizer_registration_controller)
+app.include_router(notification_controller)
 app.include_router(abacate_pay_webhook)
 
 

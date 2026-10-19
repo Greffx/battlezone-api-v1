@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- Where the player finished. The organizer types the standings when the
+       tournament ends, and from them the ranking points land in player.score.
+
+       It lives on the registration, not on the player: the same player plays
+       many tournaments, and the placement belongs to the one they played.
+       Keeping it here also makes the standings readable per tournament
+       without a table of its own, which would hold nothing else.
+
+       Nullable, because most of the field does not place: only the top five
+       score, and a tournament may be finished with a partial list, or with no
+       list at all. A null is "did not score", which is why there is no
+       default and no zero.
+
+       SMALLINT: the ranking rules pay the top five, so the range is 1 to 5
+       and the check of that range lives in the domain, next to the points
+       table that gives each placement its value. -->
+  <changeSet id="027-registration-placement" author="matheus">
+    <addColumn tableName="registration">
+      <column name="placement" type="SMALLINT"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="registration" columnName="placement"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

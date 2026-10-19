@@ -1,0 +1,733 @@
+{
+  "info": {
+    "name": "BattleZone - Torneios",
+    "description": "CRUD de torneios da BattleZone, inscricoes de jogador, fila de espera e notificacoes.\n\n## Como usar\n1. Ajuste a variavel `baseUrl` (padrao: http://127.0.0.1:8000).\n2. Rode **Login** - ele grava o `token` sozinho; as demais requisicoes ja o enviam.\n3. Preencha `companyId` com uma loja ativa sua antes de criar torneio.\n4. As requisicoes que agem sobre um torneio usam a variavel `tournamentId`.\n\n## Convencoes da API\n- **Datas** viajam sem fuso (`2026-11-07T14:00:00`) e sao interpretadas em America/Sao_Paulo. Nao mande `Z` nem offset: o backend converte, mas o certo e o horario local.\n- **Dinheiro** em centavos inteiros (`entryFee: 4000` = R$ 40,00).\n- **Posse** responde 404, nao 403, para torneio de outro organizador: 403 confirmaria que o id existe.\n- **Status** e derivado do relogio. So `draft`, `open`, `cancelled` e `finished` sao gravados (este ultimo quando o organizador encerra o torneio e lanca as colocacoes); `closed`, `in_progress` e `finished` tambem saem das datas no momento da leitura. O torneio do organizador responde os dois: `status` derivado e `storedStatus` gravado.\n\nImporta no Bruno por *Import > Postman Collection*.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000",
+      "description": "Raiz da API"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "description": "Preenchido pelo Login"
+    },
+    {
+      "key": "companyId",
+      "value": "1",
+      "description": "Loja ativa do organizador"
+    },
+    {
+      "key": "tournamentId",
+      "value": "1",
+      "description": "Torneio alvo das requisicoes"
+    },
+    {
+      "key": "registrationId",
+      "value": "1",
+      "description": "Inscricao alvo (gestao)"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Autenticacao",
+      "item": [
+        {
+          "name": "Login (grava o token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "login"
+              ]
+            },
+            "description": "Autentica e guarda o JWT na variavel `token` da collection, usada pelas demais requisicoes.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"organizador@example.com\",\n  \"password\": \"senha123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Guarda o token para as outras requisicoes nao precisarem de copia e cola.",
+                  "if (pm.response.code === 200) {",
+                  "    const data = pm.response.json();",
+                  "    pm.collectionVariables.set('token', data.accessToken || data.access_token || data.token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "01 - Torneios (publico)",
+      "description": "Sem login. E o que a home e a busca de campeonatos consomem.",
+      "item": [
+        {
+          "name": "Listar torneios abertos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments"
+              ],
+              "query": [
+                {
+                  "key": "game",
+                  "value": "magic",
+                  "description": "pokemon | yugioh | magic | one_piece | riftbound | lorcana",
+                  "disabled": true
+                },
+                {
+                  "key": "city",
+                  "value": "Porto Alegre",
+                  "description": "Filtra pela cidade da loja",
+                  "disabled": true
+                },
+                {
+                  "key": "latitude",
+                  "value": "-30.0165494",
+                  "description": "Posicao de quem busca; exige longitude junto",
+                  "disabled": true
+                },
+                {
+                  "key": "longitude",
+                  "value": "-51.1106630",
+                  "description": "Posicao de quem busca; exige latitude junto",
+                  "disabled": true
+                },
+                {
+                  "key": "radiusKm",
+                  "value": "50",
+                  "description": "Padrao 50, maximo 500",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "Maximo 100",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lista so o que um jogador pode se inscrever agora:\n\n- loja ativa e torneio `open`;\n- inscricoes ainda abertas e torneio ainda nao comecado (em andamento e finalizado nao aparecem);\n- lotado so aparece se aceitar fila de espera.\n\nCom `latitude`+`longitude` a resposta ganha `distanceKm` e vem ordenada da mais perto. Mandar so uma das duas e 422. Sem posicao, ordena pela data de inicio.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Detalhe do torneio",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}"
+              ]
+            },
+            "description": "\n\nTraz `rankingPoints`: quanto vale cada colocacao de 1 a 5 no ranking deste torneio, derivado da categoria. E o que a tela de inscricao mostra ao jogador antes de ele entrar.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Arte do torneio",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/image",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "image"
+              ]
+            },
+            "description": "Arquivo da arte, servido do disco. 404 quando o torneio nao tem arte.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 - Torneios (organizador)",
+      "description": "O CRUD em si. Exige login de organizador com loja ativa.",
+      "item": [
+        {
+          "name": "Criar torneio (nasce rascunho)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments"
+              ]
+            },
+            "description": "Nasce `draft`: nao aparece para jogador ate ser publicado.\n\nRegras validadas aqui:\n- a loja tem de ser sua e estar ativa;\n- `registrationClosesAt` < `startsAt` < `endsAt`;\n- `topCut` so em `swiss_top_cut`, e dentro de 2/4/8/16/32/64;\n- `requiresDecklist` so vale em `cup` e `regional`;\n- `round_robin` exige rodadas coerentes com a quantidade de jogadores.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"name\": \"Copa Ferro de Verao\",\n  \"description\": \"Torneio de verao, formato padrao.\",\n  \"game\": \"magic\",\n  \"category\": \"cup\",\n  \"structure\": \"swiss_top_cut\",\n  \"rounds\": 5,\n  \"topCut\": 8,\n  \"maxPlayers\": 32,\n  \"entryFee\": 4000,\n  \"requiresDecklist\": true,\n  \"allowsWaitlist\": true,\n  \"startsAt\": \"2026-11-07T14:00:00\",\n  \"endsAt\": \"2026-11-07T20:00:00\",\n  \"registrationClosesAt\": \"2026-11-06T23:59:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Listar meus torneios",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "draft",
+                  "description": "draft | open | closed | in_progress | finished | cancelled",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Todos os seus, inclusive rascunho e cancelado - ao contrario da listagem publica."
+          },
+          "response": []
+        },
+        {
+          "name": "Detalhe (meu torneio)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}"
+              ]
+            },
+            "description": "404 se o torneio for de outro organizador."
+          },
+          "response": []
+        },
+        {
+          "name": "Editar torneio",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}"
+              ]
+            },
+            "description": "Parcial: so os campos enviados mudam. A loja nao e editavel.\n\nA edicao olha o status **gravado**, nao o derivado: torneio ja comecado ou cancelado nao aceita alteracao.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Copa Ferro de Verao - 2a etapa\",\n  \"maxPlayers\": 48,\n  \"entryFee\": 5000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Publicar torneio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "publish"
+              ]
+            },
+            "description": "Sai de `draft` para `open` e passa a aparecer para os jogadores."
+          },
+          "response": []
+        },
+        {
+          "name": "Enviar arte",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/image",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "image"
+              ]
+            },
+            "description": "Grava no disco do servidor, nomeada pelo id do torneio. A extensao vem do content type, nunca do nome enviado. Nao ha registro em banco.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "PNG/JPG/WEBP, ate 2 MB"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Encerrar torneio (lancar colocacoes)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/finish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "finish"
+              ]
+            },
+            "description": "Encerra o torneio e lanca o resultado final. Corpo: `placements`, uma entrada por colocacao premiada, cada uma com a **inscricao** (`registrationId`, nao o id do jogador) e a `placement` de 1 a 5.\n\nNuma transacao so: grava a colocacao em cada inscricao, soma os pontos do ranking no `score` de cada jogador e passa o status **gravado** do torneio para `finished`.\n\nPontos = base da colocacao x peso da categoria, arredondando meio ponto para cima. Base: 1o=100, 2o=70, 3o=50, 4o=35, 5o=25. Peso: `regional`=3.0, `cup`=2.0, `league`=1.5, `pre_release`=1.0, `casual`=0.5. Ex.: 1o lugar num `cup` = 200; 5o num `regional` = 75. A tabela pronta de cada torneio vem em `rankingPoints` no GET /tournaments/{id}.\n\nVale com o status **derivado** em `in_progress` ou `finished` (da para lancar o resultado no dia seguinte), desde que o status gravado ainda nao seja `finished` nem `cancelled`. Rascunho, aberto e inscricoes encerradas sao recusados.\n\nA lista pode ser parcial (torneio com menos de cinco inscritos) e pode vir vazia (`{\"placements\": []}`), o que encerra o torneio sem pontuar ninguem. As inscricoes tem de ser deste torneio e estar ativas (`confirmed` ou `checked_in`), as colocacoes vao de 1 a 5 sem repetir e o mesmo jogador nao pode ocupar duas.\n\nEncerrar nao se desfaz: a segunda chamada responde 409 e nao pontua de novo.\n\n400 colocacao fora do top cinco ou repetida, ou o mesmo jogador em duas | 404 torneio de outro organizador, ou inscricao que nao e deste torneio | 409 torneio que ainda nao comecou, ja encerrado ou cancelado, ou inscricao que nao esta ativa.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"placements\": [\n    {\n      \"registrationId\": 1,\n      \"placement\": 1\n    },\n    {\n      \"registrationId\": 2,\n      \"placement\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Cancelar torneio",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}"
+              ]
+            },
+            "description": "Cancelamento logico: vira `cancelled` e some da listagem publica; o historico fica."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 - Inscricoes (jogador)",
+      "description": "Fluxo do jogador, incluindo a fila de espera.",
+      "item": [
+        {
+          "name": "Inscrever-se",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations"
+              ]
+            },
+            "description": "Com vaga livre, entra `confirmed`. Lotado com fila habilitada, entra `waitlisted` e **nao paga**. Lotado sem fila, 409.\n\nA fila tem teto: metade das vagas do torneio."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancelar minha inscricao",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me"
+              ]
+            },
+            "description": "Libera a vaga. Todos os da fila sao avisados de uma vez (e-mail + notificacao) e quem agir primeiro leva - por isso existe o `claim` abaixo."
+          },
+          "response": []
+        },
+        {
+          "name": "Reservar a vaga liberada (claim)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/claim",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me",
+                "claim"
+              ]
+            },
+            "description": "Trava a vaga por 15 minutos enquanto a pessoa paga; os outros da fila veem como ocupada.\n\nUsa `SELECT ... FOR UPDATE` para serializar: dois cliques simultaneos nao viram duas vagas."
+          },
+          "response": []
+        },
+        {
+          "name": "Confirmar a inscricao",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me",
+                "confirm"
+              ]
+            },
+            "description": "Fecha a reserva e vira `confirmed`. **Este e o ponto de encaixe do pagamento**: hoje confirma direto; a cobranca entra antes desta transicao."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "04 - Inscricoes (organizador)",
+      "item": [
+        {
+          "name": "Listar inscritos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/registrations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "confirmed",
+                  "description": "confirmed | waitlisted | held | checked_in | cancelled",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lista de presenca e fila de espera do torneio."
+          },
+          "response": []
+        },
+        {
+          "name": "Mudar status de uma inscricao",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/registrations/{{registrationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "{{registrationId}}"
+              ]
+            },
+            "description": "Check-in no dia, ou cancelamento de um inscrito pelo organizador.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"checked_in\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 - Notificacoes",
+      "item": [
+        {
+          "name": "Minhas notificacoes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "me"
+              ]
+            },
+            "description": "Alimenta o sino do app. Responde `{ \"items\": [...] }`. A notificacao de fila traz o link do torneio."
+          },
+          "response": []
+        },
+        {
+          "name": "Marcar como lidas",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/me/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "me",
+                "read"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\n    1,\n    2\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06 - Localizacao",
+      "item": [
+        {
+          "name": "Posicao de um CEP",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/addresses/91240080/position",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "addresses",
+                "91240080",
+                "position"
+              ]
+            },
+            "description": "Publico. Resolve o CEP na coordenada da rua, para a pessoa corrigir a posicao quando o navegador erra (num desktop sem GPS ele deduz pela rede e erra por quilometros).\n\nA resposta entra direto em `latitude`/`longitude` da listagem publica. 404 se o CEP nao existir ou nao tiver ponto no mapa.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Endereco de um CEP",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/addresses/91240080",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "addresses",
+                "91240080"
+              ]
+            },
+            "description": "Autenticado. Preenche o formulario de loja (rua, cidade, estado). Nao devolve coordenada."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

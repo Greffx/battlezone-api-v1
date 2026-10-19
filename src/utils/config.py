@@ -50,6 +50,11 @@ class ApiConfig:
         return os.getenv("VERIFICATION_LINK", "http://localhost:8000")
 
     @classmethod
+    def app_link(cls) -> str:
+        """Base URL of the web app, used by the links sent by email"""
+        return os.getenv("APP_LINK", cls.verification_link())
+
+    @classmethod
     def email_sender(cls):
         """Email sender"""
         return os.getenv("EMAIL_SENDER", "onboarding@resend.dev")
@@ -58,4 +63,18 @@ class ApiConfig:
     def abacate_pay_key(cls):
         """AbatePay key"""
         return os.getenv("ABACATE_PAY_KEY")
+
+    @classmethod
+    def media_dir(cls):
+        """Folder that holds uploaded files, such as the tournament art"""
+        return os.getenv("MEDIA_DIR", "media")
+
+    @classmethod
+    def nominatim_user_agent(cls) -> str:
+        """User-Agent sent to the OpenStreetMap geocoder.
+
+        Its usage policy requires every request to identify the application,
+        and blocks the ones that do not, so this never falls back to empty.
+        """
+        return os.getenv("NOMINATIM_USER_AGENT", "BattleZone/1.0 (battlezone.net.br)")
 

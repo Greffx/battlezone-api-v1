@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The registration table was created without rules: status and the moment
+       of the registration both accepted null, and the only index starts by
+       player, so counting seats of a tournament had no index to use. -->
+  <changeSet id="016-registration-rules" author="matheus">
+    <sql>
+      UPDATE registration SET status = 'confirmed' WHERE status IS NULL;
+      UPDATE registration SET registered_at = CURRENT_TIMESTAMP WHERE registered_at IS NULL;
+    </sql>
+
+    <addDefaultValue tableName="registration" columnName="status"
+                     columnDataType="VARCHAR(30)" defaultValue="confirmed"/>
+    <addNotNullConstraint tableName="registration" columnName="status"
+                          columnDataType="VARCHAR(30)"/>
+
+    <addDefaultValue tableName="registration" columnName="registered_at"
+                     columnDataType="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP"/>
+    <addNotNullConstraint tableName="registration" columnName="registered_at"
+                          columnDataType="TIMESTAMP"/>
+
+    <!-- Counting seats and listing who signed up are the two hot queries. -->
+    <createIndex tableName="registration" indexName="idx_registration_tournament">
+      <column name="tournament_id"/>
+      <column name="status"/>
+    </createIndex>
+
+    <rollback>
+      <dropIndex tableName="registration" indexName="idx_registration_tournament"/>
+      <dropNotNullConstraint tableName="registration" columnName="registered_at"
+                             columnDataType="TIMESTAMP"/>
+      <dropDefaultValue tableName="registration" columnName="registered_at"
+                        columnDataType="TIMESTAMP"/>
+      <dropNotNullConstraint tableName="registration" columnName="status"
+                             columnDataType="VARCHAR(30)"/>
+      <dropDefaultValue tableName="registration" columnName="status"
+                        columnDataType="VARCHAR(30)"/>
+    </rollback>
+  </changeSet>
+
+  <!-- One user plays as exactly one player. Without this the same account
+       could hold two player rows and sign up twice for the same tournament
+       without ever violating uq_registration_player_tournament. -->
+  <changeSet id="017-player-one-per-user" author="matheus">
+    <preConditions
+      onFail="HALT"
+      onFailMessage="Players without a user, or users with more than one player, exist. Fix those rows before running this migration.">
+      <and>
+        <sqlCheck expectedResult="0">
+          SELECT COUNT(*) FROM player WHERE user_id IS NULL
+        </sqlCheck>
+        <sqlCheck expectedResult="0">
+          SELECT COUNT(*) FROM (
+            SELECT user_id FROM player GROUP BY user_id HAVING COUNT(*) > 1
+          ) AS duplicated
+        </sqlCheck>
+      </and>
+    </preConditions>
+
+    <addNotNullConstraint tableName="player" columnName="user_id" columnDataType="BIGINT"/>
+    <addUniqueConstraint tableName="player" columnNames="user_id"
+                         constraintName="uq_player_user"/>
+
+    <rollback>
+      <dropUniqueConstraint tableName="player" constraintName="uq_player_user"/>
+      <dropNotNullConstraint tableName="player" columnName="user_id" columnDataType="BIGINT"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

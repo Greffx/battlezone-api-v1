@@ -1,0 +1,504 @@
+"""
+@module: tournament repositories
+"""
+
+import logging
+from collections import defaultdict
+from datetime import datetime
+from typing import Optional
+
+from application.domain.enums.card_game import CardGame
+from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.address import Address
+from application.domain.models.company import Company
+from application.domain.models.registration_placement import PlacementAward
+from application.domain.models.tournament import Tournament
+from application.domain.models.tournament_prize import TournamentPrize
+from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
+from infrastructure.db.queries.registration_queries import SET_REGISTRATION_PLACEMENT
+from infrastructure.db.queries.tournament_queries import (
+    CREATE_TOURNAMENT,
+    CREATE_TOURNAMENT_PRIZE,
+    DELETE_TOURNAMENT_PRIZES,
+    FINISH_TOURNAMENT,
+    GET_TOURNAMENT_BY_ID,
+    LIST_OPEN_TOURNAMENTS,
+    LIST_PRIZES_BY_TOURNAMENT,
+    LIST_PRIZES_BY_TOURNAMENTS,
+    LIST_TOURNAMENTS_BY_ORGANIZER,
+    UPDATE_TOURNAMENT,
+    UPDATE_TOURNAMENT_STATUS,
+)
+from utils.exceptions.common_exceptions import RepositoryException
+from utils.sql_db_utils import DbUtils
+
+logger = logging.getLogger(__name__)
+
+
+class TournamentsRepository:
+    """Tournaments repository class
+
+    The prizes belong to the tournament and live in tournament_prize. They are
+    written on the cursor that writes the tournament, so one commit stores
+    both, and read by a query of their own instead of a join, which would
+    repeat the tournament row once per prize.
+    """
+
+    def __init__(self, connection: Optional[DbUtils] = None):
+        self._conn = connection or DbUtils.connect()
+
+    def create(self, tournament: Tournament) -> Tournament:
+        """Create a tournament with its prizes
+
+        Args:
+            tournament (Tournament): tournament to persist, carrying its
+                company and the prizes of its top placements
+        Returns:
+            Tournament: tournament as stored, with the generated id
+        Raises:
+            RepositoryException: when the insert fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    CREATE_TOURNAMENT,
+                    {**self._editable_fields(tournament), "status": tournament.status.value},
+                )
+                tournament_id = cur.fetchone()["id"]
+
+                self._insert_prizes(cur, tournament_id=tournament_id, prizes=tournament.prizes)
+
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                row = cur.fetchone()
+                prizes = self._read_prizes(cur, tournament_id=tournament_id)
+                self._conn.commit()
+
+                return self._build_tournament(row=row, prizes=prizes)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while creating tournament: {exc}") from exc
+
+    def get_by_id(self, tournament_id: int) -> Optional[Tournament]:
+        """Get a tournament with its company and its prizes
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            Optional[Tournament]: tournament, or None when not found
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                row = cur.fetchone()
+
+                if not row:
+                    return None
+
+                return self._build_tournament(
+                    row=row, prizes=self._read_prizes(cur, tournament_id=tournament_id)
+                )
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while searching tournament by id: {exc}"
+            ) from exc
+
+    def list_open(
+        self,
+        *,
+        now: datetime,
+        game: Optional[CardGame] = None,
+        city: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        radius_km: Optional[float] = None,
+        limit: int,
+        offset: int,
+    ) -> list[Tournament]:
+        """List the tournaments still accepting registrations, soonest first
+
+        A position turns the order into nearest first and lets the radius cut
+        the result. Without one the query measures nothing, every distance
+        comes back NULL and the order falls back to the start date.
+
+        The prizes are left out: the listing feeds cards that do not show
+        them, and loading them would cost a second query per page for nothing.
+
+        Args:
+            now (datetime): reference time for the registration deadline
+            game (Optional[CardGame]): only tournaments of this game
+            city (Optional[str]): only tournaments in this city, case insensitive
+            latitude (Optional[float]): latitude the player searches from
+            longitude (Optional[float]): longitude the player searches from
+            radius_km (Optional[float]): how far to look, no limit when None
+            limit (int): page size
+            offset (int): rows to skip
+        Returns:
+            list[Tournament]: open tournaments of active companies, carrying
+                their distance when there was a position to measure it from,
+                and no prizes
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_OPEN_TOURNAMENTS,
+                    {
+                        "now": now,
+                        "game": game.value if game else None,
+                        "city": city,
+                        "latitude": latitude,
+                        "longitude": longitude,
+                        "radius_km": radius_km,
+                        "limit": limit,
+                        "offset": offset,
+                    },
+                )
+                return [self._build_tournament(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing open tournaments: {exc}") from exc
+
+    def list_by_organizer(
+        self,
+        organizer_id: int,
+        *,
+        company_id: Optional[int] = None,
+    ) -> list[Tournament]:
+        """List the tournaments of every company of an organizer, latest first
+
+        Filtering by status happens in the service, because the status is
+        derived from the clock and not from the stored column.
+
+        The prizes of the whole page are read in one trip and handed to the
+        tournament they belong to, so the organizer screen never has to ask
+        for them tournament by tournament.
+
+        Args:
+            organizer_id (int): organizer id
+            company_id (Optional[int]): only tournaments of this company
+        Returns:
+            list[Tournament]: tournaments of the organizer, with their prizes
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_TOURNAMENTS_BY_ORGANIZER,
+                    {
+                        "organizer_id": organizer_id,
+                        "company_id": company_id,
+                    },
+                )
+                rows = cur.fetchall()
+                prizes = self._read_prizes_of(
+                    cur, tournament_ids=[row["id"] for row in rows]
+                )
+
+                return [
+                    self._build_tournament(row=row, prizes=prizes.get(row["id"], []))
+                    for row in rows
+                ]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing tournaments by organizer: {exc}"
+            ) from exc
+
+    def update(self, tournament: Tournament) -> Tournament:
+        """Update the editable fields of a tournament and replace its prizes
+
+        The prize list is written as a whole: the stored rows are deleted and
+        the ones the tournament now carries take their place, on the cursor
+        that updates the tournament and under the same commit.
+
+        Args:
+            tournament (Tournament): tournament with the new values
+        Returns:
+            Tournament: tournament as stored
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    UPDATE_TOURNAMENT,
+                    {**self._editable_fields(tournament), "id": tournament.id},
+                )
+
+                cur.execute(DELETE_TOURNAMENT_PRIZES, {"tournament_id": tournament.id})
+                self._insert_prizes(cur, tournament_id=tournament.id, prizes=tournament.prizes)
+
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament.id})
+                row = cur.fetchone()
+                prizes = self._read_prizes(cur, tournament_id=tournament.id)
+                self._conn.commit()
+
+                return self._build_tournament(row=row, prizes=prizes)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while updating tournament: {exc}") from exc
+
+    def update_status(self, tournament_id: int, status: TournamentStatus) -> Tournament:
+        """Move a tournament to another status
+
+        Args:
+            tournament_id (int): tournament id
+            status (TournamentStatus): new status
+        Returns:
+            Tournament: tournament as stored
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    UPDATE_TOURNAMENT_STATUS, {"id": tournament_id, "status": status.value}
+                )
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                row = cur.fetchone()
+                prizes = self._read_prizes(cur, tournament_id=tournament_id)
+                self._conn.commit()
+
+                return self._build_tournament(row=row, prizes=prizes)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while updating tournament status: {exc}"
+            ) from exc
+
+    def finish(
+        self, *, tournament_id: int, awards: list[PlacementAward]
+    ) -> Optional[Tournament]:
+        """Close a tournament and pay the ranking points of its standings
+
+        Everything happens in one transaction: a tournament closed with half
+        the points paid would be unrecoverable, since there is no way to tell
+        a score that was already added from one that was not.
+
+        The status change comes first, and it is conditional. It is what makes
+        closing idempotent: the statement only moves a tournament that is
+        neither finished nor cancelled, so a second call writes nothing and
+        this answers None instead of paying the points twice. It also takes
+        the row lock, which serializes two calls arriving together.
+
+        Args:
+            tournament_id (int): tournament being closed
+            awards (list[PlacementAward]): standings already priced, may be
+                empty for a tournament that scored nobody
+        Returns:
+            Optional[Tournament]: tournament as stored, now finished, or None
+                when it was already finished or cancelled
+        Raises:
+            RepositoryException: when the transaction fails, which includes a
+                registration that stopped being placeable mid-flight
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(FINISH_TOURNAMENT, {"id": tournament_id})
+
+                if cur.rowcount == 0:
+                    # Nothing was written, and the rollback frees the lock for
+                    # whoever is waiting behind this call.
+                    self._conn.rollback()
+                    return None
+
+                self._pay_awards(cur, tournament_id=tournament_id, awards=awards)
+
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                row = cur.fetchone()
+                prizes = self._read_prizes(cur, tournament_id=tournament_id)
+                self._conn.commit()
+
+                return self._build_tournament(row=row, prizes=prizes)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while finishing tournament: {exc}") from exc
+
+    @staticmethod
+    def _pay_awards(cur, *, tournament_id: int, awards: list[PlacementAward]) -> None:
+        """Write the standings and add the points, on the cursor that closes the tournament.
+
+        The placement statement is guarded by the tournament and by the status
+        of the registration, so a row that moved since the service validated
+        it is not placed. That has to abort the whole thing rather than pass
+        quietly: paying points to a player with no placement is worse than
+        answering an error to a request that raced.
+
+        Args:
+            cur: cursor already closing the tournament
+            tournament_id (int): tournament the standings belong to
+            awards (list[PlacementAward]): standings already priced
+        Raises:
+            RepositoryException: a placement matched no active registration of
+                this tournament
+        """
+        for award in awards:
+            cur.execute(
+                SET_REGISTRATION_PLACEMENT,
+                {
+                    "id": award.registration_id,
+                    "tournament_id": tournament_id,
+                    "placement": award.placement,
+                },
+            )
+
+            if cur.rowcount == 0:
+                raise RepositoryException(
+                    f"Registration {award.registration_id} is no longer an active "
+                    f"registration of tournament {tournament_id}."
+                )
+
+            # Vencer o torneio conta como vitória; as demais colocações só
+            # pontuam. Derrota não entra: ninguém "perde" por ficar em 3º.
+            cur.execute(
+                ADD_PLAYER_RESULT,
+                {
+                    "id": award.player_id,
+                    "points": award.points,
+                    "wins": 1 if award.placement == 1 else 0,
+                },
+            )
+
+    @staticmethod
+    def _insert_prizes(
+        cur, *, tournament_id: int, prizes: list[TournamentPrize]
+    ) -> None:
+        """Write the prize rows of a tournament on an open cursor.
+
+        Args:
+            cur: cursor already writing the tournament
+            tournament_id (int): tournament the prizes belong to
+            prizes (list[TournamentPrize]): prizes to store, may be empty
+        """
+        for prize in prizes:
+            cur.execute(
+                CREATE_TOURNAMENT_PRIZE,
+                {
+                    "tournament_id": tournament_id,
+                    "placement": prize.placement,
+                    "kind": prize.kind.value,
+                    "amount_cents": prize.amount_cents,
+                    "description": prize.description,
+                },
+            )
+
+    @staticmethod
+    def _read_prizes(cur, *, tournament_id: int) -> list[TournamentPrize]:
+        """Read the prizes of one tournament, ordered by placement.
+
+        Args:
+            cur: open cursor
+            tournament_id (int): tournament id
+        Returns:
+            list[TournamentPrize]: prizes of the tournament, may be empty
+        """
+        cur.execute(LIST_PRIZES_BY_TOURNAMENT, {"tournament_id": tournament_id})
+
+        return [TournamentPrize.model_validate(row) for row in cur.fetchall()]
+
+    @staticmethod
+    def _read_prizes_of(
+        cur, *, tournament_ids: list[int]
+    ) -> dict[int, list[TournamentPrize]]:
+        """Read the prizes of several tournaments in one trip, grouped by tournament.
+
+        Args:
+            cur: open cursor
+            tournament_ids (list[int]): tournaments to read the prizes of
+        Returns:
+            dict[int, list[TournamentPrize]]: prizes by tournament id, each
+                list ordered by placement
+        """
+        # An empty list has no array type for Postgres to infer, and there is
+        # nothing to ask about anyway.
+        if not tournament_ids:
+            return {}
+
+        cur.execute(LIST_PRIZES_BY_TOURNAMENTS, {"tournament_ids": tournament_ids})
+
+        grouped: dict[int, list[TournamentPrize]] = defaultdict(list)
+
+        for row in cur.fetchall():
+            grouped[row["tournament_id"]].append(TournamentPrize.model_validate(row))
+
+        return grouped
+
+    @staticmethod
+    def _editable_fields(tournament: Tournament) -> dict:
+        """Columns written on both create and update.
+
+        The prizes are not here: they are rows of another table, written by
+        _insert_prizes.
+
+        Args:
+            tournament (Tournament): tournament being persisted
+        Returns:
+            dict: query parameters
+        """
+        return {
+            "company_id": tournament.company.id,
+            "name": tournament.name,
+            "description": tournament.description,
+            "game": tournament.game.value,
+            "category": tournament.category.value,
+            "structure": tournament.structure.value,
+            "rounds": tournament.rounds,
+            "top_cut": tournament.top_cut,
+            "max_players": tournament.max_players,
+            "entry_fee": tournament.entry_fee,
+            "requires_decklist": tournament.requires_decklist,
+            "allows_waitlist": tournament.allows_waitlist,
+            "starts_at": tournament.starts_at,
+            "ends_at": tournament.ends_at,
+            "registration_closes_at": tournament.registration_closes_at,
+        }
+
+    @staticmethod
+    def _build_tournament(
+        row: dict, prizes: Optional[list[TournamentPrize]] = None
+    ) -> Tournament:
+        """Build the tournament from a row joined with its company and address.
+
+        Args:
+            row (dict): tournament row
+            prizes (Optional[list[TournamentPrize]]): prizes read apart, left
+                out by the reads that do not load them
+        Returns:
+            Tournament: tournament object
+        """
+        address = Address.model_validate(
+            {
+                "id": row["address_id"],
+                "street": row["street"],
+                "city": row["city"],
+                "state": row["state"],
+                "zip_code": row["zip_code"],
+            }
+        )
+
+        company = Company.model_validate(
+            {
+                "id": row["company_id"],
+                "organizer_id": row["company_organizer_id"],
+                "name": row["company_name"],
+                "email": row["company_email"],
+                "cnpj": row["company_cnpj"],
+                "phone": row["company_phone"],
+                "is_headquarters": row["company_is_headquarters"],
+                "active": row["company_active"],
+                "address": address,
+            }
+        )
+
+        return Tournament.model_validate(
+            {**row, "company": company, "prizes": prizes or []}
+        )

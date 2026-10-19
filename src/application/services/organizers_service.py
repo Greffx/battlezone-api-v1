@@ -9,6 +9,7 @@ from application.domain.enums.roles import Roles
 from application.domain.models.organizer import Organizer
 from application.domain.models.user import User
 from infrastructure.repositories.organizers_repository import OrganizersRepository
+from infrastructure.repositories.players_repository import PlayersRepository
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
@@ -23,8 +24,10 @@ class OrganizersService:
     def __init__(
         self,
         repo: Optional[OrganizersRepository] = None,
+        players_repo: Optional[PlayersRepository] = None,
     ):
         self._repo = repo or OrganizersRepository()
+        self._players_repo = players_repo or PlayersRepository()
 
     def create_profile(
         self,
@@ -45,10 +48,14 @@ class OrganizersService:
         Returns:
             Organizer: created organizer
         Raises:
-            ConflictException: the user already has an organizer profile
+            ConflictException: the user already has an organizer profile, or
+                already plays, since the two profiles are mutually exclusive
         """
         if self._repo.get_by_user_id(user_id=user.id):
             raise ConflictException("This user already has an organizer profile.")
+
+        if self._players_repo.exists_by_user_id(user_id=user.id):
+            raise ConflictException("A player account cannot become an organizer.")
 
         #TODO: como só tem o organizer, tem que ver como vai ser as roles e criação dos lojistas.
         organizer = Organizer(

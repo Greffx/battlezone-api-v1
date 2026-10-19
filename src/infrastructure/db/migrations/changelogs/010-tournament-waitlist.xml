@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- Whether players may keep signing up after the seats run out. They wait
+       without paying, and move up when somebody gives their seat back. Off by
+       default: a store that cannot handle a queue should not get one. -->
+  <changeSet id="021-tournament-allows-waitlist" author="matheus">
+    <addColumn tableName="tournament">
+      <column name="allows_waitlist" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="tournament" columnName="allows_waitlist"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
