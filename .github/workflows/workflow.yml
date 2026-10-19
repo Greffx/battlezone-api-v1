@@ -46,19 +46,22 @@ jobs:
         run: |
           curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
           sudo dpkg -i cf.deb
+
       - name: Configurar SSH
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
+          echo "${{ secrets.EC2_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
           cat >> ~/.ssh/config << 'EOF'
           Host ec2
             HostName ssh.battlezone.net.br
             User ${{ secrets.EC2_USERNAME }}
-            IdentityFile ~/.ssh/id_rsa
+            IdentityFile ~/.ssh/id_ed25519
             StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
+          chmod 600 ~/.ssh/config
+
       - name: Rodar migrations no banco (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
@@ -83,25 +86,25 @@ jobs:
       - name: Configurar SSH
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
+          echo "${{ secrets.EC2_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
           cat >> ~/.ssh/config << 'EOF'
           Host ec2
             HostName ssh.battlezone.net.br
             User ${{ secrets.EC2_USERNAME }}
-            IdentityFile ~/.ssh/id_rsa
-            StrictHostKeyChecking no
+            IdentityFile ~/.ssh/id_ed25519
+            StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
+          chmod 600 ~/.ssh/config
 
       - name: Conectar ao EC2 e atualizar
         run: |
           eval $(ssh-agent -s)
-          ssh-add ~/.ssh/id_rsa
+          ssh-add ~/.ssh/id_ed25519
 
-          # A flag -A repassa a chave para a sessão remota no EC2
-          
-          ssh ec2 "bash -s" << 'SCRIPT'
+          # A flag -A repassa a chave para a sessão remota no EC2 conseguir fazer git pull
+          ssh -A ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
           git pull origin main
