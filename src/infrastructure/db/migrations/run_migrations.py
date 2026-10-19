@@ -1,8 +1,9 @@
 """Script para executar migrations do banco via Liquibase (pyliquibase)."""
 
+import logging
 import os
 import sys
-import logging
+import tempfile
 from pyliquibase import Pyliquibase
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -18,11 +19,10 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = os.path.dirname(os.path.abspath(__file__))
-GENERATED_PROPERTIES = os.path.join(MIGRATIONS_DIR, "liquibase.generated.properties")
 
 
 def _build_properties() -> str:
-    """Gera o liquibase.properties efetivo a partir do ambiente e retorna o caminho."""
+    """Gera o liquibase.properties temporario a partir do ambiente e retorna o caminho."""
     if not ApiConfig.db_password():
         logger.error("DB_PASSWORD não definida no ambiente")
         raise SystemExit(
@@ -47,11 +47,13 @@ def _build_properties() -> str:
         ]
     )
 
-    with open(GENERATED_PROPERTIES, "w", encoding="utf-8") as handle:
+    # Cria o arquivo temporario em /tmp (permissoes universais de escrita no Linux)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False) as handle:
         handle.write(content)
+        temp_path = handle.name
 
-    logger.info("Arquivo de propriedades gerado em %s", GENERATED_PROPERTIES)
-    return GENERATED_PROPERTIES
+    logger.info("Arquivo de propriedades temporário gerado em %s", temp_path)
+    return temp_path
 
 
 def main() -> None:
@@ -67,8 +69,10 @@ def main() -> None:
     logger.info("DB_PASSWORD=%s", "***" if ApiConfig.db_password() else None)
     logger.info("==================================")
 
+    properties_file = None
     try:
-        liquibase = Pyliquibase(defaultsFile=_build_properties())
+        properties_file = _build_properties()
+        liquibase = Pyliquibase(defaultsFile=properties_file)
 
         if command == "update":
             liquibase.update()
@@ -93,6 +97,14 @@ def main() -> None:
         # Re-lanca para o processo sair com codigo != 0: sem isso a pipeline
         # ficaria verde mesmo com a migration quebrada.
         raise
+    finally:
+        # Garante a limpeza do arquivo para nao deixar senhas salvas no disco
+        if properties_file and os.path.exists(properties_file):
+            try:
+                os.remove(properties_file)
+                logger.debug("Arquivo temporário %s removido com sucesso.", properties_file)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
