@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- What the bell shows. The same event that sends an email also lands
+       here, because an email can be missed, filtered or read on another
+       device, and the player still needs to find out a seat opened. -->
+  <changeSet id="022-create-notification" author="matheus">
+    <createTable tableName="notification">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="user_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_notification_user"
+          references="users(id)"/>
+      </column>
+      <!-- What happened, so the client can pick an icon and the team can
+           measure which notifications actually get opened -->
+      <column name="type" type="VARCHAR(40)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="title" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="body" type="TEXT"/>
+      <!-- Where the bell takes the player, as a path inside the app -->
+      <column name="link" type="VARCHAR(255)"/>
+      <!-- NULL means unread -->
+      <column name="read_at" type="TIMESTAMP"/>
+      <column name="created_at" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <!-- The bell asks two things on every page: how many are unread, and the
+         latest ones. Both start by user and order by time. -->
+    <createIndex tableName="notification" indexName="idx_notification_user">
+      <column name="user_id"/>
+      <column name="read_at"/>
+      <column name="created_at" descending="true"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="notification"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

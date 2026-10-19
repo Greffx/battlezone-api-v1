@@ -27,7 +27,9 @@ class TestOrganizersService(TestCase):
 
     def setUp(self):
         self.repo = MagicMock()
-        self.sut = OrganizersService(repo=self.repo)
+        self.players_repo = MagicMock()
+        self.players_repo.exists_by_user_id.return_value = False
+        self.sut = OrganizersService(repo=self.repo, players_repo=self.players_repo)
 
     def _user(self) -> User:
         """Build the logged in user from the shared fixture."""
@@ -46,6 +48,16 @@ class TestOrganizersService(TestCase):
     def test_create_profile_already_exists(self):
         """A user cannot have two organizer profiles"""
         self.repo.get_by_user_id.return_value = self._organizer()
+
+        with self.assertRaises(ConflictException):
+            self.sut.create_profile(self._user())
+
+        self.repo.create.assert_not_called()
+
+    def test_create_profile_refuses_a_player_account(self):
+        """Player and organizer profiles are mutually exclusive"""
+        self.repo.get_by_user_id.return_value = None
+        self.players_repo.exists_by_user_id.return_value = True
 
         with self.assertRaises(ConflictException):
             self.sut.create_profile(self._user())

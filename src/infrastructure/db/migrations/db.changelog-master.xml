@@ -11,5 +11,15 @@
   <include file="changelogs/003-create-plan.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/004-create-subscription.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/005-add-user-deleted-at.xml" relativeToChangelogFile="true"/>
-  <include file="changelogs/014-update-plan-products.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/006-alter-tournament.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/007-registration-rules.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/008-structure-guideline.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/009-tournament-decklist.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/010-tournament-waitlist.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/011-create-notification.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/012-registration-hold.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/013-address-coordinates.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/015-tournament-prizes.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/016-registration-placement.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/017-drop-player-losses.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

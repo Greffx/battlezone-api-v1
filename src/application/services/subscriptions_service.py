@@ -3,7 +3,7 @@
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from application.domain.enums.subscription_status import SubscriptionStatus
@@ -17,6 +17,7 @@ from infrastructure.repositories.organizers_repository import (
 from infrastructure.repositories.subscriptions_repository import (
     SubscriptionsRepository,
 )
+from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
     SubscriptionException,
 )
@@ -72,7 +73,7 @@ class SubscriptionsService:
             logger.info("Subscription already exists.")
             raise SubscriptionException("Organizer already has a subscriptions.")
 
-        now = datetime.now()
+        started = now()
 
         # trial plan we are going to take care of it, no need to get payment gateway involve
         if not plan.abacate_product_id:
@@ -80,9 +81,9 @@ class SubscriptionsService:
                 organizer=organizer,
                 plan=plan,
                 status=SubscriptionStatus.ACTIVE,
-                started_at=now,
-                expires_at=now + timedelta(days=30),
-                created_at=now,
+                started_at=started,
+                expires_at=started + timedelta(days=30),
+                created_at=started,
                 payment_reference=None,
             )
 
@@ -101,9 +102,9 @@ class SubscriptionsService:
             organizer=organizer,
             plan=plan,
             status=SubscriptionStatus.PENDING,
-            started_at=now,
-            expires_at=now + timedelta(days=30),
-            created_at=now,
+            started_at=started,
+            expires_at=started + timedelta(days=30),
+            created_at=started,
             payment_reference=checkout["data"]["id"],
         )
 
@@ -185,7 +186,7 @@ class SubscriptionsService:
 
         #monthly like, need to think if we need annually
         subscription.status = SubscriptionStatus.ACTIVE
-        subscription.expires_at = datetime.now() + timedelta(days=30)
+        subscription.expires_at = now() + timedelta(days=30)
 
         return self._subscriptions_repository.update(subscription)
 

@@ -1,0 +1,128 @@
+"""
+@module: test_tournament_request_schemas
+"""
+
+from datetime import datetime, timedelta, timezone
+from unittest import TestCase
+
+from pydantic import ValidationError
+
+from api.schemas.tournament_request_schemas import (
+    DEFAULT_RADIUS_KM,
+    MAX_RADIUS_KM,
+    TournamentRequest,
+    TournamentSearchRequest,
+)
+
+BRASILIA = timezone(timedelta(hours=-3))
+
+
+def _payload(**overrides) -> dict:
+    """Build the smallest valid body for a tournament."""
+    data = {
+        "companyId": 1,
+        "name": "Copa Ferro",
+        "game": "magic",
+        "category": "cup",
+        "structure": "swiss",
+        "maxPlayers": 16,
+        "startsAt": datetime(2026, 11, 1, 19, 0),
+        "endsAt": datetime(2026, 11, 1, 23, 0),
+        "registrationClosesAt": datetime(2026, 10, 31, 23, 0),
+    }
+    data.update(overrides)
+
+    return data
+
+
+class TestTournamentRequestDates(TestCase):
+    """The stored columns carry no zone, so the schema has to settle it"""
+
+    def test_a_date_without_a_zone_is_kept_as_typed(self):
+        """The web form sends wall clock time and it must survive untouched"""
+        request = TournamentRequest(**_payload())
+
+        self.assertEqual(request.starts_at, datetime(2026, 11, 1, 19, 0))
+
+    def test_a_date_with_an_offset_lands_on_the_platform_timezone(self):
+        """19:00 in Brasilia stays 19:00, whatever timezone the server runs on"""
+        request = TournamentRequest(
+            **_payload(startsAt=datetime(2026, 11, 1, 19, 0, tzinfo=BRASILIA))
+        )
+
+        self.assertEqual(request.starts_at, datetime(2026, 11, 1, 19, 0))
+
+    def test_a_date_in_utc_is_converted_and_not_just_stripped(self):
+        """22:00 UTC is 19:00 here; dropping the zone alone would store 22:00"""
+        request = TournamentRequest(
+            **_payload(startsAt=datetime(2026, 11, 1, 22, 0, tzinfo=timezone.utc))
+        )
+
+        self.assertEqual(request.starts_at, datetime(2026, 11, 1, 19, 0))
+        self.assertIsNone(request.starts_at.tzinfo)
+
+
+class TestTournamentSearchRequest(TestCase):
+    """The public listing has to settle the position before it searches"""
+
+    def test_a_search_without_a_position_keeps_the_default_radius(self):
+        """The plain listing is the normal case and asks for nothing"""
+        search = TournamentSearchRequest()
+
+        self.assertFalse(search.has_position())
+        self.assertEqual(search.radius_km, DEFAULT_RADIUS_KM)
+        self.assertEqual(search.page, 1)
+        self.assertEqual(search.page_size, 20)
+
+    def test_both_coordinates_make_a_position(self):
+        """Latitude and longitude together are what the query measures from"""
+        search = TournamentSearchRequest(latitude=-30.0165, longitude=-51.1106)
+
+        self.assertTrue(search.has_position())
+        self.assertEqual(search.latitude, -30.0165)
+        self.assertEqual(search.longitude, -51.1106)
+
+    def test_latitude_without_longitude_is_refused(self):
+        """Half a position measures nothing, so it is a bad request"""
+        with self.assertRaises(ValidationError) as context:
+            TournamentSearchRequest(latitude=-30.0165)
+
+        self.assertIn("must be sent together", str(context.exception))
+
+    def test_longitude_without_latitude_is_refused(self):
+        """The same rule holds for the other half"""
+        with self.assertRaises(ValidationError):
+            TournamentSearchRequest(longitude=-51.1106)
+
+    def test_a_latitude_outside_the_globe_is_refused(self):
+        """Latitude runs from -90 to 90 and nothing else exists"""
+        for latitude in (-90.1, 90.1):
+            with self.subTest(latitude=latitude), self.assertRaises(ValidationError):
+                TournamentSearchRequest(latitude=latitude, longitude=0)
+
+    def test_a_longitude_outside_the_globe_is_refused(self):
+        """Longitude runs from -180 to 180 and nothing else exists"""
+        for longitude in (-180.1, 180.1):
+            with self.subTest(longitude=longitude), self.assertRaises(ValidationError):
+                TournamentSearchRequest(latitude=0, longitude=longitude)
+
+    def test_the_radius_has_a_ceiling(self):
+        """Nobody gets to ask for the whole planet in one page"""
+        with self.assertRaises(ValidationError):
+            TournamentSearchRequest(
+                latitude=-30.0165, longitude=-51.1106, radius_km=MAX_RADIUS_KM + 1
+            )
+
+    def test_the_radius_has_to_be_a_distance(self):
+        """A radius of zero would answer nothing, which is never what was meant"""
+        with self.assertRaises(ValidationError):
+            TournamentSearchRequest(latitude=-30.0165, longitude=-51.1106, radius_km=0)
+
+    def test_the_camel_case_names_of_the_query_string_are_accepted(self):
+        """The client sends radiusKm and pageSize, as everywhere else in the API"""
+        search = TournamentSearchRequest(
+            latitude=-30.0165, longitude=-51.1106, radiusKm=10, pageSize=5
+        )
+
+        self.assertEqual(search.radius_km, 10)
+        self.assertEqual(search.page_size, 5)

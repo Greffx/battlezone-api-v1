@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- What each publisher recommends for a given field size. It suggests, it
+       never constrains: the tournament keeps its own rounds and top cut, so a
+       store is free to run a casual night its own way, and a tournament that
+       already happened never changes when a policy does. -->
+  <changeSet id="018-create-structure-guideline" author="matheus">
+    <createTable tableName="tournament_structure_guideline">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <!-- NULL means the row applies to every game -->
+      <column name="game" type="VARCHAR(30)"/>
+      <!-- NULL means the row applies to every category -->
+      <column name="category" type="VARCHAR(60)"/>
+      <column name="min_players" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <!-- NULL means "from min_players upwards" -->
+      <column name="max_players" type="INTEGER"/>
+      <column name="structure" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="swiss_rounds" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <!-- NULL means no elimination phase -->
+      <column name="top_cut" type="INTEGER"/>
+      <column name="round_minutes" type="INTEGER"/>
+      <column name="best_of" type="INTEGER"/>
+      <!-- Which document and revision this row came from -->
+      <column name="source" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="effective_from" type="DATE">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <createIndex tableName="tournament_structure_guideline"
+                 indexName="idx_structure_guideline_lookup">
+      <column name="game"/>
+      <column name="category"/>
+      <column name="min_players"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="tournament_structure_guideline"/>
+    </rollback>
+  </changeSet>
+
+  <!-- The ladder every publisher consulted shares: rounds follow the power of
+       two above the field size, and the cut stops at eight. Rows without a
+       game are the fallback; a game only gets its own row where it differs. -->
+  <changeSet id="019-seed-structure-guideline" author="matheus">
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="4"/>
+      <column name="max_players" valueNumeric="8"/>
+      <column name="structure" value="swiss"/>
+      <column name="swiss_rounds" valueNumeric="3"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="9"/>
+      <column name="max_players" valueNumeric="16"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="4"/>
+      <column name="top_cut" valueNumeric="4"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="17"/>
+      <column name="max_players" valueNumeric="32"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="5"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="33"/>
+      <column name="max_players" valueNumeric="64"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="6"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="65"/>
+      <column name="max_players" valueNumeric="128"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="7"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="129"/>
+      <column name="max_players" valueNumeric="226"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="8"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="227"/>
+      <column name="max_players" valueNumeric="409"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="9"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="min_players" valueNumeric="410"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="10"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="source" value="Ladder comum aos regulamentos consultados"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+
+    <!-- Magic is the one chart confirmed end to end, so it gets full coverage
+         with its own round length. Small fields skip the swiss phase. -->
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="5"/>
+      <column name="max_players" valueNumeric="8"/>
+      <column name="structure" value="single_elimination"/>
+      <column name="swiss_rounds" valueNumeric="0"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="9"/>
+      <column name="max_players" valueNumeric="16"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="5"/>
+      <column name="top_cut" valueNumeric="4"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="17"/>
+      <column name="max_players" valueNumeric="32"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="5"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="33"/>
+      <column name="max_players" valueNumeric="64"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="6"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="65"/>
+      <column name="max_players" valueNumeric="128"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="7"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="129"/>
+      <column name="max_players" valueNumeric="226"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="8"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="227"/>
+      <column name="max_players" valueNumeric="409"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="9"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="magic"/>
+      <column name="min_players" valueNumeric="410"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="10"/>
+      <column name="top_cut" valueNumeric="8"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="MTR Appendix E"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+
+    <!-- Pokemon holds the top 4 until 20 players, where the others already
+         cut to 8. Every other field size falls back to the common ladder. -->
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="pokemon"/>
+      <column name="min_players" valueNumeric="17"/>
+      <column name="max_players" valueNumeric="20"/>
+      <column name="structure" value="swiss_top_cut"/>
+      <column name="swiss_rounds" valueNumeric="5"/>
+      <column name="top_cut" valueNumeric="4"/>
+      <column name="source" value="Play! Pokemon Tournament Rules Handbook rev. 2026-09-01 (a confirmar)"/>
+      <column name="effective_from" valueDate="2026-09-01"/>
+    </insert>
+
+    <!-- Yu-Gi-Oh caps the cut at eight no matter the attendance. -->
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="yugioh"/>
+      <column name="min_players" valueNumeric="4"/>
+      <column name="max_players" valueNumeric="8"/>
+      <column name="structure" value="swiss"/>
+      <column name="swiss_rounds" valueNumeric="3"/>
+      <column name="round_minutes" valueNumeric="50"/>
+      <column name="source" value="Konami Tournament Policy v2.5"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+
+    <!-- One Piece leaves rounds and cut to the organizer, so the only thing
+         worth recommending is the round length Bandai actually publishes. -->
+    <insert tableName="tournament_structure_guideline">
+      <column name="game" value="one_piece"/>
+      <column name="min_players" valueNumeric="4"/>
+      <column name="max_players" valueNumeric="8"/>
+      <column name="structure" value="swiss"/>
+      <column name="swiss_rounds" valueNumeric="3"/>
+      <column name="round_minutes" valueNumeric="30"/>
+      <column name="best_of" valueNumeric="1"/>
+      <column name="source" value="Bandai Organized Play Tournament Rules Manual"/>
+      <column name="effective_from" valueDate="2026-10-01"/>
+    </insert>
+
+    <rollback>
+      <delete tableName="tournament_structure_guideline"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

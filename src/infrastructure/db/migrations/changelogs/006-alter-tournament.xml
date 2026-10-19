@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The tournament belongs to a company: owner and address come from it -->
+  <changeSet id="015-alter-tournament" author="matheus">
+    <preConditions
+      onFail="HALT"
+      onFailMessage="Tournaments already exist. Their company cannot be inferred, so remove them before running this migration.">
+      <sqlCheck expectedResult="0">
+        SELECT COUNT(*)
+        FROM tournament
+      </sqlCheck>
+    </preConditions>
+
+    <dropColumn tableName="tournament" columnName="organizer_id"/>
+    <dropColumn tableName="tournament" columnName="address_id"/>
+    <dropColumn tableName="tournament" columnName="registrations"/>
+
+    <renameColumn tableName="tournament" oldColumnName="players_qty" newColumnName="max_players"
+                  columnDataType="INTEGER"/>
+    <renameColumn tableName="tournament" oldColumnName="start_date" newColumnName="starts_at"
+                  columnDataType="TIMESTAMP"/>
+    <renameColumn tableName="tournament" oldColumnName="end_date" newColumnName="ends_at"
+                  columnDataType="TIMESTAMP"/>
+
+    <addNotNullConstraint tableName="tournament" columnName="category" columnDataType="VARCHAR(60)"/>
+    <addNotNullConstraint tableName="tournament" columnName="max_players" columnDataType="INTEGER"/>
+    <addNotNullConstraint tableName="tournament" columnName="starts_at" columnDataType="TIMESTAMP"/>
+    <addNotNullConstraint tableName="tournament" columnName="ends_at" columnDataType="TIMESTAMP"/>
+
+    <addColumn tableName="tournament">
+      <column name="company_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_tournament_company"
+          references="company(id)"/>
+      </column>
+      <column name="description" type="TEXT"/>
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="structure" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="rounds" type="INTEGER"/>
+      <column name="top_cut" type="INTEGER"/>
+      <!-- In cents, like plan.price -->
+      <column name="entry_fee" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="registration_closes_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="status" type="VARCHAR(20)" defaultValue="draft">
+        <constraints nullable="false"/>
+      </column>
+      <column name="created_at" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <createIndex tableName="tournament" indexName="idx_tournament_company">
+      <column name="company_id"/>
+    </createIndex>
+    <createIndex tableName="tournament" indexName="idx_tournament_status_starts_at">
+      <column name="status"/>
+      <column name="starts_at"/>
+    </createIndex>
+
+    <rollback>
+      <dropIndex tableName="tournament" indexName="idx_tournament_status_starts_at"/>
+      <dropIndex tableName="tournament" indexName="idx_tournament_company"/>
+
+      <addColumn tableName="tournament">
+        <column name="organizer_id" type="BIGINT">
+          <constraints foreignKeyName="fk_tournament_organizer" references="organizer(id)"/>
+        </column>
+        <column name="address_id" type="BIGINT">
+          <constraints foreignKeyName="fk_tournament_address" references="address(id)"/>
+        </column>
+        <column name="registrations" type="BOOLEAN" defaultValueBoolean="true">
+          <constraints nullable="false"/>
+        </column>
+      </addColumn>
+      <sql>
+        UPDATE tournament t
+        SET organizer_id = c.organizer_id,
+            address_id = c.address_id,
+            registrations = (t.status = 'open')
+        FROM company c
+        WHERE c.id = t.company_id;
+      </sql>
+      <addNotNullConstraint tableName="tournament" columnName="organizer_id" columnDataType="BIGINT"/>
+
+      <dropColumn tableName="tournament" columnName="created_at"/>
+      <dropColumn tableName="tournament" columnName="status"/>
+      <dropColumn tableName="tournament" columnName="registration_closes_at"/>
+      <dropColumn tableName="tournament" columnName="entry_fee"/>
+      <dropColumn tableName="tournament" columnName="top_cut"/>
+      <dropColumn tableName="tournament" columnName="rounds"/>
+      <dropColumn tableName="tournament" columnName="structure"/>
+      <dropColumn tableName="tournament" columnName="game"/>
+      <dropColumn tableName="tournament" columnName="description"/>
+      <dropColumn tableName="tournament" columnName="company_id"/>
+
+      <dropNotNullConstraint tableName="tournament" columnName="ends_at" columnDataType="TIMESTAMP"/>
+      <dropNotNullConstraint tableName="tournament" columnName="starts_at" columnDataType="TIMESTAMP"/>
+      <dropNotNullConstraint tableName="tournament" columnName="max_players" columnDataType="INTEGER"/>
+      <dropNotNullConstraint tableName="tournament" columnName="category" columnDataType="VARCHAR(60)"/>
+
+      <renameColumn tableName="tournament" oldColumnName="ends_at" newColumnName="end_date"
+                    columnDataType="TIMESTAMP"/>
+      <renameColumn tableName="tournament" oldColumnName="starts_at" newColumnName="start_date"
+                    columnDataType="TIMESTAMP"/>
+      <renameColumn tableName="tournament" oldColumnName="max_players" newColumnName="players_qty"
+                    columnDataType="INTEGER"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

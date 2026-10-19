@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- Whether the player has to hand in a decklist to sign up. Competitive
+       categories ask for it; a casual night usually does not. The flag is
+       read at registration time, so it has to live on the tournament. -->
+  <changeSet id="020-tournament-requires-decklist" author="matheus">
+    <addColumn tableName="tournament">
+      <column name="requires_decklist" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="tournament" columnName="requires_decklist"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

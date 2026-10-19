@@ -34,6 +34,10 @@ class UsersService:
     def create_user(self, username: str, phone: str, password: str, email: str):
         """Create new user based on event request
 
+        The account is created even when the confirmation email cannot be sent,
+        so a mail provider outage never costs a signup. The client can ask for a
+        new link on /users/resend-verification.
+
         Args:
             username (str): Username to create new user
             phone (str): Phone number
@@ -60,7 +64,12 @@ class UsersService:
         self._repo.create(user=user)
         logger.info("New user created successfully.")
 
-        self._send_verification_email(email=email)
+        try:
+            self._send_verification_email(email=email)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # The account is already stored, so failing here would answer 500
+            # for a signup that worked and push the user into retrying.
+            logger.error("Could not send the verification email: %s", exc)
 
     def get_user_by_email(self, email: str) -> Optional[User]:
         """Get user by email

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- A seat opens and everybody on the waitlist is told at once, so two
+       players can claim it in the same second. Claiming holds the seat for
+       one of them while the other waits, instead of both getting in and the
+       tournament quietly going over its limit. -->
+  <changeSet id="023-registration-hold" author="matheus">
+    <addColumn tableName="registration">
+      <!-- When the hold expires. NULL outside the "held" status. The seat is
+           only really free again after this moment. -->
+      <column name="held_until" type="TIMESTAMP"/>
+
+      <!-- When this player was last told a seat opened, and which email that
+           was at the provider. Without it, every drop would mail the whole
+           queue again, and a busy tournament would read as spam. -->
+      <column name="waitlist_notified_at" type="TIMESTAMP"/>
+      <column name="waitlist_email_id" type="VARCHAR(255)"/>
+    </addColumn>
+
+    <!-- Expired holds have to be found cheaply, since every claim sweeps them
+         before deciding whether a seat is free. -->
+    <createIndex tableName="registration" indexName="idx_registration_hold">
+      <column name="held_until"/>
+    </createIndex>
+
+    <rollback>
+      <dropIndex tableName="registration" indexName="idx_registration_hold"/>
+      <dropColumn tableName="registration" columnName="waitlist_email_id"/>
+      <dropColumn tableName="registration" columnName="waitlist_notified_at"/>
+      <dropColumn tableName="registration" columnName="held_until"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

@@ -171,6 +171,63 @@ mesma transação:
 }
 ```
 
+### 4.1.1 Coordenadas do endereço
+
+A tabela `address` guarda `latitude` e `longitude`. **Elas não vêm do cliente**:
+o servidor geocodifica o endereço completo no Nominatim, do OpenStreetMap, na
+hora de criar a loja, e de novo quando o endereço muda no `PUT`. Qualquer
+coordenada enviada no corpo é descartada, para que nenhuma loja escolha a
+própria posição na futura ordenação por distância.
+
+#### Por que não é mais o CEP
+
+A primeira versão tirava a coordenada do CEP, pela BrasilAPI
+(`/api/cep/v2/{cep}`). Medido contra a API real, ela devolve o **centro do
+município**, e não a posição do CEP:
+
+| CEP | Bairro | Coordenada |
+|---|---|---|
+| 91240080 | Jardim Leopoldina | -30.03283 / -51.23019 |
+| 91230060 | Passo das Pedras | -30.03283 / -51.23019 |
+| 90160091 | Azenha | -30.03283 / -51.23019 |
+
+Três bairros distantes, o mesmo ponto: ordenar lojas por distância não
+distinguiria nada dentro de uma cidade. O Nominatim lê rua, número, cidade e
+UF, e devolve pontos distintos para os mesmos endereços.
+
+A busca é montada como `rua e número, cidade, UF, Brasil` — o campo `street`
+já inclui o número, porque o formulário se chama "Rua e número" — e vai com
+`countrycodes=br`, para não casar com uma rua homônima em outro país. A
+política de uso do Nominatim exige um `User-Agent` que identifique a
+aplicação, senão a requisição é bloqueada: ele é configurável pela variável
+`NOMINATIM_USER_AGENT` e tem como padrão `BattleZone/1.0 (battlezone.net.br)`.
+
+A BrasilAPI continua em uso, só que para o que ela faz bem: `GET /addresses/{cep}`
+devolve rua, cidade e UF para preencher o formulário, **sem coordenada**.
+Nesse momento a pessoa ainda nem digitou o número da casa, então geocodificar
+ali seria chamada desperdiçada e imprecisa.
+
+#### Melhor esforço, sem plano B impreciso
+
+A geocodificação é de melhor esforço. Se o Nominatim estiver fora ou não achar
+o endereço, a loja é criada do mesmo jeito com as duas colunas nulas e o erro
+fica no log: cadastro de loja não quebra por causa de serviço externo.
+
+Não existe alternativa de menor precisão: o servidor **não** cai para o centro
+da cidade pela BrasilAPI. Misturar precisões faria uma loja com coordenada
+grossa aparecer a uma distância errada na ordenação, e errado é pior que
+ausente.
+
+Os endereços que ficaram sem coordenada são preenchidos depois pelo script
+`src/infrastructure/db/migrations/backfill_address_coordinates.py`, que aceita
+o intervalo entre chamadas em segundos (mínimo de 1 segundo, que é o que a
+política do Nominatim pede) e a opção `--all`, para recalcular também os
+endereços que já têm coordenada — foi assim que as linhas gravadas pela fonte
+antiga foram corrigidas.
+
+As coordenadas **não aparecem nas respostas da API**. Elas existem para o
+servidor ordenar por distância; o cliente não precisa do dado cru.
+
 ### 4.2 A matriz
 
 A **primeira** loja de um organizador vira matriz automaticamente, mesmo sem
