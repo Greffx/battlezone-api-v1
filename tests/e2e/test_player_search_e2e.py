@@ -182,8 +182,9 @@ class TestPlayerSearchE2E(TestCase):
         the profile route opens. A search that found somebody unreachable
         would be a dead end."""
         hits = self._search(self.name[:3])
+        player_id = hits[0]["playerId"]
 
-        profile = self.client.get(f"/players/{hits[0]['playerId']}")
+        profile = self.client.get(f"/players/{player_id}")
 
         self.assertEqual(profile.status_code, 200, profile.text)
         self.assertEqual(profile.json()["playerId"], hits[0]["playerId"])
