@@ -5,6 +5,7 @@
 import logging
 from typing import Optional
 
+from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
@@ -31,8 +32,30 @@ class UsersService:
         self._security_service = security_service or SecurityService()
         self._resend_client = resend_client or ResendClient()
 
-    def create_user(self, username: str, phone: str, password: str, email: str):
+    def create_user(
+        self,
+        username: str,
+        phone: str,
+        password: str,
+        email: str,
+        *,
+        account_type: Optional[AccountType] = None,
+    ):
         """Create new user based on event request
+
+        Signing up as a player creates the player profile together with the
+        account, in one transaction, so a player never exists without the
+        profile the rest of the platform expects of them.
+
+        Signing up as an organizer creates the account alone. The organizer
+        profile needs a plan and a store, which the onboarding asks for after
+        the email is confirmed, and writing a player profile here would close
+        that door for good: the two profiles are mutually exclusive, and the
+        onboarding refuses an account that already plays.
+
+        No account type at all is what an older client sends, and it behaves
+        exactly as before: the account is created with no profile, and the
+        first registration creates the player profile.
 
         The account is created even when the confirmation email cannot be sent,
         so a mail provider outage never costs a signup. The client can ask for a
@@ -43,6 +66,8 @@ class UsersService:
             phone (str): Phone number
             password (str): Password
             email (str): Email address
+            account_type (Optional[AccountType]): what the person signed up
+                as, or None when the client did not say
         Raises:
             InvalidEmailException: This email is already in use
         """
@@ -52,7 +77,7 @@ class UsersService:
 
         hashed_password = self._security_service.hash_password(password)
 
-        logger.info("Creating new user.")
+        logger.info("Creating new user as %s.", account_type or "no account type")
         user = User(
             name=username,
             phone=phone,
@@ -61,7 +86,9 @@ class UsersService:
             status=False,
         )
 
-        self._repo.create(user=user)
+        self._repo.create(
+            user=user, with_player_profile=account_type == AccountType.PLAYER
+        )
         logger.info("New user created successfully.")
 
         try:

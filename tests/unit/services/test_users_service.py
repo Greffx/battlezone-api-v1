@@ -8,11 +8,13 @@ from unittest.mock import MagicMock, patch
 import jwt
 import pytest
 
+from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
 from application.services.users_service import UsersService
 from utils.exceptions.common_exceptions import (
     EmailNotVerifiedException,
     InvalidEmailException,
+    RepositoryException,
     UserException,
 )
 
@@ -49,6 +51,93 @@ class TestUsersService(TestCase):
             email=self.user["email"],
             token=self.security_service.create_json_web_token.return_value,
         )
+
+    def test_create_user_as_player_creates_the_player_profile(self):
+        """Choosing "Jogador" is what gives the account its player profile
+
+        Until now the profile was only born on the first registration, so an
+        account that signed up to play and never signed up for a tournament
+        was not a player anywhere in the database. The screen asks the
+        question, so the answer has to be acted on.
+        """
+        self.repo.email_exists.return_value = False
+        self.security_service.hash_password.return_value = "hashed_pwd"
+
+        self.sut.create_user(
+            username=self.user["name"],
+            phone=self.user["phone"],
+            password=self.user["password"],
+            email=self.user["email"],
+            account_type=AccountType.PLAYER,
+        )
+
+        self.assertTrue(self.repo.create.call_args.kwargs["with_player_profile"])
+
+    def test_create_user_as_organizer_creates_no_player_profile(self):
+        """An organizer is not born a player, and must never become one
+
+        The organizer profile needs a plan and a store and is created later,
+        in the onboarding. Writing a player profile here would not only be
+        wrong, it would lock the account out of that onboarding for good: the
+        two profiles are mutually exclusive.
+        """
+        self.repo.email_exists.return_value = False
+        self.security_service.hash_password.return_value = "hashed_pwd"
+
+        self.sut.create_user(
+            username=self.user["name"],
+            phone=self.user["phone"],
+            password=self.user["password"],
+            email=self.user["email"],
+            account_type=AccountType.ORGANIZER,
+        )
+
+        self.assertFalse(self.repo.create.call_args.kwargs["with_player_profile"])
+
+    def test_create_user_without_an_account_type_creates_no_profile(self):
+        """An older client keeps signing up exactly as it does today
+
+        The field is optional, and a client that does not send it gets the
+        behaviour it was written against: an account with no profile, and the
+        player profile created by the first registration. Assuming "player"
+        would brand every such account as one and close the organizer
+        onboarding to all of them.
+        """
+        self.repo.email_exists.return_value = False
+        self.security_service.hash_password.return_value = "hashed_pwd"
+
+        self.sut.create_user(
+            username=self.user["name"],
+            phone=self.user["phone"],
+            password=self.user["password"],
+            email=self.user["email"],
+        )
+
+        self.assertFalse(self.repo.create.call_args.kwargs["with_player_profile"])
+
+    def test_create_user_sends_no_email_when_the_account_fails(self):
+        """A signup that wrote nothing must not be confirmed by email
+
+        The profile and the account are one write, so a failure means there
+        is no account at all. Swallowing it here would answer 201 and send a
+        confirmation link for an account that does not exist.
+        """
+        self.repo.email_exists.return_value = False
+        self.security_service.hash_password.return_value = "hashed_pwd"
+        self.repo.create.side_effect = RepositoryException(
+            "Error while creating user: duplicate key value"
+        )
+
+        with self.assertRaises(RepositoryException):
+            self.sut.create_user(
+                username=self.user["name"],
+                phone=self.user["phone"],
+                password=self.user["password"],
+                email=self.user["email"],
+                account_type=AccountType.PLAYER,
+            )
+
+        self.resend_client.send_verification_email.assert_not_called()
 
     def test_create_user_survives_a_failing_email(self):
         """The account is kept when the confirmation email cannot be sent"""

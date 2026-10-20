@@ -29,6 +29,7 @@ def post_user(request: UserRequest) -> Response:
         password=request.password,
         phone=request.phone,
         email=request.email,
+        account_type=request.account_type,
     )
 
     return Response(status_code=HTTPStatus.CREATED)

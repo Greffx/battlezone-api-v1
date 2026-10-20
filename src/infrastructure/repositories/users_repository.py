@@ -6,6 +6,10 @@ import logging
 from typing import Optional
 
 from application.domain.models.user import User
+# The signup writes the player profile on the very cursor that writes the
+# account, so the statement that creates a player is read from where it
+# already lives instead of being copied into user_queries.
+from infrastructure.db.queries.player_queries import CREATE_PLAYER
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
@@ -27,11 +31,25 @@ class UsersRepository:
     def __init__(self, connection: Optional[DbUtils] = None):
         self._conn =  connection or DbUtils.connect()
 
-    def create(self, user: User) -> User:
-        """Create a new user based on model
+    def create(self, user: User, *, with_player_profile: bool = False) -> User:
+        """Create a new user, and its player profile when asked for one
+
+        Both rows are written on the same cursor and committed once. An
+        account that chose "player" on the signup screen and ended up without
+        a player row would be a half-created account: the profile is what
+        every registration, every ranking and every achievement hangs off,
+        and nothing would tell such an account apart from one created before
+        the signup asked the question. Giving up on the whole transaction
+        instead leaves no user at all, which the client can simply retry.
+
+        The profile carries only the contact data copied from the account, so
+        the score, the wins and the coin balance are left to the column
+        defaults and the profile is born on zero.
 
         Args:
             user (User): new user
+            with_player_profile (bool): also create the player profile of this
+                account, in the same transaction
         Returns:
             User: new user
         Raises:
@@ -51,11 +69,28 @@ class UsersRepository:
                 )
 
                 row = cur.fetchone()
+                created = User.model_validate(row)
+
+                if with_player_profile:
+                    cur.execute(
+                        CREATE_PLAYER,
+                        {
+                            "user_id": created.id,
+                            "name": created.name,
+                            "email": created.email,
+                            "phone": created.phone,
+                        },
+                    )
+                    logger.info("Player profile created for user %s.", created.id)
+
                 self._conn.commit()
 
                 logger.debug("User created successfully on repo.")
-                return User.model_validate(row)
+                return created
         except Exception as exc:
+            # Nothing of the two writes is kept, so the account is never left
+            # without the profile it signed up for.
+            self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(f"Error while creating user: {exc}") from exc
 
