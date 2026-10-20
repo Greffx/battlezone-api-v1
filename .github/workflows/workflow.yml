@@ -102,13 +102,12 @@ jobs:
 
       - name: Conectar ao EC2 e atualizar
         run: |
-          eval $(ssh-agent -s)
-          ssh-add ~/.ssh/id_ed25519
-
-          ssh -A ec2 "bash -s" << 'SCRIPT'
+          ssh ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
-          git pull origin main
+          
+          GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" git pull origin main
+          
           source venv/bin/activate
           pip install pipenv
           pipenv install --deploy --ignore-pipfile
