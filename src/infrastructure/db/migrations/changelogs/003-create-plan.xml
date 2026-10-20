@@ -13,10 +13,8 @@
        to the rows, which re-editing this insert would never do. An
        environment that reports a checksum not listed here adds it. -->
   <changeSet id="012-create-plan" author="matheus">
-    <!-- production -->
-    <validCheckSum>8:52e6c7abeb2d704738db07692e6cbce9</validCheckSum>
-    <!-- local databases seeded before the first edit -->
-    <validCheckSum>8:5a8d7878edf7d3661710f273ee605ecb</validCheckSum>
+   <validCheckSum>8:6ab8c0a6c3805ce45b4491783111e5d8</validCheckSum>
+   <validCheckSum>8:52e6c7abeb2d704738db07692e6cbce9</validCheckSum>
     <createTable tableName="plan">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" nullable="false"/>
