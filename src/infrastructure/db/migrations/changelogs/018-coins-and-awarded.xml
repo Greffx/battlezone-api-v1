@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The coin balance of a player. Coins are the second economy of the
+       platform: ranking points say who plays best, coins say who turns up,
+       and the profile shop will spend them.
+
+       A whole column and not a sum over the registrations, for the same
+       reason `score` is one: the navbar reads the balance on every screen,
+       and the shop has to check and debit it in one statement. The sum of
+       `registration.coins_awarded` is what credits it, so the column is a
+       denormalized total of the credits, kept by the transaction that closes
+       a tournament. A debit, when the shop arrives, has no registration
+       behind it and will only exist here.
+
+       INTEGER and never a decimal: a coin is a coin, the same way money in
+       this schema is an integer of cents. NOT NULL DEFAULT 0 so every player
+       already in the table starts the economy at zero rather than at null,
+       which a balance check would have to special-case forever. -->
+  <changeSet id="029-player-coins" author="matheus">
+    <addColumn tableName="player">
+      <column name="coins" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="player" columnName="coins"/>
+    </rollback>
+  </changeSet>
+
+  <!-- What one registration earned. Until now the only trace of a result was
+       `placement` on the registration and the running totals on the player,
+       and a total cannot be filtered: there was no way to answer "who scores
+       best at Magic" or "who scores best in RS", because the points of a
+       Magic night in Porto Alegre and of a Pokemon night in Sao Paulo had
+       already been added into the same number.
+
+       Storing what each registration paid turns the ranking into a SUM over
+       these rows joined to tournament, company and address, so the game and
+       the state of the store are a WHERE away. The unfiltered ranking reads
+       the very same sum, so no two screens can disagree.
+
+       Both NOT NULL DEFAULT 0, which is the honest value for a registration
+       that paid nothing: somebody who played and did not place, somebody
+       below the turnout floor of their category, and every row of a
+       tournament that has not been closed yet. A nullable column would make
+       SUM quietly skip rows and leave "did not score" indistinguishable from
+       "not closed yet".
+
+       INTEGER, not SMALLINT: `placement` fits in five values, but a single
+       registration of a regional already pays 300 points, and the column is
+       what the future will aggregate over. -->
+  <changeSet id="030-registration-awarded" author="matheus">
+    <addColumn tableName="registration">
+      <column name="points_awarded" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="coins_awarded" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="registration" columnName="points_awarded"/>
+      <dropColumn tableName="registration" columnName="coins_awarded"/>
+    </rollback>
+  </changeSet>
+
+  <!-- Backfill of the tournaments that were closed before the columns
+       existed. Their points are already in `player.score`, and leaving
+       `points_awarded` at zero would make the filtered ranking report that
+       nobody has ever scored at Magic while the navbar of the same player
+       shows 400 points.
+
+       This is a changeSet and not a script in the shape of
+       backfill_address_coordinates.py on purpose. That script has to be a
+       script: it calls Nominatim, one address per second, and can fail
+       halfway. This one derives every value from rows that are already in
+       the database, so it is one statement, it runs inside the transaction
+       of the migration, and Liquibase guarantees it runs exactly once and
+       after the column it fills. A script would have to be remembered by
+       hand in every environment, and a forgotten run shows up as a ranking
+       full of zeroes rather than as an error.
+
+       The arithmetic mirrors application/domain/models/ranking_points.py:
+       the base of the placement times the weight of the category, rounded.
+       Postgres ROUND on NUMERIC rounds halves away from zero, which for
+       these positive values is the ROUND_HALF_UP the domain asks for.
+
+       The turnout floor is applied too, by counting the players who were
+       active in each tournament. Without it the backfill would invent points
+       for a "regional" of two friends that the closing transaction correctly
+       refused to pay, and the filtered ranking would then outrank
+       `player.score`. Reconstructing the count from today's registrations is
+       the best available reading of a past turnout, and it is exact for
+       every tournament whose registrations were not touched after it closed.
+
+       `coins_awarded` is deliberately left at zero. Those coins never
+       existed: nobody could have earned them before this migration, and
+       minting them now would hand a shop balance to whoever happened to
+       play early. -->
+  <changeSet id="031-backfill-points-awarded" author="matheus">
+    <sql>
+      UPDATE registration r
+      SET points_awarded = ROUND(base.points * weight.factor)
+      FROM tournament t
+      JOIN LATERAL (
+        SELECT COUNT(*) AS active_players
+        FROM registration played
+        WHERE played.tournament_id = t.id
+          AND played.status IN ('confirmed', 'checked_in')
+      ) turnout ON TRUE
+      JOIN (
+        VALUES (1, 100), (2, 70), (3, 50), (4, 35), (5, 25)
+      ) AS base(placement, points) ON TRUE
+      JOIN (
+        VALUES
+          ('casual', 0.5, 0),
+          ('pre_release', 1.0, 5),
+          ('league', 1.5, 5),
+          ('cup', 2.0, 5),
+          ('regional', 3.0, 5)
+      ) AS weight(category, factor, min_players) ON TRUE
+      WHERE t.id = r.tournament_id
+        AND r.placement IS NOT NULL
+        AND r.points_awarded = 0
+        AND base.placement = r.placement
+        AND weight.category = t.category
+        AND turnout.active_players >= weight.min_players;
+    </sql>
+
+    <rollback>
+      <!-- Back to the default the column was created with. The points
+           themselves are not lost: `player.score` holds them, and
+           `placement` is what this changeSet read to get here. -->
+      <sql>
+        UPDATE registration
+        SET points_awarded = 0
+        WHERE placement IS NOT NULL;
+      </sql>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

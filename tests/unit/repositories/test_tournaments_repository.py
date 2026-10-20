@@ -10,11 +10,11 @@ import pytest
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_status import TournamentStatus
-from application.domain.models.registration_placement import PlacementAward
+from application.domain.models.registration_placement import TournamentAward
 from application.domain.models.tournament_prize import TournamentPrize
 from application.domain.enums.prize_kind import PrizeKind
 from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
-from infrastructure.db.queries.registration_queries import SET_REGISTRATION_PLACEMENT
+from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.tournament_queries import (
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
@@ -23,6 +23,7 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
+    START_TOURNAMENT,
 )
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.exceptions.common_exceptions import RepositoryException
@@ -470,14 +471,14 @@ class TestFinishTournament(TestCase):
         """
         counts = {
             "finish": by_query.get("finish", 1),
-            "placement": by_query.get("placement", 1),
+            "award": by_query.get("award", 1),
         }
 
         def execute(query, params=None):  # pylint: disable=unused-argument
             if query == FINISH_TOURNAMENT:
                 self._cursor_mock.rowcount = counts["finish"]
-            elif query == SET_REGISTRATION_PLACEMENT:
-                self._cursor_mock.rowcount = counts["placement"]
+            elif query == SET_REGISTRATION_AWARD:
+                self._cursor_mock.rowcount = counts["award"]
             else:
                 self._cursor_mock.rowcount = 1
 
@@ -492,16 +493,17 @@ class TestFinishTournament(TestCase):
         ]
 
     @staticmethod
-    def _award(**overrides) -> PlacementAward:
-        """Build one priced placement."""
+    def _award(**overrides) -> TournamentAward:
+        """Build one priced award, a first place in a cup by default."""
         data = {
             "registration_id": 50,
             "player_id": 40,
             "placement": 1,
             "points": 200,
+            "coins": 45,
         }
         data.update(overrides)
-        return PlacementAward(**data)
+        return TournamentAward(**data)
 
     def test_only_the_champion_takes_a_win(self):
         """`wins` counts tournaments won, and only one player wins one.
@@ -516,7 +518,13 @@ class TestFinishTournament(TestCase):
             tournament_id=30,
             awards=[
                 self._award(),
-                self._award(registration_id=51, player_id=41, placement=2, points=140),
+                self._award(
+                    registration_id=51,
+                    player_id=41,
+                    placement=2,
+                    points=140,
+                    coins=35,
+                ),
             ],
         )
 
@@ -524,31 +532,109 @@ class TestFinishTournament(TestCase):
 
         self.assertEqual(wins, [1, 0])
 
-    def test_finish_writes_the_standings_and_the_points(self):
-        """One placement is one registration updated and one score raised"""
+    def test_finish_writes_the_awards_and_the_totals(self):
+        """One award is one registration updated and one set of totals raised"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
         result = self.sut.finish(
             tournament_id=30,
             awards=[
                 self._award(),
-                self._award(registration_id=51, player_id=41, placement=2, points=140),
+                self._award(
+                    registration_id=51,
+                    player_id=41,
+                    placement=2,
+                    points=140,
+                    coins=35,
+                ),
             ],
         )
 
         self.assertEqual(result.id, 30)
         self.assertEqual(
-            self._executed(SET_REGISTRATION_PLACEMENT),
+            self._executed(SET_REGISTRATION_AWARD),
             [
-                {"id": 50, "tournament_id": 30, "placement": 1},
-                {"id": 51, "tournament_id": 30, "placement": 2},
+                {
+                    "id": 50,
+                    "tournament_id": 30,
+                    "placement": 1,
+                    "points": 200,
+                    "coins": 45,
+                },
+                {
+                    "id": 51,
+                    "tournament_id": 30,
+                    "placement": 2,
+                    "points": 140,
+                    "coins": 35,
+                },
             ],
         )
         self.assertEqual(
             self._executed(ADD_PLAYER_RESULT),
-            [{"id": 40, "points": 200, "wins": 1}, {"id": 41, "points": 140, "wins": 0}],
+            [
+                {"id": 40, "points": 200, "wins": 1, "coins": 45},
+                {"id": 41, "points": 140, "wins": 0, "coins": 35},
+            ],
         )
         self._conn_mock.commit.assert_called_once()
+
+    def test_a_player_who_played_without_placing_still_banks_coins(self):
+        """Coins pay for turning up, so the whole field is written"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(
+            tournament_id=30,
+            awards=[
+                self._award(
+                    registration_id=52, player_id=42, placement=None, points=0, coins=20
+                )
+            ],
+        )
+
+        self.assertEqual(
+            self._executed(SET_REGISTRATION_AWARD),
+            [
+                {
+                    "id": 52,
+                    "tournament_id": 30,
+                    "placement": None,
+                    "points": 0,
+                    "coins": 20,
+                }
+            ],
+        )
+        self.assertEqual(
+            self._executed(ADD_PLAYER_RESULT),
+            [{"id": 42, "points": 0, "wins": 0, "coins": 20}],
+        )
+
+    def test_an_award_worth_nothing_does_not_touch_the_player(self):
+        """Below the floor nothing is paid, so no row lock is taken either"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(
+            tournament_id=30,
+            awards=[
+                self._award(
+                    registration_id=53, player_id=43, placement=4, points=0, coins=0
+                )
+            ],
+        )
+
+        self.assertEqual(len(self._executed(SET_REGISTRATION_AWARD)), 1)
+        self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
+
+    def test_a_champion_of_a_tournament_below_the_floor_still_takes_the_win(self):
+        """The player did win it: the turnout only decides what it was worth"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(tournament_id=30, awards=[self._award(points=0, coins=0)])
+
+        self.assertEqual(
+            self._executed(ADD_PLAYER_RESULT),
+            [{"id": 40, "points": 0, "wins": 1, "coins": 0}],
+        )
 
     def test_finish_closes_the_tournament_before_paying(self):
         """The guarded update is the lock, so nothing is paid before it lands"""
@@ -563,14 +649,14 @@ class TestFinishTournament(TestCase):
             queries.index(FINISH_TOURNAMENT), queries.index(ADD_PLAYER_RESULT)
         )
 
-    def test_finish_without_standings_only_closes_the_tournament(self):
-        """A tournament that scored nobody still ends, and nobody gains points"""
+    def test_finish_without_awards_only_closes_the_tournament(self):
+        """A tournament nobody played still ends, and nobody gains anything"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
         result = self.sut.finish(tournament_id=30, awards=[])
 
         self.assertEqual(result.id, 30)
-        self.assertEqual(self._executed(SET_REGISTRATION_PLACEMENT), [])
+        self.assertEqual(self._executed(SET_REGISTRATION_AWARD), [])
         self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
         self._conn_mock.commit.assert_called_once()
 
@@ -585,9 +671,9 @@ class TestFinishTournament(TestCase):
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
 
-    def test_a_placement_that_matches_no_row_gives_up_on_everything(self):
-        """Points with no placement behind them would be unrecoverable"""
-        self._rowcount_per_query(placement=0)
+    def test_an_award_that_matches_no_row_gives_up_on_everything(self):
+        """Totals with no registration behind them would be unrecoverable"""
+        self._rowcount_per_query(award=0)
 
         with self.assertRaises(RepositoryException):
             self.sut.finish(tournament_id=30, awards=[self._award()])
@@ -615,14 +701,71 @@ class TestFinishTournamentQueries(TestCase):
         self.assertIn("status = 'finished'", FINISH_TOURNAMENT)
         self.assertIn("AND status NOT IN ('finished', 'cancelled')", FINISH_TOURNAMENT)
 
-    def test_a_placement_only_lands_on_an_active_row_of_the_tournament(self):
+    def test_an_award_only_lands_on_an_active_row_of_the_tournament(self):
         """Defence in depth: the service checked it, the statement checks again"""
-        self.assertIn("AND tournament_id = %(tournament_id)s", SET_REGISTRATION_PLACEMENT)
+        self.assertIn("AND tournament_id = %(tournament_id)s", SET_REGISTRATION_AWARD)
         self.assertIn(
-            "AND status IN ('confirmed', 'checked_in')", SET_REGISTRATION_PLACEMENT
+            "AND status IN ('confirmed', 'checked_in')", SET_REGISTRATION_AWARD
         )
 
-    def test_the_points_are_added_by_the_database(self):
-        """Reading the score into Python and writing it back would lose points"""
+    def test_the_award_of_a_registration_is_written_with_its_placement(self):
+        """One fact, one statement: what this registration earned"""
+        self.assertIn("points_awarded = %(points)s", SET_REGISTRATION_AWARD)
+        self.assertIn("coins_awarded = %(coins)s", SET_REGISTRATION_AWARD)
+
+    def test_the_totals_are_added_by_the_database(self):
+        """Reading a total into Python and writing it back would lose points"""
         self.assertIn("score = score + %(points)s", ADD_PLAYER_RESULT)
         self.assertIn("wins = wins + %(wins)s", ADD_PLAYER_RESULT)
+        self.assertIn("coins = coins + %(coins)s", ADD_PLAYER_RESULT)
+
+@pytest.mark.usefixtures("tournament_row")
+class TestStartTournament(TestCase):
+    """The conditional write that puts a tournament under way exactly once"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        self._cursor_mock.rowcount = 1
+
+        self.sut = TournamentsRepository(connection=self._conn_mock)
+
+    def test_starting_writes_the_status_and_commits(self):
+        """One statement moves the row, and the tournament is read back from
+        the same cursor so the answer is what the database now holds"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.start(tournament_id=30)
+
+        self._cursor_mock.execute.assert_any_call(START_TOURNAMENT, {"id": 30})
+        self._conn_mock.commit.assert_called_once()
+        self.assertEqual(result.id, 30)
+
+    def test_losing_the_race_writes_nothing_and_answers_none(self):
+        """The second of two clicks arriving together. Both read `open`, so a
+        check before the write would let both through: the guard is in the
+        WHERE, and the row count is what says this call did nothing."""
+        self._cursor_mock.rowcount = 0
+
+        result = self.sut.start(tournament_id=30)
+
+        self.assertIsNone(result)
+        self._conn_mock.commit.assert_not_called()
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_a_failure_rolls_the_transaction_back(self):
+        """Nothing half-written, as everywhere else in this repository"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.start(tournament_id=30)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_only_a_published_tournament_moves(self):
+        """The statement is the whole rule: a draft, a cancelled or finished
+        tournament and one already under way are all excluded by it, which is
+        what makes the transition idempotent rather than merely validated."""
+        self.assertIn("SET status = 'in_progress'", START_TOURNAMENT)
+        self.assertIn("AND status = 'open'", START_TOURNAMENT)

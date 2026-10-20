@@ -95,8 +95,11 @@ def _player_registration(**overrides) -> PlayerRegistration:
             entry_fee=4000,
             starts_at=datetime(2099, 10, 5, 14),
             ends_at=datetime(2099, 10, 5, 20),
+            registration_closes_at=datetime(2099, 10, 4, 20),
+            status=TournamentStatus.OPEN,
             store_name="Loja Ferro",
             store_city="Porto Alegre",
+            store_state="RS",
         ),
     )
 
@@ -113,6 +116,24 @@ def _waiting(player_id: int, **overrides) -> Registration:
         ),
         "tournament_id": TOURNAMENT_ID,
         "status": RegistrationStatus.WAITLISTED,
+        "registered_at": now(),
+    }
+    data.update(overrides)
+    return Registration(**data)
+
+
+def _seated(registration_id: int, player_id: int, **overrides) -> Registration:
+    """Build somebody holding a seat in the tournament, confirmed by default."""
+    data = {
+        "id": registration_id,
+        "player": Player(
+            id=player_id,
+            user_id=player_id,
+            name=f"Jogador {player_id}",
+            email=f"jogador{player_id}@email.com",
+        ),
+        "tournament_id": TOURNAMENT_ID,
+        "status": RegistrationStatus.CONFIRMED,
         "registered_at": now(),
     }
     data.update(overrides)
@@ -686,3 +707,164 @@ class TestRegistrationsService(TestCase):
             )
 
         self.repo.get_by_id.assert_not_called()
+
+class TestBatchCheckIn(TestCase):
+    """Checking a whole selection of players in, which is what makes the
+    start of a tournament usable at all.
+
+    The start demands that every player has checked in. With only the
+    one-registration route, a field of 32 is 32 requests from the screen, so
+    the organizer would either not use the start or would be clicking for a
+    minute before the first round.
+    """
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.tournaments_service = MagicMock()
+
+        self.tournaments_service.get_my_tournament.return_value = _tournament()
+        self.repo.list_by_ids.return_value = [
+            _seated(50, 40),
+            _seated(51, 41),
+            _seated(52, 42),
+        ]
+        self.repo.check_in_many.side_effect = lambda tournament_id, registration_ids: [
+            _seated(registration_id, registration_id - 10,
+                    status=RegistrationStatus.CHECKED_IN)
+            for registration_id in registration_ids
+        ]
+
+        self.sut = RegistrationsService(
+            repo=self.repo,
+            tournaments_service=self.tournaments_service,
+            players_repo=MagicMock(),
+            organizers_service=MagicMock(),
+            notifications_service=MagicMock(),
+            resend_client=MagicMock(),
+        )
+
+    def _check_in(self, *registration_ids: int):
+        """Check this selection of registrations in."""
+        return self.sut.check_in_registrations(
+            ORGANIZER,
+            tournament_id=TOURNAMENT_ID,
+            registration_ids=list(registration_ids),
+        )
+
+    def test_a_whole_selection_is_checked_in_at_once(self):
+        """Three names ticked, one request, one transaction. The answer
+        carries the rows that changed so the screen redraws from it instead
+        of asking for the list again."""
+        batch = self._check_in(50, 51, 52)
+
+        self.repo.check_in_many.assert_called_once_with(
+            tournament_id=TOURNAMENT_ID, registration_ids=[50, 51, 52]
+        )
+        self.assertEqual([entry.id for entry in batch.checked_in], [50, 51, 52])
+        self.assertTrue(
+            all(
+                entry.status == RegistrationStatus.CHECKED_IN
+                for entry in batch.checked_in
+            )
+        )
+
+    def test_the_same_registration_named_twice_is_one_check_in(self):
+        """A screen can send a duplicate; it is still one player arriving"""
+        self.repo.list_by_ids.return_value = [_seated(50, 40), _seated(51, 41)]
+
+        self._check_in(50, 50, 51)
+
+        self.repo.check_in_many.assert_called_once_with(
+            tournament_id=TOURNAMENT_ID, registration_ids=[50, 51]
+        )
+
+    def test_a_player_already_checked_in_does_not_fail_the_batch(self):
+        """The reason the batch is softer here than the one-registration
+        route, which answers 409 for it: a selection of the whole list always
+        holds a few who were already waved in, and refusing would mean the
+        "check everybody in" button stops working after the first click.
+        It is reported apart from what changed, never as a change."""
+        self.repo.list_by_ids.return_value = [
+            _seated(50, 40, status=RegistrationStatus.CHECKED_IN),
+            _seated(51, 41),
+        ]
+
+        batch = self._check_in(50, 51)
+
+        self.repo.check_in_many.assert_called_once_with(
+            tournament_id=TOURNAMENT_ID, registration_ids=[51]
+        )
+        self.assertEqual([entry.id for entry in batch.checked_in], [51])
+        self.assertEqual([entry.id for entry in batch.already_checked_in], [50])
+
+    def test_a_cancelled_registration_refuses_the_whole_batch(self):
+        """Somebody who gave the seat back is not a player of the tournament,
+        so naming them is a mistake about who is in it. Skipping the row
+        quietly is the one outcome that must not happen — a check-in asked
+        for, not performed, and nothing in the answer saying so."""
+        self.repo.list_by_ids.return_value = [
+            _seated(50, 40),
+            _seated(51, 41, status=RegistrationStatus.CANCELLED),
+        ]
+
+        with self.assertRaises(ConflictException) as caught:
+            self._check_in(50, 51)
+
+        self.repo.check_in_many.assert_not_called()
+        self.assertEqual(caught.exception.reason, "registrations_not_confirmed")
+
+    def test_the_refusal_names_the_rows_in_the_way(self):
+        """The organizer has to know which of the names they ticked is the
+        problem, and in which state it is"""
+        self.repo.list_by_ids.return_value = [
+            _seated(50, 40),
+            _seated(51, 41, status=RegistrationStatus.WAITLISTED),
+        ]
+
+        with self.assertRaises(ConflictException) as caught:
+            self._check_in(50, 51)
+
+        self.assertEqual(
+            caught.exception.details["refused"],
+            [
+                {
+                    "registrationId": 51,
+                    "playerId": 41,
+                    "playerName": "Jogador 41",
+                    "status": "waitlisted",
+                }
+            ],
+        )
+
+    def test_a_waitlisted_player_cannot_be_waved_in_by_the_batch(self):
+        """The queue is not the field: a seat has to be claimed and confirmed
+        before anybody checks in on it"""
+        self.repo.list_by_ids.return_value = [
+            _seated(50, 40, status=RegistrationStatus.WAITLISTED)
+        ]
+
+        with self.assertRaises(ConflictException):
+            self._check_in(50)
+
+    def test_a_registration_of_another_tournament_is_not_found(self):
+        """The read is narrowed by the tournament, so an id belonging to
+        somebody else's tournament comes back missing rather than readable.
+        Nothing is written, and the organizer is told which ids were wrong."""
+        self.repo.list_by_ids.return_value = [_seated(50, 40)]
+
+        with self.assertRaises(NotFoundException) as caught:
+            self._check_in(50, 999)
+
+        self.repo.check_in_many.assert_not_called()
+        self.assertIn("999", str(caught.exception))
+
+    def test_a_tournament_of_another_organizer_is_not_found(self):
+        """The guard is the same one the rest of the organizer side uses"""
+        self.tournaments_service.get_my_tournament.side_effect = NotFoundException(
+            "Tournament not found."
+        )
+
+        with self.assertRaises(NotFoundException):
+            self._check_in(50)
+
+        self.repo.list_by_ids.assert_not_called()

@@ -92,15 +92,17 @@ def to_placements(
 
 
 def _to_ranking_points(points: list[RankingPoints]) -> list[RankingPointsResponse]:
-    """Map the points table of a tournament to the response DTOs.
+    """Map the award table of a tournament to the response DTOs.
 
     Args:
-        points (list[RankingPoints]): points table, first place first
+        points (list[RankingPoints]): award table, first place first
     Returns:
-        list[RankingPointsResponse]: points table as exposed by the API
+        list[RankingPointsResponse]: award table as exposed by the API
     """
     return [
-        RankingPointsResponse(placement=entry.placement, points=entry.points)
+        RankingPointsResponse(
+            placement=entry.placement, points=entry.points, coins=entry.coins
+        )
         for entry in points
     ]
 
@@ -190,6 +192,7 @@ def to_public_response(tournament: Tournament) -> TournamentPublicResponse:
         registration_closes_at=tournament.registration_closes_at,
         ranking_points=_to_ranking_points(tournament.ranking_points()),
         min_players_to_score=tournament.min_players_to_score(),
+        participation_coins=tournament.participation_coins(),
         store=TournamentStoreResponse(
             name=tournament.company.name,
             address=company_mapper.to_address_response(tournament.company.address),

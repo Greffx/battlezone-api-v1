@@ -7,7 +7,9 @@ from datetime import datetime
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
+from application.domain.enums.tournament_start_refusal import TournamentStartRefusal
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.enums.prize_kind import PrizeKind
@@ -20,10 +22,11 @@ from application.domain.models.ranking_points import (
 )
 from application.domain.models.registration import Registration
 from application.domain.models.registration_placement import (
-    PlacementAward,
     RegistrationPlacement,
+    TournamentAward,
 )
 from application.domain.models.tournament import Tournament
+from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
 from application.services.companies_service import CompaniesService
 from application.services.subscriptions_service import SubscriptionsService
@@ -44,6 +47,50 @@ TOP_CUT_SIZES = (2, 4, 8, 16, 32, 64)
 # Only the competitive categories play by a format with a legal deck, so only
 # they can demand the list. A casual night would just be turning players away.
 DECKLIST_CATEGORIES = (TournamentCategory.CUP, TournamentCategory.REGIONAL)
+
+# How many players a refusal spells out by name when the check-ins are
+# missing. A tournament of 64 with half the field absent would otherwise dump
+# 32 names into an error payload; ten is enough for the screen to write
+# "fulano, beltrano e mais 22", and the count next to the list is always the
+# total, so nothing is lost by cutting it.
+PENDING_PLAYERS_NAMED = 10
+
+# How a date reads inside a refusal: to the minute, which is the precision an
+# organizer schedules in, and without the seconds that only add noise.
+_WHEN = "minutes"
+
+
+def _spelled(moment: datetime) -> str:
+    """Write a date the way a refusal says it out loud.
+
+    Args:
+        moment (datetime): date carried by the tournament
+    Returns:
+        str: the date to the minute, space-separated
+    """
+    return moment.isoformat(sep=" ", timespec=_WHEN)
+
+# The states that leave no start to make, each with the identifier the screen
+# switches on. `open` is the only one missing, because it is the only one that
+# can be started at all.
+_START_STATE_REFUSALS = {
+    TournamentStatus.DRAFT: (
+        TournamentStartRefusal.NOT_PUBLISHED,
+        "A draft tournament has to be published before it can be started.",
+    ),
+    TournamentStatus.IN_PROGRESS: (
+        TournamentStartRefusal.ALREADY_STARTED,
+        "This tournament was already started.",
+    ),
+    TournamentStatus.CANCELLED: (
+        TournamentStartRefusal.CANCELLED,
+        "A cancelled tournament cannot be started.",
+    ),
+    TournamentStatus.FINISHED: (
+        TournamentStartRefusal.FINISHED,
+        "A tournament that was already finished cannot be started.",
+    ),
+}
 
 # MIN_PLACEMENT and MAX_PLACEMENT come from the points table: a placement only
 # exists where there are points for it, so the prizes of a tournament and its
@@ -346,7 +393,9 @@ class TournamentsService:
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
         if not tournament.is_editable():
-            raise ConflictException("Only draft or open tournaments can be edited.")
+            raise ConflictException(
+                "A cancelled or finished tournament can no longer be edited."
+            )
 
         structure = structure or tournament.structure
         if top_cut is None and structure == TournamentStructure.SWISS_TOP_CUT:
@@ -413,6 +462,54 @@ class TournamentsService:
             tournament_id=tournament_id, status=TournamentStatus.OPEN
         )
 
+    def start_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
+        """Put a tournament of the logged-in organizer under way
+
+        `in_progress` is a stored status, reached only from here. Nothing
+        derives it from the clock any more: a tournament whose hour came is
+        not a tournament being played, and the difference is the point of this
+        route — the organizer says the field is complete and the first round
+        is on, and the API checks that the claim holds.
+
+        Four requirements, checked in this order: sign-ups are over, the start
+        time has come, somebody signed up, and every single one of them
+        checked in. The refusal reports *all* the requirements that failed,
+        not the first one. An organizer who is told only about the deadline,
+        fixes nothing because there is nothing to fix, and then discovers
+        three missing check-ins on the next click, has been made to go looking
+        twice for something the API knew in one read.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+        Returns:
+            Tournament: tournament as stored, now under way
+        Raises:
+            NotFoundException: the tournament does not exist or belongs to
+                someone else
+            ConflictException: the tournament is not in a state that can be
+                started, or a requirement of the start is not met; carries the
+                stable `reason` of the first failing one and the whole list in
+                its details
+        """
+        tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+
+        self._require_startable(tournament)
+        self._require_start_requirements(tournament)
+
+        logger.info("Starting tournament %s.", tournament_id)
+        started = self._repo.start(tournament_id=tournament_id)
+
+        if not started:
+            # Somebody started it between the check and the write. The guard in
+            # the update is what caught it, so it was started exactly once.
+            raise ConflictException(
+                "This tournament was already started.",
+                reason=TournamentStartRefusal.ALREADY_STARTED.value,
+            )
+
+        return started
+
     def finish_tournament(
         self,
         organizer: Organizer,
@@ -420,12 +517,18 @@ class TournamentsService:
         *,
         placements: list[RegistrationPlacement],
     ) -> Tournament:
-        """Close a tournament of the logged-in organizer and pay the ranking points
+        """Close a tournament of the logged-in organizer and pay what it earned
 
         The standings are the list of who finished in the top five. Each line
         points at a registration of this tournament, the points of its
         placement are worked out from the category, and everything is written
-        in one transaction: the placements, the scores and the status.
+        in one transaction: the placements, the scores, the coins and the
+        status.
+
+        Coins reach the whole field and not only the podium: everybody who
+        actually played earns participation coins for the category, and the
+        top five get a flat bonus on top. A player who cancelled or stayed in
+        the queue earns nothing, because they did not play.
 
         The list may be shorter than five places, and it may be empty: a
         tournament with four players has no fifth place, and a tournament
@@ -460,16 +563,19 @@ class TournamentsService:
         self._require_finishable(tournament)
         self._validate_placements(placements)
 
-        awards = self._price_placements(tournament=tournament, placements=placements)
+        awards = self._price_awards(tournament=tournament, placements=placements)
 
         logger.info(
-            "Finishing tournament %s with %s placement(s).", tournament_id, len(awards)
+            "Finishing tournament %s with %s placement(s) over %s player(s).",
+            tournament_id,
+            len(placements),
+            len(awards),
         )
         finished = self._repo.finish(tournament_id=tournament_id, awards=awards)
 
         if not finished:
             # Somebody closed it between the check and the write. The guard in
-            # the update is what caught it, so no points were paid twice.
+            # the update is what caught it, so nothing was paid twice.
             raise ConflictException("This tournament was already finished.")
 
         return finished
@@ -484,41 +590,45 @@ class TournamentsService:
             tournament_id (int): tournament id
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
-            ConflictException: the tournament is already finished or cancelled
+            ConflictException: the tournament is under way, already over,
+                or was already cancelled
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
-        if tournament.status in (TournamentStatus.FINISHED, TournamentStatus.CANCELLED):
+        if not tournament.can_be_cancelled():
             raise ConflictException("This tournament can no longer be cancelled.")
 
         logger.info("Cancelling tournament %s.", tournament_id)
         self._repo.update_status(tournament_id=tournament_id, status=TournamentStatus.CANCELLED)
 
-    def _price_placements(
+    def _price_awards(
         self, *, tournament: Tournament, placements: list[RegistrationPlacement]
-    ) -> list[PlacementAward]:
+    ) -> list[TournamentAward]:
         """Turn the standings into the rows the transaction writes.
 
-        Each line is resolved against the registrations of the tournament, so
-        a placement can only go to somebody who really played it, and the
-        points come from the category of the tournament.
+        One row per player who actually played, not one per placement: coins
+        are paid for taking part, so the whole active field is priced, and the
+        standings only decide who also gets ranking points and a bonus. A
+        player who cancelled, or who never left the queue, gets no row at all.
+
+        Each line of the standings is resolved against the registrations of
+        the tournament, so a placement can only go to somebody who really
+        played it, and both prices come from the category of the tournament.
+
+        A tournament below the player floor of its category still records its
+        standings, but every award comes out worth zero — points and coins
+        alike, from the same check.
 
         Args:
             tournament (Tournament): tournament being closed
             placements (list[RegistrationPlacement]): standings as they arrived
-        A tournament below the player floor of its category still records
-        its standings, but every award comes out worth zero.
-
         Returns:
-            list[PlacementAward]: placements with their player and their points
+            list[TournamentAward]: one award per active registration
         Raises:
             NotFoundException: a registration is not part of this tournament
             ConflictException: a registration is not an active one
             TournamentException: the same player holds two placements
         """
-        if not placements:
-            return []
-
         registrations = {
             registration.id: registration
             for registration in self._registrations_repo.list_by_tournament(
@@ -530,18 +640,65 @@ class TournamentsService:
         # nothing: without a floor, a "regional" between two friends would
         # hand its winner 300 points, and the ranking would end up measuring
         # who runs tournaments instead of who plays them. Casual has no floor.
+        #
+        # The coins ride on the very same check, and reuse it rather than
+        # restate it: a tournament of two friends must not be able to mint
+        # shop currency any more than it can mint ranking points.
         players = sum(1 for entry in registrations.values() if entry.is_active())
         pays = scores_ranking_points(tournament.category, players)
 
         if not pays:
             logger.info(
                 "Tournament %s closed with %s player(s): below the floor of its "
-                "category, so the placements are recorded without points.",
+                "category, so the placements are recorded without points or coins.",
                 tournament.id,
                 players,
             )
 
-        awards: list[PlacementAward] = []
+        placed = self._resolve_placements(
+            registrations=registrations, placements=placements
+        )
+
+        return [
+            TournamentAward(
+                registration_id=registration.id,
+                player_id=registration.player.id,
+                placement=placed.get(registration.id),
+                points=(
+                    points_for(tournament.category, placed[registration.id])
+                    if pays and registration.id in placed
+                    else 0
+                ),
+                coins=(
+                    coins_for(tournament.category, placed.get(registration.id))
+                    if pays
+                    else 0
+                ),
+            )
+            for registration in registrations.values()
+            if registration.is_active()
+        ]
+
+    def _resolve_placements(
+        self,
+        *,
+        registrations: dict[int, Registration],
+        placements: list[RegistrationPlacement],
+    ) -> dict[int, int]:
+        """Check the standings against the registrations and index them by one.
+
+        Args:
+            registrations (dict[int, Registration]): registrations of the
+                tournament, by id
+            placements (list[RegistrationPlacement]): standings as they arrived
+        Returns:
+            dict[int, int]: placement of each placed registration
+        Raises:
+            NotFoundException: a registration is not part of this tournament
+            ConflictException: a registration is not an active one
+            TournamentException: the same player holds two placements
+        """
+        placed: dict[int, int] = {}
         placed_players: set[int] = set()
 
         for placement in placements:
@@ -555,20 +712,159 @@ class TournamentsService:
                 )
 
             placed_players.add(registration.player.id)
-            awards.append(
-                PlacementAward(
-                    registration_id=registration.id,
-                    player_id=registration.player.id,
-                    placement=placement.placement,
-                    points=(
-                        points_for(tournament.category, placement.placement)
-                        if pays
-                        else 0
-                    ),
+            placed[registration.id] = placement.placement
+
+        return placed
+
+    @staticmethod
+    def _require_startable(tournament: Tournament) -> None:
+        """Refuse a tournament whose state leaves no start to make.
+
+        State first, and alone: these four are mutually exclusive and none of
+        them is a requirement the organizer can go and fulfil, so there is
+        nothing to collect — a cancelled tournament will not be started today
+        whatever its check-ins say.
+
+        Args:
+            tournament (Tournament): tournament being started
+        Raises:
+            ConflictException: the tournament is a draft, was cancelled, was
+                already finished, or is already under way
+        """
+        if tournament.status == TournamentStatus.OPEN:
+            return
+
+        refusal, message = _START_STATE_REFUSALS.get(
+            tournament.status,
+            (
+                TournamentStartRefusal.NOT_PUBLISHED,
+                "Only a published tournament can be started.",
+            ),
+        )
+
+        raise ConflictException(message, reason=refusal.value)
+
+    def _require_start_requirements(self, tournament: Tournament) -> None:
+        """Refuse a start whose requirements are not all met, naming each one.
+
+        Every requirement is evaluated, and the refusal carries all of them:
+        the `reason` of the first in this order, the whole list in
+        `details.reasons`, and the counts and the names of whoever is missing
+        a check-in. One read of the registrations answers all of it, so
+        reporting one requirement at a time would only send the organizer
+        back to the screen to discover the next.
+
+        Args:
+            tournament (Tournament): tournament being started
+        Raises:
+            ConflictException: at least one requirement is not met
+        """
+        reference = now()
+        failures: list[tuple[TournamentStartRefusal, str]] = []
+
+        if tournament.registration_closes_at >= reference:
+            failures.append(
+                (
+                    TournamentStartRefusal.REGISTRATIONS_STILL_OPEN,
+                    "registrations only close at "
+                    f"{_spelled(tournament.registration_closes_at)}",
                 )
             )
 
-        return awards
+        if tournament.starts_at >= reference:
+            failures.append(
+                (
+                    TournamentStartRefusal.BEFORE_START_TIME,
+                    f"the tournament only starts at {_spelled(tournament.starts_at)}",
+                )
+            )
+
+        registration_failures, details = self._registration_requirements(tournament)
+        failures.extend(registration_failures)
+
+        if not failures:
+            return
+
+        details["reasons"] = [refusal.value for refusal, _ in failures]
+
+        raise ConflictException(
+            "This tournament cannot be started yet: "
+            + "; ".join(message for _, message in failures)
+            + ".",
+            reason=failures[0][0].value,
+            details=details,
+        )
+
+    def _registration_requirements(
+        self, tournament: Tournament
+    ) -> tuple[list[tuple[TournamentStartRefusal, str]], dict]:
+        """Check the field of the tournament and describe what is missing.
+
+        Who counts as a player of the tournament is `Registration.is_active`,
+        the same rule the standings, the ranking and the seat count read: a
+        cancelled registration gave the seat back, and somebody waiting in the
+        queue or holding a seat they never confirmed was never in the field.
+        Only the active ones have to have checked in.
+
+        The names ride along because the count alone sends the organizer
+        hunting through the list. They are cut at PENDING_PLAYERS_NAMED, while
+        `pendingCheckIns` stays the real total, and `pendingPlayersTruncated`
+        says whether the list is the whole of it. The order is the order
+        people signed up, which is the order the screen already lists them in,
+        so the sentence does not reshuffle itself between two clicks.
+
+        Args:
+            tournament (Tournament): tournament being started
+        Returns:
+            tuple[list[tuple[TournamentStartRefusal, str]], dict]: the
+                requirements the field failed, and the details of the refusal
+        """
+        registrations = self._registrations_repo.list_by_tournament(
+            tournament_id=tournament.id
+        )
+        active = [entry for entry in registrations if entry.is_active()]
+
+        if not active:
+            return (
+                [
+                    (
+                        TournamentStartRefusal.NO_REGISTRATIONS,
+                        "nobody signed up for it",
+                    )
+                ],
+                {"activeRegistrations": 0, "pendingCheckIns": 0, "pendingPlayers": []},
+            )
+
+        pending = [
+            entry for entry in active if entry.status != RegistrationStatus.CHECKED_IN
+        ]
+        details = {
+            "activeRegistrations": len(active),
+            "pendingCheckIns": len(pending),
+            "pendingPlayers": [
+                {
+                    "registrationId": entry.id,
+                    "playerId": entry.player.id,
+                    "playerName": entry.player.name,
+                }
+                for entry in pending[:PENDING_PLAYERS_NAMED]
+            ],
+            "pendingPlayersTruncated": len(pending) > PENDING_PLAYERS_NAMED,
+        }
+
+        if not pending:
+            return ([], details)
+
+        return (
+            [
+                (
+                    TournamentStartRefusal.REGISTRATIONS_NOT_CHECKED_IN,
+                    f"{len(pending)} of the {len(active)} players have not "
+                    "checked in yet",
+                )
+            ],
+            details,
+        )
 
     @staticmethod
     def _require_finishable(tournament: Tournament) -> None:

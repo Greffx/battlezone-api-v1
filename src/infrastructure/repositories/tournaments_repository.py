@@ -11,11 +11,11 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.address import Address
 from application.domain.models.company import Company
-from application.domain.models.registration_placement import PlacementAward
+from application.domain.models.registration_placement import TournamentAward
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
-from infrastructure.db.queries.registration_queries import SET_REGISTRATION_PLACEMENT
+from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.tournament_queries import (
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
@@ -26,6 +26,7 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
     LIST_TOURNAMENTS_BY_ORGANIZER,
+    START_TOURNAMENT,
     UPDATE_TOURNAMENT,
     UPDATE_TOURNAMENT_STATUS,
 )
@@ -274,14 +275,54 @@ class TournamentsRepository:
                 f"Error while updating tournament status: {exc}"
             ) from exc
 
+    def start(self, tournament_id: int) -> Optional[Tournament]:
+        """Put a tournament under way, once and only once
+
+        The status change is conditional, exactly as the close is: the
+        statement only moves a tournament that is still `open`, so the second
+        of two clicks arriving together writes nothing and this answers None.
+        The guard lives in the WHERE and not in a read before the write
+        because a read would let both calls see `open` and both proceed.
+
+        Args:
+            tournament_id (int): tournament being started
+        Returns:
+            Optional[Tournament]: tournament as stored, now under way, or None
+                when it was not published any more — a draft, a cancelled or
+                finished one, or one somebody had already started
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(START_TOURNAMENT, {"id": tournament_id})
+
+                if cur.rowcount == 0:
+                    # Nothing was written, and the rollback frees the lock for
+                    # whoever is waiting behind this call.
+                    self._conn.rollback()
+                    return None
+
+                cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                row = cur.fetchone()
+                prizes = self._read_prizes(cur, tournament_id=tournament_id)
+                self._conn.commit()
+
+                return self._build_tournament(row=row, prizes=prizes)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while starting tournament: {exc}") from exc
+
     def finish(
-        self, *, tournament_id: int, awards: list[PlacementAward]
+        self, *, tournament_id: int, awards: list[TournamentAward]
     ) -> Optional[Tournament]:
-        """Close a tournament and pay the ranking points of its standings
+        """Close a tournament and pay the points and the coins it earned
 
         Everything happens in one transaction: a tournament closed with half
-        the points paid would be unrecoverable, since there is no way to tell
-        a score that was already added from one that was not.
+        the points paid, or with the coins credited and the placements
+        missing, would be unrecoverable — there is no way to tell a total that
+        was already added from one that was not.
 
         The status change comes first, and it is conditional. It is what makes
         closing idempotent: the statement only moves a tournament that is
@@ -291,8 +332,8 @@ class TournamentsRepository:
 
         Args:
             tournament_id (int): tournament being closed
-            awards (list[PlacementAward]): standings already priced, may be
-                empty for a tournament that scored nobody
+            awards (list[TournamentAward]): one priced award per player who
+                took part, may be empty for a tournament nobody played
         Returns:
             Optional[Tournament]: tournament as stored, now finished, or None
                 when it was already finished or cancelled
@@ -324,30 +365,33 @@ class TournamentsRepository:
             raise RepositoryException(f"Error while finishing tournament: {exc}") from exc
 
     @staticmethod
-    def _pay_awards(cur, *, tournament_id: int, awards: list[PlacementAward]) -> None:
-        """Write the standings and add the points, on the cursor that closes the tournament.
+    def _pay_awards(cur, *, tournament_id: int, awards: list[TournamentAward]) -> None:
+        """Write the awards and add the totals, on the cursor closing the tournament.
 
-        The placement statement is guarded by the tournament and by the status
-        of the registration, so a row that moved since the service validated
-        it is not placed. That has to abort the whole thing rather than pass
-        quietly: paying points to a player with no placement is worse than
-        answering an error to a request that raced.
+        The registration statement is guarded by the tournament and by the
+        status of the registration, so a row that moved since the service
+        priced it is not written. That has to abort the whole thing rather
+        than pass quietly: crediting a player whose registration no longer
+        exists is worse than answering an error to a request that raced.
 
         Args:
             cur: cursor already closing the tournament
-            tournament_id (int): tournament the standings belong to
-            awards (list[PlacementAward]): standings already priced
+            tournament_id (int): tournament the awards belong to
+            awards (list[TournamentAward]): one priced award per player who
+                took part
         Raises:
-            RepositoryException: a placement matched no active registration of
+            RepositoryException: an award matched no active registration of
                 this tournament
         """
         for award in awards:
             cur.execute(
-                SET_REGISTRATION_PLACEMENT,
+                SET_REGISTRATION_AWARD,
                 {
                     "id": award.registration_id,
                     "tournament_id": tournament_id,
                     "placement": award.placement,
+                    "points": award.points,
+                    "coins": award.coins,
                 },
             )
 
@@ -357,6 +401,13 @@ class TournamentsRepository:
                     f"registration of tournament {tournament_id}."
                 )
 
+            # A turnout below the floor of its category pays nothing to
+            # anybody, and most of the field never places: an award worth
+            # zero has no total to move, so it does not take the row lock on
+            # the player either.
+            if award.pays_nothing():
+                continue
+
             # Vencer o torneio conta como vitória; as demais colocações só
             # pontuam. Derrota não entra: ninguém "perde" por ficar em 3º.
             cur.execute(
@@ -364,7 +415,8 @@ class TournamentsRepository:
                 {
                     "id": award.player_id,
                     "points": award.points,
-                    "wins": 1 if award.placement == 1 else 0,
+                    "wins": 1 if award.grants_win() else 0,
+                    "coins": award.coins,
                 },
             )
 

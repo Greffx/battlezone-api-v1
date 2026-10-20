@@ -2,6 +2,9 @@
 @module: registration queries
 """
 
+from infrastructure.db.queries.player_queries import RANKED_PLAYERS
+from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+
 # Every read joins the player, so the domain registration always carries the
 # person behind it: the organizer list shows the contact data and the waitlist
 # notice needs the account to write to.
@@ -15,6 +18,8 @@ _REGISTRATION_COLUMNS = """
         r.tournament_id,
         r.status,
         r.placement,
+        r.points_awarded,
+        r.coins_awarded,
         r.registered_at,
         r.held_until,
         r.waitlist_notified_at,
@@ -26,7 +31,8 @@ _REGISTRATION_COLUMNS = """
         p.email AS player_email,
         p.phone AS player_phone,
         p.score AS player_score,
-        p.wins AS player_wins"""
+        p.wins AS player_wins,
+        p.coins AS player_coins"""
 
 _REGISTRATION_SOURCE = """
 
@@ -63,17 +69,58 @@ GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
       AND r.tournament_id = %(tournament_id)s
 """
 
+# The place the player holds in the public ranking, printed next to their name
+# in the list the organizer reads of who signed up ("#41 geral"). It is the
+# ranking's own fragment and not a count written again here, so the number on
+# this screen is the number the public table and the player's profile show.
+_PLAYER_POSITION_COLUMN = """,
+
+        ranked.position AS player_position"""
+
+# A LEFT JOIN, and the whole point of this read being one statement.
+#
+# Left, because a tournament is a list of who signed up and not a list of who
+# has points: most of a field has never placed in anything, and an inner join
+# would quietly drop every newcomer from the organizer's own screen. They come
+# back with a null position, which is what the ranking honestly says about
+# somebody on zero and what the column prints as "sem ranking".
+#
+# One join and not one read per row: the position of each player used to be
+# available only one player at a time, and a tournament of 32 players would
+# have been 32 extra queries to draw a single table.
+_PLAYER_POSITION_SOURCE = """
+    LEFT JOIN (
+""" + RANKED_PLAYERS + """
+    ) ranked
+        ON ranked.player_id = p.id
+"""
+
 # Oldest first, because the queue is read in the order people joined it.
-LIST_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
+#
+# `game` and `state` are the two optional filters of the ranking, riding in
+# from the fragment above. They travel as NULL, which is the unfiltered table:
+# the position beside a name on this screen is the overall one, the same the
+# ranking shows with no filter on.
+LIST_REGISTRATIONS_BY_TOURNAMENT = (
+    _REGISTRATION_COLUMNS
+    + _PLAYER_POSITION_COLUMN
+    + _REGISTRATION_SOURCE
+    + _PLAYER_POSITION_SOURCE
+    + """
     WHERE r.tournament_id = %(tournament_id)s
       AND (%(status)s IS NULL OR r.status = %(status)s)
     ORDER BY r.registered_at, r.id
 """
+)
 
 # What the "my registrations" screen prints about each tournament. It rides
 # along with the registration instead of costing one request per row, and it
 # stays a summary: a player scanning the list wants the name, when it starts
 # and which store it is in, not the whole tournament.
+#
+# The stored status and the sign-up deadline are not printed: they are the
+# two columns Tournament.effective_status needs, so the row can say the
+# tournament is being played instead of repeating the `open` in the column.
 _TOURNAMENT_SUMMARY_COLUMNS = """,
 
         t.name AS tournament_name,
@@ -82,9 +129,12 @@ _TOURNAMENT_SUMMARY_COLUMNS = """,
         t.entry_fee AS tournament_entry_fee,
         t.starts_at AS tournament_starts_at,
         t.ends_at AS tournament_ends_at,
+        t.registration_closes_at AS tournament_registration_closes_at,
+        t.status AS tournament_status,
 
         c.name AS store_name,
-        a.city AS store_city"""
+        a.city AS store_city,
+        a.state AS store_state"""
 
 _TOURNAMENT_SUMMARY_SOURCE = """
     JOIN tournament t
@@ -111,6 +161,113 @@ LIST_REGISTRATIONS_BY_PLAYER = (
 """
 )
 
+# What "this player played that tournament" means, in one place.
+#
+# Only finished tournaments, which is also what the ranking counts: a
+# tournament still to be played is not a result, and a history is a record of
+# what somebody did. Only registrations that really played, mirroring
+# Registration.is_active: a cancelled one gave the seat back, and a waitlisted
+# or holding one never sat down.
+#
+# It is a constant and not three lines copied into each statement for the same
+# reason ACTIVE_REGISTRATION_STATUSES is one: the public profile reads these
+# registrations twice — once for the rows it prints and once for the counters
+# and the points curve it draws — and two spellings of the same rule would let
+# the header say "4 tournaments" over a list of three.
+_PLAYED_BY_PLAYER_FILTER = f"""
+    WHERE r.player_id = %(player_id)s
+      AND t.status = 'finished'
+      AND r.status IN {ACTIVE_REGISTRATION_STATUSES}
+"""
+
+# The public history of a player: the same read as above, narrowed to what a
+# visitor is allowed to see. It is built from the same two fragments on
+# purpose — a second hand-written SQL would be free to drift from the private
+# list, and then the player and the visitor would be told different things
+# about the same afternoon.
+#
+# Ordered by the date of the tournament and not by when the player signed up,
+# because a history reads as "what I played, latest first". The id breaks the
+# tie so two tournaments on the same day keep a stable order between reads.
+LIST_PLAYED_REGISTRATIONS_BY_PLAYER = (
+    _REGISTRATION_COLUMNS
+    + _TOURNAMENT_SUMMARY_COLUMNS
+    + _REGISTRATION_SOURCE
+    + _TOURNAMENT_SUMMARY_SOURCE
+    + _PLAYED_BY_PLAYER_FILTER
+    + """
+    ORDER BY t.starts_at DESC, t.id DESC
+    LIMIT %(limit)s
+"""
+)
+
+# The three facts the header and the chart of a profile are made of: when each
+# tournament was played, what it paid and where the player finished. Same
+# filter as the history above, so the counters can never describe a different
+# set of tournaments than the list does.
+#
+# Three columns and no cap, where the history has a summary of every
+# tournament and a LIMIT. The cap exists so a visitor is not handed years of
+# rows, but a running total that started halfway through a career would be
+# wrong rather than short, and "tournaments played" would stop at fifty. Three
+# narrow columns are cheap enough to read whole.
+#
+# Oldest first, because a points curve is read left to right and the total is
+# accumulated in that order. The id breaks the tie, as in the history.
+#
+# The company and the address are not joined: nothing here is about the store.
+# The podium and the running total are counted in Python and not by the
+# database, so the two travel with the rule that defines them — a podium is
+# the top three of a tournament, which is product knowledge and not SQL.
+LIST_PLAYED_RESULTS_BY_PLAYER = (
+    """
+    SELECT
+        t.starts_at,
+        r.placement,
+        r.points_awarded
+
+    FROM registration r
+
+    JOIN tournament t
+        ON t.id = r.tournament_id
+"""
+    + _PLAYED_BY_PLAYER_FILTER
+    + """
+    ORDER BY t.starts_at ASC, t.id ASC
+"""
+)
+
+# The rows a batch check-in names, read before anything is written so the
+# service can refuse the whole call over a registration that cannot be checked
+# in. The tournament is in the WHERE, not only the ids: a request may not reach
+# into another organizer's tournament by guessing registration ids.
+#
+# Same order as the organizer listing — oldest sign-up first — because these
+# rows end up in the answer and in the refusal, and the screen reads them in
+# the order it already shows.
+LIST_REGISTRATIONS_BY_IDS = REGISTRATION_WITH_PLAYER + """
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.id = ANY(%(ids)s)
+    ORDER BY r.registered_at, r.id
+"""
+
+# The batch check-in itself: one statement for the whole selection, so the
+# organizer ticking twelve names gets twelve rows or none.
+#
+# `status = 'confirmed'` is the guard, and it is what makes the write safe
+# rather than merely short. The service already refused the call if any named
+# registration was not confirmed, but a player can cancel in between: then the
+# row is skipped here, the row count comes back lower than the selection, and
+# the repository gives up on the transaction instead of reporting a check-in
+# that did not happen.
+CHECK_IN_REGISTRATIONS = """
+    UPDATE registration
+    SET status = 'checked_in'
+    WHERE tournament_id = %(tournament_id)s
+      AND id = ANY(%(ids)s)
+      AND status = 'confirmed'
+"""
+
 LIST_WAITLISTED_REGISTRATIONS = REGISTRATION_WITH_PLAYER + """
     WHERE r.tournament_id = %(tournament_id)s
       AND r.status = 'waitlisted'
@@ -120,12 +277,12 @@ LIST_WAITLISTED_REGISTRATIONS = REGISTRATION_WITH_PLAYER + """
 # Mirrors Registration.occupies_seat: whoever is confirmed or checked in holds
 # a seat, and so does a hold that has not run out yet. An expired hold holds
 # nothing, which is why this cannot be a plain status filter.
-COUNT_OCCUPIED_SEATS = """
+COUNT_OCCUPIED_SEATS = f"""
     SELECT COUNT(*) AS total
     FROM registration
     WHERE tournament_id = %(tournament_id)s
       AND (
-        status IN ('confirmed', 'checked_in')
+        status IN {ACTIVE_REGISTRATION_STATUSES}
         OR (status = 'held' AND held_until > %(now)s)
       )
 """
@@ -161,16 +318,25 @@ REACTIVATE_REGISTRATION = """
 """
 
 # Written when the organizer closes the tournament, inside the transaction
-# that pays the ranking points. The tournament and the status are in the WHERE
-# so the statement cannot place a registration of another tournament, or one
-# that stopped being active between the validation and the write: the
-# repository reads the row count and gives up on the whole transaction.
-SET_REGISTRATION_PLACEMENT = """
+# that pays the ranking points and the coins. The tournament and the status
+# are in the WHERE so the statement cannot place a registration of another
+# tournament, or one that stopped being active between the validation and the
+# write: the repository reads the row count and gives up on the whole
+# transaction.
+#
+# The placement and the two amounts travel together because they are one
+# fact: what this registration earned. The amounts are written even when they
+# are zero and even for a player who did not place, so that a registration of
+# a finished tournament always states what it paid, instead of leaving "paid
+# nothing" and "never closed" sharing the same value.
+SET_REGISTRATION_AWARD = f"""
     UPDATE registration
-    SET placement = %(placement)s
+    SET placement = %(placement)s,
+        points_awarded = %(points)s,
+        coins_awarded = %(coins)s
     WHERE id = %(id)s
       AND tournament_id = %(tournament_id)s
-      AND status IN ('confirmed', 'checked_in')
+      AND status IN {ACTIVE_REGISTRATION_STATUSES}
 """
 
 MARK_WAITLIST_NOTIFIED = """

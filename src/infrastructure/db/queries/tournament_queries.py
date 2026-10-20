@@ -2,6 +2,8 @@
 @module: tournament queries
 """
 
+from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+
 # Every read joins the company and its address, so the domain tournament always
 # carries them. The column list and the source are separate constants because
 # the public listing has to slot its distance column and the lateral that
@@ -47,7 +49,7 @@ _TOURNAMENT_COLUMNS = """
         a.zip_code,
 """
 
-_TOURNAMENT_SOURCE = """
+_TOURNAMENT_SOURCE = f"""
     FROM tournament t
 
     JOIN company c
@@ -66,7 +68,7 @@ _TOURNAMENT_SOURCE = """
         FROM registration r
         WHERE r.tournament_id = t.id
           AND (
-            r.status IN ('confirmed', 'checked_in')
+            r.status IN {ACTIVE_REGISTRATION_STATUSES}
             OR (r.status = 'held' AND r.held_until > LOCALTIMESTAMP)
           )
     ) seats ON TRUE
@@ -260,6 +262,23 @@ FINISH_TOURNAMENT = """
     SET status = 'finished'
     WHERE id = %(id)s
       AND status NOT IN ('finished', 'cancelled')
+"""
+
+# The status change that puts a tournament under way, written the same way the
+# close is and for the same reason: two clicks on "start" would both read
+# `open` and both pass the validation, and the second one has to write
+# nothing. Only a published tournament moves, which is what refuses a draft, a
+# cancelled or finished one, and one that is already running — the row count
+# says whether this call is the one that started it.
+#
+# `in_progress` is a stored status from here on. Nothing derives it from the
+# clock any more, so this statement is the only way a tournament ever reaches
+# it, and the close is the only way out.
+START_TOURNAMENT = """
+    UPDATE tournament
+    SET status = 'in_progress'
+    WHERE id = %(id)s
+      AND status = 'open'
 """
 
 # Taken inside the transaction that claims a seat. Two players clicking at the

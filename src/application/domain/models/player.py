@@ -22,3 +22,17 @@ class Player(BaseModel):
     phone: Optional[str] = None
     score: int = 0
     wins: int = 0
+    # Coins are the currency of the profile shop, credited when a tournament
+    # is closed. Like `score`, this is a denormalized total: the credits
+    # themselves live one per registration, in `coins_awarded`.
+    coins: int = 0
+    # The place this player holds in the public ranking, counted by the
+    # ranking itself and not stored anywhere: it is carried only by the reads
+    # that join it, which today means the list the organizer reads of who
+    # signed up for their tournament.
+    #
+    # None is what the ranking answers about anybody who has never scored, and
+    # it is also what a read that did not join the ranking leaves here. The two
+    # are the same statement — "there is no position to print" — and no caller
+    # may conclude from a None that the player is unranked unless it asked.
+    position: Optional[int] = None

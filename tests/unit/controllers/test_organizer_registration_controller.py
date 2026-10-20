@@ -14,7 +14,8 @@ from api.validation.user_auth import get_current_user
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
-from application.domain.models.registration import Registration
+from api.schemas.registration_request_schemas import MAX_BATCH_CHECK_IN
+from application.domain.models.registration import BatchCheckIn, Registration
 from application.domain.models.user import User
 from main import app
 from utils.exceptions.common_exceptions import (
@@ -139,6 +140,44 @@ class TestOrganizerRegistrationController(TestCase):
             LOGGED_ORGANIZER, tournament_id=30, status=RegistrationStatus.WAITLISTED
         )
 
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_the_list_prints_the_ranking_of_each_player(self, mock_service_cls):
+        """The screen has a RANKING column, and it reads "#41 geral": the
+        place the player holds in the public ranking and the points behind it
+        travel with every row of the list, so the organizer can see who is
+        turning up before a single match is played."""
+        mock_service = MagicMock()
+        mock_service.list_tournament_registrations.return_value = [
+            _registration(
+                player=Player(id=40, user_id=2, name="Gilson", score=1200, position=41)
+            )
+        ]
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/organizers/me/tournaments/30/registrations").json()[0]
+
+        self.assertEqual(body["playerPosition"], 41)
+        self.assertEqual(body["playerScore"], 1200)
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_a_player_who_never_scored_is_still_on_the_list(self, mock_service_cls):
+        """Most of a field has never placed in anything, and they signed up
+        all the same. The row is there with a null position, which the screen
+        prints as "sem ranking" — leaving them out would mean an organizer
+        counting heads against a list shorter than their tournament."""
+        mock_service = MagicMock()
+        mock_service.list_tournament_registrations.return_value = [
+            _registration(player=Player(id=40, user_id=2, name="Gilson"))
+        ]
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/organizers/me/tournaments/30/registrations").json()
+
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0]["playerId"], 40)
+        self.assertIsNone(body[0]["playerPosition"])
+        self.assertEqual(body[0]["playerScore"], 0)
+
     def test_get_tournament_registrations_rejects_an_unknown_status(self):
         """A status outside the enum never reaches the service"""
         response = self.client.get(
@@ -242,3 +281,121 @@ class TestOrganizerRegistrationController(TestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+
+class TestBatchCheckInController(TestCase):
+    """The route the player screen uses to wave a whole field in at once"""
+
+    def setUp(self):
+        self.client = TestClient(app)
+        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def _post(self, body: dict):
+        """Call the batch check-in route with this body."""
+        return self.client.post(
+            "/organizers/me/tournaments/30/registrations/check-in", json=body
+        )
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_the_batch_answers_what_it_changed(self, mock_service_cls):
+        """Two lists, because "it worked" and "it was already like that" are
+        different answers: the screen redraws the rows this call moved and
+        leaves the rest alone."""
+        mock_service = MagicMock()
+        mock_service.check_in_registrations.return_value = BatchCheckIn(
+            checked_in=[_registration(status=RegistrationStatus.CHECKED_IN)],
+            already_checked_in=[
+                _registration(id=51, status=RegistrationStatus.CHECKED_IN)
+            ],
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self._post({"registrationIds": [50, 51]})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["checkedIn"][0]["id"], 50)
+        self.assertEqual(response.json()["checkedIn"][0]["status"], "checked_in")
+        self.assertEqual(response.json()["alreadyCheckedIn"], [51])
+        called = mock_service.check_in_registrations.call_args
+        self.assertEqual(called.args, (LOGGED_ORGANIZER,))
+        self.assertEqual(called.kwargs["tournament_id"], 30)
+        self.assertEqual(called.kwargs["registration_ids"], [50, 51])
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_an_empty_selection_is_refused_before_the_service(self, mock_service_cls):
+        """Nothing to check in is a malformed request, not an empty success"""
+        response = self._post({"registrationIds": []})
+
+        self.assertEqual(response.status_code, 422)
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_a_selection_past_the_cap_is_refused(self, mock_service_cls):
+        """A batch is a screen full of names, not an import: the cap stops one
+        request from writing an unbounded number of rows in one transaction"""
+        response = self._post({"registrationIds": list(range(1, MAX_BATCH_CHECK_IN + 2))})
+
+        self.assertEqual(response.status_code, 422)
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_a_row_that_cannot_be_checked_in_answers_409(self, mock_service_cls):
+        """All or nothing, and the refusal carries the identifier the screen
+        switches on plus the rows in the way. Matching the English sentence
+        would break the Portuguese screen on the next rewording."""
+        mock_service = MagicMock()
+        mock_service.check_in_registrations.side_effect = ConflictException(
+            "1 of the 2 registrations cannot be checked in.",
+            reason="registrations_not_confirmed",
+            details={"refused": [{"registrationId": 51, "status": "cancelled"}]},
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self._post({"registrationIds": [50, 51]})
+
+        self.assertEqual(response.status_code, 409)
+        result = response.json()["resultData"]
+        self.assertEqual(result["reason"], "registrations_not_confirmed")
+        self.assertEqual(result["details"]["refused"][0]["registrationId"], 51)
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_a_registration_of_another_tournament_answers_404(self, mock_service_cls):
+        """Guessing registration ids does not reach another tournament"""
+        mock_service = MagicMock()
+        mock_service.check_in_registrations.side_effect = NotFoundException(
+            "Registration(s) 999 are not part of this tournament."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self._post({"registrationIds": [999]})
+
+        self.assertEqual(response.status_code, 404)
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_the_route_requires_a_token(self, mock_service_cls):
+        """It writes to a tournament, so it is as private as the rest"""
+        app.dependency_overrides.clear()
+
+        response = self._post({"registrationIds": [50]})
+
+        self.assertEqual(response.status_code, 401)
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_an_ordinary_refusal_still_carries_no_reason(self, mock_service_cls):
+        """The two new fields of resultData are left out of every refusal that
+        does not set them, so an error answered before they existed looks
+        exactly as it did."""
+        mock_service = MagicMock()
+        mock_service.check_in_registrations.side_effect = NotFoundException(
+            "Registration not found."
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self._post({"registrationIds": [50]})
+
+        self.assertEqual(
+            sorted(response.json()["resultData"]), ["code", "description", "responseId"]
+        )

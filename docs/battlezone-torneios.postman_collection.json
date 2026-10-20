@@ -403,6 +403,28 @@
           "response": []
         },
         {
+          "name": "Iniciar torneio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/start",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "start"
+              ]
+            },
+            "description": "Sai de `open` para `in_progress`. E a unica forma de gravar `in_progress`: o relogio nao deriva mais esse status.\n\nExige, nesta ordem: inscricoes encerradas, data de inicio no passado, pelo menos um inscrito e check-in de todos eles. A recusa (409) devolve `resultData.reason` com um identificador estavel (`tournament_not_published`, `tournament_already_started`, `tournament_cancelled`, `tournament_finished`, `registrations_still_open`, `before_start_time`, `no_registrations`, `registrations_not_checked_in`) e `resultData.details.reasons` com todos os requisitos que falharam.\n\nQuando falta check-in, `details` traz `pendingCheckIns` (total), `activeRegistrations` e `pendingPlayers` (nome, playerId e registrationId, em ordem de inscricao, no maximo 10, com `pendingPlayersTruncated` dizendo se a lista foi cortada).\n\nIdempotente: dois cliques iniciam uma vez so."
+          },
+          "response": []
+        },
+        {
           "name": "Encerrar torneio (lancar colocacoes)",
           "request": {
             "method": "POST",
@@ -613,6 +635,43 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": \"checked_in\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check-in em lote",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/registrations/check-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "check-in"
+              ]
+            },
+            "description": "Check-in de varias inscricoes de uma vez, numa transacao. Ate 200 ids, repetidos sao colapsados.\n\nTudo ou nada: se alguma inscricao nao estiver `confirmed`, responde 409 com `resultData.reason` = `registrations_not_confirmed` e `resultData.details.refused` nomeando as linhas, e nada e gravado.\n\nQuem ja estava `checked_in` nao derruba o lote: volta em `alreadyCheckedIn`, separado do que foi alterado.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"registrationIds\": [\n    1,\n    2,\n    3\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
