@@ -7,12 +7,13 @@ Translates the registration domain model into the player and organizer response 
 from api.schemas.registration_response_schemas import (
     PlayerRegistrationListResponse,
     PlayerRegistrationResponse,
+    RegistrationBatchCheckInResponse,
     RegistrationResponse,
     RegistrationTournamentResponse,
     TournamentRegistrationResponse,
 )
 from application.domain.models.player_registration import PlayerRegistration
-from application.domain.models.registration import Registration
+from application.domain.models.registration import BatchCheckIn, Registration
 
 
 def to_response(registration: Registration) -> RegistrationResponse:
@@ -47,10 +48,37 @@ def to_tournament_response(registration: Registration) -> TournamentRegistration
         player_name=registration.player.name,
         player_email=registration.player.email,
         player_phone=registration.player.phone,
+        # The ranking column of the screen. The position is None for a player
+        # who never scored, and also for the read that did not join the
+        # ranking: either way there is no place to print.
+        player_position=registration.player.position,
+        player_score=registration.player.score,
         status=registration.status.value,
         placement=registration.placement,
         registered_at=registration.registered_at,
         held_until=registration.held_until,
+    )
+
+
+def to_batch_check_in_response(
+    batch: BatchCheckIn,
+) -> RegistrationBatchCheckInResponse:
+    """Map what a batch check-in did to the organizer DTO.
+
+    Args:
+        batch (BatchCheckIn): registrations this call checked in, and the ones
+            that were already checked in
+    Returns:
+        RegistrationBatchCheckInResponse: the rows that changed, in full, and
+            the ids of the rows that were already in place
+    """
+    return RegistrationBatchCheckInResponse(
+        checked_in=[
+            to_tournament_response(registration) for registration in batch.checked_in
+        ],
+        already_checked_in=[
+            registration.id for registration in batch.already_checked_in
+        ],
     )
 
 
@@ -74,6 +102,12 @@ def to_player_registration_response(
         status=registration.status.value,
         registered_at=registration.registered_at,
         held_until=registration.held_until,
+        placement=registration.placement,
+        # What this tournament paid, read off the registration row. The
+        # balance the player carries around is a different number and is not
+        # published here.
+        points_awarded=registration.points_awarded,
+        coins_awarded=registration.coins_awarded,
         tournament=RegistrationTournamentResponse(
             id=tournament.id,
             name=tournament.name,
@@ -82,6 +116,8 @@ def to_player_registration_response(
             entry_fee=tournament.entry_fee,
             starts_at=tournament.starts_at,
             ends_at=tournament.ends_at,
+            # The clock decides, not the column: see effective_status.
+            status=tournament.effective_status().value,
             store_name=tournament.store_name,
             store_city=tournament.store_city,
         ),

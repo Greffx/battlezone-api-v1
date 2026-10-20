@@ -5,9 +5,19 @@
 import logging
 from typing import Optional
 
+from application.domain.enums.card_game import CardGame
+from application.domain.models.player_profile import (
+    PlayerGamePosition,
+    PlayerPointsEntry,
+    PlayerProfile,
+    PlayerSearchResult,
+)
+from application.domain.models.player_registration import PlayedResult
 from application.domain.models.ranking_entry import PlayerStanding, RankingEntry
 from application.domain.models.user import User
+from infrastructure.repositories.achievements_repository import AchievementsRepository
 from infrastructure.repositories.players_repository import PlayersRepository
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
@@ -17,23 +27,101 @@ logger = logging.getLogger(__name__)
 # changes only when a tournament is closed would cost more than it returns.
 RANKING_SIZE = 100
 
+# How many tournaments a public profile lists. Capped for the same reason the
+# ranking is: a profile is read from the top, and somebody who plays every
+# weekend would otherwise hand every visitor years of rows.
+PROFILE_HISTORY_SIZE = 50
+
+# How many hits the search answers with. It feeds a dropdown under the
+# magnifier in the navbar, and a dropdown nobody scrolls: whoever typed sees
+# the ten most likely people and refines the text instead of paging.
+PLAYER_SEARCH_SIZE = 10
+
+
+def _overall_position(positions: list[PlayerGamePosition]) -> Optional[int]:
+    """Pick the overall place out of the slices of the ranking.
+
+    The profile answers one position and a list of them, and the single one is
+    taken from the list instead of being read again: two reads could not
+    disagree about a number, but they would be two round trips for one fact,
+    and the day the overall slice stops being computed the same way the field
+    would quietly keep the old answer.
+
+    Args:
+        positions (list[PlayerGamePosition]): slices the player appears in
+    Returns:
+        Optional[int]: the overall position, or None when the player has not
+            scored anywhere
+    """
+    return next(
+        (slice_.position for slice_ in positions if slice_.game is None), None
+    )
+
+
+def _to_points_over_time(results: list[PlayedResult]) -> list[PlayerPointsEntry]:
+    """Turn what each tournament paid into the curve of the score.
+
+    The running total is accumulated here and not by the database, because the
+    rows arrive in the one order that makes it meaningful and summing them is
+    a single pass: a window function would be a second way of saying the same
+    thing. The results come oldest first, so each entry carries everything the
+    player had earned by the end of that afternoon.
+
+    Args:
+        results (list[PlayedResult]): tournaments played, oldest first
+    Returns:
+        list[PlayerPointsEntry]: one entry per tournament, in the same order,
+            empty for a player who never played
+    """
+    series = []
+    total = 0
+
+    for result in results:
+        total += result.points_awarded
+        series.append(
+            PlayerPointsEntry(
+                date=result.starts_at.date(),
+                points=result.points_awarded,
+                total=total,
+            )
+        )
+
+    return series
+
 
 class PlayersService:
     """Player service class"""
 
-    def __init__(self, repo: Optional[PlayersRepository] = None):
+    def __init__(
+        self,
+        repo: Optional[PlayersRepository] = None,
+        registrations_repo: Optional[RegistrationsRepository] = None,
+        achievements_repo: Optional[AchievementsRepository] = None,
+    ):
         self._repo = repo or PlayersRepository()
+        self._registrations_repo = registrations_repo or RegistrationsRepository()
+        self._achievements_repo = achievements_repo or AchievementsRepository()
 
-    def list_ranking(self) -> list[RankingEntry]:
+    def list_ranking(
+        self, *, game: Optional[CardGame] = None, state: Optional[str] = None
+    ) -> list[RankingEntry]:
         """List the players who scored, best first
 
         Open to anyone: the ranking is part of what the platform shows a
         visitor deciding whether to play here.
 
+        A game or a state narrows it to what was won there, and the overall
+        ranking is the same query with neither filter: one source for every
+        version of the table, so "1st at Magic" and "1st overall" can never be
+        computed two different ways.
+
+        Args:
+            game (Optional[CardGame]): count only tournaments of this game
+            state (Optional[str]): count only tournaments hosted in this state
         Returns:
             list[RankingEntry]: top of the ranking, empty while nobody scored
         """
-        return self._repo.list_ranking(limit=RANKING_SIZE)
+        return self._repo.list_ranking(limit=RANKING_SIZE, game=game, state=state)
 
     def get_standing(self, user: User) -> PlayerStanding:
         """Read the standing of the logged-in player
@@ -54,9 +142,99 @@ class PlayersService:
         return PlayerStanding(
             player_id=player.id,
             name=player.name,
+            # The denormalized totals on the player row, not a sum over the
+            # registrations: this is the screen the navbar reads on every
+            # page, and the closing transaction is what keeps them true.
             score=player.score,
             wins=player.wins,
+            coins=player.coins,
             # None while the player has not scored: the ranking only lists
             # who has points, so there is no place to report yet.
             position=self._repo.get_position(player_id=player.id),
         )
+
+    def get_public_profile(self, player_id: int) -> PlayerProfile:
+        """Read the public profile of a player, with what they have played
+
+        Open to anyone: it is the page a visitor lands on from the ranking.
+        Everything a login would add — the e-mail and the phone copied from
+        the account, and the coin balance — stays out, which is why this
+        answers a `PlayerProfile` and not the player row.
+
+        The history is the same read the player gets of their own
+        registrations, narrowed to finished tournaments they really played and
+        capped at `PROFILE_HISTORY_SIZE`. The counters and the points curve
+        are built from a second, uncapped read of the very same registrations,
+        so the header cannot describe a different set of afternoons than the
+        list below it.
+
+        Args:
+            player_id (int): player id, as the ranking reports it
+        Returns:
+            PlayerProfile: the player, their standing in every slice of the
+                ranking, what they have played and what they have earned, with
+                empty lists and zeroed counters when they never played
+        Raises:
+            NotFoundException: there is no player with this id
+        """
+        player = self._repo.get_by_id(player_id=player_id)
+
+        if not player:
+            raise NotFoundException("Player not found.")
+
+        # Every slice of the ranking the player is in, read through the query
+        # the ranking itself uses: the overall place and one per game they
+        # have points in. Empty for somebody on zero.
+        positions = self._repo.list_positions(player_id=player.id)
+
+        # Every tournament they played, oldest first. The counters and the
+        # curve are three answers to one read, instead of three statements
+        # free to count three different things.
+        results = self._registrations_repo.list_played_results_by_player(
+            player_id=player.id
+        )
+
+        return PlayerProfile(
+            player_id=player.id,
+            name=player.name,
+            # The denormalized totals on the player row, the same numbers
+            # `/players/me` reports, so a player and a visitor never read two
+            # different scores for the same person.
+            score=player.score,
+            wins=player.wins,
+            # None while the player has not scored: the ranking only lists
+            # who has points, so there is no place to report yet.
+            position=_overall_position(positions),
+            positions=positions,
+            tournaments_played=len(results),
+            # The rule is on the result and not spelled out here: a podium is
+            # the top three of a tournament, wherever the question is asked.
+            podiums=sum(1 for result in results if result.is_podium()),
+            points_over_time=_to_points_over_time(results),
+            # Read from the table, which has no rows for anybody yet. An empty
+            # list is the answer, and a profile that made one up would be
+            # claiming something the player never did.
+            achievements=self._achievements_repo.list_by_player(player_id=player.id),
+            history=self._registrations_repo.list_played_by_player(
+                player_id=player.id, limit=PROFILE_HISTORY_SIZE
+            ),
+        )
+
+    def search_by_name(self, term: str) -> list[PlayerSearchResult]:
+        """Find players by a piece of their name, best scored first
+
+        Open to anyone, like the ranking and the profile it leads to: it is
+        how a visitor gets from a name they heard at the store to the page
+        about that person.
+
+        The minimum length is enforced before this, by the request schema: one
+        letter would match most of the platform, and a cap of ten would then
+        answer ten arbitrary people instead of the right ones.
+
+        Args:
+            term (str): text typed in the search box
+        Returns:
+            list[PlayerSearchResult]: players found, capped at
+                `PLAYER_SEARCH_SIZE`, empty when nobody matches
+        """
+        return self._repo.search_by_name(term=term, limit=PLAYER_SEARCH_SIZE)

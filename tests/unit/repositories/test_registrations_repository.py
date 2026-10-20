@@ -11,7 +11,20 @@ import pytest
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
-from infrastructure.db.queries.registration_queries import COUNT_OCCUPIED_SEATS
+from application.domain.enums.tournament_status import TournamentStatus
+from infrastructure.db.queries.player_queries import (
+    GET_PLAYER_POSITION,
+    RANKED_PLAYERS,
+)
+from infrastructure.db.queries.registration_queries import (
+    CHECK_IN_REGISTRATIONS,
+    COUNT_OCCUPIED_SEATS,
+    LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
+    LIST_PLAYED_RESULTS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_IDS,
+    LIST_REGISTRATIONS_BY_TOURNAMENT,
+)
+from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
 from infrastructure.db.queries.tournament_queries import LOCK_TOURNAMENT
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.exceptions.common_exceptions import RepositoryException
@@ -102,7 +115,15 @@ class TestRegistrationsRepository(TestCase):
 
         self.assertEqual(len(result), 1)
         params = self._cursor_mock.execute.call_args.args[1]
-        self.assertEqual(params, {"tournament_id": 30, "status": "waitlisted"})
+        self.assertEqual(
+            params,
+            {
+                "tournament_id": 30,
+                "status": "waitlisted",
+                "game": None,
+                "state": None,
+            },
+        )
 
     def test_list_by_tournament_without_a_status(self):
         """A missing filter is sent as None, so the query ignores it"""
@@ -112,6 +133,77 @@ class TestRegistrationsRepository(TestCase):
 
         params = self._cursor_mock.execute.call_args.args[1]
         self.assertIsNone(params["status"])
+
+    def test_the_status_filter_still_decides_who_is_listed(self):
+        """The ranking join was added to this read, and it changed nothing
+        about what the read is for: the organizer still opens the screen on
+        one status at a time — the waitlist, who is checked in — and the
+        filter is still the only thing that narrows the list."""
+        self._cursor_mock.fetchall.return_value = [self.registration_row]
+
+        self.sut.list_by_tournament(
+            tournament_id=30, status=RegistrationStatus.CHECKED_IN
+        )
+
+        query, params = self._cursor_mock.execute.call_args.args
+        self.assertEqual(params["status"], "checked_in")
+        self.assertIn("(%(status)s IS NULL OR r.status = %(status)s)", query)
+
+    def test_list_by_tournament_carries_the_ranking_position(self):
+        """The screen prints "#41 geral" beside every name, so the place each
+        player holds in the ranking has to arrive with the registration. It is
+        read off the joined column and lands on the player."""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.registration_row, "player_position": 41}
+        ]
+
+        result = self.sut.list_by_tournament(tournament_id=30)
+
+        self.assertEqual(result[0].player.position, 41)
+        self.assertEqual(result[0].player.score, 12)
+
+    def test_a_player_who_never_scored_is_listed_without_a_position(self):
+        """What the LEFT JOIN is for. Most of a field has never placed in
+        anything, and an inner join would drop every one of them from the
+        organizer's own list of who signed up. They come back with a null
+        position, which the column prints as "sem ranking"."""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.registration_row, "player_position": None}
+        ]
+
+        result = self.sut.list_by_tournament(tournament_id=30)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].player.id, 40)
+        self.assertIsNone(result[0].player.position)
+
+    def test_the_whole_list_is_read_in_a_single_query(self):
+        """The position used to be answerable one player at a time only. Asked
+        that way, a tournament of 32 players would be 32 extra round trips to
+        draw one table, and the screen would get slower the fuller the
+        tournament got."""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.registration_row, "player_position": position}
+            for position in (41, None, 7)
+        ]
+
+        result = self.sut.list_by_tournament(tournament_id=30)
+
+        self.assertEqual([row.player.position for row in result], [41, None, 7])
+        self._cursor_mock.execute.assert_called_once()
+        self._cursor_mock.fetchall.assert_called_once()
+
+    def test_the_other_reads_of_a_registration_do_not_join_the_ranking(self):
+        """Only the organizer list needs the position, and the ranking is an
+        aggregate over every registration ever paid: putting it in the read
+        that the sign-up flow uses would charge every new registration for a
+        number nobody is printing. A row without the column is not a crash."""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        result = self.sut.get_by_id(registration_id=50)
+
+        self.assertNotIn("player_position", self.registration_row)
+        self.assertIsNone(result.player.position)
 
     def test_list_by_player_builds_the_tournament_summary(self):
         """The joined tournament and store become the summary of the row"""
@@ -130,6 +222,41 @@ class TestRegistrationsRepository(TestCase):
         self.assertEqual(result[0].tournament.store_name, "Loja Ferro")
         self.assertEqual(result[0].tournament.store_city, "Porto Alegre")
 
+    def test_list_by_player_carries_the_columns_the_clock_needs(self):
+        """The summary has to be able to answer its own effective status, and
+        the only way is to bring the stored status and the sign-up deadline
+        along in the same row. Left out, every row of the screen would read
+        whatever the column says and a tournament being played would show as
+        still open."""
+        self._cursor_mock.fetchall.return_value = [self.player_registration_row]
+
+        result = self.sut.list_by_player(player_id=40)
+
+        self.assertEqual(result[0].tournament.status, TournamentStatus.OPEN)
+        self.assertEqual(
+            result[0].tournament.registration_closes_at, datetime(2099, 10, 4, 20)
+        )
+        self.assertEqual(result[0].tournament.effective_status(), TournamentStatus.OPEN)
+
+    def test_list_by_player_carries_what_each_tournament_paid(self):
+        """What the player earned is already on the registration row, and the
+        history screen is built from it. If the build dropped these three the
+        endpoint could never show a result, however complete the database is."""
+        self._cursor_mock.fetchall.return_value = [
+            {
+                **self.player_registration_row,
+                "placement": 2,
+                "points_awarded": 120,
+                "coins_awarded": 45,
+            }
+        ]
+
+        result = self.sut.list_by_player(player_id=40)
+
+        self.assertEqual(result[0].registration.placement, 2)
+        self.assertEqual(result[0].registration.points_awarded, 120)
+        self.assertEqual(result[0].registration.coins_awarded, 45)
+
     def test_list_by_player_is_read_with_the_player_alone(self):
         """The list travels with the player id as a named parameter"""
         self._cursor_mock.fetchall.return_value = []
@@ -145,6 +272,91 @@ class TestRegistrationsRepository(TestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.list_by_player(player_id=40)
+
+    def test_list_played_by_player_reads_the_public_history(self):
+        """The public profile is built from the very same row as the player's
+        own list, so the two can never tell different stories about the same
+        afternoon. The player id and the cap travel as named parameters."""
+        self._cursor_mock.fetchall.return_value = [self.player_registration_row]
+
+        result = self.sut.list_played_by_player(player_id=40, limit=50)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].tournament.id, 30)
+        self.assertEqual(result[0].tournament.store_state, "RS")
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args[1],
+            {"player_id": 40, "limit": 50},
+        )
+
+    def test_list_played_by_player_asks_only_for_tournaments_really_played(self):
+        """A cancelled seat was never disputed and an unfinished tournament is
+        not a result, so neither belongs in a history. The filter has to be in
+        the query: filtering in Python would read rows the cap then throws
+        away, and the profile would come back short."""
+        self.assertIn("t.status = 'finished'", LIST_PLAYED_REGISTRATIONS_BY_PLAYER)
+        self.assertIn(
+            "r.status IN ('confirmed', 'checked_in')",
+            LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
+        )
+
+    def test_list_played_by_player_exception(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_played_by_player(player_id=40, limit=50)
+
+    def test_list_played_results_reads_the_date_the_placement_and_the_points(self):
+        """The counters and the points curve of a profile are three answers to
+        this one read, so a row has to carry the day it was played, where the
+        player finished and what it paid."""
+        self._cursor_mock.fetchall.return_value = [
+            {
+                "starts_at": datetime(2026, 10, 3, 8, 43),
+                "placement": 2,
+                "points_awarded": 120,
+            }
+        ]
+
+        results = self.sut.list_played_results_by_player(player_id=40)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].starts_at, datetime(2026, 10, 3, 8, 43))
+        self.assertEqual(results[0].placement, 2)
+        self.assertEqual(results[0].points_awarded, 120)
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args[1], {"player_id": 40}
+        )
+
+    def test_list_played_results_counts_the_same_tournaments_as_the_history(self):
+        """The header of a profile sits above the list, and the two would
+        contradict each other the day one of them started counting a cancelled
+        seat or an unfinished tournament. They share the filter for that
+        reason, so the rule cannot be changed on one side alone."""
+        self.assertIn("t.status = 'finished'", LIST_PLAYED_RESULTS_BY_PLAYER)
+        self.assertIn(
+            "r.status IN ('confirmed', 'checked_in')", LIST_PLAYED_RESULTS_BY_PLAYER
+        )
+
+    def test_list_played_results_is_read_oldest_first_and_uncapped(self):
+        """A running total is accumulated in the order it happened, and one
+        that began at the cap of the printed history would be wrong rather
+        than short. The order is the query's job, not a sort in Python."""
+        self.assertIn("ORDER BY t.starts_at ASC, t.id ASC", LIST_PLAYED_RESULTS_BY_PLAYER)
+        self.assertNotIn("LIMIT", LIST_PLAYED_RESULTS_BY_PLAYER)
+
+    def test_list_played_results_never_reads_a_coin_balance(self):
+        """What a tournament paid in coins is nobody's business but the
+        player's, and this read feeds a page served to anyone."""
+        self.assertNotIn("coins", LIST_PLAYED_RESULTS_BY_PLAYER)
+
+    def test_list_played_results_exception(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_played_results_by_player(player_id=40)
 
     def test_list_waitlisted(self):
         """The waitlist is read with the tournament alone"""
@@ -333,3 +545,144 @@ class TestRegistrationsRepository(TestCase):
         """Build the registration the repository rebuilds from the fixture row."""
         self._cursor_mock.fetchone.return_value = self.registration_row
         return self.sut.get_by_id(registration_id=50)
+
+
+class TestTournamentRegistrationsQuery(TestCase):
+    """What the organizer listing statement promises, which no mocked cursor
+    can show: the shape of the SQL itself. The pipeline runner has no
+    Postgres, so this is where "one query, and the ranking's own numbers" is
+    held in place."""
+
+    def test_the_position_comes_from_the_ranking_fragment_itself(self):
+        """The organizer screen and the public table have to print the same
+        place for the same player. They do because this listing joins the very
+        fragment the ranking counts its positions with — the same text the
+        read of one player's position wraps — instead of ordering players by
+        score again on its own and arriving at a number of its own."""
+        self.assertIn(RANKED_PLAYERS, LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertIn(RANKED_PLAYERS, GET_PLAYER_POSITION)
+        self.assertIn(
+            "ORDER BY totals.score DESC, totals.wins DESC, totals.player_id ASC",
+            LIST_REGISTRATIONS_BY_TOURNAMENT,
+        )
+
+    def test_the_ranking_it_joins_still_ignores_a_cancelled_seat(self):
+        """A seat given back pays no points anywhere, and that rule travels
+        with the fragment: it cannot be dropped here without being dropped
+        from the public table at the same time."""
+        self.assertIn(
+            f"AND r.status IN {ACTIVE_REGISTRATION_STATUSES}",
+            LIST_REGISTRATIONS_BY_TOURNAMENT,
+        )
+
+    def test_the_ranking_is_joined_and_not_asked_once_per_player(self):
+        """One statement for the whole list. A per-row lookup would need the
+        id of a player in it, and a tournament of 32 players would cost 32
+        queries; the position arrives as a joined derived table instead, keyed
+        on the player of each registration."""
+        self.assertIn("LEFT JOIN (", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertIn("ON ranked.player_id = p.id", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertNotIn("%(player_id)s", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertNotIn(";", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertEqual(LIST_REGISTRATIONS_BY_TOURNAMENT.count("ranked.position"), 1)
+
+    def test_the_join_is_left_so_nobody_falls_out_of_the_list(self):
+        """The list is the field of a tournament, not a ranking: a player who
+        has never scored is in it with no position. An inner join would answer
+        a shorter list than the number of people who signed up, and the
+        organizer would go looking for players who are not there."""
+        self.assertEqual(
+            LIST_REGISTRATIONS_BY_TOURNAMENT.count("JOIN ("),
+            LIST_REGISTRATIONS_BY_TOURNAMENT.count("LEFT JOIN ("),
+        )
+
+    def test_the_organizer_still_reads_the_contact_data(self):
+        """This is the organizer reading their own tournament, and they need
+        to be able to reach the people in it. The e-mail and the phone are the
+        two columns no public answer carries, and they stay here."""
+        self.assertIn("p.email AS player_email", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertIn("p.phone AS player_phone", LIST_REGISTRATIONS_BY_TOURNAMENT)
+
+@pytest.mark.usefixtures("registration_row")
+class TestBatchCheckInRepository(TestCase):
+    """The one transaction that checks a whole selection of players in"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        self._cursor_mock.rowcount = 2
+
+        self.sut = RegistrationsRepository(connection=self._conn_mock)
+
+    def _rows(self, *registration_ids: int) -> list:
+        """Rows the cursor hands back for these registrations."""
+        return [
+            {**self.registration_row, "id": registration_id, "status": "checked_in"}
+            for registration_id in registration_ids
+        ]
+
+    def test_the_whole_selection_is_written_by_one_statement(self):
+        """Twelve names ticked must not be able to end up as seven checked in
+        with no way to tell which: one statement, one commit"""
+        self._cursor_mock.fetchall.return_value = self._rows(50, 51)
+
+        result = self.sut.check_in_many(tournament_id=30, registration_ids=[50, 51])
+
+        self._cursor_mock.execute.assert_any_call(
+            CHECK_IN_REGISTRATIONS, {"tournament_id": 30, "ids": [50, 51]}
+        )
+        self._conn_mock.commit.assert_called_once()
+        self.assertEqual([entry.id for entry in result], [50, 51])
+
+    def test_a_row_that_stopped_being_confirmed_aborts_the_batch(self):
+        """A player cancelling between the read and the write. The statement
+        skips the row, the row count falls short, and reporting a check-in
+        that did not happen is worse than answering an error to a request
+        that raced."""
+        self._cursor_mock.rowcount = 1
+
+        with self.assertRaises(RepositoryException):
+            self.sut.check_in_many(tournament_id=30, registration_ids=[50, 51])
+
+        self._conn_mock.commit.assert_not_called()
+        self._conn_mock.rollback.assert_called()
+
+    def test_an_empty_selection_touches_nothing(self):
+        """An empty list has no array type for Postgres to infer, and there is
+        nothing to write anyway"""
+        result = self.sut.check_in_many(tournament_id=30, registration_ids=[])
+
+        self.assertEqual(result, [])
+        self._cursor_mock.execute.assert_not_called()
+
+    def test_the_statement_moves_only_confirmed_rows_of_this_tournament(self):
+        """Both halves of the guard matter: the status, so nothing invalid is
+        waved in, and the tournament, so guessing ids cannot reach into
+        somebody else's"""
+        self.assertIn("SET status = 'checked_in'", CHECK_IN_REGISTRATIONS)
+        self.assertIn("AND status = 'confirmed'", CHECK_IN_REGISTRATIONS)
+        self.assertIn("tournament_id = %(tournament_id)s", CHECK_IN_REGISTRATIONS)
+
+    def test_list_by_ids_is_narrowed_by_the_tournament(self):
+        """The read a batch validates against. Ids of another tournament come
+        back missing rather than readable, which is what turns them into a
+        404 instead of a check-in somewhere else."""
+        self._cursor_mock.fetchall.return_value = self._rows(50)
+
+        self.sut.list_by_ids(tournament_id=30, registration_ids=[50, 999])
+
+        self._cursor_mock.execute.assert_called_once_with(
+            LIST_REGISTRATIONS_BY_IDS, {"tournament_id": 30, "ids": [50, 999]}
+        )
+        self.assertIn("r.tournament_id = %(tournament_id)s", LIST_REGISTRATIONS_BY_IDS)
+
+    def test_list_by_ids_reads_in_sign_up_order(self):
+        """The order the refusal of a start names players in, and the order
+        the organizer screen already lists them in"""
+        self.assertIn("ORDER BY r.registered_at, r.id", LIST_REGISTRATIONS_BY_IDS)
+
+    def test_list_by_ids_with_nothing_asked_for(self):
+        """Nothing to read, and no query to send"""
+        self.assertEqual(self.sut.list_by_ids(tournament_id=30, registration_ids=[]), [])
+        self._cursor_mock.execute.assert_not_called()

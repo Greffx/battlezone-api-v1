@@ -15,10 +15,69 @@ from application.domain.models.company import Company
 from application.domain.models.ranking_points import (
     RankingPoints,
     min_players_to_score,
-    ranking_table,
 )
+from application.domain.models.tournament_coins import award_table, participation_coins
 from application.domain.models.tournament_prize import TournamentPrize
 from utils import datetime_utils
+
+
+def resolve_effective_status(
+    *,
+    status: TournamentStatus,
+    registration_closes_at: datetime,
+    now: Optional[datetime] = None,
+) -> TournamentStatus:
+    """Status a tournament with these dates really is in right now.
+
+    It lives outside Tournament because the "my registrations" list carries a
+    TournamentSummary instead of the whole tournament, and a second copy of
+    this rule there would be free to drift: a tournament being played would
+    read `open` on one screen and something else on the other.
+
+    The clock derives exactly one status, and only out of `open`: `closed`,
+    meaning sign-ups stopped. Everything past that point is a decision
+    somebody made and is read straight off the column.
+
+    `in_progress` used to be derived from `starts_at`, and is not any more: it
+    is the organizer pressing "start", which is refused until every player
+    checked in. Deriving it as well would give the same fact two owners — the
+    hour of the day would say a tournament is being played while the start was
+    refused for want of a check-in, and the screen and the API would disagree
+    about the very thing the new rule exists to control.
+
+    `finished` is not derived either, for the same reason and a sharper one:
+    it is the receipt of the ranking points and the coins having been paid.
+    A tournament whose `ends_at` went by with nobody closing it owes its
+    players their points, and saying "finished" about it would hide that from
+    the one screen that can still fix it. Such a tournament stays `closed`,
+    which is honest — nobody started it and nobody closed it — and both doors
+    stay open on it: the start route, and `can_be_finished` for the standings.
+    `finished` now means one thing only: the standings are in.
+
+    `starts_at` and `ends_at` used to travel in here and no longer do: the
+    only date left in the rule is the sign-up deadline. They are still carried
+    by everything that calls it, now to answer `can_be_finished` and the
+    requirements of the start, which is where the clock still has a say.
+
+    Args:
+        status (TournamentStatus): status as stored in the column
+        registration_closes_at (datetime): when sign-ups stop
+        now (Optional[datetime]): reference time, defaults to the clock
+    Returns:
+        TournamentStatus: status as of now
+    """
+    now = now or datetime_utils.now()
+
+    # Anything but "published" was decided by a person and stands: a draft was
+    # never opened, a tournament under way was started by hand, and cancelling
+    # or closing is deliberate too.
+    if status != TournamentStatus.OPEN:
+        return status
+
+    if now > registration_closes_at:
+        return TournamentStatus.CLOSED
+
+    return TournamentStatus.OPEN
 
 
 class Tournament(BaseModel):
@@ -63,44 +122,54 @@ class Tournament(BaseModel):
         """Status the tournament really is in right now.
 
         The column holds what a person decided: it is a draft until the
-        organizer publishes it, and it can be cancelled. From there the clock
-        takes over, using dates the tournament already carries, so the answer
-        is never stale and no scheduled job has to keep it in sync.
+        organizer publishes it, it only reads `in_progress` because somebody
+        started it, and it can be cancelled or closed. The clock adds the one
+        status nobody presses a button for — `closed`, sign-ups over — out of
+        a date the tournament already carries, so that answer is never stale
+        and no scheduled job has to keep it in sync.
 
         Args:
             now (Optional[datetime]): reference time, defaults to the clock
         Returns:
             TournamentStatus: status as of now
         """
-        now = now or datetime_utils.now()
-
-        # Anything but "published" was decided by a person and stands: a draft
-        # was never opened, and cancelling or closing by hand is deliberate.
-        if self.status != TournamentStatus.OPEN:
-            return self.status
-
-        if now > self.ends_at:
-            return TournamentStatus.FINISHED
-
-        if now >= self.starts_at:
-            return TournamentStatus.IN_PROGRESS
-
-        if now > self.registration_closes_at:
-            return TournamentStatus.CLOSED
-
-        return TournamentStatus.OPEN
+        return resolve_effective_status(
+            status=self.status,
+            registration_closes_at=self.registration_closes_at,
+            now=now,
+        )
 
     def ranking_points(self) -> list[RankingPoints]:
-        """What each placement of this tournament is worth in the ranking.
+        """What each placement of this tournament is worth, points and coins.
 
         Derived from the category, never stored: it is what a player is told
         before signing up, and what the organizer pays out when the standings
         are typed in.
 
+        Only the places the ranking rewards have a row, so the table alone
+        says nothing to a player who finishes sixth. `participation_coins` is
+        what it owes them.
+
         Returns:
             list[RankingPoints]: one entry per rewarded placement, first first
         """
-        return ranking_table(self.category)
+        return award_table(self.category)
+
+    def participation_coins(self) -> int:
+        """Coins everybody who played this tournament earns, placement or not.
+
+        Read next to the award table, never instead of it: without this number
+        the table reads as "nothing" to anyone outside the top five, when in
+        truth participation is the larger half of what most players take home.
+
+        Also derived from the category, and also subject to the turnout floor
+        of `min_players_to_score`: below it the tournament pays no coins at
+        all, the same single rule that withholds the points.
+
+        Returns:
+            int: coins credited for having played, before any placement bonus
+        """
+        return participation_coins(self.category)
 
     def min_players_to_score(self) -> int:
         """How many players this tournament needs before it pays points.
@@ -117,34 +186,80 @@ class Tournament(BaseModel):
     def can_be_finished(self, now: Optional[datetime] = None) -> bool:
         """Whether the organizer can still type the standings of this tournament.
 
-        The clock opens the door and the column closes it. A tournament that
-        has started, or whose end date has passed, is one that was played, so
-        the standings make sense; a draft or an open tournament has no
-        standings to type. Once the status column says finished or cancelled
-        the answer is no: the points were already paid, or the tournament
-        never happened.
+        A tournament somebody started is one being played, so its standings
+        are the next thing to type, whatever the clock says. The column is
+        also what closes the door: finished or cancelled and the answer is no,
+        because the points were already paid or the tournament never happened.
+        A draft has no standings either way.
+
+        A published tournament nobody started still opens the door once its
+        start time has gone by, and that is deliberate. The afternoon can be
+        run without anybody touching the app — then the organizer types the
+        standings the next day — and locking that behind a start nobody
+        pressed would strand the points of a field that really played. The
+        clock keeps the meaning it always had here, which is "there is
+        something to record by now", never "this tournament is over": saying
+        that is the one thing only the close itself does.
 
         Args:
             now (Optional[datetime]): reference time, defaults to the clock
         Returns:
             bool: True while the standings can be typed in
         """
-        if self.status in (TournamentStatus.FINISHED, TournamentStatus.CANCELLED):
+        if self.status == TournamentStatus.IN_PROGRESS:
+            return True
+
+        if self.status != TournamentStatus.OPEN:
             return False
 
-        return self.effective_status(now) in (
-            TournamentStatus.IN_PROGRESS,
-            TournamentStatus.FINISHED,
-        )
+        return (now or datetime_utils.now()) >= self.starts_at
+
+    def can_be_cancelled(self, now: Optional[datetime] = None) -> bool:
+        """Whether the organizer can still call this tournament off.
+
+        The mirror image of `can_be_finished`, and for the same reason.
+        Cancelling refunds everybody and closes the door, so it only means
+        something while the tournament has not happened: once it is under way
+        the players are in the store, and what is left is to record the
+        standings, not to undo the afternoon.
+
+        `in_progress` is the clear case now that it is a stored status: the
+        organizer said the first round is on. A published tournament whose
+        start time has gone by is refused as well, started or not, so the two
+        rules stay exact opposites — a tournament is either still callable off
+        or already recordable, never both and never neither.
+
+        Draft, open and closed all still cancel: registrations being shut is
+        not the same as the tournament having happened, and calling it off the
+        night before is exactly the case a refund exists for.
+
+        Args:
+            now (Optional[datetime]): reference time, defaults to the clock
+        Returns:
+            bool: True while the tournament can still be called off
+        """
+        if self.status == TournamentStatus.DRAFT:
+            return True
+
+        if self.status != TournamentStatus.OPEN:
+            return False
+
+        return (now or datetime_utils.now()) < self.starts_at
 
     def is_editable(self) -> bool:
         """Whether the organizer can still change the tournament.
 
         This reads the stored status on purpose: a tournament already running
         can still have its description fixed, and only closing or cancelling
-        it by hand takes that away.
+        it by hand takes that away. `in_progress` is in the list for that very
+        reason — it is what a running tournament reads now, and leaving it out
+        would take away an edit the organizer had before the start existed.
         """
-        return self.status in (TournamentStatus.DRAFT, TournamentStatus.OPEN)
+        return self.status in (
+            TournamentStatus.DRAFT,
+            TournamentStatus.OPEN,
+            TournamentStatus.IN_PROGRESS,
+        )
 
     def accepts_registrations(self, now: Optional[datetime] = None) -> bool:
         """Whether players can see the tournament and sign up for it.

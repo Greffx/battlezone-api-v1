@@ -127,6 +127,7 @@ class TestOrganizerTournamentController(TestCase):
                 "/organizers/me/tournaments/30", json={"name": "Outro"}, headers=headers
             ),
             self.client.post("/organizers/me/tournaments/30/publish", headers=headers),
+            self.client.post("/organizers/me/tournaments/30/start", headers=headers),
             self.client.delete("/organizers/me/tournaments/30", headers=headers),
         ]
 
@@ -137,7 +138,7 @@ class TestOrganizerTournamentController(TestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [401] * 6)
+        self.assertEqual([r.status_code for r in responses], [401] * 7)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
@@ -147,7 +148,7 @@ class TestOrganizerTournamentController(TestCase):
 
         responses = self._call_every_route(headers={"Authorization": "Bearer forged.token"})
 
-        self.assertEqual([r.status_code for r in responses], [401] * 6)
+        self.assertEqual([r.status_code for r in responses], [401] * 7)
         mock_service_cls.assert_not_called()
 
     @patch("api.validation.organizer_auth.OrganizersService")
@@ -162,7 +163,7 @@ class TestOrganizerTournamentController(TestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [403] * 6)
+        self.assertEqual([r.status_code for r in responses], [403] * 7)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
@@ -418,7 +419,7 @@ class TestOrganizerTournamentController(TestCase):
         """Editing a tournament that is no longer editable answers 409"""
         mock_service = MagicMock()
         mock_service.update_tournament.side_effect = ConflictException(
-            "Only draft or open tournaments can be edited."
+            "A cancelled or finished tournament can no longer be edited."
         )
         mock_service_cls.return_value = mock_service
 
@@ -645,10 +646,17 @@ class TestStoredStatus(TestCase):
         app.dependency_overrides.clear()
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
-    def test_a_tournament_whose_dates_passed_reads_finished_but_is_not(
+    def test_a_tournament_whose_dates_passed_reads_closed_and_not_finished(
         self, mock_service_cls
     ):
-        """`status` comes from the clock, `storedStatus` from the column"""
+        """A tournament nobody started and nobody closed is not over.
+
+        Its dates went by, so the clock once called it `finished` — over a
+        column still holding `open`, with the points unpaid. The screen read
+        that as a tournament that had been closed and offered nothing. It now
+        reads `closed`, which is the honest answer, and both the start and the
+        close stay available on it.
+        """
         ended = datetime_utils.now() - timedelta(days=2)
         mock_service = MagicMock()
         mock_service.get_my_tournament.return_value = _tournament(
@@ -661,8 +669,32 @@ class TestStoredStatus(TestCase):
 
         response = self.client.get("/organizers/me/tournaments/30")
 
-        self.assertEqual(response.json()["status"], "finished")
+        self.assertEqual(response.json()["status"], "closed")
         self.assertEqual(response.json()["storedStatus"], "open")
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_a_started_tournament_reads_in_progress_on_both(self, mock_service_cls):
+        """`in_progress` is stored now, so the pair agrees on it.
+
+        It used to exist only in the derived half, which is why the screen
+        could never tell a tournament somebody started from one whose hour had
+        merely come. Both fields saying `in_progress` is what proves the
+        status went through the start route.
+        """
+        started = datetime_utils.now() - timedelta(hours=1)
+        mock_service = MagicMock()
+        mock_service.get_my_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS,
+            starts_at=started,
+            ends_at=started + timedelta(hours=6),
+            registration_closes_at=started - timedelta(days=1),
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/organizers/me/tournaments/30")
+
+        self.assertEqual(response.json()["status"], "in_progress")
+        self.assertEqual(response.json()["storedStatus"], "in_progress")
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_a_draft_reads_draft_on_both(self, mock_service_cls):
@@ -675,3 +707,128 @@ class TestStoredStatus(TestCase):
 
         self.assertEqual(response.json()["status"], "draft")
         self.assertEqual(response.json()["storedStatus"], "draft")
+
+class TestStartTournamentRoute(TestCase):
+    """POST /organizers/me/tournaments/{id}/start
+
+    The route that writes `in_progress`. Everything here is about what the
+    organizer is told when it refuses: the screen is in Portuguese and the API
+    answers in English, so the refusal has to carry a stable identifier and
+    the numbers, not only a sentence.
+    """
+
+    def setUp(self):
+        self.client = TestClient(app)
+        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def _post(self):
+        """Call the start route."""
+        return self.client.post("/organizers/me/tournaments/30/start")
+
+    def _refused(self, exc: ConflictException) -> dict:
+        """The resultData of the refusal the service raised."""
+        with patch(
+            "api.controllers.organizer_tournament_controller.TournamentsService"
+        ) as mock_service_cls:
+            mock_service = MagicMock()
+            mock_service.start_tournament.side_effect = exc
+            mock_service_cls.return_value = mock_service
+
+            response = self._post()
+
+        self.assertEqual(response.status_code, 409, response.text)
+
+        return response.json()["resultData"]
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_start_tournament_success(self, mock_service_cls):
+        """The tournament comes back under way on both fields, which is what
+        tells the screen the status was written and not merely derived"""
+        mock_service = MagicMock()
+        mock_service.start_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self._post()
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "in_progress")
+        self.assertEqual(response.json()["storedStatus"], "in_progress")
+        mock_service.start_tournament.assert_called_once_with(
+            organizer=LOGGED_ORGANIZER, tournament_id=30
+        )
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_a_tournament_of_another_organizer_answers_404(self, mock_service_cls):
+        """The start is as private as the tournament"""
+        mock_service = MagicMock()
+        mock_service.start_tournament.side_effect = NotFoundException(
+            "Tournament not found."
+        )
+        mock_service_cls.return_value = mock_service
+
+        self.assertEqual(self._post().status_code, 404)
+
+    def test_the_missing_check_in_refusal_carries_its_identifier(self):
+        """`registrations_not_checked_in` is what the screen keys on. Without
+        it the front would be matching the English sentence to decide what to
+        write in Portuguese, and the next rewording would break it."""
+        result = self._refused(
+            ConflictException(
+                "This tournament cannot be started yet: 3 of the 5 players "
+                "have not checked in yet.",
+                reason="registrations_not_checked_in",
+                details={
+                    "activeRegistrations": 5,
+                    "pendingCheckIns": 3,
+                    "pendingPlayers": [
+                        {
+                            "registrationId": 51,
+                            "playerId": 41,
+                            "playerName": "Gilson",
+                        }
+                    ],
+                    "pendingPlayersTruncated": False,
+                    "reasons": ["registrations_not_checked_in"],
+                },
+            )
+        )
+
+        self.assertEqual(result["reason"], "registrations_not_checked_in")
+        self.assertEqual(result["details"]["pendingCheckIns"], 3)
+        self.assertEqual(
+            result["details"]["pendingPlayers"][0]["playerName"], "Gilson"
+        )
+
+    def test_a_refusal_lists_every_requirement_that_failed(self):
+        """The organizer fixes everything in one go instead of discovering the
+        next rule on the next click"""
+        result = self._refused(
+            ConflictException(
+                "This tournament cannot be started yet.",
+                reason="registrations_still_open",
+                details={"reasons": ["registrations_still_open", "before_start_time"]},
+            )
+        )
+
+        self.assertEqual(
+            result["details"]["reasons"],
+            ["registrations_still_open", "before_start_time"],
+        )
+
+    def test_the_second_click_answers_already_started(self):
+        """Two clicks start the tournament once, and the loser of the race is
+        told which rule stopped it rather than a bare 409"""
+        result = self._refused(
+            ConflictException(
+                "This tournament was already started.",
+                reason="tournament_already_started",
+            )
+        )
+
+        self.assertEqual(result["reason"], "tournament_already_started")
+        self.assertNotIn("details", result)

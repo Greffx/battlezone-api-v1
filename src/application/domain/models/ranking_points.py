@@ -81,10 +81,20 @@ class RankingPoints(BaseModel):
 
     It carries no category of its own: the whole table is always read for one
     tournament, and the tournament already says which category it is.
+
+    Both economies in one row. The registration screen shows what a place is
+    worth in ranking points and in coins side by side, and a player reading
+    two separate tables would have to add them up themselves. `coins` is the
+    whole award of the place, participation included, because that is the
+    number the player banks.
+
+    The row is built by `tournament_coins.award_table`, the one module that
+    knows both halves, which is why nothing here computes it.
     """
 
     placement: int
     points: int
+    coins: int
 
 
 def points_for(category: TournamentCategory, placement: int) -> int:
@@ -110,19 +120,3 @@ def points_for(category: TournamentCategory, placement: int) -> int:
 
     return int((base * weight).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
-
-def ranking_table(category: TournamentCategory) -> list[RankingPoints]:
-    """Full points table of a tournament of this category, first place first.
-
-    Derived, never stored: changing the table changes what every tournament
-    of that category is worth, including the ones already in the database.
-
-    Args:
-        category (TournamentCategory): category of the tournament
-    Returns:
-        list[RankingPoints]: one entry per rewarded placement
-    """
-    return [
-        RankingPoints(placement=placement, points=points_for(category, placement))
-        for placement in sorted(PLACEMENT_BASE_POINTS)
-    ]

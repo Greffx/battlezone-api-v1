@@ -204,6 +204,59 @@ def publish_tournament(
 
 
 @organizer_tournament_controller.post(
+    "/{tournament_id}/start", response_model=TournamentResponse
+)
+def start_tournament(
+    tournament_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> TournamentResponse:
+    """Put a tournament of the logged-in organizer under way
+
+    `in_progress` is a status somebody writes, never one the clock derives:
+    the hour of the first round coming round is not the same as a tournament
+    being played, and this is the route that says it is.
+
+    Four requirements, in this order: the registrations are closed, the start
+    time has come, somebody signed up, and every single one of the players
+    checked in. The refusal reports *all* of them that failed, not only the
+    first, so the organizer is not sent back to the screen once per rule.
+
+    Every refusal carries a stable identifier in `resultData.reason`, with the
+    whole list in `resultData.details.reasons`:
+
+    - `tournament_not_published`, `tournament_already_started`,
+      `tournament_cancelled`, `tournament_finished` — the state is wrong, and
+      these never come with a list because they are not requirements to meet;
+    - `registrations_still_open`, `before_start_time` — a date has not
+      arrived yet;
+    - `no_registrations` — nobody signed up;
+    - `registrations_not_checked_in` — somebody did not check in. Its details
+      carry `pendingCheckIns`, the real total, `activeRegistrations`, and
+      `pendingPlayers`, the missing players by name with their registration
+      id, in sign-up order and cut at ten, with `pendingPlayersTruncated`
+      saying whether the list is all of them.
+
+    Starting is idempotent: the status change is conditional, so a double
+    click starts the tournament once and the second call answers 409.
+
+    Args:
+        tournament_id (int): tournament id
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        TournamentResponse: tournament as stored, now under way
+    Raises:
+        ForbiddenException: 403 when the account is not an organizer
+        NotFoundException: 404 when the tournament does not belong to the organizer
+        ConflictException: 409 when the tournament is not in a state that can
+            be started, or a requirement of the start is not met
+    """
+    service = TournamentsService()
+    return tournament_mapper.to_response(
+        service.start_tournament(organizer=organizer, tournament_id=tournament_id)
+    )
+
+
+@organizer_tournament_controller.post(
     "/{tournament_id}/finish", response_model=TournamentResponse
 )
 def finish_tournament(

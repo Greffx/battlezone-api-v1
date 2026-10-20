@@ -11,7 +11,11 @@ from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
-from application.domain.models.registration import HOLD_DURATION, Registration
+from application.domain.models.registration import (
+    HOLD_DURATION,
+    BatchCheckIn,
+    Registration,
+)
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from application.interfaces.task_scheduler import TaskScheduler
@@ -33,6 +37,12 @@ logger = logging.getLogger(__name__)
 # What the organizer is allowed to do to a registration: wave a player in on
 # the day of the tournament, or take the seat back.
 MANAGEABLE_STATUSES = (RegistrationStatus.CHECKED_IN, RegistrationStatus.CANCELLED)
+
+# Stable identifier of the one refusal a batch check-in has of its own, next
+# to the English sentence that explains it: the screen is in Portuguese and
+# cannot be matching on prose. It follows the identifiers of the tournament
+# start, which is the flow this endpoint exists to unblock.
+NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 
 
 class RegistrationsService:
@@ -344,6 +354,141 @@ class RegistrationsService:
             return self._check_in(registration=registration)
 
         return self._remove(registration=registration, tournament=tournament, tasks=tasks)
+
+    def check_in_registrations(
+        self,
+        organizer: Organizer,
+        tournament_id: int,
+        *,
+        registration_ids: list[int],
+    ) -> BatchCheckIn:
+        """Check a whole selection of players in, in one transaction
+
+        What the player screen needs before a tournament can be started: with
+        only the one-registration route, waving a field of 32 in is 32
+        requests, and a start that demands every check-in would be unusable.
+
+        The batch is all-or-nothing, and it refuses a selection holding a
+        registration that is not confirmed — somebody who cancelled, or who
+        is waiting in the queue. That is a mistake about who is in the
+        tournament, and the organizer has to see it: ticking twelve names and
+        being told "ten were checked in" leaves them to work out which two
+        were not, on the very screen whose point is to be ticked once. The
+        alternative, skipping those rows quietly, is the one thing that must
+        not happen — a check-in that was asked for and did not happen, with
+        nothing in the answer saying so.
+
+        An already checked-in registration is the one exception, and it does
+        not fail the batch: it is already in the state the call asks for, so
+        there is nothing to refuse. It is reported apart from what changed,
+        rather than silently counted as a success. This is deliberately softer
+        than the single-registration route, which answers 409 for it: that one
+        is a click on one name and "already checked in" is news, while a
+        selection of the whole list always holds a few.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+            registration_ids (list[int]): registrations to check in; repeats
+                are collapsed
+        Returns:
+            BatchCheckIn: the registrations this call checked in, and the ones
+                that were already checked in
+        Raises:
+            NotFoundException: the tournament belongs to someone else, or one
+                of the registrations is not part of it
+            ConflictException: one of the registrations is neither confirmed
+                nor already checked in
+        """
+        tournament = self._tournaments_service.get_my_tournament(
+            organizer=organizer, tournament_id=tournament_id
+        )
+
+        # Repeats are the same registration named twice by a screen, not two
+        # check-ins, and dict.fromkeys drops them keeping the order.
+        wanted = list(dict.fromkeys(registration_ids))
+        found = self._repo.list_by_ids(
+            tournament_id=tournament.id, registration_ids=wanted
+        )
+
+        self._require_all_checkable(wanted=wanted, found=found)
+
+        pending = [
+            registration.id
+            for registration in found
+            if registration.status == RegistrationStatus.CONFIRMED
+        ]
+
+        logger.info(
+            "Checking %s of %s registration(s) of tournament %s in.",
+            len(pending),
+            len(found),
+            tournament.id,
+        )
+
+        return BatchCheckIn(
+            checked_in=self._repo.check_in_many(
+                tournament_id=tournament.id, registration_ids=pending
+            ),
+            already_checked_in=[
+                registration
+                for registration in found
+                if registration.status == RegistrationStatus.CHECKED_IN
+            ],
+        )
+
+    @staticmethod
+    def _require_all_checkable(
+        *, wanted: list[int], found: list[Registration]
+    ) -> None:
+        """Refuse a selection the batch cannot check in as a whole.
+
+        Args:
+            wanted (list[int]): registration ids asked for, without repeats
+            found (list[Registration]): the ones that are really part of the
+                tournament, oldest sign-up first
+        Raises:
+            NotFoundException: an id is not a registration of this tournament
+            ConflictException: a registration is neither confirmed nor
+                already checked in
+        """
+        known = {registration.id for registration in found}
+        missing = [registration_id for registration_id in wanted
+                   if registration_id not in known]
+
+        if missing:
+            raise NotFoundException(
+                "Registration(s) "
+                f"{", ".join(str(registration_id) for registration_id in missing)} "
+                "are not part of this tournament."
+            )
+
+        refused = [
+            registration
+            for registration in found
+            if registration.status
+            not in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN)
+        ]
+
+        if not refused:
+            return
+
+        raise ConflictException(
+            f"{len(refused)} of the {len(wanted)} registrations cannot be "
+            "checked in: only a confirmed player can be.",
+            reason=NOT_CONFIRMED_REASON,
+            details={
+                "refused": [
+                    {
+                        "registrationId": registration.id,
+                        "playerId": registration.player.id,
+                        "playerName": registration.player.name,
+                        "status": registration.status.value,
+                    }
+                    for registration in refused
+                ]
+            },
+        )
 
     def _check_in(self, registration: Registration) -> Registration:
         """Wave a confirmed player in on the day of the tournament.

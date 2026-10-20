@@ -27,6 +27,26 @@ class TournamentRegistrationResponse(ApiModel):
     player_name: Optional[str] = None
     player_email: Optional[str] = None
     player_phone: Optional[str] = None
+    # Where this player stands in the public ranking, and what they have
+    # scored. The organizer screen prints them in one column — "#41 geral" —
+    # so the list says who is turning up before a single match is typed in.
+    #
+    # The position is the ranking's own number, read through the ranking
+    # fragment by the same query that lists the registrations: the table, the
+    # player's profile and this screen can never disagree about a place.
+    #
+    # Null for everybody who has never scored, which is what the ranking says
+    # about them and what the screen prints as "sem ranking". They are listed
+    # all the same: this is the field of a tournament, not a ranking.
+    #
+    # It is filled by the listing, which is the read that joins the ranking.
+    # The check-in endpoint answers the same shape and leaves it null, because
+    # its read is one registration by id and the ranking is not part of it.
+    player_position: Optional[int] = None
+    # The points total the player carries around, the same number their own
+    # screen and the player search print, and zero for a newcomer. It comes
+    # off the player row and is already in every read of a registration.
+    player_score: int = 0
     status: str
     # Where this player finished, 1 to 5, once the tournament was closed.
     # Null for everybody who did not score, and for every registration of a
@@ -34,6 +54,24 @@ class TournamentRegistrationResponse(ApiModel):
     placement: Optional[int] = None
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+
+
+class RegistrationBatchCheckInResponse(ApiModel):
+    """What one batch check-in did, as the organizer screen reads it back.
+
+    Two lists, because the screen has to redraw the rows this call moved and
+    say nothing about the rows that were already checked in. `checkedIn`
+    carries the whole registration, so the list refreshes from the answer
+    instead of asking for it again; `alreadyCheckedIn` carries only the ids,
+    because nothing about those rows changed.
+
+    A selection holding a registration that cannot be checked in gets no
+    answer of this shape at all: the batch is all-or-nothing and refuses with
+    a 409 naming the rows in its way.
+    """
+
+    checked_in: list[TournamentRegistrationResponse] = []
+    already_checked_in: list[int] = []
 
 
 class RegistrationTournamentResponse(ApiModel):
@@ -46,6 +84,11 @@ class RegistrationTournamentResponse(ApiModel):
     entry_fee: int
     starts_at: datetime
     ends_at: datetime
+    # Derived from the clock, like the status of every other tournament the
+    # API publishes: see TournamentSummary.effective_status. The screen reads
+    # it to know whether to print a result or "aguardando", and the stored
+    # column would answer `open` for a tournament being played right now.
+    status: str
     store_name: str
     store_city: str
 
@@ -53,6 +96,19 @@ class RegistrationTournamentResponse(ApiModel):
 class PlayerRegistrationResponse(RegistrationResponse):
     """One registration of the logged-in player, with the tournament behind it."""
 
+    # What this registration earned, which is the whole point of keeping a
+    # cancelled or unplaced row in the list: the player opens the screen to
+    # read what they did in each tournament.
+    #
+    # Null placement with zero in both amounts is the honest answer for a
+    # tournament that has not been closed yet, and for a cancelled
+    # registration. A placement next to two zeroes is also real: a turnout
+    # below the floor of the category pays neither points nor coins.
+    placement: Optional[int] = None
+    # The gain of this one tournament, never the balance of the player: the
+    # accumulated coins stay out of every public and shared payload.
+    points_awarded: int = 0
+    coins_awarded: int = 0
     tournament: RegistrationTournamentResponse
 
 
