@@ -16,7 +16,7 @@ from application.services.tournaments_service import TournamentsService
 tournament_controller = APIRouter(prefix="/tournaments", tags=["tournaments"])
 
 
-@tournament_controller.get("/", response_model=list[TournamentPublicResponse])
+@tournament_controller.get("", response_model=list[TournamentPublicResponse])
 def get_open_tournaments(
     search: Annotated[TournamentSearchRequest, Query()],
 ) -> list[TournamentPublicResponse]:
