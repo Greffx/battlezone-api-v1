@@ -57,6 +57,7 @@ jobs:
             HostName ssh.battlezone.net.br
             User ${{ secrets.EC2_USERNAME }}
             IdentityFile ~/.ssh/id_ed25519
+            ForwardAgent yes
             StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
@@ -93,6 +94,7 @@ jobs:
             HostName ssh.battlezone.net.br
             User ${{ secrets.EC2_USERNAME }}
             IdentityFile ~/.ssh/id_ed25519
+            ForwardAgent yes
             StrictHostKeyChecking accept-new
             ProxyCommand cloudflared access ssh --hostname %h
           EOF
@@ -103,7 +105,6 @@ jobs:
           eval $(ssh-agent -s)
           ssh-add ~/.ssh/id_ed25519
 
-          # A flag -A repassa a chave para a sessão remota no EC2 conseguir fazer git pull
           ssh -A ec2 "bash -s" << 'SCRIPT'
           set -e
           cd /home/ubuntu/projeto/battlezone-api
