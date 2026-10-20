@@ -32,14 +32,14 @@ from utils.exceptions.common_exceptions import BaseApiException
 
 # setup_logging()
 
-app = FastAPI()
+app = FastAPI(redirect_slashes=False)
 
 logger = logging.getLogger(__name__)
 
 # todo: liberar algumas coisas
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://battlezone-bay.vercel.app", "http://localhost:5173"],
+    allow_origins=["https://battlezone-bay.vercel.app"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
