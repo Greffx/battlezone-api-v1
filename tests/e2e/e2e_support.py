@@ -253,6 +253,13 @@ def purge_tournament(tournament_id: int) -> None:
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
             )
+            # The prizes point at the tournament as well, and a tournament
+            # created with a credit prize cannot be deleted while they are
+            # there.
+            cur.execute(
+                "DELETE FROM tournament_prize WHERE tournament_id = %(id)s",
+                {"id": tournament_id},
+            )
             cur.execute(
                 "DELETE FROM tournament WHERE id = %(id)s",
                 {"id": tournament_id},
