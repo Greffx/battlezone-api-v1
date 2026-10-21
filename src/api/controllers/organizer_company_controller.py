@@ -7,7 +7,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 
-from api.mappers import store_credit_mapper
+from api.mappers import audit_mapper, store_credit_mapper
+from api.schemas.audit_response_schemas import AuditEntryResponse
 from api.schemas.store_credit_request_schemas import StoreCreditEntryRequest
 from api.schemas.store_credit_response_schemas import (
     OrganizerStoreCreditEntryResponse,
@@ -16,6 +17,7 @@ from api.schemas.store_credit_response_schemas import (
 )
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.models.organizer import Organizer
+from application.services.audits_service import AuditsService
 from application.services.companies_service import CompaniesService
 from application.services.company_images_service import CompanyImagesService
 from application.services.store_credits_service import StoreCreditsService
@@ -149,6 +151,87 @@ def post_company_credit_entry(
     )
 
     return store_credit_mapper.to_entry_created_response(entry, balance_cents)
+
+
+@organizer_company_controller.post(
+    "/{company_id}/credits/{player_id}/entries/{entry_id}/undo",
+    response_model=StoreCreditEntryCreatedResponse,
+)
+def post_company_credit_entry_undo(
+    company_id: int,
+    player_id: int,
+    entry_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> StoreCreditEntryCreatedResponse:
+    """Take the newest store credit movement of a player back
+
+    The movement is not deleted or edited: the opposite one is keyed in, with
+    the reason `adjustment`, a note saying which movement it reverses and the
+    organizer who undid it as its author. The statement then reads as what
+    really happened.
+
+    Only the newest movement of this player at this store can be taken back,
+    and only one the counter keyed in: `canUndo` on the statement says which,
+    and the two tournament reasons are never among them.
+
+    Args:
+        company_id (int): company of the organizer
+        player_id (int): player whose balance moves back
+        entry_id (int): movement to take back
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        StoreCreditEntryCreatedResponse: the opposite movement as stored, and
+            the balance it leaves behind
+    Raises:
+        NotFoundException: 404 when there is no such company, player or
+            movement, or the movement belongs to another pair
+        ForbiddenException: 403 when the company belongs to another organizer
+        ConflictException: 409 when the movement is not the newest one of the
+            pair, or when a closing tournament wrote it
+        StoreCreditException: 400 when taking it back would leave the balance
+            negative
+    """
+    service = StoreCreditsService()
+
+    entry, balance_cents = service.undo_entry(
+        organizer,
+        company_id=company_id,
+        player_id=player_id,
+        entry_id=entry_id,
+    )
+
+    return store_credit_mapper.to_entry_created_response(entry, balance_cents)
+
+
+@organizer_company_controller.get(
+    "/{company_id}/audit", response_model=list[AuditEntryResponse]
+)
+def get_company_audit(
+    company_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> list[AuditEntryResponse]:
+    """Read what was done to one store of the logged-in organizer
+
+    Newest first: the registration of the store, every field that was edited
+    with what it read before and after, the deactivation, and the undos. Each
+    line says whether it can be undone, which is answered here and not on the
+    screen.
+
+    Args:
+        company_id (int): company of the organizer
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        list[AuditEntryResponse]: entries of this store, newest first
+    Raises:
+        NotFoundException: 404 when the company does not belong to the
+            organizer
+    """
+    service = AuditsService()
+
+    return [
+        audit_mapper.to_entry_response(entry)
+        for entry in service.list_company_entries(organizer, company_id=company_id)
+    ]
 
 
 @organizer_company_controller.put(

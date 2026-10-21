@@ -91,6 +91,20 @@ LOCK_PLAYER_FOR_CREDIT = """
     FOR UPDATE
 """
 
+# Which movement of a balance is the last one, which is the whole of the rule
+# about undoing: only the last movement of one player at one store can be
+# reversed. Read twice on an undo — once to decide, and once inside the lock
+# that writes — because between the two a sale can be rung up at the counter.
+#
+# MAX over the index that starts with the pair, so it is a lookup and not a
+# scan of the movements of the chain.
+GET_LAST_STORE_CREDIT_ENTRY_ID = """
+    SELECT MAX(id) AS last_id
+    FROM store_credit_entry
+    WHERE company_id = %(company_id)s
+      AND player_id = %(player_id)s
+"""
+
 GET_STORE_CREDIT_BALANCE = """
     SELECT COALESCE(SUM(amount_cents), 0) AS balance_cents
     FROM store_credit_entry

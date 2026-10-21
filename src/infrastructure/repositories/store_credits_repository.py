@@ -14,6 +14,7 @@ from application.domain.models.store_credit import (
 )
 from infrastructure.db.queries.store_credit_queries import (
     CREATE_STORE_CREDIT_ENTRY_IF_COVERED,
+    GET_LAST_STORE_CREDIT_ENTRY_ID,
     GET_STORE_CREDIT_BALANCE,
     GET_STORE_CREDIT_ENTRY_BY_ID,
     LIST_STORE_CREDIT_BALANCES_BY_PLAYER,
@@ -168,6 +169,53 @@ class StoreCreditsRepository:
                 f"Error while listing store credit movements: {exc}"
             ) from exc
 
+    def get_entry(self, *, entry_id: int) -> Optional[StoreCreditEntry]:
+        """Read one movement, with the tournament and the name behind it
+
+        Args:
+            entry_id (int): movement id
+        Returns:
+            Optional[StoreCreditEntry]: movement, or None when there is none
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_STORE_CREDIT_ENTRY_BY_ID, {"id": entry_id})
+                row = cur.fetchone()
+
+                return StoreCreditEntry.model_validate(row) if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while reading a store credit movement: {exc}"
+            ) from exc
+
+    def get_last_entry_id(self, *, company_id: int, player_id: int) -> Optional[int]:
+        """Read which movement of a balance is the last one
+
+        Args:
+            company_id (int): store that owes the credit
+            player_id (int): player holding it
+        Returns:
+            Optional[int]: id of the newest movement, None when there is none
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    GET_LAST_STORE_CREDIT_ENTRY_ID,
+                    {"company_id": company_id, "player_id": player_id},
+                )
+
+                return cur.fetchone()["last_id"]
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while reading the last store credit movement: {exc}"
+            ) from exc
+
     def add_entry(self, entry: StoreCreditEntry) -> Optional[StoreCreditEntry]:
         """Key a movement in, unless it would take the balance below zero
 
@@ -209,6 +257,67 @@ class StoreCreditsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while adding a store credit movement: {exc}"
+            ) from exc
+
+    def add_reversal(
+        self, entry: StoreCreditEntry, *, undone_id: int
+    ) -> Optional[StoreCreditEntry]:
+        """Key the opposite of a movement in, while it is still the last one
+
+        Three things have to be true at the same instant for a reversal to be
+        written, and the lock is what makes "the same instant" mean anything:
+        the movement being undone is still the newest of that pair, the
+        opposite amount does not overdraw the balance, and nothing else is
+        being rung up for the player. Without the lock, two undos arriving
+        together would both read the same last movement and both reverse it,
+        and the balance would be off by the amount twice.
+
+        Answering None instead of raising keeps the refusal where it belongs:
+        the service reads back why it failed and owes the organizer a sentence
+        that says whether somebody else moved the balance or whether there is
+        not enough credit left to take back.
+
+        Args:
+            entry (StoreCreditEntry): the opposite movement to write
+            undone_id (int): movement being undone, which must still be the
+                newest one of the pair
+        Returns:
+            Optional[StoreCreditEntry]: movement as stored, or None when it
+                was refused
+        Raises:
+            RepositoryException: when the transaction fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LOCK_PLAYER_FOR_CREDIT, {"player_id": entry.player_id})
+                cur.execute(
+                    GET_LAST_STORE_CREDIT_ENTRY_ID,
+                    {"company_id": entry.company_id, "player_id": entry.player_id},
+                )
+
+                if cur.fetchone()["last_id"] != undone_id:
+                    # Something was keyed in after the service decided this
+                    # was the last movement. The rollback releases the player.
+                    self._conn.rollback()
+                    return None
+
+                cur.execute(CREATE_STORE_CREDIT_ENTRY_IF_COVERED, entry_params(entry))
+
+                if cur.rowcount == 0:
+                    self._conn.rollback()
+                    return None
+
+                entry_id = cur.fetchone()["id"]
+                cur.execute(GET_STORE_CREDIT_ENTRY_BY_ID, {"id": entry_id})
+                row = cur.fetchone()
+                self._conn.commit()
+
+                return StoreCreditEntry.model_validate(row)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while reversing a store credit movement: {exc}"
             ) from exc
 
     @staticmethod

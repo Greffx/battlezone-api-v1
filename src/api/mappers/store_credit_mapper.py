@@ -65,9 +65,11 @@ def to_organizer_entry_response(
     """Map a movement to the response DTO the organizer reads.
 
     Args:
-        entry (StoreCreditEntry): movement as stored
+        entry (StoreCreditEntry): movement as stored, with `can_undo` already
+            answered by the service
     Returns:
-        OrganizerStoreCreditEntryResponse: movement with who keyed it in
+        OrganizerStoreCreditEntryResponse: movement with who keyed it in and
+            whether it can still be taken back
     """
     return OrganizerStoreCreditEntryResponse(
         id=entry.id,
@@ -78,6 +80,7 @@ def to_organizer_entry_response(
         tournament_id=entry.tournament_id,
         tournament_name=entry.tournament_name,
         created_by_name=entry.created_by_name,
+        can_undo=entry.can_undo,
     )
 
 
