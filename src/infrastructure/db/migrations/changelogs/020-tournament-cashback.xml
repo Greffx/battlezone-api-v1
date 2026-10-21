@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- How much of the entry fee comes back to the player as store credit.
+       Today it is only something the organizer advertises: the column is what
+       the tournament screen reads to say "pay 40, get 10 back". Nothing spends
+       it, and no balance is kept anywhere yet.
+
+       It lives on the tournament and not on the registration because it is a
+       term of the offer, decided once when the tournament is set up, the same
+       way entry_fee is. The day a balance exists, what each registration
+       actually earned will be a column of its own, next to coins_awarded, and
+       this one will stay what it is: the promise, not the payment.
+
+       INTEGER of cents and NOT NULL DEFAULT 0, exactly like entry_fee: money
+       in this schema is never a decimal, and a tournament that gives nothing
+       back says zero rather than null, so no reader has to special-case the
+       absence of an offer. -->
+  <changeSet id="033-tournament-cashback" author="matheus">
+    <addColumn tableName="tournament">
+      <column name="cashback" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="tournament" columnName="cashback"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

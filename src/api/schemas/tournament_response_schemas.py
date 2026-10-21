@@ -12,8 +12,9 @@ from api.schemas.company_response_schemas import AddressResponse
 class TournamentPrizeResponse(ApiModel):
     """One prize of the tournament, as the API hands it out.
 
-    The kind says which field to read: money fills amountCents, a product
-    fills description, and the other one comes back null.
+    The kind says which field to read: the kinds paid in cents, `money` and
+    the store `credit`, fill amountCents, `product` fills description, and the
+    other one comes back null.
     """
 
     placement: int
@@ -53,6 +54,8 @@ class TournamentResponse(ApiModel):
     max_players: int
     occupied_seats: int
     entry_fee: int
+    # Store credit the organizer advertises back to the player, in cents.
+    cashback: int
     # First place first. Empty when the tournament hands out nothing.
     prizes: list[TournamentPrizeResponse] = []
     requires_decklist: bool
@@ -97,6 +100,8 @@ class TournamentPublicResponse(ApiModel):
     # Quantos esperam na fila: quem entrar agora fica uma posicao depois.
     waitlisted_count: int = 0
     entry_fee: int
+    # Store credit the organizer advertises back to the player, in cents.
+    cashback: int
     # First place first, and empty when the tournament hands out nothing.
     # Also empty on the listing, which does not load the prizes to keep its
     # query cheap: the detail of one tournament is where they are read from.

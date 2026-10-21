@@ -1,0 +1,403 @@
+"""
+@module: test_store_credits_service
+"""
+
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import MagicMock
+
+from application.domain.enums.store_credit_reason import StoreCreditReason
+from application.domain.models.address import Address
+from application.domain.models.company import Company
+from application.domain.models.organizer import Organizer
+from application.domain.models.player import Player
+from application.domain.models.store_credit import (
+    PlayerStoreCredit,
+    StoreCreditBalance,
+    StoreCreditEntry,
+)
+from application.domain.models.user import User
+from application.services.store_credits_service import StoreCreditsService
+from utils.exceptions.common_exceptions import (
+    ForbiddenException,
+    NotFoundException,
+    StoreCreditException,
+)
+
+ORGANIZER_ID = 7
+OTHER_ORGANIZER_ID = 99
+ORGANIZER = Organizer(
+    id=ORGANIZER_ID, user_id=1, name="Matheus", email="matheus@example.com"
+)
+LOGGED_USER = User(
+    id=2, name="Gilson", email="gilson@example.com", phone="5551999999999", status=True
+)
+PLAYER = Player(id=40, user_id=2, name="Gilson", email="gilson@example.com")
+WHEN = datetime(2026, 3, 1, 19, 30)
+ADDRESS = Address(
+    street="Av Ipiranga 100", city="Porto Alegre", state="RS", zip_code="90160091"
+)
+
+
+def _company(**overrides) -> Company:
+    """Build a store owned by the logged-in organizer."""
+    data = {
+        "id": 10,
+        "organizer_id": ORGANIZER_ID,
+        "name": "Loja Ferro",
+        "cnpj": "12345678000199",
+        "active": True,
+        "address": ADDRESS,
+    }
+    data.update(overrides)
+    return Company(**data)
+
+
+def _entry(**overrides) -> StoreCreditEntry:
+    """Build a movement as the repository answers it."""
+    data = {
+        "id": 500,
+        "company_id": 10,
+        "player_id": 40,
+        "amount_cents": -2500,
+        "reason": StoreCreditReason.REDEMPTION,
+        "note": "Booster de Magic",
+        "created_by": 1,
+        "created_at": WHEN,
+    }
+    data.update(overrides)
+    return StoreCreditEntry(**data)
+
+
+class TestPlayerStoreCredit(TestCase):
+    """The wallet and the statement, as the player reads them"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.companies_repo = MagicMock()
+        self.players_repo = MagicMock()
+        self.images_service = MagicMock()
+
+        self.players_repo.get_by_user_id.return_value = PLAYER
+        self.images_service.exists.return_value = False
+
+        self.sut = StoreCreditsService(
+            repo=self.repo,
+            companies_repo=self.companies_repo,
+            players_repo=self.players_repo,
+            images_service=self.images_service,
+        )
+
+    def test_the_wallet_is_read_for_the_player_behind_the_account(self):
+        """The token names a user; the credit belongs to their player row"""
+        self.repo.list_balances_by_player.return_value = []
+
+        self.sut.list_my_balances(LOGGED_USER)
+
+        self.assertEqual(
+            self.repo.list_balances_by_player.call_args.kwargs, {"player_id": 40}
+        )
+
+    def test_the_wallet_says_which_stores_have_a_picture(self):
+        """Otherwise the screen finds out with one failed request per store"""
+        self.images_service.exists.side_effect = lambda company_id: company_id == 10
+        self.repo.list_balances_by_player.return_value = [
+            StoreCreditBalance(company=_company(), balance_cents=7500),
+            StoreCreditBalance(
+                company=_company(id=11, name="Loja Centro"), balance_cents=500
+            ),
+        ]
+
+        result = self.sut.list_my_balances(LOGGED_USER)
+
+        self.assertEqual([balance.has_image for balance in result], [True, False])
+
+    def test_an_account_with_no_player_profile_has_no_wallet(self):
+        """An organizer holds no credit: only a player can"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.list_my_balances(LOGGED_USER)
+
+    def test_the_statement_is_read_by_store_and_player(self):
+        """The key of every read is the pair, never the organizer"""
+        self.repo.list_entries.return_value = [_entry()]
+
+        result = self.sut.list_my_entries(LOGGED_USER, company_id=10)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(
+            self.repo.list_entries.call_args.kwargs,
+            {"company_id": 10, "player_id": 40},
+        )
+
+    def test_a_store_the_player_never_visited_answers_an_empty_statement(self):
+        """There is nothing private about a balance of nothing"""
+        self.repo.list_entries.return_value = []
+
+        self.assertEqual(self.sut.list_my_entries(LOGGED_USER, company_id=99), [])
+
+    def test_the_statement_needs_a_player_profile_too(self):
+        """Same account rule as the wallet, answered the same way"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.list_my_entries(LOGGED_USER, company_id=10)
+
+
+class TestOrganizerStoreCredit(TestCase):
+    """The counter: who holds credit here, and what moved it"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.companies_repo = MagicMock()
+        self.players_repo = MagicMock()
+
+        self.companies_repo.get_by_id.return_value = _company()
+        self.players_repo.get_by_id.return_value = PLAYER
+
+        self.sut = StoreCreditsService(
+            repo=self.repo,
+            companies_repo=self.companies_repo,
+            players_repo=self.players_repo,
+            images_service=MagicMock(),
+        )
+
+    def test_the_search_term_travels_to_the_repository(self):
+        """Matching on a piece of the name is what the counter types"""
+        self.repo.search_balances_by_company.return_value = []
+
+        self.sut.list_company_balances(ORGANIZER, company_id=10, search="gil")
+
+        self.assertEqual(
+            self.repo.search_balances_by_company.call_args.kwargs,
+            {"company_id": 10, "term": "gil"},
+        )
+
+    def test_a_balance_of_zero_is_part_of_the_answer(self):
+        """"Nothing left" is the answer the counter needs to hear"""
+        self.repo.search_balances_by_company.return_value = [
+            PlayerStoreCredit(player_id=40, player_name="Gilson", balance_cents=0)
+        ]
+
+        result = self.sut.list_company_balances(ORGANIZER, company_id=10)
+
+        self.assertEqual(result[0].balance_cents, 0)
+
+    def test_another_organizers_store_is_refused(self):
+        """403, which is what the contract of these endpoints asks for"""
+        self.companies_repo.get_by_id.return_value = _company(
+            organizer_id=OTHER_ORGANIZER_ID
+        )
+
+        with self.assertRaises(ForbiddenException):
+            self.sut.list_company_balances(ORGANIZER, company_id=10)
+
+    def test_a_store_that_does_not_exist_is_a_404(self):
+        """Nothing was refused: there is nothing there to refuse"""
+        self.companies_repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.list_company_balances(ORGANIZER, company_id=10)
+
+    def test_the_statement_behind_the_counter_is_read_by_store_and_player(self):
+        """The same rows the player sees, read by the same key"""
+        self.repo.list_entries.return_value = [_entry()]
+
+        self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=40)
+
+        self.assertEqual(
+            self.repo.list_entries.call_args.kwargs,
+            {"company_id": 10, "player_id": 40},
+        )
+
+    def test_the_statement_of_a_player_who_does_not_exist_is_a_404(self):
+        """The organizer picked the id off a list that can go stale"""
+        self.players_repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=404)
+
+    def test_the_statement_of_another_organizers_store_is_refused(self):
+        """Ownership is checked before anything is read"""
+        self.companies_repo.get_by_id.return_value = _company(
+            organizer_id=OTHER_ORGANIZER_ID
+        )
+
+        with self.assertRaises(ForbiddenException):
+            self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=40)
+
+
+class TestAddStoreCreditEntry(TestCase):
+    """Keying a movement in, which is the only way credit is ever spent"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.companies_repo = MagicMock()
+        self.players_repo = MagicMock()
+
+        self.companies_repo.get_by_id.return_value = _company()
+        self.players_repo.get_by_id.return_value = PLAYER
+        self.repo.get_balance.return_value = 10000
+        self.repo.add_entry.side_effect = lambda entry: entry.model_copy(
+            update={"id": 500, "created_at": WHEN}
+        )
+
+        self.sut = StoreCreditsService(
+            repo=self.repo,
+            companies_repo=self.companies_repo,
+            players_repo=self.players_repo,
+            images_service=MagicMock(),
+        )
+
+    def _add(self, **overrides):
+        """Record a movement, a redemption of 25 reais by default."""
+        data = {
+            "company_id": 10,
+            "player_id": 40,
+            "amount_cents": -2500,
+            "reason": StoreCreditReason.REDEMPTION,
+            "note": "Booster de Magic",
+        }
+        data.update(overrides)
+        return self.sut.add_entry(ORGANIZER, **data)
+
+    def _written(self) -> StoreCreditEntry:
+        """The movement the service handed to the repository."""
+        return self.repo.add_entry.call_args.args[0]
+
+    def test_the_movement_is_written_with_the_store_and_the_author(self):
+        """The credit is the store's, and somebody keyed this one in"""
+        self._add()
+
+        written = self._written()
+
+        self.assertEqual(written.company_id, 10)
+        self.assertEqual(written.player_id, 40)
+        self.assertEqual(written.amount_cents, -2500)
+        self.assertEqual(written.reason, StoreCreditReason.REDEMPTION)
+        self.assertEqual(written.note, "Booster de Magic")
+        self.assertEqual(written.created_by, ORGANIZER.user_id)
+        self.assertIsNone(written.tournament_id)
+
+    def test_the_balance_after_the_movement_comes_back_with_it(self):
+        """The counter redraws both numbers from the same instant"""
+        self.repo.get_balance.side_effect = [10000, 7500]
+
+        entry, balance = self._add()
+
+        self.assertEqual(entry.id, 500)
+        self.assertEqual(balance, 7500)
+
+    def test_a_movement_that_would_overdraw_the_balance_is_refused(self):
+        """A negative balance would be the shop asking a player for money"""
+        self.repo.get_balance.return_value = 2000
+
+        with self.assertRaises(StoreCreditException) as refusal:
+            self._add(amount_cents=-2500)
+
+        self.assertIn("2000", str(refusal.exception))
+        self.repo.add_entry.assert_not_called()
+
+    def test_the_refusal_carries_the_available_balance_in_details(self):
+        """The screen writes its own sentence in Portuguese from the number"""
+        self.repo.get_balance.return_value = 2000
+
+        with self.assertRaises(StoreCreditException) as refusal:
+            self._add(amount_cents=-2500)
+
+        self.assertEqual(refusal.exception.details, {"balanceCents": 2000})
+
+    def test_spending_the_balance_down_to_exactly_zero_is_allowed(self):
+        """Zero is not negative: the player spent everything they had"""
+        self.repo.get_balance.side_effect = [2500, 0]
+
+        _, balance = self._add(amount_cents=-2500)
+
+        self.assertEqual(balance, 0)
+        self.repo.add_entry.assert_called_once()
+
+    def test_a_movement_refused_by_the_guard_answers_the_same_400(self):
+        """Another sale landed in between, and the statement caught it"""
+        self.repo.add_entry.side_effect = None
+        self.repo.add_entry.return_value = None
+        self.repo.get_balance.side_effect = [10000, 1000]
+
+        with self.assertRaises(StoreCreditException) as refusal:
+            self._add(amount_cents=-2500)
+
+        self.assertEqual(refusal.exception.details, {"balanceCents": 1000})
+
+    def test_a_tournament_reason_cannot_arrive_from_the_counter(self):
+        """Only the close of a tournament writes those, and it writes once"""
+        for reason in (
+            StoreCreditReason.TOURNAMENT_CASHBACK,
+            StoreCreditReason.TOURNAMENT_PRIZE,
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(StoreCreditException):
+                    self._add(amount_cents=1000, reason=reason, note="qualquer")
+
+        self.repo.add_entry.assert_not_called()
+
+    def test_a_manual_grant_without_a_note_is_refused(self):
+        """Credit appearing for no stated reason is what nobody can audit"""
+        with self.assertRaises(StoreCreditException):
+            self._add(amount_cents=1000, reason=StoreCreditReason.MANUAL, note=None)
+
+    def test_a_blank_note_is_no_note_at_all(self):
+        """Spaces are not an explanation"""
+        with self.assertRaises(StoreCreditException):
+            self._add(
+                amount_cents=1000, reason=StoreCreditReason.ADJUSTMENT, note="   "
+            )
+
+    def test_an_adjustment_without_a_note_is_refused(self):
+        """A correction that does not say what it corrects is noise"""
+        with self.assertRaises(StoreCreditException):
+            self._add(
+                amount_cents=-100, reason=StoreCreditReason.ADJUSTMENT, note=None
+            )
+
+    def test_a_redemption_needs_no_note(self):
+        """The player walked out with something: that is the explanation"""
+        self._add(note=None)
+
+        self.assertIsNone(self._written().note)
+
+    def test_a_movement_of_zero_cents_is_refused(self):
+        """It would be a row in the statement that moves nothing"""
+        with self.assertRaises(StoreCreditException):
+            self._add(amount_cents=0)
+
+    def test_crediting_at_another_organizers_store_is_refused(self):
+        """Ownership is checked before the balance is even read"""
+        self.companies_repo.get_by_id.return_value = _company(
+            organizer_id=OTHER_ORGANIZER_ID
+        )
+
+        with self.assertRaises(ForbiddenException):
+            self._add()
+
+        self.repo.get_balance.assert_not_called()
+
+    def test_crediting_a_player_who_does_not_exist_is_a_404(self):
+        """Better than a foreign key violation coming back as a 500"""
+        self.players_repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self._add()
+
+    def test_a_manual_grant_is_written_whole(self):
+        """The ordinary way an organizer hands credit over the counter"""
+        self._add(
+            amount_cents=5000,
+            reason=StoreCreditReason.MANUAL,
+            note="Troca de carta avulsa",
+        )
+
+        written = self._written()
+
+        self.assertEqual(written.amount_cents, 5000)
+        self.assertEqual(written.reason, StoreCreditReason.MANUAL)
+        self.assertEqual(written.note, "Troca de carta avulsa")

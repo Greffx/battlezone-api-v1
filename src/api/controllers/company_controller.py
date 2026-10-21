@@ -5,6 +5,7 @@
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, Response
+from fastapi.responses import FileResponse
 
 from api.validation.user_auth import get_current_user
 from api.mappers import company_mapper
@@ -12,6 +13,7 @@ from api.schemas.company_request_schemas import CompanyRequest, CompanyUpdateReq
 from api.schemas.company_response_schemas import CompanyResponse
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
+from application.services.company_images_service import CompanyImagesService
 
 company_controller = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -83,6 +85,26 @@ def get_company(
     """
     service = CompaniesService()
     return company_mapper.to_response(service.get_company(user=user, company_id=company_id))
+
+
+@company_controller.get("/{company_id}/image")
+def get_company_image(company_id: int) -> FileResponse:
+    """Serve the picture of a store
+
+    Public, like the art of a tournament and for the same reason: it is drawn
+    next to a store on screens a visitor sees before signing in, and on the
+    wallet of a player, where a token on an image tag is a nuisance. A single
+    URL whatever format was uploaded, so the client never guesses an
+    extension.
+
+    Args:
+        company_id (int): company id
+    Returns:
+        FileResponse: the image file
+    Raises:
+        NotFoundException: 404 when the store has no picture
+    """
+    return FileResponse(CompanyImagesService().find(company_id=company_id))
 
 
 @company_controller.put("/{company_id}", response_model=CompanyResponse)

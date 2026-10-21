@@ -94,6 +94,9 @@ class Tournament(BaseModel):
     top_cut: Optional[int] = None
     max_players: int
     entry_fee: int = 0
+    # How much of the entry fee is advertised back as store credit, in cents.
+    # Informative only: nothing debits or credits it, and no balance exists.
+    cashback: int = 0
     # What the top five take home, one entry per rewarded placement, ordered
     # by placement. A placement with no prize has no entry, so an empty list
     # means the tournament hands out nothing. The public listing does not load

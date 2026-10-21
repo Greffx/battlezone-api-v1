@@ -12,9 +12,12 @@ from fastapi.testclient import TestClient
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.achievement import Achievement
+from application.domain.models.address import Address
+from application.domain.models.company import Company
 from application.domain.models.player import Player
 from application.domain.models.player_profile import (
     PlayerGamePosition,
@@ -28,6 +31,7 @@ from application.domain.models.player_registration import (
 )
 from application.domain.models.ranking_entry import PlayerStanding, RankingEntry
 from application.domain.models.registration import Registration
+from application.domain.models.store_credit import StoreCreditBalance, StoreCreditEntry
 from application.domain.models.user import User
 from main import app
 from utils.datetime_utils import now
@@ -982,3 +986,186 @@ class TestSearchPlayers(TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         mock_service.get_public_profile.assert_not_called()
+
+
+class TestGetMyCredits(TestCase):
+    """The wallet of the logged-in player, and the statement behind it"""
+
+    def setUp(self):
+        self.client = TestClient(app)
+        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    @staticmethod
+    def _balance(**overrides) -> StoreCreditBalance:
+        """Build the balance the service is expected to answer with."""
+        data = {
+            "company": Company(
+                id=10,
+                organizer_id=7,
+                name="Loja Ferro",
+                cnpj="12345678000199",
+                address=Address(
+                    street="Av Ipiranga 100",
+                    city="Porto Alegre",
+                    state="RS",
+                    zip_code="90160091",
+                ),
+            ),
+            "balance_cents": 7500,
+            "has_image": True,
+        }
+        data.update(overrides)
+        return StoreCreditBalance(**data)
+
+    @staticmethod
+    def _entry(**overrides) -> StoreCreditEntry:
+        """Build a movement the way the service answers it."""
+        data = {
+            "id": 500,
+            "company_id": 10,
+            "player_id": 40,
+            "amount_cents": 1000,
+            "reason": StoreCreditReason.TOURNAMENT_CASHBACK,
+            "tournament_id": 30,
+            "tournament_name": "Cup do Bairro",
+            "created_at": datetime(2026, 3, 1, 19, 30),
+            # Read by the query and deliberately not exposed to the player.
+            "created_by": 1,
+            "created_by_name": "Matheus",
+        }
+        data.update(overrides)
+        return StoreCreditEntry(**data)
+
+    def test_the_wallet_requires_a_token(self):
+        """A balance is read by its owner alone"""
+        app.dependency_overrides.clear()
+
+        self.assertEqual(self.client.get("/players/me/credits").status_code, 401)
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_the_wallet_carries_the_store_the_address_and_the_picture(self, service_cls):
+        """One request draws the screen: no second call per store"""
+        service = MagicMock()
+        service.list_my_balances.return_value = [self._balance()]
+        service_cls.return_value = service
+
+        response = self.client.get("/players/me/credits")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            [
+                {
+                    "companyId": 10,
+                    "companyName": "Loja Ferro",
+                    "balanceCents": 7500,
+                    "address": {
+                        "street": "Av Ipiranga 100",
+                        "city": "Porto Alegre",
+                        "state": "RS",
+                        "zipCode": "90160091",
+                    },
+                    "hasImage": True,
+                }
+            ],
+        )
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_a_player_with_credit_nowhere_gets_an_empty_wallet(self, service_cls):
+        """An empty list is an answer, and the screen prints it"""
+        service = MagicMock()
+        service.list_my_balances.return_value = []
+        service_cls.return_value = service
+
+        response = self.client.get("/players/me/credits")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_an_account_with_no_player_profile_answers_404(self, service_cls):
+        """An organizer holds no credit: only a player can"""
+        service = MagicMock()
+        service.list_my_balances.side_effect = NotFoundException(
+            "Player profile not found."
+        )
+        service_cls.return_value = service
+
+        self.assertEqual(self.client.get("/players/me/credits").status_code, 404)
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_the_statement_names_the_tournament_behind_a_movement(self, service_cls):
+        """"Cashback do Cup do Bairro" instead of an amount with no story"""
+        service = MagicMock()
+        service.list_my_entries.return_value = [self._entry()]
+        service_cls.return_value = service
+
+        response = self.client.get("/players/me/credits/10/entries")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            [
+                {
+                    "id": 500,
+                    "amountCents": 1000,
+                    "reason": "tournament_cashback",
+                    "note": None,
+                    "createdAt": "2026-03-01T19:30:00",
+                    "tournamentId": 30,
+                    "tournamentName": "Cup do Bairro",
+                }
+            ],
+        )
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_the_statement_never_names_who_keyed_a_movement_in(self, service_cls):
+        """Whoever was behind the counter is somebody else's name"""
+        service = MagicMock()
+        service.list_my_entries.return_value = [
+            self._entry(
+                reason=StoreCreditReason.REDEMPTION,
+                amount_cents=-2500,
+                note="Booster de Magic",
+                tournament_id=None,
+                tournament_name=None,
+            )
+        ]
+        service_cls.return_value = service
+
+        payload = self.client.get("/players/me/credits/10/entries").json()[0]
+
+        self.assertNotIn("createdByName", payload)
+        self.assertNotIn("createdBy", payload)
+        self.assertEqual(payload["amountCents"], -2500)
+
+    @patch("api.controllers.player_controller.StoreCreditsService")
+    def test_the_statement_is_read_for_the_store_in_the_path(self, service_cls):
+        """The credit belongs to one store, so the id is part of the question"""
+        service = MagicMock()
+        service.list_my_entries.return_value = []
+        service_cls.return_value = service
+
+        self.client.get("/players/me/credits/11/entries")
+
+        self.assertEqual(
+            service.list_my_entries.call_args.kwargs, {"company_id": 11}
+        )
+
+    @patch("api.controllers.player_controller.PlayersService")
+    def test_the_credits_route_is_not_read_as_a_player_id(self, service_cls):
+        """/players/{player_id} sits in the same prefix and must not win"""
+        service = MagicMock()
+        service_cls.return_value = service
+
+        with patch(
+            "api.controllers.player_controller.StoreCreditsService"
+        ) as credits_cls:
+            credits_cls.return_value.list_my_balances.return_value = []
+            response = self.client.get("/players/me/credits")
+
+        self.assertEqual(response.status_code, 200)
+        service.get_public_profile.assert_not_called()

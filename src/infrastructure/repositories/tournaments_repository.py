@@ -12,10 +12,12 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.registration_placement import TournamentAward
+from application.domain.models.store_credit import StoreCreditEntry
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
+from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
@@ -30,6 +32,7 @@ from infrastructure.db.queries.tournament_queries import (
     UPDATE_TOURNAMENT,
     UPDATE_TOURNAMENT_STATUS,
 )
+from infrastructure.repositories.store_credits_repository import entry_params
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
@@ -315,25 +318,36 @@ class TournamentsRepository:
             raise RepositoryException(f"Error while starting tournament: {exc}") from exc
 
     def finish(
-        self, *, tournament_id: int, awards: list[TournamentAward]
+        self,
+        *,
+        tournament_id: int,
+        awards: list[TournamentAward],
+        credit_entries: list[StoreCreditEntry],
     ) -> Optional[Tournament]:
-        """Close a tournament and pay the points and the coins it earned
+        """Close a tournament and pay the points, the coins and the credit
 
         Everything happens in one transaction: a tournament closed with half
         the points paid, or with the coins credited and the placements
         missing, would be unrecoverable — there is no way to tell a total that
-        was already added from one that was not.
+        was already added from one that was not. The store credit joins that
+        same transaction for a sharper version of the reason: a cashback row
+        written without the close going through would be a second row on the
+        next attempt, and the statement of the player would show the same
+        tournament paying twice.
 
         The status change comes first, and it is conditional. It is what makes
         closing idempotent: the statement only moves a tournament that is
-        neither finished nor cancelled, so a second call writes nothing and
-        this answers None instead of paying the points twice. It also takes
-        the row lock, which serializes two calls arriving together.
+        neither finished nor cancelled, so a second call writes nothing, pays
+        nothing and credits nothing, and this answers None. It also takes the
+        row lock, which serializes two calls arriving together.
 
         Args:
             tournament_id (int): tournament being closed
             awards (list[TournamentAward]): one priced award per player who
                 took part, may be empty for a tournament nobody played
+            credit_entries (list[StoreCreditEntry]): store credit movements the close
+                hands out, empty when the tournament offers no cashback and
+                no prize paid in credit
         Returns:
             Optional[Tournament]: tournament as stored, now finished, or None
                 when it was already finished or cancelled
@@ -352,6 +366,7 @@ class TournamentsRepository:
                     return None
 
                 self._pay_awards(cur, tournament_id=tournament_id, awards=awards)
+                self._pay_store_credit(cur, credit_entries=credit_entries)
 
                 cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
                 row = cur.fetchone()
@@ -419,6 +434,28 @@ class TournamentsRepository:
                     "coins": award.coins,
                 },
             )
+
+    @staticmethod
+    def _pay_store_credit(cur, *, credit_entries: list[StoreCreditEntry]) -> None:
+        """Write the store credit movements, on the cursor closing the tournament.
+
+        Movements and never a balance, which is the whole design of the
+        feature: there is no total to add to, so there is no row to lock and
+        nothing to reconcile later. The insert is the unguarded one — these
+        amounts are grants, so the rule about never going below zero has
+        nothing to refuse, and a close that quietly skipped a cashback row
+        would leave the store owing a player with no trace of the omission.
+
+        An empty list writes nothing at all, which is the common case: it is
+        what keeps a tournament with no cashback and no credit prize from
+        touching this table on close.
+
+        Args:
+            cur: cursor already closing the tournament
+            credit_entries (list[StoreCreditEntry]): movements the close hands out
+        """
+        for entry in credit_entries:
+            cur.execute(CREATE_STORE_CREDIT_ENTRY, entry_params(entry))
 
     @staticmethod
     def _insert_prizes(
@@ -507,6 +544,7 @@ class TournamentsRepository:
             "top_cut": tournament.top_cut,
             "max_players": tournament.max_players,
             "entry_fee": tournament.entry_fee,
+            "cashback": tournament.cashback,
             "requires_decklist": tournament.requires_decklist,
             "allows_waitlist": tournament.allows_waitlist,
             "starts_at": tournament.starts_at,
