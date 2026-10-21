@@ -196,6 +196,7 @@ def to_public_response(tournament: Tournament) -> TournamentPublicResponse:
         min_players_to_score=tournament.min_players_to_score(),
         participation_coins=tournament.participation_coins(),
         store=TournamentStoreResponse(
+            id=tournament.company.id,
             name=tournament.company.name,
             address=company_mapper.to_address_response(tournament.company.address),
         ),
