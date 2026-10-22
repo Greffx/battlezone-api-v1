@@ -164,6 +164,43 @@ def table_exists(table: str) -> bool:
         connection.close()
 
 
+def purge_account(email: str) -> None:
+    """Remove an account created by a test, profiles and all.
+
+    Signing up is the one flow that cannot borrow a seeded account: what it
+    writes is the account itself. The rows have to go again, or every run
+    would leave another account behind and the next one would be refused the
+    email it already reserved.
+
+    Args:
+        email (str): email the test signed up with
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM player
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                """
+                DELETE FROM organizer
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                "DELETE FROM users WHERE email = %(email)s", {"email": email}
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
 def purge_store_credit(
     *, tournament_id: Optional[int] = None, entry_ids: Optional[list[int]] = None
 ) -> None:
