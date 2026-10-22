@@ -59,13 +59,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         self.assertIsNone(self.sut.get_by_id(registration_id=404))
 
-    def test_get_by_id_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_id(registration_id=50)
-
     def test_get_by_player_and_tournament_sends_both_ids(self):
         """The unique pair travels as named parameters"""
         self._cursor_mock.fetchone.return_value = self.registration_row
@@ -90,16 +83,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(params["tournament_id"], 30)
         self.assertEqual(params["status"], "confirmed")
         self._conn_mock.commit.assert_called_once()
-
-    def test_create_registration_exception(self):
-        """A failed insert rolls back and raises RepositoryException"""
-        registration = self._stored()
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.create(registration=registration)
-
-        self._conn_mock.rollback.assert_called_once()
 
     def test_list_by_tournament_with_a_status(self):
         """The status filter travels as the stored value"""
@@ -262,13 +245,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         params = self._cursor_mock.execute.call_args.args[1]
         self.assertEqual(params, {"player_id": 40})
 
-    def test_list_by_player_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.list_by_player(player_id=40)
-
     def test_list_played_by_player_reads_the_public_history(self):
         """The public profile is built from the very same row as the player's
         own list, so the two can never tell different stories about the same
@@ -295,13 +271,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
             "r.status IN ('confirmed', 'checked_in')",
             LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
         )
-
-    def test_list_played_by_player_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.list_played_by_player(player_id=40, limit=50)
 
     def test_list_played_results_reads_the_date_the_placement_and_the_points(self):
         """The counters and the points curve of a profile are three answers to
@@ -347,13 +316,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         player's, and this read feeds a page served to anyone."""
         self.assertNotIn("coins", LIST_PLAYED_RESULTS_BY_PLAYER)
 
-    def test_list_played_results_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.list_played_results_by_player(player_id=40)
-
     def test_list_waitlisted(self):
         """The waitlist is read with the tournament alone"""
         self._cursor_mock.fetchall.return_value = [self.registration_row]
@@ -384,13 +346,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         self.assertEqual(self.sut.count_waitlisted(tournament_id=30), 4)
 
-    def test_count_waitlisted_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.count_waitlisted(tournament_id=30)
-
     def test_update_status_writes_the_hold_deadline(self):
         """The status change carries the deadline of the hold"""
         held_until = NOW + timedelta(minutes=15)
@@ -416,15 +371,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn("held_until", params)
         self.assertIsNone(params["held_until"])
 
-    def test_update_status_exception(self):
-        """A failed status change rolls back"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.update_status(registration_id=50, status=RegistrationStatus.CANCELLED)
-
-        self._conn_mock.rollback.assert_called_once()
-
     def test_reactivate_restarts_the_queue_order(self):
         """Reviving a cancelled row stores the moment of the new registration"""
         self._cursor_mock.fetchone.return_value = self.registration_row
@@ -438,17 +384,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
             params, {"id": 50, "status": "waitlisted", "registered_at": NOW}
         )
         self._conn_mock.commit.assert_called_once()
-
-    def test_reactivate_exception(self):
-        """A failed revival rolls back"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.reactivate(
-                registration_id=50, status=RegistrationStatus.CONFIRMED, registered_at=NOW
-            )
-
-        self._conn_mock.rollback.assert_called_once()
 
     def test_claim_seat_locks_the_tournament_before_counting(self):
         """The seat is taken inside one transaction that starts with the lock"""
@@ -488,21 +423,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
 
-    def test_claim_seat_exception(self):
-        """A failed claim rolls back the whole transaction"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.claim_seat(
-                registration_id=50,
-                tournament_id=30,
-                max_players=32,
-                now=NOW,
-                held_until=NOW + timedelta(minutes=15),
-            )
-
-        self._conn_mock.rollback.assert_called_once()
-
     def test_mark_waitlist_notified(self):
         """The moment of the notice is stored on the registration"""
         self.sut.mark_waitlist_notified(registration_id=50, notified_at=NOW)
@@ -510,15 +430,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         params = self._cursor_mock.execute.call_args.args[1]
         self.assertEqual(params, {"id": 50, "waitlist_notified_at": NOW})
         self._conn_mock.commit.assert_called_once()
-
-    def test_mark_waitlist_notified_exception(self):
-        """A failed notice mark rolls back"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.mark_waitlist_notified(registration_id=50, notified_at=NOW)
-
-        self._conn_mock.rollback.assert_called_once()
 
     def test_set_waitlist_email_id(self):
         """The id of the provider is stored apart from the notice itself"""
@@ -528,20 +439,90 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(params, {"id": 50, "waitlist_email_id": "resend-id"})
         self._conn_mock.commit.assert_called_once()
 
-    def test_set_waitlist_email_id_exception(self):
-        """A failed email id write rolls back"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.set_waitlist_email_id(registration_id=50, email_id="resend-id")
-
-        self._conn_mock.rollback.assert_called_once()
-
     def _stored(self):
         """Build the registration the repository rebuilds from the fixture row."""
         self._cursor_mock.fetchone.return_value = self.registration_row
         return self.sut.get_by_id(registration_id=50)
 
+    def test_a_database_error_is_raised_as_a_repository_exception(self):
+        """A database error surfaces as RepositoryException, and a failed write
+        rolls the whole transaction back"""
+        # Read off the cursor before it is told to blow up: the builder goes
+        # through the repository itself.
+        registration = self._stored()
+
+        for method, call, rolls_back in (
+            ("get_by_id", lambda: self.sut.get_by_id(registration_id=50), False),
+            ("create", lambda: self.sut.create(registration=registration), True),
+            ("list_by_player", lambda: self.sut.list_by_player(player_id=40), False),
+            (
+                "list_played_by_player",
+                lambda: self.sut.list_played_by_player(player_id=40, limit=50),
+                False,
+            ),
+            (
+                "list_played_results_by_player",
+                lambda: self.sut.list_played_results_by_player(player_id=40),
+                False,
+            ),
+            ("count_waitlisted", lambda: self.sut.count_waitlisted(tournament_id=30), False),
+            (
+                "update_status",
+                lambda: self.sut.update_status(
+                    registration_id=50, status=RegistrationStatus.CANCELLED
+                ),
+                True,
+            ),
+            (
+                "reactivate",
+                lambda: self.sut.reactivate(
+                    registration_id=50,
+                    status=RegistrationStatus.CONFIRMED,
+                    registered_at=NOW,
+                ),
+                True,
+            ),
+            (
+                "claim_seat",
+                lambda: self.sut.claim_seat(
+                    registration_id=50,
+                    tournament_id=30,
+                    max_players=32,
+                    now=NOW,
+                    held_until=NOW + timedelta(minutes=15),
+                ),
+                True,
+            ),
+            (
+                "mark_waitlist_notified",
+                lambda: self.sut.mark_waitlist_notified(registration_id=50, notified_at=NOW),
+                True,
+            ),
+            (
+                "set_waitlist_email_id",
+                lambda: self.sut.set_waitlist_email_id(
+                    registration_id=50, email_id="resend-id"
+                ),
+                True,
+            ),
+        ):
+            with self.subTest(method=method):
+                # Each round starts from a clean slate. The calls recorded by
+                # the previous one would make `rollback.assert_called_once()`
+                # fail from the second write on, and dropping that assertion
+                # is exactly the coverage this loop cannot afford to lose.
+                self._conn_mock.reset_mock()
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.execute.side_effect = Exception("DB error")
+
+                with self.assertRaises(RepositoryException):
+                    call()
+
+                # It gives up on the first statement.
+                self._cursor_mock.execute.assert_called_once()
+
+                if rolls_back:
+                    self._conn_mock.rollback.assert_called_once()
 
 class TestTournamentRegistrationsQuery(TestCase):
     """What the organizer listing statement promises, which no mocked cursor

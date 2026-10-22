@@ -59,16 +59,6 @@ class TestSubscriptionsRepository(RepositoryTestCase):
         self.assertEqual(self._cursor_mock.execute.call_count, 2)
         self._conn_mock.commit.assert_called_once()
 
-    def test_create_subscription_exception(self):
-        """Test exception while creating subscriptions.json"""
-
-        self._cursor_mock.execute.side_effect = Exception(
-            "DB error"
-        )
-
-        with self.assertRaises(RepositoryException):
-            self.sut.create(self.subscription)
-
     def test_get_by_id_success(self):
         """Test get_by_id returns subscriptions.json"""
 
@@ -90,16 +80,6 @@ class TestSubscriptionsRepository(RepositoryTestCase):
         result = self.sut.get_by_id(999)
 
         self.assertIsNone(result)
-
-    def test_get_by_id_exception(self):
-        """Test get_by_id exception"""
-
-        self._cursor_mock.execute.side_effect = Exception(
-            "DB error"
-        )
-
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_id(1)
 
     def test_get_by_organizer_id_success(self):
         """Test finding a subscriptions.json by organizer"""
@@ -127,18 +107,6 @@ class TestSubscriptionsRepository(RepositoryTestCase):
 
         self.assertIsNone(result)
 
-    def test_get_by_organizer_id_exception(self):
-        """Test organizer lookup exception"""
-
-        self._cursor_mock.execute.side_effect = Exception(
-            "DB error"
-        )
-
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_organizer_id(
-                self.organizer.id
-            )
-
     def test_update_subscription_success(self):
         """Test updating a subscription"""
 
@@ -155,12 +123,32 @@ class TestSubscriptionsRepository(RepositoryTestCase):
 
         self._conn_mock.commit.assert_called_once()
 
-    def test_update_subscription_exception(self):
-        """Test update exception"""
+    def test_a_database_error_is_raised_as_a_repository_exception(self):
+        """A database error surfaces as RepositoryException, and a failed write rolls back"""
+        for method, call, rolls_back in (
+            ("create", lambda: self.sut.create(self.subscription), True),
+            ("get_by_id", lambda: self.sut.get_by_id(1), False),
+            (
+                "get_by_organizer_id",
+                lambda: self.sut.get_by_organizer_id(self.organizer.id),
+                False,
+            ),
+            ("update", lambda: self.sut.update(self.subscription), True),
+        ):
+            with self.subTest(method=method):
+                # Each round starts from a clean slate. The calls recorded by
+                # the previous one would make `rollback.assert_called_once()`
+                # fail from the second write on, and dropping that assertion
+                # is exactly the coverage this loop cannot afford to lose.
+                self._conn_mock.reset_mock()
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.execute.side_effect = Exception("DB error")
 
-        self._cursor_mock.execute.side_effect = Exception(
-            "DB error"
-        )
+                with self.assertRaises(RepositoryException):
+                    call()
 
-        with self.assertRaises(RepositoryException):
-            self.sut.update(self.subscription)
+                # It gives up on the first statement.
+                self._cursor_mock.execute.assert_called_once()
+
+                if rolls_back:
+                    self._conn_mock.rollback.assert_called_once()

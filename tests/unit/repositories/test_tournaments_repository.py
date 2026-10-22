@@ -78,13 +78,6 @@ class TestTournamentsRepository(RepositoryTestCase):
 
         self.assertIsNone(self.sut.get_by_id(tournament_id=404))
 
-    def test_get_by_id_exception(self):
-        """A database error surfaces as RepositoryException"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_id(tournament_id=30)
-
     def test_create_tournament_success(self):
         """Create inserts, reloads the joined row and commits"""
         tournament = self._stored()
@@ -103,16 +96,6 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(params["status"], "open")
         self.assertTrue(params["requires_decklist"])
         self._conn_mock.commit.assert_called_once()
-
-    def test_create_tournament_exception(self):
-        """A failed insert rolls back and raises RepositoryException"""
-        tournament = self._stored()
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.create(tournament=tournament)
-
-        self._conn_mock.rollback.assert_called_once()
 
     def test_list_open_sends_filters_and_page(self):
         """Filters travel as plain values and the page becomes limit and offset"""
@@ -475,15 +458,40 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(params, {"id": 30, "status": "cancelled"})
         self._conn_mock.commit.assert_called_once()
 
-    def test_update_status_exception(self):
-        """A failed status change rolls back"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
+    def test_a_database_error_is_raised_as_a_repository_exception(self):
+        """A database error surfaces as RepositoryException, and a failed write rolls back"""
+        # Read off the cursor before it is told to blow up: the builder goes
+        # through the repository itself.
+        tournament = self._stored()
 
-        with self.assertRaises(RepositoryException):
-            self.sut.update_status(tournament_id=30, status=TournamentStatus.OPEN)
+        for method, call, rolls_back in (
+            ("get_by_id", lambda: self.sut.get_by_id(tournament_id=30), False),
+            ("create", lambda: self.sut.create(tournament=tournament), True),
+            (
+                "update_status",
+                lambda: self.sut.update_status(
+                    tournament_id=30, status=TournamentStatus.OPEN
+                ),
+                True,
+            ),
+        ):
+            with self.subTest(method=method):
+                # Each round starts from a clean slate. The calls recorded by
+                # the previous one would make `rollback.assert_called_once()`
+                # fail from the second write on, and dropping that assertion
+                # is exactly the coverage this loop cannot afford to lose.
+                self._conn_mock.reset_mock()
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.execute.side_effect = Exception("DB error")
 
-        self._conn_mock.rollback.assert_called_once()
+                with self.assertRaises(RepositoryException):
+                    call()
 
+                # It gives up on the first statement.
+                self._cursor_mock.execute.assert_called_once()
+
+                if rolls_back:
+                    self._conn_mock.rollback.assert_called_once()
 
 class TestListOpenTournamentsQuery(TestCase):
     """What the SQL itself promises, which no mocked cursor can show"""
