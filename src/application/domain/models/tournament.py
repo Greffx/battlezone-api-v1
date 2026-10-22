@@ -50,9 +50,11 @@ def resolve_effective_status(
     A tournament whose `ends_at` went by with nobody closing it owes its
     players their points, and saying "finished" about it would hide that from
     the one screen that can still fix it. Such a tournament stays `closed`,
-    which is honest — nobody started it and nobody closed it — and both doors
-    stay open on it: the start route, and `can_be_finished` for the standings.
-    `finished` now means one thing only: the standings are in.
+    which is honest — nobody started it and nobody closed it — and the way
+    out of it is the start route: a tournament nobody started has no standings
+    to type, so `can_be_finished` says no to it, and starting it is what makes
+    the afternoon a fact. `finished` now means one thing only: the standings
+    are in.
 
     `starts_at` and `ends_at` used to travel in here and no longer do: the
     only date left in the rule is the sign-up deadline. They are still carried
@@ -188,7 +190,7 @@ class Tournament(BaseModel):
         """
         return min_players_to_score(self.category)
 
-    def can_be_finished(self, now: Optional[datetime] = None) -> bool:
+    def can_be_finished(self) -> bool:
         """Whether the organizer can still type the standings of this tournament.
 
         A tournament somebody started is one being played, so its standings
@@ -197,29 +199,24 @@ class Tournament(BaseModel):
         because the points were already paid or the tournament never happened.
         A draft has no standings either way.
 
-        A published tournament nobody started still opens the door once its
-        start time has gone by, and that is deliberate. The afternoon can be
-        run without anybody touching the app — then the organizer types the
-        standings the next day — and locking that behind a start nobody
-        pressed would strand the points of a field that really played. The
-        clock keeps the meaning it always had here, which is "there is
-        something to record by now", never "this tournament is over": saying
-        that is the one thing only the close itself does.
+        The clock does not open this door. A tournament nobody started has no
+        standings to record, however long ago its start time went by: the hour
+        on the calendar is a plan, and plans are missed. What says an
+        afternoon happened is the organizer saying so, and that is what
+        starting is for.
 
-        Args:
-            now (Optional[datetime]): reference time, defaults to the clock
+        The store that ran the afternoon without touching the app is not
+        stranded by this: starting is available to it at any time, and the
+        batch check-in exists exactly so a field that already played can be
+        marked present in one go. It costs the organizer one more click and
+        buys a status that never claims a tournament ran when none did.
+
         Returns:
             bool: True while the standings can be typed in
         """
-        if self.status == TournamentStatus.IN_PROGRESS:
-            return True
+        return self.status == TournamentStatus.IN_PROGRESS
 
-        if self.status != TournamentStatus.OPEN:
-            return False
-
-        return (now or datetime_utils.now()) >= self.starts_at
-
-    def can_be_cancelled(self, now: Optional[datetime] = None) -> bool:
+    def can_be_cancelled(self) -> bool:
         """Whether the organizer can still call this tournament off.
 
         The mirror image of `can_be_finished`, and for the same reason.
@@ -228,28 +225,21 @@ class Tournament(BaseModel):
         the players are in the store, and what is left is to record the
         standings, not to undo the afternoon.
 
-        `in_progress` is the clear case now that it is a stored status: the
-        organizer said the first round is on. A published tournament whose
-        start time has gone by is refused as well, started or not, so the two
-        rules stay exact opposites — a tournament is either still callable off
-        or already recordable, never both and never neither.
+        The boundary is the start, and the start is an act of the organizer,
+        not an hour on the calendar. Draft and open both cancel, whatever the
+        clock says: an afternoon that was scheduled and never began is exactly
+        what calling off is for, and a store that found out at six that nobody
+        was coming should not be told the tournament is now too real to undo.
 
-        Draft, open and closed all still cancel: registrations being shut is
-        not the same as the tournament having happened, and calling it off the
-        night before is exactly the case a refund exists for.
+        That keeps this the mirror image of `can_be_finished`: both read the
+        stored status alone, so a tournament is either still callable off or
+        already recordable, never both and never neither. Before the start,
+        only this one answers yes; after it, only that one does.
 
-        Args:
-            now (Optional[datetime]): reference time, defaults to the clock
         Returns:
             bool: True while the tournament can still be called off
         """
-        if self.status == TournamentStatus.DRAFT:
-            return True
-
-        if self.status != TournamentStatus.OPEN:
-            return False
-
-        return (now or datetime_utils.now()) < self.starts_at
+        return self.status in (TournamentStatus.DRAFT, TournamentStatus.OPEN)
 
     def is_editable(self) -> bool:
         """Whether the organizer can still change the tournament.

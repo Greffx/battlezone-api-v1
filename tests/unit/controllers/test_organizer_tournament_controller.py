@@ -749,8 +749,10 @@ class TestStoredStatus(TestCase):
         Its dates went by, so the clock once called it `finished` — over a
         column still holding `open`, with the points unpaid. The screen read
         that as a tournament that had been closed and offered nothing. It now
-        reads `closed`, which is the honest answer, and both the start and the
-        close stay available on it.
+        reads `closed`, which is the honest answer, and the two actions a
+        tournament in that state has stay available on it: starting it, which
+        is how the afternoon is confirmed to have happened, and calling it
+        off, for the afternoon that never did.
         """
         ended = datetime_utils.now() - timedelta(days=2)
         mock_service = MagicMock()

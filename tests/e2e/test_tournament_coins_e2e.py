@@ -40,6 +40,7 @@ from tests.e2e.e2e_support import (
     database_available,
     player_totals,
     purge_tournament,
+    put_under_way,
     restore_player_totals,
     seed_active_registrations,
     shift_tournament_dates,
@@ -170,11 +171,14 @@ class TestTournamentCoinsE2E(TestCase):
         if self.tournament_id:
             purge_tournament(self.tournament_id)
 
-    def _move_to_the_past(self) -> None:
-        """Put the tournament two days behind, so it reads as already played.
+    def _play_it(self) -> None:
+        """Run the afternoon, so there is something to pay for.
 
         The API refuses to create a tournament that started, which is right,
-        and a tournament only pays once it has been played.
+        so the dates are moved behind us first. They are not what makes it
+        payable, though: a tournament only pays when the organizer closes it,
+        and only a tournament they started can be closed. The field is ticked
+        in and the start is pressed, which is the day as the store lives it.
         """
         now = datetime_utils.now()
         shift_tournament_dates(
@@ -183,6 +187,10 @@ class TestTournamentCoinsE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime(STAMP),
             (now - timedelta(days=3)).strftime(STAMP),
         )
+
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+
+        self.assertEqual(started.status_code, 200, started.text)
 
     def _finish(self, placements: list) -> Response:
         """Call the closing route with these standings."""
@@ -211,7 +219,7 @@ class TestTournamentCoinsE2E(TestCase):
 
     def test_finishing_credits_the_coins_on_the_balance_the_shop_reads(self):
         """The whole point: a closed tournament is what mints shop currency"""
-        self._move_to_the_past()
+        self._play_it()
 
         response = self._win_it()
 
@@ -223,7 +231,7 @@ class TestTournamentCoinsE2E(TestCase):
 
     def test_the_player_reads_the_new_balance_back_from_the_api(self):
         """A balance only in the database is a balance the shop cannot spend"""
-        self._move_to_the_past()
+        self._play_it()
         self._win_it()
 
         standing = self._my_standing(self.player)
@@ -235,7 +243,7 @@ class TestTournamentCoinsE2E(TestCase):
 
     def test_a_player_outside_the_top_five_is_still_paid_for_turning_up(self):
         """Coins are a reward for playing on a Tuesday, not a second ranking"""
-        self._move_to_the_past()
+        self._play_it()
 
         response = self._fillers_take_the_podium()
 
@@ -247,7 +255,7 @@ class TestTournamentCoinsE2E(TestCase):
 
     def test_a_player_who_never_signed_up_is_paid_nothing(self):
         """Coins come from having played, so the field is the whole payroll"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -257,7 +265,7 @@ class TestTournamentCoinsE2E(TestCase):
 
     def test_finishing_twice_does_not_credit_the_coins_twice(self):
         """A double click cannot mint a second balance out of one afternoon"""
-        self._move_to_the_past()
+        self._play_it()
 
         first = self._win_it()
         again = self._win_it()
@@ -274,7 +282,7 @@ class TestTournamentCoinsE2E(TestCase):
     def test_the_organizer_who_ran_it_is_paid_no_coins(self):
         """A store owner must not be able to pay themselves by closing events"""
         self.assertIsNone(player_totals(ORGANIZER_EMAIL))
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -341,6 +349,14 @@ class TestCasualTournamentCoinsE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime(STAMP),
             (now - timedelta(days=3)).strftime(STAMP),
         )
+
+        # The night was played, and only the organizer can say so: every test
+        # here closes the tournament, and closing one that was never started
+        # is refused. The single player checks in and the start is pressed,
+        # which is the whole afternoon of a casual night.
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+        self.assertEqual(started.status_code, 200, started.text)
+
         self.before = player_totals(PLAYER_EMAIL)
 
     def tearDown(self):

@@ -637,8 +637,8 @@ class TournamentsService:
             tournament_id (int): tournament id
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
-            ConflictException: the tournament is under way, already over,
-                or was already cancelled
+            ConflictException: the tournament was started, closed, or was
+                already cancelled
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 

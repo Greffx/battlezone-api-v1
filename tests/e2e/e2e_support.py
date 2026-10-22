@@ -13,6 +13,8 @@ from datetime import timedelta
 from typing import Optional
 
 import psycopg2
+from fastapi.testclient import TestClient
+from httpx import Response
 
 from application.services.security_service import SecurityService
 from utils import datetime_utils
@@ -459,6 +461,77 @@ def seed_active_registrations(tournament_id: int, players: int) -> list[int]:
             return created
     finally:
         connection.close()
+
+
+def active_registration_ids(tournament_id: int) -> list[int]:
+    """Registrations of a tournament that hold a seat, oldest first.
+
+    The field of the afternoon, which is what the batch check-in is handed:
+    whoever gave the seat back or never left the queue is not part of it, and
+    the check-in would refuse them.
+
+    Args:
+        tournament_id (int): tournament whose field to read
+    Returns:
+        list[int]: registration ids in the order they signed up
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id
+                FROM registration
+                WHERE tournament_id = %(id)s
+                  AND status IN ('confirmed', 'checked_in')
+                ORDER BY registered_at, id
+                """,
+                {"id": tournament_id},
+            )
+
+            return [row["id"] for row in cur.fetchall()]
+    finally:
+        connection.close()
+
+
+def put_under_way(
+    client: TestClient, organizer: dict, tournament_id: int
+) -> Response:
+    """Take a published tournament through the check-in and the start.
+
+    Typing the standings belongs to a tournament somebody started, and
+    `in_progress` is written by the start route alone — no date derives it.
+    Every suite whose subject is what closing a tournament pays, rather than
+    the boundary itself, needs the afternoon to have begun first, and this is
+    that step: tick the whole field and press start, the two calls the
+    organizer makes on the day. Moving the dates stayed with the caller,
+    because the start also demands that the sign-ups be shut and the start
+    time have come.
+
+    Args:
+        client (TestClient): client of the suite
+        organizer (dict): authorization header of the owning organizer
+        tournament_id (int): tournament to put under way
+    Returns:
+        Response: answer of the start route
+    Raises:
+        AssertionError: the batch check-in was refused, which would leave the
+            start refused too for a reason that has nothing to do with the test
+    """
+    checked_in = client.post(
+        f"/organizers/me/tournaments/{tournament_id}/registrations/check-in",
+        json={"registrationIds": active_registration_ids(tournament_id)},
+        headers=organizer,
+    )
+
+    if checked_in.status_code != 200:
+        raise AssertionError(f"check-in refused: {checked_in.text}")
+
+    return client.post(
+        f"/organizers/me/tournaments/{tournament_id}/start",
+        headers=organizer,
+    )
 
 
 # A second organizer, seeded and deleted again by whoever needs it. The

@@ -26,6 +26,7 @@ from tests.e2e.e2e_support import (
     auth_header,
     database_available,
     purge_tournament,
+    put_under_way,
     restore_player_totals,
     seed_active_registrations,
     shift_tournament_dates,
@@ -111,8 +112,15 @@ class TestPlayerProfileE2E(TestCase):
         if self.tournament_id:
             purge_tournament(self.tournament_id)
 
-    def _move_to_the_past(self) -> None:
-        """Put the tournament two days behind, so it reads as already played."""
+    def _play_it(self) -> None:
+        """Run the afternoon: move the dates behind us, then start it.
+
+        What the history of a profile is built from is a tournament somebody
+        closed, and closing one takes a tournament somebody started: the
+        dates alone used to be enough and are not any more, because an hour
+        on the calendar cannot say an afternoon was played. So the field is
+        ticked in and the start is pressed, exactly as the organizer does it.
+        """
         now = datetime_utils.now()
         shift_tournament_dates(
             self.tournament_id,
@@ -120,6 +128,10 @@ class TestPlayerProfileE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
             (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
         )
+
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+
+        self.assertEqual(started.status_code, 200, started.text)
 
     def _finish(self, placements: list) -> Response:
         """Close the tournament with these standings."""
@@ -192,7 +204,7 @@ class TestPlayerProfileE2E(TestCase):
         """The whole point of the page: a visitor can see where somebody
         finished and what it was worth. Everything is written on the
         registration row when the organizer closes the tournament."""
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish(
             [{"registrationId": self.registration_id, "placement": 1}]
         )
@@ -222,7 +234,7 @@ class TestPlayerProfileE2E(TestCase):
         )
         self.assertIn(cancelled.status_code, (200, 204), cancelled.text)
 
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish([])
         self.assertEqual(closed.status_code, 200, closed.text)
 
@@ -233,7 +245,7 @@ class TestPlayerProfileE2E(TestCase):
         player row holds the e-mail and the phone copied from the account.
         This answer is served to anyone, and the history is built from a read
         that joins the whole player, so the leak would be a quiet one."""
-        self._move_to_the_past()
+        self._play_it()
         self._finish([{"registrationId": self.registration_id, "placement": 1}])
 
         response = self.client.get(f"/players/{self.player_id}")
@@ -278,7 +290,7 @@ class TestPlayerProfileE2E(TestCase):
         """A visitor arrives from the ranking, so the two numbers have to be
         the same one. They are read through the same query for that reason,
         and a second way of counting would be a second answer."""
-        self._move_to_the_past()
+        self._play_it()
         self._finish([{"registrationId": self.registration_id, "placement": 1}])
 
         ranking = self.client.get("/players/ranking")
@@ -296,7 +308,7 @@ class TestPlayerProfileE2E(TestCase):
         per game. A visitor who reads "Magic #2" here and then filters the
         table has to find the same row, which is why both numbers come out of
         the same statement instead of being counted twice."""
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish(
             [{"registrationId": self.registration_id, "placement": 1}]
         )
@@ -319,7 +331,7 @@ class TestPlayerProfileE2E(TestCase):
         ever played Magic, and the profile must not either: a "#1 in Pokémon"
         read off an empty table would be the page inventing a title. Every
         slice listed is a game the history can account for."""
-        self._move_to_the_past()
+        self._play_it()
         self._finish([{"registrationId": self.registration_id, "placement": 1}])
 
         profile = self._profile()
@@ -336,7 +348,7 @@ class TestPlayerProfileE2E(TestCase):
         afternoon the list below it does not show."""
         before = self._profile()
 
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish(
             [{"registrationId": self.registration_id, "placement": 1}]
         )
@@ -355,7 +367,7 @@ class TestPlayerProfileE2E(TestCase):
         "tournaments played"."""
         before = self._profile()
 
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish(
             [{"registrationId": self.registration_id, "placement": 4}]
         )
@@ -378,7 +390,7 @@ class TestPlayerProfileE2E(TestCase):
         is the score the header shows."""
         before = self._profile()
 
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish(
             [{"registrationId": self.registration_id, "placement": 1}]
         )
@@ -410,7 +422,7 @@ class TestPlayerProfileE2E(TestCase):
         )
         self.assertIn(cancelled.status_code, (200, 204), cancelled.text)
 
-        self._move_to_the_past()
+        self._play_it()
         closed = self._finish([])
         self.assertEqual(closed.status_code, 200, closed.text)
 

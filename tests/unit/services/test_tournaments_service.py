@@ -154,6 +154,19 @@ def _played(**overrides) -> Tournament:
     return _tournament(**data)
 
 
+def _under_way(**overrides) -> Tournament:
+    """Build a tournament the organizer started, which is the state the
+    standings come from.
+
+    The clock of `_played` alone used to be enough to close a tournament, and
+    the state of the one being closed is now written in the column: somebody
+    pressed start with the field in front of them. The dates stay behind it so
+    the fixture is the real thing an organizer closes — an afternoon that was
+    played — and not a tournament started into the future.
+    """
+    return _played(status=TournamentStatus.IN_PROGRESS, **overrides)
+
+
 def _registration(registration_id: int, player_id: int, **overrides) -> Registration:
     """Build a registration of the tournament being finished."""
     data = {
@@ -856,22 +869,29 @@ class TestTournamentsService(TestCase):
             tournament_id=30, status=TournamentStatus.CANCELLED
         )
 
-    def test_cancel_running_tournament_is_refused(self):
+    def test_cancel_started_tournament_is_refused(self):
         """A tournament being played cannot be called off mid-round.
 
-        The column still says `open` while it runs — the clock is what knows
-        it started — so this is the case a check on the stored status alone
-        would let through, and the one the screen hides the button for.
+        The column is what says it is being played: `in_progress` is written
+        by the start route and by nothing else, so this refusal costs one read
+        and never depends on the hour the request arrives at.
         """
-        self.repo.get_by_id.return_value = _played()
+        self.repo.get_by_id.return_value = _under_way()
 
         with self.assertRaises(ConflictException):
             self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
 
         self.repo.update_status.assert_not_called()
 
-    def test_cancel_tournament_whose_date_passed_is_refused(self):
-        """Nothing to call off once the end date went by"""
+    def test_cancel_tournament_whose_dates_passed_still_works(self):
+        """An afternoon that was scheduled and never began is called off.
+
+        The end date going by used to refuse this, which left the store that
+        found out at six that nobody was coming with a tournament it could
+        neither call off nor close — and a field of players unrefunded. The
+        organizer never started it, so there is still nothing but a plan to
+        undo.
+        """
         agora = datetime_utils.now()
         schedule = {
             "starts_at": agora - timedelta(days=3),
@@ -882,10 +902,11 @@ class TestTournamentsService(TestCase):
             status=TournamentStatus.OPEN, **schedule
         )
 
-        with self.assertRaises(ConflictException):
-            self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
 
-        self.repo.update_status.assert_not_called()
+        self.repo.update_status.assert_called_once_with(
+            tournament_id=30, status=TournamentStatus.CANCELLED
+        )
 
     def test_cancel_after_the_deadline_still_works(self):
         """Registrations shut is not the tournament having happened.
@@ -975,8 +996,8 @@ class TestFinishTournament(TestCase):
         self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
             _subscription()
         )
-        self.repo.get_by_id.return_value = _played()
-        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: _played(
+        self.repo.get_by_id.return_value = _under_way()
+        self.repo.finish.side_effect = lambda tournament_id, awards: _played(
             status=TournamentStatus.FINISHED
         )
         # Cinco inscritos ativos: é o piso que uma `cup` precisa para pagar
@@ -1038,7 +1059,7 @@ class TestFinishTournament(TestCase):
 
     def test_the_points_follow_the_category_of_the_tournament(self):
         """The same standings in a regional are worth three times the base"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             category=TournamentCategory.REGIONAL
         )
 
@@ -1073,17 +1094,40 @@ class TestFinishTournament(TestCase):
 
         self.assertEqual([award.coins for award in self._awards()], [20] * 5)
 
-    def test_a_tournament_whose_dates_passed_can_still_be_finished(self):
-        """The rule the organizer asked for: the standings go in the next day"""
-        self.repo.get_by_id.return_value = _played(**_played_schedule(hours_ago=48))
+    def test_a_started_tournament_whose_dates_passed_still_finishes(self):
+        """The rule the organizer asked for: the standings go in the next day.
+
+        Two days after the last round, and the door is still open, because the
+        clock never had a say in closing it either: what opened it was the
+        start, and only typing the standings or calling the tournament off
+        shuts it again.
+        """
+        self.repo.get_by_id.return_value = _under_way(**_played_schedule(hours_ago=48))
 
         self._finish((50, 1))
 
         self.repo.finish.assert_called_once()
 
+    def test_a_tournament_nobody_started_cannot_be_finished_however_late(self):
+        """The other side of the same change, where the old rule said yes.
+
+        Dates two days behind it and the column still `open`: the afternoon
+        was a plan nobody carried out, so there are no standings to type. The
+        organizer of a day that really was played starts it first — the batch
+        check-in is there to mark the whole field present in one go — and that
+        way a tournament reading `finished` always means an afternoon that
+        somebody confirmed happened.
+        """
+        self.repo.get_by_id.return_value = _played(**_played_schedule(hours_ago=48))
+
+        with self.assertRaises(ConflictException):
+            self._finish((50, 1))
+
+        self.repo.finish.assert_not_called()
+
     def test_a_tournament_of_another_organizer_is_not_found(self):
         """A tournament of somebody else answers 404, like the rest of the API"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             company=_company(organizer_id=OTHER_ORGANIZER_ID)
         )
 
@@ -1282,7 +1326,7 @@ class TestFinishTournament(TestCase):
 
     def test_casual_has_no_floor(self):
         """A weeknight casual with three people still pays its small points"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             category=TournamentCategory.CASUAL
         )
         self.registrations_repo.list_by_tournament.return_value = [
@@ -1331,8 +1375,8 @@ class TestFinishTournamentCoins(TestCase):
         self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
             _subscription()
         )
-        self.repo.get_by_id.return_value = _played()
-        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: _played(
+        self.repo.get_by_id.return_value = _under_way()
+        self.repo.finish.side_effect = lambda tournament_id, awards: _played(
             status=TournamentStatus.FINISHED
         )
         # Five active players: the floor a cup needs before anything is paid.
@@ -1382,7 +1426,7 @@ class TestFinishTournamentCoins(TestCase):
 
     def test_the_bonus_is_flat_across_the_categories(self):
         """A regional pays more for playing, and the same 25 for winning"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             category=TournamentCategory.REGIONAL
         )
 
@@ -1392,7 +1436,7 @@ class TestFinishTournamentCoins(TestCase):
 
     def test_a_casual_night_pays_the_smallest_participation(self):
         """Half the weight, rounded: five coins for turning up"""
-        self.repo.get_by_id.return_value = _played(category=TournamentCategory.CASUAL)
+        self.repo.get_by_id.return_value = _under_way(category=TournamentCategory.CASUAL)
 
         self._finish((50, 1))
 
@@ -1412,7 +1456,7 @@ class TestFinishTournamentCoins(TestCase):
 
     def test_casual_has_no_floor_for_coins_either(self):
         """The floor is one rule, read once, and casual is outside it"""
-        self.repo.get_by_id.return_value = _played(category=TournamentCategory.CASUAL)
+        self.repo.get_by_id.return_value = _under_way(category=TournamentCategory.CASUAL)
         self.registrations_repo.list_by_tournament.return_value = [
             _registration(50, 40),
             _registration(51, 41),

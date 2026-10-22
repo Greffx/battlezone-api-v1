@@ -27,6 +27,7 @@ from tests.e2e.e2e_support import (
     database_available,
     player_totals,
     purge_tournament,
+    put_under_way,
     restore_player_totals,
     seed_active_registrations,
     shift_tournament_dates,
@@ -143,10 +144,12 @@ class TestFinishTournamentE2E(TestCase):
             purge_tournament(self.tournament_id)
 
     def _move_to_the_past(self) -> None:
-        """Put the tournament two days behind, so it reads as already played.
+        """Put the tournament two days behind, so its dates are all over.
 
         The API refuses to create a tournament that started, which is right,
-        and the standings of a tournament are typed after it was played.
+        and the standings of a tournament are typed after it was played. The
+        dates alone never make it closable: that takes the start, and what
+        they clear is the two date requirements of the start route.
         """
         now = datetime_utils.now()
         shift_tournament_dates(
@@ -155,6 +158,21 @@ class TestFinishTournamentE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
             (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
         )
+
+    def _play_it(self) -> None:
+        """Walk the afternoon the organizer walks, up to the standings.
+
+        The dates go behind us, the field is ticked in and the start is
+        pressed: a tournament reading `in_progress`, which is the one state
+        whose standings can be typed. Every test here whose subject is what
+        closing pays starts from this, because the clock stopped being able
+        to say an afternoon happened.
+        """
+        self._move_to_the_past()
+
+        started = self._start_it()
+
+        self.assertEqual(started.status_code, 200, started.text)
 
     def _finish(self, placements: list) -> Response:
         """Call the closing route with these standings."""
@@ -190,19 +208,11 @@ class TestFinishTournamentE2E(TestCase):
         The two routes in the order the organizer uses them on the day: tick
         every name on the screen, then press start. The start refuses while
         one player is missing a check-in, so the batch is not a convenience
-        here, it is what makes the start reachable at all.
+        here, it is what makes the start reachable at all. The field is read
+        from the database rather than remembered, so a player who gave the
+        seat back is left out of the check-in instead of failing the batch.
         """
-        checked_in = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/registrations/check-in",
-            json={"registrationIds": [self.registration_id] + self.filler_ids},
-            headers=self.organizer,
-        )
-        self.assertEqual(checked_in.status_code, 200, checked_in.text)
-
-        return self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/start",
-            headers=self.organizer,
-        )
+        return put_under_way(self.client, self.organizer, self.tournament_id)
 
     def _my_row(self) -> dict:
         """The row of this tournament in the player's own registration list."""
@@ -219,7 +229,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_finishing_pays_the_ranking_points_of_the_standings(self):
         """The whole point: first place in a cup is worth 200 on the score"""
-        self._move_to_the_past()
+        self._play_it()
 
         response = self._win_it()
 
@@ -233,7 +243,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_finishing_pays_the_coins_of_the_placement(self):
         """Winning a cup is 20 coins for playing plus the 25 of first place"""
-        self._move_to_the_past()
+        self._play_it()
 
         response = self._win_it()
 
@@ -245,7 +255,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_the_registration_records_what_it_earned(self):
         """The ranking is summed from these two columns, so they are written"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -260,7 +270,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_a_player_who_played_without_placing_banks_the_coins_anyway(self):
         """Coins are paid for turning up, and only the top five score points"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -275,7 +285,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_finishing_writes_the_placement_on_the_registration(self):
         """The organizer screen reads the standings back from the registrations"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -292,7 +302,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_finishing_twice_pays_nothing_the_second_time(self):
         """A double click cannot hand the same player 400 points"""
-        self._move_to_the_past()
+        self._play_it()
 
         first = self._win_it()
         again = self._win_it()
@@ -314,14 +324,38 @@ class TestFinishTournamentE2E(TestCase):
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(player_totals(PLAYER_EMAIL), self.before)
 
-    def test_a_player_who_gave_the_seat_back_cannot_be_placed(self):
-        """Somebody who cancelled did not play, so there is nothing to pay"""
+    def test_a_tournament_nobody_started_cannot_be_finished(self):
+        """Dates two days behind it, and still nothing to type.
+
+        This used to be the happy path of this suite, and it is a refusal
+        now: the afternoon was a plan, and nobody confirmed it happened. The
+        tournament does not become unreachable for it — the start is still
+        open on it, which is the step this test leaves out on purpose — so
+        the organizer of a day that really was played is two clicks away from
+        the standings, and nothing pays points over an afternoon that never
+        took place.
+        """
         self._move_to_the_past()
+
+        response = self._win_it()
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(player_totals(PLAYER_EMAIL), self.before)
+
+    def test_a_player_who_gave_the_seat_back_cannot_be_placed(self):
+        """Somebody who cancelled did not play, so there is nothing to pay.
+
+        The seat goes back before the start, which is the order of a real
+        afternoon, and it also keeps this test about the placement: on a
+        tournament nobody started the refusal would come from the state and
+        prove nothing about who may be given a place.
+        """
         cancelled = self.client.delete(
             f"/tournaments/{self.tournament_id}/registrations/me",
             headers=self.player,
         )
         self.assertIn(cancelled.status_code, (200, 204), cancelled.text)
+        self._play_it()
 
         response = self._win_it()
 
@@ -330,7 +364,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_an_empty_list_closes_the_tournament_and_pays_no_points(self):
         """A tournament nobody scored in is still a tournament that ended"""
-        self._move_to_the_past()
+        self._play_it()
 
         response = self._finish([])
 
@@ -342,7 +376,7 @@ class TestFinishTournamentE2E(TestCase):
 
     def test_an_empty_list_still_pays_the_coins_of_the_whole_field(self):
         """Nobody placed, and they all still turned up"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._finish([])
 
@@ -379,7 +413,7 @@ class TestFinishTournamentE2E(TestCase):
         it. Everything is written on the registration row the moment the
         tournament closes, and until this endpoint published it the player had
         no way to read their own placement back."""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -423,7 +457,7 @@ class TestFinishTournamentE2E(TestCase):
         on purpose, and the read behind this list still joins `p.coins` to
         build the player. What belongs here is the gain of this one
         tournament, never the wallet."""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 
@@ -486,6 +520,14 @@ class TestFinishBelowTheFloorE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
             (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
         )
+
+        # A tournament of one player is still a tournament that was played,
+        # and every test here closes it: the one seat checks in and the start
+        # is pressed, because the standings of a tournament nobody started
+        # cannot be typed whatever its dates say.
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+        self.assertEqual(started.status_code, 200, started.text)
+
         self.before = player_totals(PLAYER_EMAIL)
 
     def tearDown(self):
