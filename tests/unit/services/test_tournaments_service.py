@@ -985,8 +985,19 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.cashback, 1000)
 
 
-class TestFinishTournament(TestCase):
-    """Closing a tournament: the standings, the points and the one-way door"""
+class _FinishTournamentTestCase(TestCase):
+    """A tournament that has been played, ready to be closed.
+
+    `tournament_overrides` is what the suite needs the stored tournament to say
+    beyond having happened — the announced cashback, for the suite about the
+    credit it hands out.
+
+    Five active players, because that is the turnout floor a cup needs before
+    it pays anything: without them every one of these tests would be measuring
+    the floor instead of the table it is asking about.
+    """
+
+    tournament_overrides: dict = {}
 
     def setUp(self):
         self.repo = MagicMock()
@@ -996,20 +1007,12 @@ class TestFinishTournament(TestCase):
         self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
             _subscription()
         )
-        self.repo.get_by_id.return_value = _under_way()
-        self.repo.finish.side_effect = (
-            lambda tournament_id, awards, credit_entries: _played(
-                status=TournamentStatus.FINISHED
-            )
+        self.repo.get_by_id.return_value = _under_way(**self.tournament_overrides)
+        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: (
+            _played(status=TournamentStatus.FINISHED)
         )
-        # Cinco inscritos ativos: é o piso que uma `cup` precisa para pagar
-        # pontos, e sem ele estes testes mediriam o piso em vez da tabela.
         self.registrations_repo.list_by_tournament.return_value = [
-            _registration(50, 40),
-            _registration(51, 41),
-            _registration(52, 42),
-            _registration(53, 43),
-            _registration(54, 44),
+            _registration(50 + i, 40 + i) for i in range(5)
         ]
 
         self.sut = TournamentsService(
@@ -1033,6 +1036,10 @@ class TestFinishTournament(TestCase):
     def _awards(self) -> list:
         """The awards the service handed to the repository, whole field."""
         return self.repo.finish.call_args.kwargs["awards"]
+
+
+class TestFinishTournament(_FinishTournamentTestCase):
+    """Closing a tournament: the standings, the points and the one-way door"""
 
     def _placed(self) -> list:
         """Only the awards that carry a placement, in the order they arrived."""
@@ -1360,52 +1367,12 @@ class TestFinishTournament(TestCase):
         )
 
 
-class TestFinishTournamentCoins(TestCase):
+class TestFinishTournamentCoins(_FinishTournamentTestCase):
     """The coins a closing tournament credits, which the profile shop spends"""
-
-    def setUp(self):
-        self.repo = MagicMock()
-        self.registrations_repo = MagicMock()
-        self.subscriptions_service = MagicMock()
-
-        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
-            _subscription()
-        )
-        self.repo.get_by_id.return_value = _under_way()
-        self.repo.finish.side_effect = (
-            lambda tournament_id, awards, credit_entries: _played(
-                status=TournamentStatus.FINISHED
-            )
-        )
-        # Five active players: the floor a cup needs before anything is paid.
-        self.registrations_repo.list_by_tournament.return_value = [
-            _registration(50 + i, 40 + i) for i in range(5)
-        ]
-
-        self.sut = TournamentsService(
-            repo=self.repo,
-            companies_service=MagicMock(),
-            subscriptions_service=self.subscriptions_service,
-            registrations_repo=self.registrations_repo,
-        )
-
-    def _finish(self, *placements: tuple[int, int]) -> Tournament:
-        """Finish the tournament with (registration id, placement) pairs."""
-        return self.sut.finish_tournament(
-            ORGANIZER,
-            30,
-            placements=[
-                RegistrationPlacement(registration_id=registration_id, placement=place)
-                for registration_id, place in placements
-            ],
-        )
 
     def _coins_by_registration(self) -> dict:
         """What each registration was credited, by registration id."""
-        return {
-            award.registration_id: award.coins
-            for award in self.repo.finish.call_args.kwargs["awards"]
-        }
+        return {award.registration_id: award.coins for award in self._awards()}
 
     def test_participation_pays_the_weight_of_the_category(self):
         """A cup is worth 10 x 2, before any placement bonus.
@@ -1812,7 +1779,7 @@ class TestStartTournament(TestCase):
         )
 
 
-class TestFinishTournamentStoreCredit(TestCase):
+class TestFinishTournamentStoreCredit(_FinishTournamentTestCase):
     """The store credit a closing tournament hands out
 
     Cashback and prizes paid in credit are born here, in the transaction that
@@ -1822,40 +1789,7 @@ class TestFinishTournamentStoreCredit(TestCase):
     them.
     """
 
-    def setUp(self):
-        self.repo = MagicMock()
-        self.registrations_repo = MagicMock()
-        self.subscriptions_service = MagicMock()
-
-        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
-            _subscription()
-        )
-        self.repo.get_by_id.return_value = _under_way(cashback=1000)
-        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: (
-            _played(status=TournamentStatus.FINISHED)
-        )
-        # Five active players: the floor a cup needs before it pays points.
-        self.registrations_repo.list_by_tournament.return_value = [
-            _registration(50 + i, 40 + i) for i in range(5)
-        ]
-
-        self.sut = TournamentsService(
-            repo=self.repo,
-            companies_service=MagicMock(),
-            subscriptions_service=self.subscriptions_service,
-            registrations_repo=self.registrations_repo,
-        )
-
-    def _finish(self, *placements: tuple[int, int]) -> Tournament:
-        """Finish the tournament with (registration id, placement) pairs."""
-        return self.sut.finish_tournament(
-            ORGANIZER,
-            30,
-            placements=[
-                RegistrationPlacement(registration_id=registration_id, placement=place)
-                for registration_id, place in placements
-            ],
-        )
+    tournament_overrides = {"cashback": 1000}
 
     def _credit_entries(self) -> list:
         """The movements the service handed to the repository."""

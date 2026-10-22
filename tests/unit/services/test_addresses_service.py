@@ -47,8 +47,8 @@ PLACE = {
 }
 
 
-class TestAddressesService(TestCase):
-    """Test AddressesService class"""
+class _AddressesServiceTestCase(TestCase):
+    """The service with both of its clients mocked, and the cache emptied."""
 
     def setUp(self):
         # The located zip codes live in a module level cache, so one test
@@ -60,6 +60,10 @@ class TestAddressesService(TestCase):
             brasil_api_client=self.client,
             nominatim_client=self.nominatim_client,
         )
+
+
+class TestAddressesService(_AddressesServiceTestCase):
+    """Test AddressesService class"""
 
     def test_find_by_zip_code_success(self):
         """A known zip code answers with street, city and uppercase state"""
@@ -205,19 +209,13 @@ class TestAddressesService(TestCase):
         self.client.get_address.assert_not_called()
 
 
-class TestAddressesServiceLocateZipCode(TestCase):
+class TestAddressesServiceLocateZipCode(_AddressesServiceTestCase):
     """A typed zip code is how a person corrects a position the browser got wrong"""
 
     def setUp(self):
-        addresses_service._LOCATED_ZIP_CODES.clear()
-        self.client = MagicMock()
-        self.nominatim_client = MagicMock()
+        super().setUp()
         self.client.get_address.return_value = BRASIL_API_PAYLOAD
         self.nominatim_client.search.return_value = PLACE
-        self.sut = AddressesService(
-            brasil_api_client=self.client,
-            nominatim_client=self.nominatim_client,
-        )
 
     def test_a_known_zip_code_answers_the_point_it_sits_on(self):
         """The whole purpose: a zip code becomes a position"""

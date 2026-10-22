@@ -64,8 +64,12 @@ def _entry(**overrides) -> AuditEntry:
     return AuditEntry(**data)
 
 
-class TestAuditsServiceRead(TestCase):
-    """Reading the history of a store, and the flag the screen draws with"""
+class _AuditsServiceTestCase(TestCase):
+    """The service with its repositories and the stores service mocked.
+
+    The store is the organizer's own, because that is the state every read and
+    every undo of this log starts from.
+    """
 
     def setUp(self):
         self.repo = MagicMock()
@@ -78,6 +82,10 @@ class TestAuditsServiceRead(TestCase):
             companies_repo=self.companies_repo,
             companies_service=self.companies_service,
         )
+
+
+class TestAuditsServiceRead(_AuditsServiceTestCase):
+    """Reading the history of a store, and the flag the screen draws with"""
 
     def test_the_history_of_a_store_is_read_by_the_pair(self):
         """The log is keyed by the kind of record and its id"""
@@ -209,19 +217,8 @@ class TestAuditsServiceRead(TestCase):
         self.assertTrue(result[0].can_undo)
 
 
-class TestAuditsServiceOrganizerLog(TestCase):
+class TestAuditsServiceOrganizerLog(_AuditsServiceTestCase):
     """The log of every store of an organizer, deactivated ones included"""
-
-    def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.companies_service = MagicMock()
-
-        self.sut = AuditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            companies_service=self.companies_service,
-        )
 
     def test_the_log_is_read_for_the_organizer_behind_the_token(self):
         """Ownership is the join in the query, and this is what it is given"""
@@ -279,21 +276,12 @@ class TestAuditsServiceOrganizerLog(TestCase):
         self.assertFalse(result[0].can_undo)
 
 
-class TestAuditsServiceUndo(TestCase):
+class TestAuditsServiceUndo(_AuditsServiceTestCase):
     """Undoing the last change of a store"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.companies_service = MagicMock()
-        self.companies_service.require_own_company.return_value = _company()
+        super().setUp()
         self.companies_service.revert_audit_entry.return_value = 901
-
-        self.sut = AuditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            companies_service=self.companies_service,
-        )
 
     def _undoing(self, entry: AuditEntry, reverted: AuditEntry = None) -> None:
         """Make the repository answer this entry, and the one the undo wrote."""

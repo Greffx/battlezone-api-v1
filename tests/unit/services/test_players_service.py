@@ -53,8 +53,8 @@ PLAYER = Player(
 )
 
 
-class TestListRanking(TestCase):
-    """The public ranking is read without a login"""
+class _PlayersServiceTestCase(TestCase):
+    """The service with the player, registration and achievement repos mocked."""
 
     def setUp(self):
         self.repo = MagicMock()
@@ -65,6 +65,10 @@ class TestListRanking(TestCase):
             registrations_repo=self.registrations_repo,
             achievements_repo=self.achievements_repo,
         )
+
+
+class TestListRanking(_PlayersServiceTestCase):
+    """The public ranking is read without a login"""
 
     def test_the_ranking_comes_from_the_repository_in_order(self):
         """Ordering belongs to the query, not to a sort here"""
@@ -128,18 +132,11 @@ class TestListRanking(TestCase):
         self.assertEqual(self.sut.list_ranking(), [])
 
 
-class TestGetStanding(TestCase):
+class TestGetStanding(_PlayersServiceTestCase):
     """What a player reads about their own place"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.registrations_repo = MagicMock()
-        self.achievements_repo = MagicMock()
-        self.sut = PlayersService(
-            repo=self.repo,
-            registrations_repo=self.registrations_repo,
-            achievements_repo=self.achievements_repo,
-        )
+        super().setUp()
         self.repo.get_by_user_id.return_value = PLAYER
         self.repo.get_position.return_value = 1
 
@@ -234,18 +231,11 @@ def _result(*, starts_at: datetime, placement, points: int) -> PlayedResult:
     )
 
 
-class TestGetPublicProfile(TestCase):
+class TestGetPublicProfile(_PlayersServiceTestCase):
     """The profile anybody can open from the ranking"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.registrations_repo = MagicMock()
-        self.achievements_repo = MagicMock()
-        self.sut = PlayersService(
-            repo=self.repo,
-            registrations_repo=self.registrations_repo,
-            achievements_repo=self.achievements_repo,
-        )
+        super().setUp()
         self.repo.get_by_id.return_value = PLAYER
         self.repo.list_positions.return_value = [
             PlayerGamePosition(game=None, position=1),
@@ -451,18 +441,11 @@ class TestGetPublicProfile(TestCase):
         self.assertNotIn("phone", profile.model_dump())
 
 
-class TestSearchByName(TestCase):
+class TestSearchByName(_PlayersServiceTestCase):
     """The magnifier in the navbar, which is how anybody finds a profile"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.registrations_repo = MagicMock()
-        self.achievements_repo = MagicMock()
-        self.sut = PlayersService(
-            repo=self.repo,
-            registrations_repo=self.registrations_repo,
-            achievements_repo=self.achievements_repo,
-        )
+        super().setUp()
         self.repo.search_by_name.return_value = [
             PlayerSearchResult(player_id=2, name="Daniel Zieppe", score=800, position=1)
         ]

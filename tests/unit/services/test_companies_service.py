@@ -48,9 +48,45 @@ GOLD = _plan(3, "Gold")
 DIAMOND = _plan(None, "Diamante")
 
 
+def _company(company_id: int = 1, **overrides) -> Company:
+    """Build a company owned by the logged in organizer.
+
+    `email` and `phone` are filled in because the audit log compares them: a
+    store with a null phone makes the entry of an edit read as a field that was
+    never there.
+
+    Args:
+        company_id (int): id of the store
+        **overrides: fields to replace
+    Returns:
+        Company: the store the repository is mocked to answer
+    """
+    data = {
+        "id": company_id,
+        "organizer_id": ORGANIZER_ID,
+        "name": "Loja Ferro",
+        "email": "contato@lojaferro.com.br",
+        "cnpj": "12345678000199",
+        "phone": "5551999999999",
+        "is_headquarters": False,
+        "active": True,
+        "address": ADDRESS,
+    }
+    data.update(overrides)
+
+    return Company(**data)
+
+
 @pytest.mark.usefixtures("user")
-class TestCompaniesService(TestCase):
-    """Test CompaniesService class"""
+class _CompaniesServiceTestCase(TestCase):
+    """The service with every collaborator mocked, and a way to sign in.
+
+    `default_plan` is what `_login_as()` puts the organizer on when the test
+    does not say: the rules about how many stores a plan allows are read on a
+    normal plan, and everything else needs room for more than one store.
+    """
+
+    default_plan = NORMAL
 
     def setUp(self):
         self.repo = MagicMock()
@@ -58,6 +94,10 @@ class TestCompaniesService(TestCase):
         self.subscriptions_service = MagicMock()
         self.addresses_service = MagicMock()
         self.addresses_service.locate.return_value = (LATITUDE, LONGITUDE)
+        # Whoever the subscription belongs to: `_login_as` builds it from the
+        # account fixture, and the suites that are handed an organizer by the
+        # guard build their own before putting it on a plan.
+        self.organizer = None
 
         self.sut = CompaniesService(
             repo=self.repo,
@@ -66,42 +106,51 @@ class TestCompaniesService(TestCase):
             addresses_service=self.addresses_service,
         )
 
-    def _login_as(self, plan: Plan = NORMAL) -> User:
-        """Make require_profile answer with an organizer on the given plan."""
-        self.organizers_service.require_profile.return_value = Organizer(
+    def _login_as(self, plan: Plan = None) -> User:
+        """Make require_profile answer with an organizer on a plan.
+
+        Args:
+            plan (Plan): plan of the subscription, `default_plan` when omitted
+        Returns:
+            User: the account to hand to the service
+        """
+        self.organizer = Organizer(
             id=ORGANIZER_ID,
             user_id=self.user["id"],
             name=self.user["name"],
             email=self.user["email"],
         )
-        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
-            Subscription(
-                id=1,
-                organizer=self.organizers_service.require_profile.return_value,
-                plan=plan,
-                status=SubscriptionStatus.ACTIVE,
-                started_at=datetime_utils.now(),
-                expires_at=datetime_utils.now() + timedelta(days=30),
-                created_at=datetime_utils.now(),
-            )
-        )
+        self.organizers_service.require_profile.return_value = self.organizer
+        self._on_plan(plan or self.default_plan)
 
         return User(**self.user)
 
-    @staticmethod
-    def _company(company_id: int = 1, **overrides) -> Company:
-        """Build a company owned by the logged in organizer."""
-        data = {
-            "id": company_id,
-            "organizer_id": ORGANIZER_ID,
-            "name": "Loja Ferro",
-            "cnpj": "12345678000199",
-            "is_headquarters": False,
-            "active": True,
-            "address": ADDRESS,
-        }
-        data.update(overrides)
-        return Company(**data)
+    def _on_plan(self, plan: Plan) -> Subscription:
+        """Put `self.organizer` on a plan, with an active subscription.
+
+        Args:
+            plan (Plan): plan the subscription is on
+        Returns:
+            Subscription: the subscription the service will read
+        """
+        subscription = Subscription(
+            id=1,
+            organizer=self.organizer,
+            plan=plan,
+            status=SubscriptionStatus.ACTIVE,
+            started_at=datetime_utils.now(),
+            expires_at=datetime_utils.now() + timedelta(days=30),
+            created_at=datetime_utils.now(),
+        )
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            subscription
+        )
+
+        return subscription
+
+
+class TestCompaniesService(_CompaniesServiceTestCase):
+    """Test CompaniesService class"""
 
     def test_first_company_becomes_headquarters(self):
         """With no companies yet, the new one is promoted to headquarters"""
@@ -207,7 +256,7 @@ class TestCompaniesService(TestCase):
     def test_update_company_locates_the_new_address(self):
         """Moving a store moves its position too"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, address=ADDRESS)
@@ -220,7 +269,7 @@ class TestCompaniesService(TestCase):
     def test_update_company_without_an_address_skips_the_lookup(self):
         """Renaming a store does not call the geocoder"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, name="Loja Ferro 2")
@@ -274,7 +323,7 @@ class TestCompaniesService(TestCase):
     def test_company_of_another_organizer_is_not_found(self):
         """Ownership is checked, and a foreign company reads as missing"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company(organizer_id=OTHER_ORGANIZER_ID)
+        self.repo.get_by_id.return_value = _company(organizer_id=OTHER_ORGANIZER_ID)
 
         with self.assertRaises(NotFoundException):
             self.sut.get_company(user=user, company_id=1)
@@ -290,7 +339,7 @@ class TestCompaniesService(TestCase):
     def test_update_company_only_changes_given_fields(self):
         """Omitted fields keep the stored value"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company(name="Loja Ferro")
+        self.repo.get_by_id.return_value = _company(name="Loja Ferro")
         self.repo.update.side_effect = lambda company, address, **_: company
 
         result = self.sut.update_company(user, 1, phone="5551999999999")
@@ -301,7 +350,7 @@ class TestCompaniesService(TestCase):
     def test_headquarters_cannot_be_demoted_directly(self):
         """Demoting the headquarters would leave the organizer without one"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+        self.repo.get_by_id.return_value = _company(is_headquarters=True)
 
         with self.assertRaises(ConflictException):
             self.sut.update_company(user, 1, is_headquarters=False)
@@ -311,7 +360,7 @@ class TestCompaniesService(TestCase):
     def test_plain_company_accepts_false_headquarters(self):
         """Sending false on a company that is not the headquarters is a no-op"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company(is_headquarters=False)
+        self.repo.get_by_id.return_value = _company(is_headquarters=False)
         self.repo.update.side_effect = lambda company, address, **_: company
 
         result = self.sut.update_company(user, 1, is_headquarters=False)
@@ -321,7 +370,7 @@ class TestCompaniesService(TestCase):
     def test_promoting_another_company_clears_the_previous(self):
         """Promotion keeps a single headquarters per organizer"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company(company_id=2)
+        self.repo.get_by_id.return_value = _company(company_id=2)
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 2, is_headquarters=True)
@@ -333,7 +382,7 @@ class TestCompaniesService(TestCase):
     def test_deactivate_headquarters_with_siblings_is_refused(self):
         """The headquarters cannot leave while other units are active"""
         user = self._login_as(GOLD)
-        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+        self.repo.get_by_id.return_value = _company(is_headquarters=True)
         self.repo.count_active_by_organizer.return_value = 3
 
         with self.assertRaises(ConflictException):
@@ -344,7 +393,7 @@ class TestCompaniesService(TestCase):
     def test_deactivate_last_company_succeeds(self):
         """The only company can be deactivated even being the headquarters"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company(is_headquarters=True)
+        self.repo.get_by_id.return_value = _company(is_headquarters=True)
         self.repo.count_active_by_organizer.return_value = 1
 
         self.sut.deactivate_company(user=user, company_id=1)
@@ -360,7 +409,7 @@ class TestCompaniesService(TestCase):
         """
         user = self._login_as(GOLD)
         self.repo.count_active_by_organizer.return_value = 0
-        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=False)
+        self.repo.get_by_id.return_value = _company(active=False, is_headquarters=False)
 
         self.sut.activate_company(user=user, company_id=1)
 
@@ -374,7 +423,7 @@ class TestCompaniesService(TestCase):
         """An old headquarters comes back as a plain company when another one is active"""
         user = self._login_as(GOLD)
         self.repo.count_active_by_organizer.return_value = 2
-        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=True)
+        self.repo.get_by_id.return_value = _company(active=False, is_headquarters=True)
 
         self.sut.activate_company(user=user, company_id=1)
 
@@ -386,7 +435,7 @@ class TestCompaniesService(TestCase):
         """A plain company joining active siblings does not touch the headquarters"""
         user = self._login_as(GOLD)
         self.repo.count_active_by_organizer.return_value = 1
-        self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=False)
+        self.repo.get_by_id.return_value = _company(active=False, is_headquarters=False)
 
         self.sut.activate_company(user=user, company_id=1)
 
@@ -396,7 +445,7 @@ class TestCompaniesService(TestCase):
     def test_list_companies_uses_the_logged_organizer(self):
         """Listing never leaks companies of other organizers"""
         user = self._login_as()
-        self.repo.list_by_organizer.return_value = [self._company()]
+        self.repo.list_by_organizer.return_value = [_company()]
 
         result = self.sut.list_companies(user=user)
 
@@ -408,7 +457,7 @@ class TestCompaniesService(TestCase):
 
         user = self._login_as(GOLD)
 
-        self.repo.get_by_id.return_value = self._company(
+        self.repo.get_by_id.return_value = _company(
             organizer_id=OTHER_ORGANIZER_ID,
             active=False,
         )
@@ -440,7 +489,7 @@ class TestCompaniesService(TestCase):
         """Reactivating cannot bypass the plan limit"""
         user = self._login_as(NORMAL)
         self.repo.count_active_by_organizer.return_value = 1
-        self.repo.get_by_id.return_value = self._company(active=False)
+        self.repo.get_by_id.return_value = _company(active=False)
 
         with self.assertRaises(PlanLimitException):
             self.sut.activate_company(user=user, company_id=1)
@@ -452,7 +501,7 @@ class TestCompaniesService(TestCase):
         user = self._login_as(GOLD)
         subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
         subscription.expires_at = datetime_utils.now() - timedelta(days=1)
-        self.repo.get_by_id.return_value = self._company(active=False)
+        self.repo.get_by_id.return_value = _company(active=False)
 
         with self.assertRaises(ForbiddenException):
             self.sut.activate_company(user=user, company_id=1)
@@ -463,69 +512,17 @@ class TestCompaniesService(TestCase):
         """An active company is left alone and does not count against the limit"""
         user = self._login_as(NORMAL)
         self.repo.count_active_by_organizer.return_value = 1
-        self.repo.get_by_id.return_value = self._company(active=True)
+        self.repo.get_by_id.return_value = _company(active=True)
 
         self.sut.activate_company(user=user, company_id=1)
 
         self.repo.activate.assert_not_called()
 
 
-@pytest.mark.usefixtures("user")
-class TestCompanyAuditTrail(TestCase):
+class TestCompanyAuditTrail(_CompaniesServiceTestCase):
     """What the registration of a store leaves in the audit log"""
 
-    def setUp(self):
-        self.repo = MagicMock()
-        self.organizers_service = MagicMock()
-        self.subscriptions_service = MagicMock()
-        self.addresses_service = MagicMock()
-        self.addresses_service.locate.return_value = (LATITUDE, LONGITUDE)
-
-        self.sut = CompaniesService(
-            repo=self.repo,
-            organizers_service=self.organizers_service,
-            subscriptions_service=self.subscriptions_service,
-            addresses_service=self.addresses_service,
-        )
-
-    def _login_as(self, plan: Plan = GOLD) -> User:
-        """Make require_profile answer with an organizer on the given plan."""
-        self.organizers_service.require_profile.return_value = Organizer(
-            id=ORGANIZER_ID,
-            user_id=self.user["id"],
-            name=self.user["name"],
-            email=self.user["email"],
-        )
-        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
-            Subscription(
-                id=1,
-                organizer=self.organizers_service.require_profile.return_value,
-                plan=plan,
-                status=SubscriptionStatus.ACTIVE,
-                started_at=datetime_utils.now(),
-                expires_at=datetime_utils.now() + timedelta(days=30),
-                created_at=datetime_utils.now(),
-            )
-        )
-
-        return User(**self.user)
-
-    @staticmethod
-    def _company(company_id: int = 1, **overrides) -> Company:
-        """Build a company owned by the logged in organizer."""
-        data = {
-            "id": company_id,
-            "organizer_id": ORGANIZER_ID,
-            "name": "Loja Ferro",
-            "email": "contato@lojaferro.com.br",
-            "cnpj": "12345678000199",
-            "phone": "5551999999999",
-            "is_headquarters": False,
-            "active": True,
-            "address": ADDRESS,
-        }
-        data.update(overrides)
-        return Company(**data)
+    default_plan = GOLD
 
     def test_a_registration_is_logged_by_the_insert_that_generates_the_id(self):
         """The entry points at an id this transaction is the one to create"""
@@ -545,7 +542,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_an_edit_logs_one_entry_per_field_that_really_changed(self):
         """A log where every save leaves a line is a log nobody reads"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, name="Loja Nova", phone="5551888888888")
@@ -566,7 +563,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_an_edit_that_resends_what_was_stored_logs_nothing(self):
         """The form was saved without a change, and the log says as much"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(
@@ -582,7 +579,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_an_edit_logs_the_user_behind_the_token(self):
         """Who did this is the first question asked of this screen"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, name="Loja Nova")
@@ -597,7 +594,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_an_edit_logs_a_phone_that_was_empty_as_a_null(self):
         """A store with no phone is not a store with an empty phone"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company(phone=None)
+        self.repo.get_by_id.return_value = _company(phone=None)
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, phone="5551888888888")
@@ -610,7 +607,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_a_promotion_to_headquarters_is_logged_as_a_word(self):
         """Booleans read as true and false, which is what the undo compares"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company(is_headquarters=False)
+        self.repo.get_by_id.return_value = _company(is_headquarters=False)
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(user, 1, is_headquarters=True)
@@ -623,7 +620,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_a_new_address_is_not_logged(self):
         """It is geocoded and lives in its own table: see the audited fields"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.update.side_effect = lambda company, address, **_: company
 
         self.sut.update_company(
@@ -639,7 +636,7 @@ class TestCompanyAuditTrail(TestCase):
     def test_a_deactivation_is_logged_in_the_same_transaction(self):
         """Excluir loja is a deactivation, and an undo brings it back"""
         user = self._login_as()
-        self.repo.get_by_id.return_value = self._company()
+        self.repo.get_by_id.return_value = _company()
         self.repo.count_active_by_organizer.return_value = 1
 
         self.sut.deactivate_company(user=user, company_id=1)
@@ -652,57 +649,18 @@ class TestCompanyAuditTrail(TestCase):
         self.assertIsNone(entry.field)
 
 
-class TestRevertCompanyAuditEntry(TestCase):
+class TestRevertCompanyAuditEntry(_CompaniesServiceTestCase):
     """Putting one logged change of a store back"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.organizers_service = MagicMock()
-        self.subscriptions_service = MagicMock()
-        self.addresses_service = MagicMock()
+        super().setUp()
+        # This suite never signs in through `_login_as`: an undo is asked for
+        # with the organizer the guard already resolved, so the organizer is
+        # built here and the subscription hung off that one.
         self.organizer = Organizer(
             id=ORGANIZER_ID, user_id=1, name="Matheus", email="matheus@example.com"
         )
         self._on_plan(GOLD)
-
-        self.sut = CompaniesService(
-            repo=self.repo,
-            organizers_service=self.organizers_service,
-            subscriptions_service=self.subscriptions_service,
-            addresses_service=self.addresses_service,
-        )
-
-    def _on_plan(self, plan: Plan) -> Subscription:
-        """Put the organizer on a plan, with an active subscription."""
-        subscription = Subscription(
-            id=1,
-            organizer=self.organizer,
-            plan=plan,
-            status=SubscriptionStatus.ACTIVE,
-            started_at=datetime_utils.now(),
-            expires_at=datetime_utils.now() + timedelta(days=30),
-            created_at=datetime_utils.now(),
-        )
-        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
-            subscription
-        )
-
-        return subscription
-
-    @staticmethod
-    def _company(**overrides) -> Company:
-        """Build a company owned by the logged in organizer."""
-        data = {
-            "id": 1,
-            "organizer_id": ORGANIZER_ID,
-            "name": "Loja Nova",
-            "cnpj": "12345678000199",
-            "is_headquarters": False,
-            "active": True,
-            "address": ADDRESS,
-        }
-        data.update(overrides)
-        return Company(**data)
 
     @staticmethod
     def _edit(**overrides) -> AuditEntry:
@@ -736,7 +694,7 @@ class TestRevertCompanyAuditEntry(TestCase):
         self.repo.restore_field.return_value = 901
 
         result = self.sut.revert_audit_entry(
-            organizer=self.organizer, company=self._company(), entry=self._edit()
+            organizer=self.organizer, company=_company(), entry=self._edit()
         )
 
         self.assertEqual(result, 901)
@@ -759,7 +717,7 @@ class TestRevertCompanyAuditEntry(TestCase):
         self.repo.restore_field.return_value = 901
 
         self.sut.revert_audit_entry(
-            organizer=self.organizer, company=self._company(), entry=self._edit()
+            organizer=self.organizer, company=_company(), entry=self._edit()
         )
 
         entry = self.repo.restore_field.call_args.kwargs["audit"]
@@ -777,7 +735,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         with self.assertRaises(ConflictException) as refused:
             self.sut.revert_audit_entry(
-                organizer=self.organizer, company=self._company(), entry=self._edit()
+                organizer=self.organizer, company=_company(), entry=self._edit()
             )
 
         self.assertEqual(refused.exception.reason, "state_changed")
@@ -789,7 +747,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         result = self.sut.revert_audit_entry(
             organizer=self.organizer,
-            company=self._company(active=False),
+            company=_company(active=False),
             entry=self._deactivation(),
         )
 
@@ -807,7 +765,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         self.sut.revert_audit_entry(
             organizer=self.organizer,
-            company=self._company(active=False),
+            company=_company(active=False),
             entry=self._deactivation(),
         )
 
@@ -825,7 +783,7 @@ class TestRevertCompanyAuditEntry(TestCase):
         with self.assertRaises(ConflictException) as refused:
             self.sut.revert_audit_entry(
                 organizer=self.organizer,
-                company=self._company(active=False),
+                company=_company(active=False),
                 entry=self._deactivation(),
             )
 
@@ -839,7 +797,7 @@ class TestRevertCompanyAuditEntry(TestCase):
         with self.assertRaises(ConflictException) as refused:
             self.sut.revert_audit_entry(
                 organizer=self.organizer,
-                company=self._company(active=False),
+                company=_company(active=False),
                 entry=self._deactivation(),
             )
 
@@ -858,7 +816,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         result = self.sut.revert_audit_entry(
             organizer=self.organizer,
-            company=self._company(active=False),
+            company=_company(active=False),
             entry=self._deactivation(),
         )
 
@@ -872,7 +830,7 @@ class TestRevertCompanyAuditEntry(TestCase):
         with self.assertRaises(ForbiddenException):
             self.sut.revert_audit_entry(
                 organizer=self.organizer,
-                company=self._company(active=False),
+                company=_company(active=False),
                 entry=self._deactivation(),
             )
 
@@ -885,7 +843,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         self.sut.revert_audit_entry(
             organizer=self.organizer,
-            company=self._company(active=False),
+            company=_company(active=False),
             entry=self._deactivation(),
         )
 
@@ -903,7 +861,7 @@ class TestRevertCompanyAuditEntry(TestCase):
 
         self.sut.revert_audit_entry(
             organizer=self.organizer,
-            company=self._company(active=False),
+            company=_company(active=False),
             entry=self._deactivation(),
         )
 
