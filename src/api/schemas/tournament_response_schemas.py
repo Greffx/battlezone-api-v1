@@ -23,10 +23,18 @@ class TournamentPrizeResponse(ApiModel):
 
 
 class RankingPointsResponse(ApiModel):
-    """What one placement of the tournament is worth in the ranking."""
+    """What one placement of the tournament is worth, in both economies.
+
+    `coins` is the whole award of the place, the participation included and
+    not only the podium bonus, because that is the number the player banks.
+
+    Neither number is a promise: below `minPlayersToScore` the tournament pays
+    nothing at all, points and coins alike.
+    """
 
     placement: int
     points: int
+    coins: int
 
 
 class TournamentResponse(ApiModel):
@@ -52,16 +60,16 @@ class TournamentResponse(ApiModel):
     starts_at: datetime
     ends_at: datetime
     registration_closes_at: datetime
-    # Derived from the clock: see Tournament.effective_status. A published
-    # tournament reads `closed`, `in_progress` and `finished` as its dates go
-    # by, with nobody writing anything.
+    # Where the clock still has a say: see Tournament.effective_status. A
+    # published tournament reads `closed` once its sign-up deadline goes by,
+    # with nobody writing anything. `in_progress` and `finished` are not
+    # derived — they are the organizer having started and closed it.
     status: str
-    # What the column really holds, which is only ever a decision somebody
-    # made: `draft`, `open`, `cancelled`, and `finished` once the standings
-    # were typed in. The pair is what tells a tournament whose end date has
-    # passed from one that was closed and paid, which `status` alone cannot:
-    # both read `finished`. The screen needs it to offer closing the
-    # tournament exactly where the API would accept it.
+    # What the column really holds: `draft`, `open`, `in_progress` once
+    # somebody started it, `cancelled`, and `finished` once the standings were
+    # typed in. The pair is what tells a tournament whose sign-ups merely
+    # stopped from one that was started, which the screen needs to offer the
+    # start and the close exactly where the API would accept them.
     stored_status: str
     created_at: Optional[datetime] = None
 
@@ -106,6 +114,12 @@ class TournamentPublicResponse(ApiModel):
     # Quantos jogadores o torneio precisa para pontuar; zero quando a
     # categoria nao tem piso. Derivado, nunca gravado.
     min_players_to_score: int = 0
+    # Coins everybody who played earns, whatever they placed. The table above
+    # only has rows for the five places the ranking rewards, so without this
+    # number the screen would tell a sixth place they get nothing, which is
+    # the opposite of what the currency is for. Derived from the category,
+    # never stored, and withheld below min_players_to_score like the points.
+    participation_coins: int = 0
     store: TournamentStoreResponse
     # Kilometres from the position the player searched with, already rounded.
     # None when the search carried no position, and when the store has no

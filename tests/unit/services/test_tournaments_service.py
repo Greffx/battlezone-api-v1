@@ -2,7 +2,7 @@
 @module: test_tournaments_service
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock
 
@@ -219,7 +219,9 @@ class TestTournamentsService(TestCase):
 
     def test_create_tournament_with_company_of_another_organizer(self):
         """The ownership check of the company service answers 404"""
-        self.companies_service.require_own_company.side_effect = NotFoundException("Company not found.")
+        self.companies_service.require_own_company.side_effect = (
+            NotFoundException("Company not found.")
+        )
 
         with self.assertRaises(NotFoundException):
             self.sut.create_tournament(ORGANIZER, **_create_kwargs())
@@ -782,6 +784,59 @@ class TestTournamentsService(TestCase):
             tournament_id=30, status=TournamentStatus.CANCELLED
         )
 
+    def test_cancel_running_tournament_is_refused(self):
+        """A tournament being played cannot be called off mid-round.
+
+        The column still says `open` while it runs — the clock is what knows
+        it started — so this is the case a check on the stored status alone
+        would let through, and the one the screen hides the button for.
+        """
+        self.repo.get_by_id.return_value = _played()
+
+        with self.assertRaises(ConflictException):
+            self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.repo.update_status.assert_not_called()
+
+    def test_cancel_tournament_whose_date_passed_is_refused(self):
+        """Nothing to call off once the end date went by"""
+        agora = datetime_utils.now()
+        schedule = {
+            "starts_at": agora - timedelta(days=3),
+            "ends_at": agora - timedelta(days=3) + timedelta(hours=6),
+            "registration_closes_at": agora - timedelta(days=4),
+        }
+        self.repo.get_by_id.return_value = _tournament(
+            status=TournamentStatus.OPEN, **schedule
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.repo.update_status.assert_not_called()
+
+    def test_cancel_after_the_deadline_still_works(self):
+        """Registrations shut is not the tournament having happened.
+
+        Calling it off the night before, with the list already closed, is
+        exactly the case the refund exists for.
+        """
+        agora = datetime_utils.now()
+        schedule = {
+            "starts_at": agora + timedelta(hours=5),
+            "ends_at": agora + timedelta(hours=11),
+            "registration_closes_at": agora - timedelta(hours=1),
+        }
+        self.repo.get_by_id.return_value = _tournament(
+            status=TournamentStatus.OPEN, **schedule
+        )
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.repo.update_status.assert_called_once_with(
+            tournament_id=30, status=TournamentStatus.CANCELLED
+        )
+
     def test_cancel_finished_tournament_is_refused(self):
         """A finished tournament stays in the history as it is"""
         self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.FINISHED)
@@ -836,18 +891,33 @@ class TestFinishTournament(TestCase):
         )
 
     def _awards(self) -> list:
-        """The awards the service handed to the repository."""
+        """The awards the service handed to the repository, whole field."""
         return self.repo.finish.call_args.kwargs["awards"]
+
+    def _placed(self) -> list:
+        """Only the awards that carry a placement, in the order they arrived."""
+        return [award for award in self._awards() if award.placement is not None]
 
     def test_finishing_pays_the_points_of_the_category(self):
         """A cup doubles the base, so first place is worth 200"""
         self._finish((50, 1), (51, 2))
 
+        placed = self._placed()
+        self.assertEqual([award.registration_id for award in placed], [50, 51])
+        self.assertEqual([award.player_id for award in placed], [40, 41])
+        self.assertEqual([award.placement for award in placed], [1, 2])
+        self.assertEqual([award.points for award in placed], [200, 140])
+
+    def test_the_whole_active_field_is_priced_and_not_only_the_podium(self):
+        """Coins are paid for playing, so everybody who played gets a row"""
+        self._finish((50, 1), (51, 2))
+
         awards = self._awards()
-        self.assertEqual([award.registration_id for award in awards], [50, 51])
-        self.assertEqual([award.player_id for award in awards], [40, 41])
-        self.assertEqual([award.placement for award in awards], [1, 2])
-        self.assertEqual([award.points for award in awards], [200, 140])
+        self.assertEqual([award.registration_id for award in awards], [50, 51, 52, 53, 54])
+        self.assertEqual(
+            [award.placement for award in awards], [1, 2, None, None, None]
+        )
+        self.assertEqual([award.points for award in awards], [200, 140, 0, 0, 0])
 
     def test_the_points_follow_the_category_of_the_tournament(self):
         """The same standings in a regional are worth three times the base"""
@@ -857,7 +927,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1), (51, 5))
 
-        self.assertEqual([award.points for award in self._awards()], [300, 75])
+        self.assertEqual([award.points for award in self._placed()], [300, 75])
 
     def test_finishing_answers_the_stored_tournament(self):
         """The screen reloads from the answer, so it has to be the stored one"""
@@ -870,16 +940,21 @@ class TestFinishTournament(TestCase):
         """A tournament with three players has no fourth place"""
         self._finish((50, 1), (51, 2), (52, 3))
 
-        self.assertEqual(len(self._awards()), 3)
+        self.assertEqual(len(self._placed()), 3)
 
     def test_an_empty_list_still_closes_the_tournament(self):
         """A tournament nobody scored in is still a tournament that ended"""
         result = self._finish()
 
-        self.assertEqual(self._awards(), [])
+        self.assertEqual(self._placed(), [])
+        self.assertEqual([award.points for award in self._awards()], [0] * 5)
         self.assertEqual(result.status, TournamentStatus.FINISHED)
-        # Nobody to resolve, so the registrations are not even read.
-        self.registrations_repo.list_by_tournament.assert_not_called()
+
+    def test_an_empty_list_still_pays_the_coins_of_everybody_who_played(self):
+        """Nobody placed, and they all still turned up on a Tuesday night"""
+        self._finish()
+
+        self.assertEqual([award.coins for award in self._awards()], [20] * 5)
 
     def test_a_tournament_whose_dates_passed_can_still_be_finished(self):
         """The rule the organizer asked for: the standings go in the next day"""
@@ -1061,7 +1136,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1))
 
-        self.assertEqual(self._awards()[0].points, 200)
+        self.assertEqual(self._placed()[0].points, 200)
 
     def test_a_turnout_below_the_floor_pays_nothing(self):
         """Four players in a cup record their places and score zero.
@@ -1075,7 +1150,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1), (51, 2))
 
-        self.assertEqual([award.points for award in self._awards()], [0, 0])
+        self.assertEqual([award.points for award in self._awards()], [0, 0, 0, 0])
 
     def test_a_turnout_below_the_floor_still_records_the_standings(self):
         """The tournament happened: who won is a fact worth keeping"""
@@ -1085,7 +1160,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1), (51, 2))
 
-        self.assertEqual([award.placement for award in self._awards()], [1, 2])
+        self.assertEqual([award.placement for award in self._placed()], [1, 2])
         self.repo.finish.assert_called_once()
 
     def test_casual_has_no_floor(self):
@@ -1099,7 +1174,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1))
 
-        self.assertEqual(self._awards()[0].points, 50)
+        self.assertEqual(self._placed()[0].points, 50)
 
     def test_cancelled_and_waitlisted_do_not_count_towards_the_floor(self):
         """Somebody who gave up, or never got in, did not play it"""
@@ -1113,7 +1188,7 @@ class TestFinishTournament(TestCase):
 
         self._finish((50, 1))
 
-        self.assertEqual(self._awards()[0].points, 0)
+        self.assertEqual(self._placed()[0].points, 0)
 
     def test_the_registrations_are_read_once_for_the_whole_list(self):
         """Five placements are five rows of one read, not five reads"""
@@ -1125,4 +1200,450 @@ class TestFinishTournament(TestCase):
 
         self.registrations_repo.list_by_tournament.assert_called_once_with(
             tournament_id=30
+        )
+
+
+class TestFinishTournamentCoins(TestCase):
+    """The coins a closing tournament credits, which the profile shop spends"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.registrations_repo = MagicMock()
+        self.subscriptions_service = MagicMock()
+
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription()
+        )
+        self.repo.get_by_id.return_value = _played()
+        self.repo.finish.side_effect = lambda tournament_id, awards: _played(
+            status=TournamentStatus.FINISHED
+        )
+        # Five active players: the floor a cup needs before anything is paid.
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50 + i, 40 + i) for i in range(5)
+        ]
+
+        self.sut = TournamentsService(
+            repo=self.repo,
+            companies_service=MagicMock(),
+            subscriptions_service=self.subscriptions_service,
+            registrations_repo=self.registrations_repo,
+        )
+
+    def _finish(self, *placements: tuple[int, int]) -> Tournament:
+        """Finish the tournament with (registration id, placement) pairs."""
+        return self.sut.finish_tournament(
+            ORGANIZER,
+            30,
+            placements=[
+                RegistrationPlacement(registration_id=registration_id, placement=place)
+                for registration_id, place in placements
+            ],
+        )
+
+    def _coins_by_registration(self) -> dict:
+        """What each registration was credited, by registration id."""
+        return {
+            award.registration_id: award.coins
+            for award in self.repo.finish.call_args.kwargs["awards"]
+        }
+
+    def test_participation_pays_the_weight_of_the_category(self):
+        """A cup is worth 10 x 2, before any placement bonus"""
+        self._finish()
+
+        self.assertEqual(self._coins_by_registration(), dict.fromkeys(range(50, 55), 20))
+
+    def test_the_placement_bonus_is_added_on_top_of_participation(self):
+        """First place in a cup is 20 for playing plus 25 for winning"""
+        self._finish((50, 1), (51, 2), (52, 3), (53, 4), (54, 5))
+
+        self.assertEqual(
+            self._coins_by_registration(),
+            {50: 45, 51: 35, 52: 30, 53: 25, 54: 23},
+        )
+
+    def test_the_bonus_is_flat_across_the_categories(self):
+        """A regional pays more for playing, and the same 25 for winning"""
+        self.repo.get_by_id.return_value = _played(
+            category=TournamentCategory.REGIONAL
+        )
+
+        self._finish((50, 1))
+
+        self.assertEqual(self._coins_by_registration()[50], 55)
+
+    def test_a_casual_night_pays_the_smallest_participation(self):
+        """Half the weight, rounded: five coins for turning up"""
+        self.repo.get_by_id.return_value = _played(category=TournamentCategory.CASUAL)
+
+        self._finish((50, 1))
+
+        self.assertEqual(self._coins_by_registration(), {50: 30, 51: 5, 52: 5,
+                                                         53: 5, 54: 5})
+
+    def test_a_turnout_below_the_floor_mints_no_coins_at_all(self):
+        """Two friends must not be able to manufacture shop currency"""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40),
+            _registration(51, 41),
+        ]
+
+        self._finish((50, 1), (51, 2))
+
+        self.assertEqual(self._coins_by_registration(), {50: 0, 51: 0})
+
+    def test_casual_has_no_floor_for_coins_either(self):
+        """The floor is one rule, read once, and casual is outside it"""
+        self.repo.get_by_id.return_value = _played(category=TournamentCategory.CASUAL)
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40),
+            _registration(51, 41),
+        ]
+
+        self._finish((50, 1))
+
+        self.assertEqual(self._coins_by_registration(), {50: 30, 51: 5})
+
+    def test_whoever_did_not_play_earns_nothing(self):
+        """Cancelled, waitlisted and still holding a seat get no row at all"""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50 + i, 40 + i) for i in range(5)
+        ] + [
+            _registration(60, 50, status=RegistrationStatus.CANCELLED),
+            _registration(61, 51, status=RegistrationStatus.WAITLISTED),
+            _registration(
+                62,
+                52,
+                status=RegistrationStatus.HELD,
+                held_until=datetime_utils.now() + timedelta(minutes=10),
+            ),
+        ]
+
+        self._finish((50, 1))
+
+        self.assertEqual(sorted(self._coins_by_registration()), [50, 51, 52, 53, 54])
+
+    def test_a_checked_in_player_counts_as_having_played(self):
+        """Checking in is how a player walks into the tournament"""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.CHECKED_IN)
+        ] + [_registration(51 + i, 41 + i) for i in range(4)]
+
+        self._finish()
+
+        self.assertEqual(self._coins_by_registration()[50], 20)
+
+class TestStartTournament(TestCase):
+    """Putting a tournament under way, which is the only way into `in_progress`
+
+    `in_progress` used to be derived from the clock, so there was nothing to
+    test: the hour of the day decided, and a tournament whose start time had
+    come was "being played" whether or not anybody had turned up. It is a
+    stored status now, written by one deliberate transition, and everything
+    below is a requirement of that transition.
+    """
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.registrations_repo = MagicMock()
+
+        self.repo.get_by_id.return_value = _played()
+        self.repo.start.side_effect = lambda tournament_id: _played(
+            status=TournamentStatus.IN_PROGRESS
+        )
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.CHECKED_IN),
+            _registration(51, 41, status=RegistrationStatus.CHECKED_IN),
+        ]
+
+        self.sut = TournamentsService(
+            repo=self.repo,
+            companies_service=MagicMock(),
+            subscriptions_service=MagicMock(),
+            registrations_repo=self.registrations_repo,
+        )
+
+    def _start(self) -> Tournament:
+        """Start the tournament of the logged-in organizer."""
+        return self.sut.start_tournament(ORGANIZER, tournament_id=30)
+
+    def _refusal(self) -> ConflictException:
+        """The conflict the start answered with."""
+        with self.assertRaises(ConflictException) as caught:
+            self._start()
+
+        return caught.exception
+
+    def _pending(self, players: int) -> None:
+        """Seat `players` confirmed players who have not checked in."""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50 + index, 40 + index) for index in range(players)
+        ]
+
+    def _refusal_for_an_open_list(self) -> ConflictException:
+        """Refuse a tournament whose sign-ups have not closed yet.
+
+        Its start time is necessarily ahead too: the validation keeps the
+        deadline at or before the start, so these two requirements can only
+        ever fail together, which is exactly why one of them is not enough of
+        an answer.
+        """
+        reference = datetime_utils.now()
+        self.repo.get_by_id.return_value = _tournament(
+            status=TournamentStatus.OPEN,
+            starts_at=reference + timedelta(days=2),
+            ends_at=reference + timedelta(days=2, hours=6),
+            registration_closes_at=reference + timedelta(days=1),
+        )
+
+        return self._refusal()
+
+    def test_starting_with_every_requirement_met(self):
+        """The whole point: the organizer says the first round is on, and the
+        status is written. Nothing but this route ever writes it, so a
+        tournament reading `in_progress` is a tournament somebody started with
+        the field complete in front of them."""
+        started = self._start()
+
+        self.repo.start.assert_called_once_with(tournament_id=30)
+        self.assertEqual(started.status, TournamentStatus.IN_PROGRESS)
+
+    def test_one_player_without_a_check_in_refuses_the_start(self):
+        """The requirement that fails in practice: a single player not turning
+        up is enough, and the organizer must not be able to start a tournament
+        whose field is not the field that is in the store."""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.CHECKED_IN),
+            _registration(51, 41),
+        ]
+
+        refusal = self._refusal()
+
+        self.assertEqual(refusal.reason, "registrations_not_checked_in")
+        self.repo.start.assert_not_called()
+
+    def test_the_check_in_refusal_counts_how_many_are_missing(self):
+        """A bare "it cannot be started" sends the organizer hunting through
+        the list. The count is what makes the message actionable, and it is
+        the number the screen prints."""
+        self._pending(3)
+
+        details = self._refusal().details
+
+        self.assertEqual(details["pendingCheckIns"], 3)
+        self.assertEqual(details["activeRegistrations"], 3)
+
+    def test_the_check_in_refusal_names_the_players(self):
+        """A count alone still means reading 32 rows to find three names. The
+        payload carries who is missing, with the registration id the screen
+        acts on, so it can write the sentence and offer the check-in."""
+        self._pending(2)
+
+        details = self._refusal().details
+
+        self.assertEqual(
+            details["pendingPlayers"],
+            [
+                {"registrationId": 50, "playerId": 40, "playerName": "Jogador 40"},
+                {"registrationId": 51, "playerId": 41, "playerName": "Jogador 41"},
+            ],
+        )
+        self.assertFalse(details["pendingPlayersTruncated"])
+
+    def test_the_named_players_are_cut_and_the_count_stays_whole(self):
+        """A tournament of 64 with half the field absent must not dump 32
+        names into an error payload. The list stops at ten and says so; the
+        count is always the real total, which is what the screen sums with to
+        write "and 22 others"."""
+        self._pending(12)
+
+        details = self._refusal().details
+
+        self.assertEqual(details["pendingCheckIns"], 12)
+        self.assertEqual(len(details["pendingPlayers"]), 10)
+        self.assertTrue(details["pendingPlayersTruncated"])
+
+    def test_the_named_players_keep_the_order_people_signed_up_in(self):
+        """The sentence must not reshuffle itself between two clicks, and the
+        order it reads in is the order the screen already lists: oldest
+        sign-up first, which is the order the query answers in."""
+        self._pending(12)
+
+        details = self._refusal().details
+
+        self.assertEqual(
+            [player["registrationId"] for player in details["pendingPlayers"]],
+            list(range(50, 60)),
+        )
+
+    def test_starting_before_the_start_time_is_refused(self):
+        """A tournament cannot be under way before its own first round"""
+        reference = datetime_utils.now()
+        self.repo.get_by_id.return_value = _tournament(
+            status=TournamentStatus.OPEN,
+            starts_at=reference + timedelta(hours=5),
+            ends_at=reference + timedelta(hours=11),
+            registration_closes_at=reference - timedelta(hours=1),
+        )
+
+        refusal = self._refusal()
+
+        self.assertEqual(refusal.reason, "before_start_time")
+        self.assertEqual(refusal.details["reasons"], ["before_start_time"])
+        self.repo.start.assert_not_called()
+
+    def test_starting_while_the_registrations_are_open_is_refused(self):
+        """The field has to be final before the first round: somebody signing
+        up after the start would be joining a tournament already under way."""
+        refusal = self._refusal_for_an_open_list()
+
+        self.assertEqual(refusal.reason, "registrations_still_open")
+        self.repo.start.assert_not_called()
+
+    def test_every_failing_requirement_is_reported_at_once(self):
+        """An organizer told only about the deadline, who then discovers three
+        missing check-ins on the next click, has been sent to look twice for
+        what one read already knew. The refusal lists them all, and `reason`
+        stays the first, so a screen can switch on one value."""
+        refusal = self._refusal_for_an_open_list()
+
+        self.assertEqual(
+            refusal.details["reasons"],
+            ["registrations_still_open", "before_start_time"],
+        )
+
+    def test_a_tournament_nobody_signed_up_for_cannot_be_started(self):
+        """There is no tournament to play. It is also the case the check-in
+        rule would otherwise pass in silence: an empty field has nobody
+        missing a check-in, so "everybody checked in" would be true of it."""
+        self.registrations_repo.list_by_tournament.return_value = []
+
+        refusal = self._refusal()
+
+        self.assertEqual(refusal.reason, "no_registrations")
+        self.repo.start.assert_not_called()
+
+    def test_a_cancelled_registration_does_not_hold_the_start_back(self):
+        """Somebody who gave the seat back is not a player of the tournament,
+        and waiting for their check-in would mean a tournament can never start
+        once one player drops out."""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.CHECKED_IN),
+            _registration(51, 41, status=RegistrationStatus.CANCELLED),
+        ]
+
+        started = self._start()
+
+        self.repo.start.assert_called_once_with(tournament_id=30)
+        self.assertEqual(started.status, TournamentStatus.IN_PROGRESS)
+
+    def test_the_queue_is_not_part_of_the_field_either(self):
+        """A waitlisted player never had a seat, and a held one never
+        confirmed it. `Registration.is_active` is the rule, the same one the
+        standings and the seat count read, so the four statuses cannot drift
+        apart between screens."""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.CHECKED_IN),
+            _registration(51, 41, status=RegistrationStatus.WAITLISTED),
+            _registration(
+                52,
+                42,
+                status=RegistrationStatus.HELD,
+                held_until=datetime_utils.now() + timedelta(minutes=10),
+            ),
+        ]
+
+        self._start()
+
+        self.repo.start.assert_called_once_with(tournament_id=30)
+
+    def test_a_tournament_of_only_waitlisted_players_has_no_field(self):
+        """Nobody holds a seat, so there is nobody to play"""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40, status=RegistrationStatus.WAITLISTED)
+        ]
+
+        self.assertEqual(self._refusal().reason, "no_registrations")
+
+    def test_a_tournament_of_another_organizer_is_not_found(self):
+        """The start is as private as the tournament it belongs to"""
+        self.repo.get_by_id.return_value = _played(
+            company=_company(organizer_id=OTHER_ORGANIZER_ID)
+        )
+
+        with self.assertRaises(NotFoundException):
+            self._start()
+
+        self.repo.start.assert_not_called()
+
+    def test_a_missing_tournament_is_not_found(self):
+        """Nothing to start"""
+        self.repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self._start()
+
+    def test_starting_twice_starts_it_once(self):
+        """Two clicks on the button cannot put a tournament under way twice.
+
+        The second call is refused by the conditional update and not by the
+        read before it: both calls read the same `open` row, which is exactly
+        the race the row count is there to settle.
+        """
+        self.repo.start.side_effect = [
+            _played(status=TournamentStatus.IN_PROGRESS),
+            None,
+        ]
+
+        self._start()
+        refusal = self._refusal()
+
+        self.assertEqual(refusal.reason, "tournament_already_started")
+        self.assertEqual(self.repo.start.call_count, 2)
+
+    def test_a_tournament_already_under_way_is_refused_before_any_write(self):
+        """The ordinary second click, a page reload later: the column already
+        says `in_progress`, so the refusal costs nothing."""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.IN_PROGRESS)
+
+        refusal = self._refusal()
+
+        self.assertEqual(refusal.reason, "tournament_already_started")
+        self.repo.start.assert_not_called()
+
+    def test_a_draft_cannot_be_started(self):
+        """Nobody could have signed up for it, let alone checked in"""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.DRAFT)
+
+        self.assertEqual(self._refusal().reason, "tournament_not_published")
+
+    def test_a_cancelled_tournament_cannot_be_started(self):
+        """It was called off and everybody was refunded"""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.CANCELLED)
+
+        self.assertEqual(self._refusal().reason, "tournament_cancelled")
+
+    def test_a_finished_tournament_cannot_be_started(self):
+        """The points were already paid"""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.FINISHED)
+
+        self.assertEqual(self._refusal().reason, "tournament_finished")
+
+    def test_a_state_refusal_carries_no_list_of_requirements(self):
+        """A cancelled tournament will not be started today whatever its
+        check-ins say, so there is nothing for the organizer to go and fix and
+        nothing to list. The screen reads one reason and writes one sentence."""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.CANCELLED)
+
+        self.assertIsNone(self._refusal().details)
+
+    def test_the_clock_alone_never_puts_a_tournament_in_progress(self):
+        """The rule the whole change rests on, read from the service side: the
+        tournament of this suite has its start time an hour behind it, every
+        player is checked in, and it still reads `closed` until the route is
+        called. Before, the clock had already moved it on."""
+        self.assertEqual(
+            self.repo.get_by_id.return_value.effective_status(),
+            TournamentStatus.CLOSED,
         )

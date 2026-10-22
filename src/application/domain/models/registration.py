@@ -37,6 +37,14 @@ class Registration(BaseModel):
     # tournament. None for everybody who did not score, which is most of the
     # field and every registration of a tournament that has not ended yet.
     placement: Optional[int] = None
+    # What this one registration earned, written by the same transaction that
+    # writes the placement. They are the source the ranking sums, which is how
+    # it can be filtered by game or by state: a total on the player could only
+    # ever answer "everything, everywhere". Zero is the honest value for
+    # somebody who played without placing, for a turnout below the floor of
+    # its category, and for a tournament that has not been closed yet.
+    points_awarded: int = 0
+    coins_awarded: int = 0
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
     waitlist_notified_at: Optional[datetime] = None
@@ -100,3 +108,21 @@ class Registration(BaseModel):
             return True
 
         return self.waitlist_notified_at < (now or datetime_utils.now()) - WAITLIST_NOTICE_COOLDOWN
+
+
+class BatchCheckIn(BaseModel):
+    """What one check-in of a whole selection actually did.
+
+    Two lists instead of one, because "it worked" is not the same answer as
+    "it was already like that": the organizer who ticks the twelve names on
+    the screen has to be told which of them this call moved. `checked_in` is
+    the change — the rows that went from confirmed to checked in — and
+    `already_checked_in` is what the call found in place and left alone.
+
+    Nothing in here is "refused": a selection holding a registration that
+    cannot be checked in never reaches this model, because the batch is
+    all-or-nothing and answers a conflict instead.
+    """
+
+    checked_in: list[Registration] = []
+    already_checked_in: list[Registration] = []

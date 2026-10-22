@@ -70,15 +70,49 @@ class TestEffectiveStatus(TestCase):
 
         self.assertEqual(tournament.effective_status(NOW), TournamentStatus.CLOSED)
 
-    def test_after_the_start_it_is_in_progress(self):
-        """The clock moves it on with nobody pressing a button"""
+    def test_the_clock_passing_the_start_does_not_put_it_in_progress(self):
+        """The hour of the first round is not the first round.
+
+        This is the rule the whole change rests on. The clock used to say
+        `in_progress` here, which meant a tournament was "being played" while
+        the organizer had never started it — possibly because half the field
+        had not checked in, which is exactly what the start now refuses. A
+        published tournament whose sign-ups are over reads `closed`, and it
+        keeps reading `closed` until somebody presses start.
+        """
         tournament = _tournament(TournamentStatus.OPEN, starts_at=NOW - timedelta(hours=1))
 
-        self.assertEqual(tournament.effective_status(NOW), TournamentStatus.IN_PROGRESS)
+        self.assertEqual(tournament.effective_status(NOW), TournamentStatus.CLOSED)
 
-    def test_after_the_end_it_is_finished(self):
-        """No scheduled job had to run for this"""
+    def test_the_clock_passing_the_end_does_not_finish_it(self):
+        """A tournament nobody closed still owes its players their points.
+
+        Deriving `finished` from `ends_at` announced a payment that never
+        happened: the column still held `open`, no placement had been written
+        and no coin credited, yet every screen called it finished. It stays
+        `closed`, which says what is true — nobody started it and nobody
+        closed it — and `can_be_finished` keeps the door open.
+        """
         tournament = _tournament(TournamentStatus.OPEN, starts_at=NOW - timedelta(days=1))
+
+        self.assertEqual(tournament.effective_status(NOW), TournamentStatus.CLOSED)
+        self.assertTrue(tournament.can_be_finished(NOW))
+
+    def test_a_started_tournament_reads_in_progress_from_the_column(self):
+        """The only way into `in_progress`, and the clock cannot take it back.
+
+        The dates here are all still ahead — the start was written by hand, in
+        a test that could not even reach this state before — and the status
+        stands anyway, because nothing derives it any more.
+        """
+        tournament = _tournament(TournamentStatus.IN_PROGRESS)
+
+        self.assertEqual(tournament.effective_status(NOW), TournamentStatus.IN_PROGRESS)
+        self.assertFalse(tournament.accepts_registrations(NOW))
+
+    def test_a_finished_tournament_stays_finished(self):
+        """`finished` means the standings are in, and only the close writes it"""
+        tournament = _tournament(TournamentStatus.FINISHED, starts_at=NOW - timedelta(days=1))
 
         self.assertEqual(tournament.effective_status(NOW), TournamentStatus.FINISHED)
 

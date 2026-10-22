@@ -9,16 +9,21 @@ from typing import Optional
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from application.domain.models.player_registration import (
+    PlayedResult,
     PlayerRegistration,
     TournamentSummary,
 )
 from application.domain.models.registration import Registration
 from infrastructure.db.queries.registration_queries import (
+    CHECK_IN_REGISTRATIONS,
     COUNT_OCCUPIED_SEATS,
     COUNT_WAITLISTED_REGISTRATIONS,
     CREATE_REGISTRATION,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
+    LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
+    LIST_PLAYED_RESULTS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LIST_WAITLISTED_REGISTRATIONS,
@@ -134,6 +139,12 @@ class RegistrationsRepository:
     ) -> list[Registration]:
         """List the registrations of a tournament, oldest first
 
+        Each player arrives with the place they hold in the public ranking,
+        joined in by the same statement: the organizer screen prints it beside
+        every name, and asking for it one player at a time would turn a
+        tournament of 32 into 32 extra queries. A player who has never scored
+        is still listed, with no position.
+
         Args:
             tournament_id (int): tournament id
             status (Optional[RegistrationStatus]): only registrations in this status
@@ -149,6 +160,11 @@ class RegistrationsRepository:
                     {
                         "tournament_id": tournament_id,
                         "status": status.value if status else None,
+                        # The two filters of the ranking, sent as None: the
+                        # position next to a name here is the overall one, the
+                        # same number the unfiltered public table shows.
+                        "game": None,
+                        "state": None,
                     },
                 )
                 return [self._build_registration(row=row) for row in cur.fetchall()]
@@ -157,6 +173,94 @@ class RegistrationsRepository:
             raise RepositoryException(
                 f"Error while listing registrations by tournament: {exc}"
             ) from exc
+
+    def list_by_ids(
+        self, *, tournament_id: int, registration_ids: list[int]
+    ) -> list[Registration]:
+        """Read the named registrations of one tournament, oldest sign-up first
+
+        What a batch check-in validates before it writes. The tournament
+        narrows the read, so ids belonging to somebody else's tournament come
+        back missing rather than readable, and the service answers 404 for
+        them. A missing id is simply absent from the result.
+
+        Args:
+            tournament_id (int): tournament the registrations must belong to
+            registration_ids (list[int]): registrations to read
+        Returns:
+            list[Registration]: registrations found, with their players
+        Raises:
+            RepositoryException: when the query fails
+        """
+        # An empty list has no array type for Postgres to infer, and there is
+        # nothing to read anyway.
+        if not registration_ids:
+            return []
+
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_REGISTRATIONS_BY_IDS,
+                    {"tournament_id": tournament_id, "ids": registration_ids},
+                )
+
+                return [self._build_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing registrations by id: {exc}"
+            ) from exc
+
+    def check_in_many(
+        self, *, tournament_id: int, registration_ids: list[int]
+    ) -> list[Registration]:
+        """Check a whole selection of confirmed players in, all or nothing
+
+        One statement for the selection and one commit, so the organizer
+        ticking twelve names never ends up with seven of them checked in and
+        no way to tell which. The statement only moves rows that are still
+        `confirmed`; a row that changed since the service read it is skipped,
+        the row count falls short, and the whole transaction is given up on
+        rather than reporting a check-in that did not happen.
+
+        Args:
+            tournament_id (int): tournament the registrations belong to
+            registration_ids (list[int]): confirmed registrations to check in
+        Returns:
+            list[Registration]: registrations as stored, oldest sign-up first
+        Raises:
+            RepositoryException: when the update fails, which includes a
+                registration that stopped being confirmed mid-flight
+        """
+        if not registration_ids:
+            return []
+
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    CHECK_IN_REGISTRATIONS,
+                    {"tournament_id": tournament_id, "ids": registration_ids},
+                )
+
+                if cur.rowcount != len(registration_ids):
+                    self._conn.rollback()
+                    raise RepositoryException(
+                        f"Only {cur.rowcount} of {len(registration_ids)} "
+                        "registrations were still confirmed."
+                    )
+
+                cur.execute(
+                    LIST_REGISTRATIONS_BY_IDS,
+                    {"tournament_id": tournament_id, "ids": registration_ids},
+                )
+                rows = cur.fetchall()
+                self._conn.commit()
+
+                return [self._build_registration(row=row) for row in rows]
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while checking players in: {exc}") from exc
 
     def list_by_player(self, player_id: int) -> list[PlayerRegistration]:
         """List every registration of a player, latest first
@@ -178,6 +282,65 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while listing registrations by player: {exc}"
+            ) from exc
+
+    def list_played_by_player(self, player_id: int, limit: int) -> list[PlayerRegistration]:
+        """List the finished tournaments a player really played, latest first
+
+        The public half of `list_by_player`: same table, same build, narrowed
+        to what a visitor may read. A cancelled registration is left out
+        because the player did not play it, and a tournament that has not been
+        closed is left out because it is not a result yet.
+
+        Args:
+            player_id (int): player id
+            limit (int): how many tournaments to read at most
+        Returns:
+            list[PlayerRegistration]: registrations with a summary of the
+                tournament each one is for, empty when the player never played
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
+                    {"player_id": player_id, "limit": limit},
+                )
+
+                return [self._build_player_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing the tournaments a player played: {exc}"
+            ) from exc
+
+    def list_played_results_by_player(self, player_id: int) -> list[PlayedResult]:
+        """List what every tournament a player played was worth, oldest first
+
+        The same registrations as `list_played_by_player`, through the same
+        filter, with three columns instead of a tournament summary and with no
+        cap: these feed the counters in the profile header and the points
+        curve, and both have to describe the whole career. A running total
+        built from the capped list would start in the middle of it.
+
+        Args:
+            player_id (int): player id
+        Returns:
+            list[PlayedResult]: date, placement and points of each tournament
+                played, oldest first, empty when the player never played
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_PLAYED_RESULTS_BY_PLAYER, {"player_id": player_id})
+
+                return [PlayedResult.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing the results of a player: {exc}"
             ) from exc
 
     def list_waitlisted(self, tournament_id: int) -> list[Registration]:
@@ -444,8 +607,11 @@ class RegistrationsRepository:
                 entry_fee=row["tournament_entry_fee"],
                 starts_at=row["tournament_starts_at"],
                 ends_at=row["tournament_ends_at"],
+                registration_closes_at=row["tournament_registration_closes_at"],
+                status=row["tournament_status"],
                 store_name=row["store_name"],
                 store_city=row["store_city"],
+                store_state=row["store_state"],
             ),
         )
 
@@ -467,6 +633,12 @@ class RegistrationsRepository:
                 "phone": row["player_phone"],
                 "score": row["player_score"],
                 "wins": row["player_wins"],
+                "coins": row["player_coins"],
+                # Only the organizer list joins the ranking, so this column
+                # is absent from every other read of a registration. Absent
+                # and null both mean "no position to print here", which is
+                # why it is read with `get` and not asked for by name.
+                "position": row.get("player_position"),
             }
         )
 

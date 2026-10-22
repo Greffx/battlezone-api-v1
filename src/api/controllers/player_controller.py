@@ -2,10 +2,18 @@
 @module: player_controller
 """
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 
 from api.mappers import player_mapper, registration_mapper
+from api.schemas.player_request_schemas import (
+    PlayerSearchRequest,
+    RankingSearchRequest,
+)
 from api.schemas.player_response_schemas import (
+    PlayerProfileResponse,
+    PlayerSearchResponse,
     PlayerStandingResponse,
     RankingResponse,
 )
@@ -43,7 +51,9 @@ def get_my_registrations(
 
 
 @player_controller.get("/ranking", response_model=RankingResponse)
-def get_ranking() -> RankingResponse:
+def get_ranking(
+    search: Annotated[RankingSearchRequest, Query()],
+) -> RankingResponse:
     """List the players who scored, best first
 
     Open to anyone: the ranking is part of what the platform shows a visitor
@@ -53,16 +63,30 @@ def get_ranking() -> RankingResponse:
     tournament, weighted by category, so the table only moves when a
     tournament is finished.
 
+    `game` narrows it to one card game and `state` to the UF of the store that
+    hosted the tournament, which is how a player finds the best Magic players
+    in their own state. With neither, the answer is the overall ranking, read
+    from the same awards: no filter can disagree with no filter.
+
+    Args:
+        search (RankingSearchRequest): game and state to count, both optional
     Returns:
         RankingResponse: top of the ranking, empty while nobody has scored
     """
     service = PlayersService()
-    return player_mapper.to_ranking_response(service.list_ranking())
+
+    return player_mapper.to_ranking_response(
+        service.list_ranking(game=search.game, state=search.state)
+    )
 
 
 @player_controller.get("/me", response_model=PlayerStandingResponse)
 def get_my_standing(user: User = Depends(get_current_user)) -> PlayerStandingResponse:
-    """Read the score, record and ranking position of the logged-in player
+    """Read the score, coins, record and ranking position of the logged-in player
+
+    The totals are the denormalized ones on the player row, which is what the
+    navbar reads on every screen. The closing of a tournament is what keeps
+    them true, and the ranking is summed from the awards behind them.
 
     Args:
         user (User): logged-in user, resolved from the bearer token
@@ -74,3 +98,72 @@ def get_my_standing(user: User = Depends(get_current_user)) -> PlayerStandingRes
     """
     service = PlayersService()
     return player_mapper.to_standing_response(service.get_standing(user))
+
+
+@player_controller.get("/search", response_model=PlayerSearchResponse)
+def search_players(
+    search: Annotated[PlayerSearchRequest, Query()],
+) -> PlayerSearchResponse:
+    """Find players by a piece of their name
+
+    Open to anyone, like the profile it leads to: it is the magnifier in the
+    navbar, and how a visitor gets from a name they heard at the store to the
+    page about that person. It carries no contact data and no coin balance.
+
+    The match ignores case. A player who has never scored is part of the
+    answer, with a null position: they have a profile, and this is the only
+    way anybody will find it.
+
+    `q` is required and at least two characters long, so a stray keystroke is
+    refused with a 422 rather than answered with an arbitrary slice of the
+    platform. The answer is capped, best scored first.
+
+    Args:
+        search (PlayerSearchRequest): text typed in the search box
+    Returns:
+        PlayerSearchResponse: players found, empty when nobody matches
+    """
+    service = PlayersService()
+
+    return player_mapper.to_search_response(service.search_by_name(search.q))
+
+
+# Declared last on purpose: FastAPI matches routes in order, and a path
+# parameter sitting above `/ranking` or `/me` would swallow both.
+@player_controller.get("/{player_id}", response_model=PlayerProfileResponse)
+def get_player_profile(player_id: int) -> PlayerProfileResponse:
+    """Read the public profile of a player and the tournaments they played
+
+    Open to anyone, like the ranking it is reached from: it is what a visitor
+    opens to see how somebody plays. It carries no contact data and no coin
+    balance — the e-mail and the phone belong to the account, and the balance
+    is read by its owner alone through `/players/me`.
+
+    The history lists finished tournaments the player really sat down for,
+    latest first and capped: a tournament still to be played is not a result,
+    and a seat given back was never disputed. `tournamentsPlayed`, `podiums`
+    and `pointsOverTime` are counted over those same registrations, uncapped,
+    so the header and the chart agree with the list and with the ranking.
+
+    `positions` is where the player stands in every slice of the ranking they
+    are in: the overall table first, then one per game they have points in,
+    each read through the query that draws the filtered ranking itself.
+
+    There is no count of defeats and no win rate: the platform records where
+    somebody finished a tournament, not who won a match, so a loss is not a
+    fact it holds. `wins` is tournaments won.
+
+    A player who exists but never played answers 200 with an empty history,
+    no positions, zeroed counters and an empty curve. That is a profile, not
+    a missing one.
+
+    Args:
+        player_id (int): player id, as the ranking reports it
+    Returns:
+        PlayerProfileResponse: profile of the player with their history
+    Raises:
+        NotFoundException: 404 when there is no player with this id
+    """
+    service = PlayersService()
+
+    return player_mapper.to_profile_response(service.get_public_profile(player_id))

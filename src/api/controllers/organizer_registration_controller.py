@@ -7,8 +7,14 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends
 
 from api.mappers import registration_mapper
-from api.schemas.registration_request_schemas import RegistrationUpdateRequest
-from api.schemas.registration_response_schemas import TournamentRegistrationResponse
+from api.schemas.registration_request_schemas import (
+    RegistrationBatchCheckInRequest,
+    RegistrationUpdateRequest,
+)
+from api.schemas.registration_response_schemas import (
+    RegistrationBatchCheckInResponse,
+    TournamentRegistrationResponse,
+)
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.organizer import Organizer
@@ -95,3 +101,56 @@ def patch_tournament_registration(
     )
 
     return registration_mapper.to_tournament_response(registration)
+
+
+@organizer_registration_controller.post(
+    "/{tournament_id}/registrations/check-in",
+    response_model=RegistrationBatchCheckInResponse,
+)
+def post_batch_check_in(
+    tournament_id: int,
+    request: RegistrationBatchCheckInRequest,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> RegistrationBatchCheckInResponse:
+    """Check a whole selection of players into a tournament, in one transaction
+
+    The body carries the registrations the screen has ticked:
+    `{"registrationIds": [12, 13, 14]}`. Up to 200 of them, repeats collapsed.
+    It exists because starting a tournament demands every check-in, and doing
+    that one registration at a time is one request per player.
+
+    All or nothing. A selection holding a registration that is not confirmed —
+    somebody who cancelled, or who is still waiting in the queue — is refused
+    whole, with 409, `resultData.reason` of `registrations_not_confirmed` and
+    the offending rows named in `resultData.details.refused`. Nothing is
+    written in that case: a check-in asked for and quietly skipped is the one
+    outcome the endpoint must not have.
+
+    A registration that was already checked in does not fail the batch. It is
+    already in the state the call asks for, and a selection of a whole list
+    always holds a few. It comes back in `alreadyCheckedIn` instead of
+    `checkedIn`, so the answer never dresses it up as a change.
+
+    Args:
+        tournament_id (int): tournament id
+        request (RegistrationBatchCheckInRequest): registrations to check in
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        RegistrationBatchCheckInResponse: the registrations this call checked
+            in, in full, and the ids of those already checked in
+    Raises:
+        ForbiddenException: 403 when the account is not an organizer
+        NotFoundException: 404 when the tournament belongs to someone else, or
+            a registration is not part of this tournament
+        ConflictException: 409 when a registration is neither confirmed nor
+            already checked in
+    """
+    service = RegistrationsService()
+
+    batch = service.check_in_registrations(
+        organizer,
+        tournament_id=tournament_id,
+        registration_ids=request.registration_ids,
+    )
+
+    return registration_mapper.to_batch_check_in_response(batch)

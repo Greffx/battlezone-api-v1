@@ -22,4 +22,6 @@
   <include file="changelogs/015-tournament-prizes.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/016-registration-placement.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/017-drop-player-losses.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/018-coins-and-awarded.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/019-reconcile-player-wins.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

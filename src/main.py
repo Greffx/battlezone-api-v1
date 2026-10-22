@@ -79,5 +79,10 @@ def api_exception_handler(request: Request, exc: BaseApiException) -> JSONRespon
     logger.error("An error occurred: %s on %s", exc, request.method)
     return JSONResponse(
         status_code=exc.status_code,
-        content=BaseResponse.from_exception(exc).model_dump(by_alias=True),
+        # exclude_none keeps the two new optional fields of result_data —
+        # `reason` and `details` — out of the refusals that do not set them,
+        # so every error answered before they existed looks exactly as it did.
+        content=BaseResponse.from_exception(exc).model_dump(
+            by_alias=True, exclude_none=True
+        ),
     )

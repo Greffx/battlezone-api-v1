@@ -3,6 +3,7 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
 
 
 class CommonException(Exception):
@@ -32,16 +33,30 @@ class ProcessingError(CommonException):
 class BaseApiException(Exception):
     """
     Base Api Exception for general exceptions
+
+    `reason` and `details` are what makes a refusal usable by a screen. The
+    message is English prose, and the screens are in Portuguese: a client that
+    had to tell one 409 from another would be matching on that prose, and the
+    next rewording of a sentence would silently break it. `reason` is the
+    stable identifier of the rule that was broken, and `details` carries the
+    numbers and the names the screen needs to write its own sentence.
+
+    Both are optional, because most refusals have a single cause the status
+    code already names.
     """
 
     def __init__(
         self,
         error_message: str,
         status_code: int,
+        reason: Optional[str] = None,
+        details: Optional[dict] = None,
     ):
         super().__init__(error_message)
         self.error_message = error_message
         self.status_code = status_code
+        self.reason = reason
+        self.details = details
 
 class InvalidEmailException(BaseApiException):
     """
@@ -113,13 +128,19 @@ class NotFoundException(BaseApiException):
 class ConflictException(BaseApiException):
     """
     ConflictException class
+
+    The one refusal that carries a `reason` today: a conflict is the API
+    saying "the thing you asked for does not fit the state this record is
+    in", and there are as many of those per endpoint as there are rules.
     """
 
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
+        details: Optional[dict] = None,
     ):
-        super().__init__(error_message, HTTPStatus.CONFLICT)
+        super().__init__(error_message, HTTPStatus.CONFLICT, reason, details)
 
 class PlanLimitException(BaseApiException):
     """

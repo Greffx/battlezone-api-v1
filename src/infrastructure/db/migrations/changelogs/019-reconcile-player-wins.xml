@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- Put `player.wins` back in agreement with the placements.
+
+       The ranking derives wins from the placements of finished tournaments
+       (`COUNT(*) FILTER (WHERE placement = 1)`), while the navbar reads the
+       denormalized `player.wins`. Those are two readings of one fact, and
+       the column had drifted away from the rows: a player with two first
+       places was carrying one win, and another was carrying nine without a
+       single placement behind them. Whoever read the two screens side by
+       side saw the platform contradict itself.
+
+       The drift is older than the ranking and has two sources: wins were
+       credited before the placements were recorded at all, so the early
+       tournaments never bumped the column, and the seeded accounts were
+       handed arbitrary totals. Neither can be repaired by reading the
+       column — only the registrations know what actually happened, which is
+       why this reconciliation reads them and overwrites.
+
+       The rows are the record and the column is the cache, so this runs once
+       here rather than becoming a nightly job: from now on the transaction
+       that closes a tournament is the only writer, and it already keeps the
+       two in step.
+
+       No turnout floor, deliberately. A win is a win: `TournamentAward`
+       grants it even when the tournament came in under the minimum of its
+       category, where it pays neither points nor coins, and a floor here
+       would erase wins the closing transaction correctly gave. -->
+  <changeSet id="032-reconcile-player-wins" author="matheus">
+    <sql>
+      UPDATE player p
+      SET wins = derived.total
+      FROM (
+        SELECT pl.id AS player_id,
+               COUNT(won.id) AS total
+        FROM player pl
+        LEFT JOIN (
+          SELECT r.id,
+                 r.player_id
+          FROM registration r
+          JOIN tournament t ON t.id = r.tournament_id
+          WHERE r.placement = 1
+            AND t.status = 'finished'
+        ) AS won ON won.player_id = pl.id
+        GROUP BY pl.id
+      ) AS derived
+      WHERE derived.player_id = p.id
+        AND p.wins &lt;&gt; derived.total;
+    </sql>
+
+    <rollback>
+      <!-- Nothing to restore. What this changeSet overwrote was drift, not
+           data: the numbers it replaced disagreed with the registrations and
+           no record of them exists anywhere else. Recomputing the same
+           totals is what rolling forward already does, and re-inventing the
+           wrong ones is not something a rollback should do. -->
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

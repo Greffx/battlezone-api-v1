@@ -42,7 +42,13 @@ def database_available() -> bool:
             password=os.getenv("DB_PASSWORD", "1234"),
             connect_timeout=3,
         )
-    except psycopg2.Error:
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Deliberately broad: the answer here is binary, and anything that
+        # stops a connection from opening means "no database, skip the
+        # suite". Catching only psycopg2.Error is not enough — on a Windows
+        # in Portuguese libpq returns "conexao recusada" in cp1252 and the
+        # driver raises UnicodeDecodeError, which escapes and breaks
+        # collection of every e2e module instead of skipping them.
         return False
 
     connection.close()
@@ -217,6 +223,251 @@ def shift_tournament_dates(
                     "ends_at": ends_at,
                     "closes": registration_closes_at,
                 },
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def player_totals(email: str) -> Optional[dict]:
+    """Score, wins and coin balance of the player behind an account.
+
+    No route answers all three at once without a token, and what closing a
+    tournament does to these three numbers is the whole point of the suite.
+
+    Args:
+        email (str): account of the player
+    Returns:
+        Optional[dict]: `id`, `score`, `wins` and `coins`, or None when the
+            account has no player profile
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.id, p.score, p.wins, p.coins
+                FROM player p
+                JOIN users u ON u.id = p.user_id
+                WHERE u.email = %(email)s
+                """,
+                {"email": email},
+            )
+            row = cur.fetchone()
+
+            return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def snapshot_player_totals() -> list[dict]:
+    """Every player's totals, to be handed back to restore_player_totals.
+
+    Closing a tournament pays for real, and the seeded players are shared with
+    every other suite and with whoever is using the development database.
+
+    Returns:
+        list[dict]: one `id`, `score`, `wins` and `coins` per player
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT id, score, wins, coins FROM player ORDER BY id")
+
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        connection.close()
+
+
+def restore_player_totals(totals: list[dict]) -> None:
+    """Put every player's totals back to what the test found.
+
+    Args:
+        totals (list[dict]): snapshot taken by snapshot_player_totals
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            for row in totals:
+                cur.execute(
+                    """
+                    UPDATE player
+                    SET score = %(score)s,
+                        wins = %(wins)s,
+                        coins = %(coins)s
+                    WHERE id = %(id)s
+                    """,
+                    row,
+                )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def seed_active_registrations(tournament_id: int, players: int) -> list[int]:
+    """Put extra confirmed players in a tournament, straight through SQL.
+
+    The categories that pay anything demand a minimum turnout, so a test of
+    what a placement is worth needs a field and not one player. Signing up
+    through the API would mean one account and one password per filler player;
+    the seeded players are already there, and purge_tournament wipes the rows
+    again afterwards.
+
+    Players already registered in the tournament are left alone, so the one
+    the test drives keeps the registration it signed up with.
+
+    Args:
+        tournament_id (int): tournament to fill
+        players (int): how many extra players to seat
+    Returns:
+        list[int]: registration ids created, oldest first
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO registration (player_id, tournament_id, status, registered_at)
+                SELECT p.id, %(tournament_id)s, 'confirmed', LOCALTIMESTAMP
+                FROM player p
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM registration r
+                    WHERE r.tournament_id = %(tournament_id)s
+                      AND r.player_id = p.id
+                )
+                ORDER BY p.id
+                LIMIT %(players)s
+                RETURNING id
+                """,
+                {"tournament_id": tournament_id, "players": players},
+            )
+            created = [row["id"] for row in cur.fetchall()]
+            connection.commit()
+
+            return created
+    finally:
+        connection.close()
+
+
+# A second organizer, seeded and deleted again by whoever needs it. The
+# development database comes with exactly one, and "somebody else's
+# tournament" cannot be told apart from "my tournament" without a second
+# account to ask with. It lives here because more than one suite needs it:
+# cancelling and starting are both refused to a stranger, and two copies of
+# this SQL would be two accounts to clean up after.
+STRANGER_EMAIL = "e2e-stranger-organizer@example.com"
+STRANGER_NAME = "E2E - organizador de outra loja"
+
+
+def create_stranger_organizer() -> int:
+    """Seed a second organizer account straight through SQL.
+
+    Signing up sends an e-mail, and the subject of these suites is never
+    onboarding. The account owns no company, which is all they need of it: it
+    only ever asks for somebody else's tournament.
+
+    Returns:
+        int: id of the organizer profile that was created
+    """
+    delete_stranger_organizer()
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO users (name, email, phone, status, password)
+                VALUES (%(name)s, %(email)s, %(phone)s, TRUE, %(password)s)
+                RETURNING id
+                """,
+                {
+                    "name": STRANGER_NAME,
+                    "email": STRANGER_EMAIL,
+                    # The column is nullable and `User.phone` is not, so a row
+                    # with no phone cannot be loaded at all. Written out
+                    # here rather than left null, because the subject of
+                    # these suites is not that mismatch.
+                    "phone": "11999990000",
+                    # Never signed in with: the suite mints its own token.
+                    "password": "not-a-usable-hash",
+                },
+            )
+            user_id = cur.fetchone()["id"]
+
+            cur.execute(
+                """
+                INSERT INTO organizer (user_id, name, email)
+                VALUES (%(user_id)s, %(name)s, %(email)s)
+                RETURNING id
+                """,
+                {"user_id": user_id, "name": STRANGER_NAME, "email": STRANGER_EMAIL},
+            )
+            organizer_id = cur.fetchone()["id"]
+            connection.commit()
+
+            return organizer_id
+    finally:
+        connection.close()
+
+
+def delete_stranger_organizer() -> None:
+    """Remove the seeded second organizer and the account behind it."""
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM organizer
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": STRANGER_EMAIL},
+            )
+            cur.execute(
+                "DELETE FROM users WHERE email = %(email)s", {"email": STRANGER_EMAIL}
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def purge_account(email: str) -> None:
+    """Remove an account created by a test, profiles and all.
+
+    Signing up is the one flow that cannot borrow a seeded account: what it
+    writes is the account itself. The rows have to go again, or every run
+    would leave another account behind and the next one would be refused the
+    email it already reserved.
+
+    Args:
+        email (str): email the test signed up with
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM player
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                """
+                DELETE FROM organizer
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                "DELETE FROM users WHERE email = %(email)s", {"email": email}
             )
             connection.commit()
     finally:

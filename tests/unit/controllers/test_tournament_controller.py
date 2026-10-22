@@ -336,13 +336,74 @@ class TestPublicRankingPoints(TestCase):
         self.assertEqual(
             response.json()["rankingPoints"],
             [
-                {"placement": 1, "points": 200},
-                {"placement": 2, "points": 140},
-                {"placement": 3, "points": 100},
-                {"placement": 4, "points": 70},
-                {"placement": 5, "points": 50},
+                {"placement": 1, "points": 200, "coins": 45},
+                {"placement": 2, "points": 140, "coins": 35},
+                {"placement": 3, "points": 100, "coins": 30},
+                {"placement": 4, "points": 70, "coins": 25},
+                {"placement": 5, "points": 50, "coins": 23},
             ],
         )
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_detail_answers_the_coins_of_each_placement(self, mock_service_cls):
+        """The screen shows the coins beside the points, row by row.
+
+        A cup weighs 2.0, so turning up is worth 20 and first place adds the
+        flat bonus of 25 on top of it.
+        """
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(
+            [entry["coins"] for entry in response.json()["rankingPoints"]],
+            [45, 35, 30, 25, 23],
+        )
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_detail_answers_the_participation_coins(self, mock_service_cls):
+        """Without it the table would read as nothing to a sixth place.
+
+        The rows stop at the fifth, so this is the only field that tells the
+        rest of the field what playing is worth to them.
+        """
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.json()["participationCoins"], 20)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_participation_coins_follow_the_category(self, mock_service_cls):
+        """A regional is worth six casual nights for merely turning up"""
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament().model_copy(
+            update={"category": TournamentCategory.REGIONAL}
+        )
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.json()["participationCoins"], 30)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_awards_come_with_the_floor_that_qualifies_them(self, mock_service_cls):
+        """Neither points nor coins are paid below the floor of the category.
+
+        The screen has to show both numbers together, or the table promises a
+        payment a four-player cup will never make.
+        """
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.json()["minPlayersToScore"], 5)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_points_follow_the_category(self, mock_service_cls):
@@ -377,3 +438,8 @@ class TestPublicRankingPoints(TestCase):
             [entry["points"] for entry in response.json()[0]["rankingPoints"]],
             [50, 35, 25, 18, 13],
         )
+        self.assertEqual(
+            [entry["coins"] for entry in response.json()[0]["rankingPoints"]],
+            [30, 20, 15, 10, 8],
+        )
+        self.assertEqual(response.json()[0]["participationCoins"], 5)

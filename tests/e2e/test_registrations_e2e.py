@@ -134,6 +134,33 @@ class TestRegistrationsE2E(TestCase):
         self.assertEqual(mine[0]["tournament"]["id"], self.tournament_id)
         self.assertIn("storeName", mine[0]["tournament"])
 
+    def test_a_cancelled_registration_is_listed_with_nothing_earned(self):
+        """Giving the seat back does not erase the history, and it does not
+        create a result either. The row stays in the list as `cancelled` with
+        a null placement and two zeroes, so the screen can show "you gave this
+        one up" instead of either hiding it or printing a placement."""
+        self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations",
+            headers=self.player,
+        )
+        self.client.delete(
+            f"/tournaments/{self.tournament_id}/registrations/me",
+            headers=self.player,
+        )
+
+        response = self.client.get("/players/me/registrations", headers=self.player)
+
+        mine = [
+            item
+            for item in response.json()["items"]
+            if item["tournamentId"] == self.tournament_id
+        ]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["status"], "cancelled")
+        self.assertIsNone(mine[0]["placement"])
+        self.assertEqual(mine[0]["pointsAwarded"], 0)
+        self.assertEqual(mine[0]["coinsAwarded"], 0)
+
     def test_signing_up_twice_is_refused(self):
         """A second seat for the same player would overcount the tournament"""
         self.client.post(

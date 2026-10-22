@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
+from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
 from main import app
 from api.controllers import user_controller
@@ -45,7 +46,106 @@ class TestUsersController(TestCase):
             password="12345678",
             phone="5551999999999",
             email="eduardo@example.com",
+            account_type=None,
         )
+
+    def test_post_user_as_player_carries_the_account_type(self):
+        """The choice made on the signup screen has to reach the service
+
+        It is the whole point of the field: the screen offers "Jogador" or
+        "Organizador", and until now the answer never left the browser.
+        """
+        self.mock_service.create_user.return_value = None
+
+        payload = {
+            "username": "eduardo",
+            "password": "12345678",
+            "phone": "5551999999999",
+            "email": "eduardo@example.com",
+            "accountType": "player",
+        }
+
+        response = self.client.post("/users", json=payload)
+
+        self.assertEqual(response.status_code, 201)
+        self.mock_service.create_user.assert_called_once_with(
+            username="eduardo",
+            password="12345678",
+            phone="5551999999999",
+            email="eduardo@example.com",
+            account_type=AccountType.PLAYER,
+        )
+
+    def test_post_user_as_organizer_carries_the_account_type(self):
+        """An organizer signup is told apart from a player signup at the door
+
+        The two take different paths right after this: only one of them is
+        born with a player profile.
+        """
+        self.mock_service.create_user.return_value = None
+
+        payload = {
+            "username": "eduardo",
+            "password": "12345678",
+            "phone": "5551999999999",
+            "email": "eduardo@example.com",
+            "accountType": "organizer",
+        }
+
+        response = self.client.post("/users", json=payload)
+
+        self.assertEqual(response.status_code, 201)
+        self.mock_service.create_user.assert_called_once_with(
+            username="eduardo",
+            password="12345678",
+            phone="5551999999999",
+            email="eduardo@example.com",
+            account_type=AccountType.ORGANIZER,
+        )
+
+    def test_post_user_also_accepts_the_account_type_in_snake_case(self):
+        """Both spellings are accepted, like every other body of the API
+
+        The payloads travel in camelCase, and the schemas take snake_case too:
+        a client written against either one has to work.
+        """
+        self.mock_service.create_user.return_value = None
+
+        payload = {
+            "username": "eduardo",
+            "password": "12345678",
+            "phone": "5551999999999",
+            "email": "eduardo@example.com",
+            "account_type": "player",
+        }
+
+        response = self.client.post("/users", json=payload)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            self.mock_service.create_user.call_args.kwargs["account_type"],
+            AccountType.PLAYER,
+        )
+
+    def test_post_user_refuses_an_account_type_that_does_not_exist(self):
+        """Only the two types the screen offers are accepted
+
+        A typo answering 422 is what keeps a third kind of account from being
+        invented by a client, which the rest of the platform has no idea
+        what to do with.
+        """
+        payload = {
+            "username": "eduardo",
+            "password": "12345678",
+            "phone": "5551999999999",
+            "email": "eduardo@example.com",
+            "accountType": "jogador",
+        }
+
+        response = self.client.post("/users", json=payload)
+
+        self.assertEqual(response.status_code, 422)
+        self.mock_service.create_user.assert_not_called()
 
     def test_post_user_failed(self):
         """Test POST /users returns 422 when request payload is invalid"""
