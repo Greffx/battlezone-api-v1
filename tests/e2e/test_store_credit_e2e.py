@@ -44,6 +44,7 @@ from tests.e2e.e2e_support import (
     player_totals,
     purge_store_credit,
     purge_tournament,
+    put_under_way,
     restore_player_totals,
     seed_active_registrations,
     shift_tournament_dates,
@@ -446,8 +447,16 @@ class TestStoreCreditFromTournamentE2E(TestCase):
             # tournament, and a cashback row would hold the delete.
             purge_tournament(self.tournament_id)
 
-    def _move_to_the_past(self) -> None:
-        """Put the tournament two days behind, so it reads as already played."""
+    def _play_it(self) -> None:
+        """Put the afternoon behind the tournament and start it.
+
+        The dates alone never closed anything: `in_progress` is written by the
+        start route, so the standings of a tournament nobody started cannot be
+        typed whatever the clock says. What this suite measures is the credit
+        a closing tournament hands out, not the boundary, so it walks the two
+        calls the organizer makes on the day — tick the whole field, press
+        start — before closing it.
+        """
         now = datetime_utils.now()
         shift_tournament_dates(
             self.tournament_id,
@@ -455,6 +464,9 @@ class TestStoreCreditFromTournamentE2E(TestCase):
             (now - timedelta(days=2) + timedelta(hours=6)).strftime(STAMP),
             (now - timedelta(days=3)).strftime(STAMP),
         )
+
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+        self.assertEqual(started.status_code, 200, started.text)
 
     def _win_it(self) -> Response:
         """Close the tournament with the driven player in first place."""
@@ -470,7 +482,7 @@ class TestStoreCreditFromTournamentE2E(TestCase):
 
     def test_closing_credits_the_cashback_and_the_prize(self):
         """Both promises land as movements at the store that hosted it"""
-        self._move_to_the_past()
+        self._play_it()
 
         closed = self._win_it()
 
@@ -482,7 +494,7 @@ class TestStoreCreditFromTournamentE2E(TestCase):
 
     def test_the_statement_names_the_tournament_each_movement_came_from(self):
         """"Cashback do Cup do Bairro", not an amount with no story"""
-        self._move_to_the_past()
+        self._play_it()
         self._win_it()
 
         statement = self.client.get(
@@ -504,7 +516,7 @@ class TestStoreCreditFromTournamentE2E(TestCase):
 
     def test_closing_twice_credits_the_cashback_once(self):
         """A double click cannot hand the same afternoon over twice"""
-        self._move_to_the_past()
+        self._play_it()
 
         first = self._win_it()
         again = self._win_it()
@@ -518,7 +530,7 @@ class TestStoreCreditFromTournamentE2E(TestCase):
 
     def test_the_store_shows_up_in_the_wallet_of_the_player(self):
         """The credit is read where it will be spent, with the address"""
-        self._move_to_the_past()
+        self._play_it()
         self._win_it()
 
         wallet = self.client.get("/players/me/credits", headers=self.player)
@@ -533,7 +545,7 @@ class TestStoreCreditFromTournamentE2E(TestCase):
 
     def test_the_organizer_who_ran_it_is_credited_nothing(self):
         """A store owner must not be able to pay themselves by closing events"""
-        self._move_to_the_past()
+        self._play_it()
 
         self._win_it()
 

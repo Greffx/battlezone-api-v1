@@ -997,8 +997,10 @@ class TestFinishTournament(TestCase):
             _subscription()
         )
         self.repo.get_by_id.return_value = _under_way()
-        self.repo.finish.side_effect = lambda tournament_id, awards: _played(
-            status=TournamentStatus.FINISHED
+        self.repo.finish.side_effect = (
+            lambda tournament_id, awards, credit_entries: _played(
+                status=TournamentStatus.FINISHED
+            )
         )
         # Cinco inscritos ativos: é o piso que uma `cup` precisa para pagar
         # pontos, e sem ele estes testes mediriam o piso em vez da tabela.
@@ -1376,8 +1378,10 @@ class TestFinishTournamentCoins(TestCase):
             _subscription()
         )
         self.repo.get_by_id.return_value = _under_way()
-        self.repo.finish.side_effect = lambda tournament_id, awards: _played(
-            status=TournamentStatus.FINISHED
+        self.repo.finish.side_effect = (
+            lambda tournament_id, awards, credit_entries: _played(
+                status=TournamentStatus.FINISHED
+            )
         )
         # Five active players: the floor a cup needs before anything is paid.
         self.registrations_repo.list_by_tournament.return_value = [
@@ -1828,7 +1832,7 @@ class TestFinishTournamentStoreCredit(TestCase):
         self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
             _subscription()
         )
-        self.repo.get_by_id.return_value = _played(cashback=1000)
+        self.repo.get_by_id.return_value = _under_way(cashback=1000)
         self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: (
             _played(status=TournamentStatus.FINISHED)
         )
@@ -1905,7 +1909,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_a_tournament_without_cashback_credits_nothing_for_playing(self):
         """Zero is not an offer, and a movement of zero moves nothing"""
-        self.repo.get_by_id.return_value = _played(cashback=0)
+        self.repo.get_by_id.return_value = _under_way(cashback=0)
 
         self._finish((50, 1))
 
@@ -1913,7 +1917,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_a_prize_paid_in_credit_goes_to_the_placement_that_won_it(self):
         """The other half of what a close hands out"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=0, prizes=[_store_credit(1, 30000), _store_credit(2, 15000)]
         )
 
@@ -1926,7 +1930,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_the_prizes_are_built_in_placement_order(self):
         """So the statement of a tournament reads first place first"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=0, prizes=[_store_credit(1, 30000), _store_credit(2, 15000)]
         )
 
@@ -1938,7 +1942,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_a_prize_of_money_or_a_product_credits_nothing(self):
         """Those are handed over at the counter, not as credit"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=0, prizes=[_money(1, 30000), _product(2, "Booster box")]
         )
 
@@ -1948,7 +1952,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_a_placement_nobody_reached_pays_no_prize(self):
         """A tournament of four players has no fifth place to credit"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=0, prizes=[_store_credit(5, 5000)]
         )
 
@@ -1958,7 +1962,7 @@ class TestFinishTournamentStoreCredit(TestCase):
 
     def test_the_champion_takes_the_cashback_and_the_prize(self):
         """Two movements, because they are two different promises"""
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=1000, prizes=[_store_credit(1, 30000)]
         )
 
@@ -1984,7 +1988,7 @@ class TestFinishTournamentStoreCredit(TestCase):
         entry fee against, so withholding it would be the platform keeping
         somebody else's money.
         """
-        self.repo.get_by_id.return_value = _played(
+        self.repo.get_by_id.return_value = _under_way(
             cashback=1000, prizes=[_store_credit(1, 30000)]
         )
         self.registrations_repo.list_by_tournament.return_value = [
