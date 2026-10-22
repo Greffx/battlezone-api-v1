@@ -3,7 +3,7 @@
 """
 
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -15,6 +15,8 @@ from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     NotFoundException,
 )
+
+from tests.helpers import service_mock
 
 LOGGED_USER = User(
     id=1,
@@ -45,9 +47,7 @@ class TestAddressController(TestCase):
     @patch("api.controllers.address_controller.AddressesService")
     def test_get_address_by_zip_code(self, mock_service_cls):
         """A known zip code answers camel cased, with no id"""
-        mock_service = MagicMock()
-        mock_service.find_by_zip_code.return_value = ADDRESS
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, find_by_zip_code=ADDRESS)
 
         response = self.client.get("/addresses/90160-091")
 
@@ -65,22 +65,19 @@ class TestAddressController(TestCase):
     @patch("api.controllers.address_controller.AddressesService")
     def test_get_address_of_unknown_zip_code(self, mock_service_cls):
         """An unknown zip code answers 404"""
-        mock_service = MagicMock()
-        mock_service.find_by_zip_code.side_effect = NotFoundException(
-            "Zip code not found."
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, find_by_zip_code=NotFoundException("Zip code not found."))
 
         self.assertEqual(self.client.get("/addresses/99999999").status_code, 404)
 
     @patch("api.controllers.address_controller.AddressesService")
     def test_get_address_when_directory_is_down(self, mock_service_cls):
         """A directory outage answers 503 so the form can fall back to typing"""
-        mock_service = MagicMock()
-        mock_service.find_by_zip_code.side_effect = ExternalServiceException(
-            "The zip code service is unavailable. Fill the address manually."
+        service_mock(
+            mock_service_cls,
+            find_by_zip_code=ExternalServiceException(
+                "The zip code service is unavailable. Fill the address manually."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         self.assertEqual(self.client.get("/addresses/90160091").status_code, 503)
 

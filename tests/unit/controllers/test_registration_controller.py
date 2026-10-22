@@ -4,7 +4,7 @@
 
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
@@ -20,6 +20,8 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+
+from tests.helpers import service_mock
 
 LOGGED_USER = User(
     id=1,
@@ -86,9 +88,7 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_success(self, mock_service_cls):
         """POST answers 201 with the registration of the logged-in user"""
-        mock_service = MagicMock()
-        mock_service.register.return_value = _registration()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, register=_registration())
 
         response = self.client.post("/tournaments/30/registrations")
 
@@ -103,11 +103,7 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_on_the_waitlist(self, mock_service_cls):
         """A full tournament with a queue answers the waitlisted registration"""
-        mock_service = MagicMock()
-        mock_service.register.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, register=_registration(status=RegistrationStatus.WAITLISTED))
 
         response = self.client.post("/tournaments/30/registrations")
 
@@ -117,11 +113,10 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_when_full(self, mock_service_cls):
         """A full tournament without a queue answers 409"""
-        mock_service = MagicMock()
-        mock_service.register.side_effect = ConflictException(
-            "This tournament is full and does not keep a waitlist."
+        service_mock(
+            mock_service_cls,
+            register=ConflictException("This tournament is full and does not keep a waitlist."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/tournaments/30/registrations")
 
@@ -131,11 +126,10 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_of_an_organizer(self, mock_service_cls):
         """An organizer account answers 403"""
-        mock_service = MagicMock()
-        mock_service.register.side_effect = ForbiddenException(
-            "An organizer account cannot sign up as a player."
+        service_mock(
+            mock_service_cls,
+            register=ForbiddenException("An organizer account cannot sign up as a player."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/tournaments/30/registrations")
 
@@ -144,9 +138,7 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_get_my_registration_success(self, mock_service_cls):
         """GET answers the registration of the logged-in user in that tournament"""
-        mock_service = MagicMock()
-        mock_service.get_my_registration.return_value = _registration()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, get_my_registration=_registration())
 
         response = self.client.get("/tournaments/30/registrations/me")
 
@@ -165,11 +157,12 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_get_my_registration_holding_a_seat(self, mock_service_cls):
         """A held seat answers with the deadline the player has to confirm it"""
-        mock_service = MagicMock()
-        mock_service.get_my_registration.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
+        service_mock(
+            mock_service_cls,
+            get_my_registration=_registration(
+                status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/tournaments/30/registrations/me")
 
@@ -180,11 +173,10 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_get_my_registration_without_one(self, mock_service_cls):
         """A user who never signed up answers 404, which the screen expects"""
-        mock_service = MagicMock()
-        mock_service.get_my_registration.side_effect = NotFoundException(
-            "Registration not found."
+        service_mock(
+            mock_service_cls,
+            get_my_registration=NotFoundException("Registration not found."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/tournaments/30/registrations/me")
 
@@ -196,8 +188,7 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_delete_my_registration_success(self, mock_service_cls):
         """DELETE answers 204 and hands the background queue to the service"""
-        mock_service = MagicMock()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls)
 
         response = self.client.delete("/tournaments/30/registrations/me")
 
@@ -212,11 +203,10 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_delete_my_registration_without_one(self, mock_service_cls):
         """A user who never signed up answers 404"""
-        mock_service = MagicMock()
-        mock_service.cancel_own_registration.side_effect = NotFoundException(
-            "Registration not found."
+        service_mock(
+            mock_service_cls,
+            cancel_own_registration=NotFoundException("Registration not found."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.delete("/tournaments/30/registrations/me")
 
@@ -225,11 +215,12 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_claim_seat_success(self, mock_service_cls):
         """Claiming answers the hold with its deadline"""
-        mock_service = MagicMock()
-        mock_service.claim_seat.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
+        mock_service = service_mock(
+            mock_service_cls,
+            claim_seat=_registration(
+                status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/tournaments/30/registrations/me/claim")
 
@@ -242,11 +233,12 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_claim_seat_lost_the_race(self, mock_service_cls):
         """Somebody else getting there first answers 409"""
-        mock_service = MagicMock()
-        mock_service.claim_seat.side_effect = ConflictException(
-            "Another player claimed the seat first. You are still on the waitlist."
+        service_mock(
+            mock_service_cls,
+            claim_seat=ConflictException(
+                "Another player claimed the seat first. You are still on the waitlist."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/tournaments/30/registrations/me/claim")
 
@@ -256,9 +248,7 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_confirm_my_registration_success(self, mock_service_cls):
         """Confirming answers the registration without a deadline"""
-        mock_service = MagicMock()
-        mock_service.confirm_own_registration.return_value = _registration()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, confirm_own_registration=_registration())
 
         response = self.client.post("/tournaments/30/registrations/me/confirm")
 
@@ -272,11 +262,12 @@ class TestRegistrationController(TestCase):
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_confirm_my_registration_after_the_hold_expired(self, mock_service_cls):
         """An expired hold answers 409"""
-        mock_service = MagicMock()
-        mock_service.confirm_own_registration.side_effect = ConflictException(
-            "The hold expired and you are back on the waitlist."
+        service_mock(
+            mock_service_cls,
+            confirm_own_registration=ConflictException(
+                "The hold expired and you are back on the waitlist."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/tournaments/30/registrations/me/confirm")
 

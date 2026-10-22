@@ -5,7 +5,7 @@
 from datetime import datetime
 from decimal import Decimal
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -21,6 +21,8 @@ from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 from main import app
 from utils.exceptions.common_exceptions import NotFoundException
+
+from tests.helpers import service_mock
 
 
 def _tournament(**overrides) -> Tournament:
@@ -62,9 +64,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_is_public(self, mock_service_cls):
         """GET /tournaments answers without a token and with the store nested"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament()])
 
         response = self.client.get("/tournaments")
 
@@ -95,9 +95,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_hides_internal_fields(self, mock_service_cls):
         """Players never receive the status, the company id or the cnpj"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament()])
 
         body = self.client.get("/tournaments").json()[0]
 
@@ -108,9 +106,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_forwards_filters(self, mock_service_cls):
         """Query filters reach the service already typed"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_open=[])
 
         self.client.get("/tournaments?game=magic&city=Porto%20Alegre&page=2&pageSize=10")
 
@@ -135,9 +131,7 @@ class TestTournamentController(TestCase):
         self, mock_service_cls
     ):
         """Nothing to measure from means nothing to cut, so the radius stays out"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_open=[])
 
         self.client.get("/tournaments")
 
@@ -149,9 +143,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_forwards_the_position(self, mock_service_cls):
         """The position and the radius reach the service as numbers"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_open=[])
 
         self.client.get("/tournaments?latitude=-30.0165&longitude=-51.1106&radiusKm=10")
 
@@ -163,9 +155,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_defaults_the_radius(self, mock_service_cls):
         """A player who only shares a position gets the default radius"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_open=[])
 
         self.client.get("/tournaments?latitude=-30.0165&longitude=-51.1106")
 
@@ -206,11 +196,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_rounds_the_distance(self, mock_service_cls):
         """The screen shows 1.6 km, not the sixteen digits the query measured"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [
-            _tournament(distance_km=1.5657537966966995)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament(distance_km=1.5657537966966995)])
 
         body = self.client.get(
             "/tournaments?latitude=-30.0165&longitude=-51.1106"
@@ -223,9 +209,7 @@ class TestTournamentController(TestCase):
         self, mock_service_cls
     ):
         """Without a position the field is there and empty, never a guessed zero"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament()])
 
         body = self.client.get("/tournaments").json()[0]
 
@@ -236,9 +220,7 @@ class TestTournamentController(TestCase):
         self, mock_service_cls
     ):
         """A store the geocoder never located is listed with an empty distance"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament(distance_km=None)]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament(distance_km=None)])
 
         body = self.client.get(
             "/tournaments?latitude=-30.0165&longitude=-51.1106"
@@ -255,9 +237,7 @@ class TestTournamentController(TestCase):
         located = _tournament(distance_km=1.57)
         located.company.address.latitude = Decimal("-30.0165494")
         located.company.address.longitude = Decimal("-51.1106630")
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [located]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[located])
 
         body = self.client.get(
             "/tournaments?latitude=-30.0165&longitude=-51.1106"
@@ -269,9 +249,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_success(self, mock_service_cls):
         """GET /tournaments/{id} answers the open tournament"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -282,9 +260,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_answers_the_cashback(self, mock_service_cls):
         """Players decide on the fee and what comes back, so the detail shows both"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament(cashback=1000)
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament(cashback=1000))
 
         response = self.client.get("/tournaments/30")
 
@@ -295,9 +271,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_answer_the_cashback(self, mock_service_cls):
         """The listing carries it too: it is part of comparing two nights out"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament(cashback=1000)]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament(cashback=1000)])
 
         response = self.client.get("/tournaments")
 
@@ -307,9 +281,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_a_tournament_with_no_cashback_answers_zero(self, mock_service_cls):
         """Nothing back is zero and never null, so the screen needs no fallback"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -319,18 +291,19 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_answers_the_prizes(self, mock_service_cls):
         """The detail is where players read what the top five take home"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament(
-            prizes=[
-                TournamentPrize(placement=1, kind=PrizeKind.MONEY, amount_cents=50000),
-                TournamentPrize(
-                    placement=2,
-                    kind=PrizeKind.PRODUCT,
-                    description="Booster box de Phantom Nightmare",
-                ),
-            ]
+        service_mock(
+            mock_service_cls,
+            get_open=_tournament(
+                prizes=[
+                    TournamentPrize(placement=1, kind=PrizeKind.MONEY, amount_cents=50000),
+                    TournamentPrize(
+                        placement=2,
+                        kind=PrizeKind.PRODUCT,
+                        description="Booster box de Phantom Nightmare",
+                    ),
+                ]
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         body = self.client.get("/tournaments/30").json()
 
@@ -350,9 +323,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_leaves_the_prizes_out(self, mock_service_cls):
         """The listing does not load them, so the card never promises one"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament()])
 
         body = self.client.get("/tournaments").json()
 
@@ -361,9 +332,7 @@ class TestTournamentController(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_not_open(self, mock_service_cls):
         """A draft or cancelled tournament answers 404 to players"""
-        mock_service = MagicMock()
-        mock_service.get_open.side_effect = NotFoundException("Tournament not found.")
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=NotFoundException("Tournament not found."))
 
         response = self.client.get("/tournaments/30")
 
@@ -379,9 +348,7 @@ class TestPublicRankingPoints(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_detail_answers_the_points_of_each_placement(self, mock_service_cls):
         """A cup doubles the base, and the screen shows it before signing up"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -404,9 +371,7 @@ class TestPublicRankingPoints(TestCase):
         A cup weighs 2.0, so turning up is worth 20 and first place adds the
         flat bonus of 25 on top of it.
         """
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -422,9 +387,7 @@ class TestPublicRankingPoints(TestCase):
         The rows stop at the fifth, so this is the only field that tells the
         rest of the field what playing is worth to them.
         """
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -433,11 +396,10 @@ class TestPublicRankingPoints(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_participation_coins_follow_the_category(self, mock_service_cls):
         """A regional is worth six casual nights for merely turning up"""
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament().model_copy(
-            update={"category": TournamentCategory.REGIONAL}
+        service_mock(
+            mock_service_cls,
+            get_open=_tournament().model_copy(update={"category": TournamentCategory.REGIONAL}),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/tournaments/30")
 
@@ -450,9 +412,7 @@ class TestPublicRankingPoints(TestCase):
         The screen has to show both numbers together, or the table promises a
         payment a four-player cup will never make.
         """
-        mock_service = MagicMock()
-        mock_service.get_open.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
 
@@ -461,13 +421,14 @@ class TestPublicRankingPoints(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_points_follow_the_category(self, mock_service_cls):
         """The same places are worth more in a regional than in a cup"""
-        mock_service = MagicMock()
         # The builder of this module fixes the category, and here it is the
         # whole point of the test, so the copy is what changes it.
-        mock_service.get_open.return_value = _tournament().model_copy(
-            update={"category": TournamentCategory.REGIONAL}
+        service_mock(
+            mock_service_cls,
+            get_open=_tournament().model_copy(
+                update={"category": TournamentCategory.REGIONAL}
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/tournaments/30")
 
@@ -479,11 +440,10 @@ class TestPublicRankingPoints(TestCase):
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_points_are_derived_and_not_stored(self, mock_service_cls):
         """Nothing about them is read from the database, so the listing has them too"""
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [
-            _tournament().model_copy(update={"category": TournamentCategory.CASUAL})
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_open=[_tournament().model_copy(update={"category": TournamentCategory.CASUAL})],
+        )
 
         response = self.client.get("/tournaments")
 

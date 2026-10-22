@@ -2,7 +2,7 @@
 @module: test_organizer_controller
 """
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -14,6 +14,8 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
 )
+
+from tests.helpers import service_mock
 
 LOGGED_USER = User(
     id=1,
@@ -56,9 +58,7 @@ class TestOrganizerController(TestCase):
     @patch("api.controllers.organizer_controller.OrganizersService")
     def test_post_organizer_success(self, mock_service_cls):
         """POST /organizers answers 201 with company limit nested"""
-        mock_service = MagicMock()
-        mock_service.create_profile.return_value = _organizer()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, create_profile=_organizer())
 
         response = self.client.post("/organizers", json={"name": "Loja Ferro"})
 
@@ -67,11 +67,10 @@ class TestOrganizerController(TestCase):
     @patch("api.controllers.organizer_controller.OrganizersService")
     def test_post_organizer_twice(self, mock_service_cls):
         """A second profile for the same user answers 409"""
-        mock_service = MagicMock()
-        mock_service.create_profile.side_effect = ConflictException(
-            "This user already has an organizer profile."
+        service_mock(
+            mock_service_cls,
+            create_profile=ConflictException("This user already has an organizer profile."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/organizers", json={})
 
@@ -80,11 +79,10 @@ class TestOrganizerController(TestCase):
     @patch("api.controllers.organizer_controller.OrganizersService")
     def test_get_me_when_not_an_organizer(self, mock_service_cls):
         """A plain player asking for the organizer profile answers 403"""
-        mock_service = MagicMock()
-        mock_service.require_profile.side_effect = ForbiddenException(
-            "This account is not an organizer."
+        service_mock(
+            mock_service_cls,
+            require_profile=ForbiddenException("This account is not an organizer."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/organizers/me")
 

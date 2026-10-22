@@ -4,7 +4,7 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -29,6 +29,8 @@ from utils.exceptions.common_exceptions import (
     NotFoundException,
     TournamentException,
 )
+
+from tests.helpers import service_mock
 
 LOGGED_USER = User(
     id=1,
@@ -169,9 +171,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_success(self, mock_service_cls):
         """POST answers 201 with the draft and the typed fields reach the service"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament())
 
         response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
 
@@ -197,9 +197,7 @@ class TestOrganizerTournamentController(TestCase):
                 description="Booster box de Phantom Nightmare",
             ),
         ]
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament(prizes=prizes)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament(prizes=prizes))
 
         response = self.client.post(
             "/organizers/me/tournaments", json={**PAYLOAD, "prizes": PRIZES_PAYLOAD}
@@ -217,9 +215,7 @@ class TestOrganizerTournamentController(TestCase):
         prizes = [
             TournamentPrize(placement=1, kind=PrizeKind.STORE_CREDIT, amount_cents=30000)
         ]
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament(prizes=prizes)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament(prizes=prizes))
 
         response = self.client.post(
             "/organizers/me/tournaments",
@@ -246,9 +242,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_without_prizes(self, mock_service_cls):
         """Leaving the list out sends None, which the service reads as no prizes"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament())
 
         response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
 
@@ -259,7 +253,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_with_an_unknown_prize_kind(self, mock_service_cls):
         """A kind outside the PrizeKind enum never reaches the service"""
-        mock_service_cls.return_value = MagicMock()
+        service_mock(mock_service_cls)
 
         response = self.client.post(
             "/organizers/me/tournaments",
@@ -271,11 +265,12 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_with_a_prize_the_service_refuses(self, mock_service_cls):
         """A prize breaking a rule answers 400 with the message of the service"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.side_effect = TournamentException(
-            "The product prize of placement 2 needs a description."
+        service_mock(
+            mock_service_cls,
+            create_tournament=TournamentException(
+                "The product prize of placement 2 needs a description."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post(
             "/organizers/me/tournaments",
@@ -291,9 +286,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_replaces_the_prizes(self, mock_service_cls):
         """The list travels as a whole, and an empty one clears the prizes"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
 
         response = self.client.put("/organizers/me/tournaments/30", json={"prizes": []})
 
@@ -303,9 +296,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_without_the_prizes_keeps_them(self, mock_service_cls):
         """Omitting the field sends None, so the stored prizes stay"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
 
         response = self.client.put("/organizers/me/tournaments/30", json={"name": "Outro"})
 
@@ -315,9 +306,10 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_without_the_decklist_flag(self, mock_service_cls):
         """Leaving the flag out reaches the service as False, never as None"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament(requires_decklist=False)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            create_tournament=_tournament(requires_decklist=False),
+        )
         payload = {key: value for key, value in PAYLOAD.items() if key != "requiresDecklist"}
 
         response = self.client.post("/organizers/me/tournaments", json=payload)
@@ -329,11 +321,12 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_casual_tournament_requiring_a_decklist(self, mock_service_cls):
         """A category that cannot demand a decklist surfaces as 400"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.side_effect = TournamentException(
-            "Only cup, regional tournaments can require a decklist."
+        service_mock(
+            mock_service_cls,
+            create_tournament=TournamentException(
+                "Only cup, regional tournaments can require a decklist."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post(
             "/organizers/me/tournaments", json={**PAYLOAD, "category": "casual"}
@@ -345,9 +338,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_drops_the_timezone(self, mock_service_cls):
         """Dates with an offset arrive at the service without one"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament())
 
         self.client.post(
             "/organizers/me/tournaments",
@@ -375,11 +366,10 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_with_inconsistent_dates(self, mock_service_cls):
         """A broken schedule surfaces as 400 with the reason in the body"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.side_effect = TournamentException(
-            "The tournament must end after it starts."
+        service_mock(
+            mock_service_cls,
+            create_tournament=TournamentException("The tournament must end after it starts."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
 
@@ -389,9 +379,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_get_my_tournaments_forwards_filters(self, mock_service_cls):
         """The company and status filters reach the service already typed"""
-        mock_service = MagicMock()
-        mock_service.list_my_tournaments.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_my_tournaments=[_tournament()])
 
         response = self.client.get("/organizers/me/tournaments?companyId=10&status=draft")
 
@@ -404,9 +392,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_get_my_tournament_of_another_organizer(self, mock_service_cls):
         """A tournament of someone else answers 404"""
-        mock_service = MagicMock()
-        mock_service.get_my_tournament.side_effect = NotFoundException("Tournament not found.")
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_my_tournament=NotFoundException("Tournament not found."))
 
         response = self.client.get("/organizers/me/tournaments/999")
 
@@ -415,9 +401,10 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_forwards_only_sent_fields(self, mock_service_cls):
         """PUT sends None for every field that was left out"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament(name="Cup do Bairro - Final")
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            update_tournament=_tournament(name="Cup do Bairro - Final"),
+        )
 
         response = self.client.put(
             "/organizers/me/tournaments/30", json={"name": "Cup do Bairro - Final"}
@@ -434,9 +421,10 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_forwards_the_decklist_flag(self, mock_service_cls):
         """Turning the flag off sends False, which the service tells from an omission"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament(requires_decklist=False)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            update_tournament=_tournament(requires_decklist=False),
+        )
 
         response = self.client.put(
             "/organizers/me/tournaments/30", json={"requiresDecklist": False}
@@ -449,9 +437,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_forwards_the_cashback(self, mock_service_cls):
         """The announced store credit reaches the service and comes back in the body"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament(cashback=1000)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament(cashback=1000))
 
         response = self.client.post(
             "/organizers/me/tournaments", json={**PAYLOAD, "cashback": 1000}
@@ -464,9 +450,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_without_a_cashback_sends_zero(self, mock_service_cls):
         """Leaving the field out is an offer of nothing, not an unknown"""
-        mock_service = MagicMock()
-        mock_service.create_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament())
 
         response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
 
@@ -485,9 +469,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_forwards_the_cashback(self, mock_service_cls):
         """Zero on an update is a withdrawal the service has to tell from an omission"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament(cashback=0)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament(cashback=0))
 
         response = self.client.put("/organizers/me/tournaments/30", json={"cashback": 0})
 
@@ -498,9 +480,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_without_the_cashback_sends_none(self, mock_service_cls):
         """An edit of another field must not read as withdrawing the offer"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.return_value = _tournament(cashback=1000)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament(cashback=1000))
 
         response = self.client.put(
             "/organizers/me/tournaments/30", json={"name": "Cup do Bairro - Final"}
@@ -512,11 +492,12 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_finished_tournament(self, mock_service_cls):
         """Editing a tournament that is no longer editable answers 409"""
-        mock_service = MagicMock()
-        mock_service.update_tournament.side_effect = ConflictException(
-            "A cancelled or finished tournament can no longer be edited."
+        service_mock(
+            mock_service_cls,
+            update_tournament=ConflictException(
+                "A cancelled or finished tournament can no longer be edited."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.put("/organizers/me/tournaments/30", json={"name": "Outro"})
 
@@ -525,9 +506,10 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_publish_tournament_success(self, mock_service_cls):
         """POST /{id}/publish answers the tournament now open"""
-        mock_service = MagicMock()
-        mock_service.publish_tournament.return_value = _tournament(status=TournamentStatus.OPEN)
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            publish_tournament=_tournament(status=TournamentStatus.OPEN),
+        )
 
         response = self.client.post("/organizers/me/tournaments/30/publish")
 
@@ -540,9 +522,7 @@ class TestOrganizerTournamentController(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_delete_tournament_cancels_it(self, mock_service_cls):
         """DELETE answers 204 and cancels instead of removing"""
-        mock_service = MagicMock()
-        mock_service.cancel_tournament.return_value = None
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, cancel_tournament=None)
 
         response = self.client.delete("/organizers/me/tournaments/30")
 
@@ -570,9 +550,7 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_tournament_success(self, mock_service_cls):
         """The standings reach the service as domain placements"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.return_value = self._finished()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, finish_tournament=self._finished())
 
         response = self.client.post(
             "/organizers/me/tournaments/30/finish",
@@ -598,9 +576,7 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_tournament_with_an_empty_list(self, mock_service_cls):
         """A tournament that scored nobody is closed all the same"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.return_value = self._finished()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, finish_tournament=self._finished())
 
         response = self.client.post(
             "/organizers/me/tournaments/30/finish", json={"placements": []}
@@ -614,9 +590,7 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_tournament_without_a_body_field(self, mock_service_cls):
         """No standings at all reads the same as an empty list"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.return_value = self._finished()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, finish_tournament=self._finished())
 
         response = self.client.post("/organizers/me/tournaments/30/finish", json={})
 
@@ -628,11 +602,7 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_tournament_of_another_organizer(self, mock_service_cls):
         """Somebody else's tournament answers 404"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.side_effect = NotFoundException(
-            "Tournament not found."
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, finish_tournament=NotFoundException("Tournament not found."))
 
         response = self.client.post(
             "/organizers/me/tournaments/30/finish",
@@ -644,11 +614,10 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_an_already_finished_tournament(self, mock_service_cls):
         """The second call answers 409, which is what makes it idempotent"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.side_effect = ConflictException(
-            "This tournament was already finished."
+        service_mock(
+            mock_service_cls,
+            finish_tournament=ConflictException("This tournament was already finished."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post(
             "/organizers/me/tournaments/30/finish", json={"placements": []}
@@ -659,11 +628,12 @@ class TestFinishTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_finish_with_standings_the_service_refuses(self, mock_service_cls):
         """A repeated placement answers 400 with the message of the rule"""
-        mock_service = MagicMock()
-        mock_service.finish_tournament.side_effect = TournamentException(
-            "There is more than one registration for placement 1."
+        service_mock(
+            mock_service_cls,
+            finish_tournament=TournamentException(
+                "There is more than one registration for placement 1."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.post(
             "/organizers/me/tournaments/30/finish",
@@ -755,14 +725,15 @@ class TestStoredStatus(TestCase):
         off, for the afternoon that never did.
         """
         ended = datetime_utils.now() - timedelta(days=2)
-        mock_service = MagicMock()
-        mock_service.get_my_tournament.return_value = _tournament(
-            status=TournamentStatus.OPEN,
-            starts_at=ended,
-            ends_at=ended + timedelta(hours=6),
-            registration_closes_at=ended - timedelta(days=1),
+        service_mock(
+            mock_service_cls,
+            get_my_tournament=_tournament(
+                status=TournamentStatus.OPEN,
+                starts_at=ended,
+                ends_at=ended + timedelta(hours=6),
+                registration_closes_at=ended - timedelta(days=1),
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/organizers/me/tournaments/30")
 
@@ -779,14 +750,15 @@ class TestStoredStatus(TestCase):
         status went through the start route.
         """
         started = datetime_utils.now() - timedelta(hours=1)
-        mock_service = MagicMock()
-        mock_service.get_my_tournament.return_value = _tournament(
-            status=TournamentStatus.IN_PROGRESS,
-            starts_at=started,
-            ends_at=started + timedelta(hours=6),
-            registration_closes_at=started - timedelta(days=1),
+        service_mock(
+            mock_service_cls,
+            get_my_tournament=_tournament(
+                status=TournamentStatus.IN_PROGRESS,
+                starts_at=started,
+                ends_at=started + timedelta(hours=6),
+                registration_closes_at=started - timedelta(days=1),
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/organizers/me/tournaments/30")
 
@@ -796,9 +768,7 @@ class TestStoredStatus(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_a_draft_reads_draft_on_both(self, mock_service_cls):
         """Outside the published statuses the two always agree"""
-        mock_service = MagicMock()
-        mock_service.get_my_tournament.return_value = _tournament()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_my_tournament=_tournament())
 
         response = self.client.get("/organizers/me/tournaments/30")
 
@@ -830,9 +800,7 @@ class TestStartTournamentRoute(TestCase):
         with patch(
             "api.controllers.organizer_tournament_controller.TournamentsService"
         ) as mock_service_cls:
-            mock_service = MagicMock()
-            mock_service.start_tournament.side_effect = exc
-            mock_service_cls.return_value = mock_service
+            service_mock(mock_service_cls, start_tournament=exc)
 
             response = self._post()
 
@@ -844,11 +812,10 @@ class TestStartTournamentRoute(TestCase):
     def test_start_tournament_success(self, mock_service_cls):
         """The tournament comes back under way on both fields, which is what
         tells the screen the status was written and not merely derived"""
-        mock_service = MagicMock()
-        mock_service.start_tournament.return_value = _tournament(
-            status=TournamentStatus.IN_PROGRESS
+        mock_service = service_mock(
+            mock_service_cls,
+            start_tournament=_tournament(status=TournamentStatus.IN_PROGRESS),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self._post()
 
@@ -862,11 +829,7 @@ class TestStartTournamentRoute(TestCase):
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_a_tournament_of_another_organizer_answers_404(self, mock_service_cls):
         """The start is as private as the tournament"""
-        mock_service = MagicMock()
-        mock_service.start_tournament.side_effect = NotFoundException(
-            "Tournament not found."
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, start_tournament=NotFoundException("Tournament not found."))
 
         self.assertEqual(self._post().status_code, 404)
 

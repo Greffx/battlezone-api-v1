@@ -4,7 +4,7 @@
 
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -25,6 +25,8 @@ from utils.exceptions.common_exceptions import (
     NotFoundException,
     StoreCreditException,
 )
+
+from tests.helpers import service_mock
 
 ORGANIZER = Organizer(id=7, user_id=1, name="Matheus", email="matheus@example.com")
 WHEN = datetime(2026, 3, 1, 19, 30)
@@ -87,11 +89,12 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_credits_answers_the_balances_in_camel_case(self, service_class):
         """The front reads camelCase, the domain speaks snake_case"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_balances.return_value = [
-            PlayerStoreCredit(player_id=40, player_name="Gilson", balance_cents=7500)
-        ]
+        service_mock(
+            service_class,
+            list_company_balances=[
+                PlayerStoreCredit(player_id=40, player_name="Gilson", balance_cents=7500)
+            ],
+        )
 
         response = self.client.get(CREDITS_URL)
 
@@ -104,9 +107,7 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_credits_passes_the_search_down(self, service_class):
         """It is the box the organizer types a name into"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_balances.return_value = []
+        service = service_mock(service_class, list_company_balances=[])
 
         self.client.get(CREDITS_URL, params={"search": "gil"})
 
@@ -118,9 +119,7 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_credits_without_a_search_sends_none(self, service_class):
         """No box filled in lists every customer of the store"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_balances.return_value = []
+        service = service_mock(service_class, list_company_balances=[])
 
         self.client.get(CREDITS_URL)
 
@@ -129,18 +128,14 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_credits_of_another_organizer_answers_403(self, service_class):
         """The contract of these endpoints asks for a refusal, not a 404"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_balances.side_effect = ForbiddenException("not yours")
+        service_mock(service_class, list_company_balances=ForbiddenException("not yours"))
 
         self.assertEqual(self.client.get(CREDITS_URL).status_code, 403)
 
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_entries_adds_who_keyed_the_movement_in(self, service_class):
         """The one field the organizer gets that the player does not"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_entries.return_value = [_entry()]
+        service = service_mock(service_class, list_company_entries=[_entry()])
 
         response = self.client.get(ENTRIES_URL)
 
@@ -167,18 +162,14 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_entries_of_an_unknown_player_answers_404(self, service_class):
         """The id came off a list that can go stale while the screen is open"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_entries.side_effect = NotFoundException("Player not found.")
+        service_mock(service_class, list_company_entries=NotFoundException("Player not found."))
 
         self.assertEqual(self.client.get(ENTRIES_URL).status_code, 404)
 
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_post_entry_answers_201_with_the_new_balance(self, service_class):
         """The counter redraws both numbers from one answer"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.add_entry.return_value = (_entry(), 7500)
+        service_mock(service_class, add_entry=(_entry(), 7500))
 
         response = self.client.post(
             ENTRIES_URL,
@@ -197,9 +188,7 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_post_entry_hands_the_body_to_the_service(self, service_class):
         """The controller maps and delegates, it decides nothing"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.add_entry.return_value = (_entry(), 7500)
+        service = service_mock(service_class, add_entry=(_entry(), 7500))
 
         self.client.post(
             ENTRIES_URL,
@@ -221,11 +210,12 @@ class TestOrganizerCompanyCreditsController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_post_entry_that_would_overdraw_answers_400(self, service_class):
         """And the payload carries the balance that is really available"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.add_entry.side_effect = StoreCreditException(
-            "This movement would leave the balance negative.",
-            details={"balanceCents": 2000},
+        service_mock(
+            service_class,
+            add_entry=StoreCreditException(
+                "This movement would leave the balance negative.",
+                details={"balanceCents": 2000},
+            ),
         )
 
         response = self.client.post(
@@ -271,11 +261,8 @@ class TestOrganizerCompanyImageController(TestCase):
         self, companies_class, images_class
     ):
         """The id comes from the store the guard resolved, not from the name"""
-        companies = MagicMock()
-        companies_class.return_value = companies
-        companies.require_own_company.return_value = _company()
-        images = MagicMock()
-        images_class.return_value = images
+        companies = service_mock(companies_class, require_own_company=_company())
+        images = service_mock(images_class)
 
         response = self.client.put(
             "/organizers/me/companies/10/image",
@@ -292,10 +279,9 @@ class TestOrganizerCompanyImageController(TestCase):
         self, companies_class, images_class
     ):
         """This one keeps the 404 the rest of the companies routes answer"""
-        companies = MagicMock()
-        companies_class.return_value = companies
-        companies.require_own_company.side_effect = NotFoundException(
-            "Company not found."
+        companies = service_mock(
+            companies_class,
+            require_own_company=NotFoundException("Company not found."),
         )
 
         response = self.client.put(
@@ -312,12 +298,8 @@ class TestOrganizerCompanyImageController(TestCase):
         self, companies_class, images_class
     ):
         """The refusal comes from the service and lands as a 400"""
-        companies = MagicMock()
-        companies_class.return_value = companies
-        companies.require_own_company.return_value = _company()
-        images = MagicMock()
-        images_class.return_value = images
-        images.save.side_effect = CompanyException("The picture must be one of jpg.")
+        companies = service_mock(companies_class, require_own_company=_company())
+        service_mock(images_class, save=CompanyException("The picture must be one of jpg."))
 
         response = self.client.put(
             "/organizers/me/companies/10/image",
@@ -346,17 +328,18 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_the_undo_answers_the_movement_and_the_new_balance(self, service_class):
         """The same shape as keying one in: both numbers from one instant"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.return_value = (
-            _entry(
-                id=501,
-                amount_cents=2500,
-                reason=StoreCreditReason.ADJUSTMENT,
-                note="Reversal of movement 500, keyed in as redemption.",
-                can_undo=True,
+        service_mock(
+            service_class,
+            undo_entry=(
+                _entry(
+                    id=501,
+                    amount_cents=2500,
+                    reason=StoreCreditReason.ADJUSTMENT,
+                    note="Reversal of movement 500, keyed in as redemption.",
+                    can_undo=True,
+                ),
+                7500,
             ),
-            7500,
         )
 
         response = self.client.post(UNDO_ENTRY_URL)
@@ -370,9 +353,7 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_the_undo_hands_the_whole_path_to_the_service(self, service_class):
         """The controller maps and delegates, it decides nothing"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.return_value = (_entry(), 7500)
+        service = service_mock(service_class, undo_entry=(_entry(), 7500))
 
         self.client.post(UNDO_ENTRY_URL)
 
@@ -384,10 +365,9 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_an_unknown_movement_answers_404(self, service_class):
         """The id came off a statement that can go stale on screen"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.side_effect = NotFoundException(
-            "Store credit movement not found."
+        service_mock(
+            service_class,
+            undo_entry=NotFoundException("Store credit movement not found."),
         )
 
         self.assertEqual(self.client.post(UNDO_ENTRY_URL).status_code, 404)
@@ -395,10 +375,9 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_a_movement_that_is_not_the_newest_answers_409(self, service_class):
         """And the reason travels, so the screen writes its own sentence"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.side_effect = ConflictException(
-            "Not the last one.", reason="not_the_last_entry"
+        service_mock(
+            service_class,
+            undo_entry=ConflictException("Not the last one.", reason="not_the_last_entry"),
         )
 
         response = self.client.post(UNDO_ENTRY_URL)
@@ -411,19 +390,16 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_a_store_of_another_organizer_answers_403(self, service_class):
         """The same answer the rest of the credit routes give"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.side_effect = ForbiddenException("not yours")
+        service_mock(service_class, undo_entry=ForbiddenException("not yours"))
 
         self.assertEqual(self.client.post(UNDO_ENTRY_URL).status_code, 403)
 
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_an_undo_that_would_overdraw_the_balance_answers_400(self, service_class):
         """The refusal every movement of this table shares"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.undo_entry.side_effect = StoreCreditException(
-            "Too much.", details={"balanceCents": 300}
+        service_mock(
+            service_class,
+            undo_entry=StoreCreditException("Too much.", details={"balanceCents": 300}),
         )
 
         response = self.client.post(UNDO_ENTRY_URL)
@@ -453,23 +429,24 @@ class TestOrganizerCompanyAuditController(TestCase):
     @patch("api.controllers.organizer_company_controller.AuditsService")
     def test_the_history_answers_the_contract_in_camel_case(self, service_class):
         """The front reads camelCase, the domain speaks snake_case"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_entries.return_value = [
-            AuditEntry(
-                id=900,
-                entity=AuditEntity.COMPANY,
-                entity_id=10,
-                user_id=1,
-                action=AuditAction.UPDATED,
-                field="name",
-                old_value="Loja Antiga",
-                new_value="Loja Ferro",
-                created_at=WHEN,
-                user_name="Matheus",
-                can_undo=True,
-            )
-        ]
+        service_mock(
+            service_class,
+            list_company_entries=[
+                AuditEntry(
+                    id=900,
+                    entity=AuditEntity.COMPANY,
+                    entity_id=10,
+                    user_id=1,
+                    action=AuditAction.UPDATED,
+                    field="name",
+                    old_value="Loja Antiga",
+                    new_value="Loja Ferro",
+                    created_at=WHEN,
+                    user_name="Matheus",
+                    can_undo=True,
+                )
+            ],
+        )
 
         response = self.client.get(AUDIT_URL)
 
@@ -493,9 +470,7 @@ class TestOrganizerCompanyAuditController(TestCase):
     @patch("api.controllers.organizer_company_controller.AuditsService")
     def test_the_history_is_read_for_the_store_in_the_path(self, service_class):
         """The controller maps and delegates, it decides nothing"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_entries.return_value = []
+        service = service_mock(service_class, list_company_entries=[])
 
         self.client.get(AUDIT_URL)
 
@@ -506,10 +481,6 @@ class TestOrganizerCompanyAuditController(TestCase):
     @patch("api.controllers.organizer_company_controller.AuditsService")
     def test_the_history_of_somebody_elses_store_answers_404(self, service_class):
         """The ownership rule of the stores screen, not of the credit ones"""
-        service = MagicMock()
-        service_class.return_value = service
-        service.list_company_entries.side_effect = NotFoundException(
-            "Company not found."
-        )
+        service_mock(service_class, list_company_entries=NotFoundException("Company not found."))
 
         self.assertEqual(self.client.get(AUDIT_URL).status_code, 404)

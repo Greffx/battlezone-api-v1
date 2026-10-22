@@ -5,7 +5,7 @@
 from datetime import date, datetime, timedelta
 from typing import Optional
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -36,6 +36,8 @@ from application.domain.models.user import User
 from main import app
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import ForbiddenException, NotFoundException
+
+from tests.helpers import service_mock
 
 LOGGED_USER = User(
     id=1,
@@ -124,9 +126,10 @@ class TestPlayerController(TestCase):
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_get_my_registrations_success(self, mock_service_cls):
         """Every registration comes with the summary of its tournament"""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [_player_registration()]
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            list_my_registrations=[_player_registration()],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -149,11 +152,12 @@ class TestPlayerController(TestCase):
         and what that was worth. The data was already in the registration row
         and used to stop at the repository, leaving the player unable to read
         back their own result."""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(placement=2, points_awarded=120, coins_awarded=45)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[
+                _player_registration(placement=2, points_awarded=120, coins_awarded=45)
+            ],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -171,9 +175,7 @@ class TestPlayerController(TestCase):
         to be in the list: it is what the player signed up for. Dropping it,
         or inventing a placement for it, would both be wrong, so the three
         fields answer null and zero instead of going missing."""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [_player_registration()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_my_registrations=[_player_registration()])
 
         response = self.client.get("/players/me/registrations")
 
@@ -188,11 +190,12 @@ class TestPlayerController(TestCase):
         points nor coins, so a player who really placed reads zeroes. It is a
         real state, not missing data, and the screen has to be able to print
         "3rd place, 0 points" instead of treating the row as unfinished."""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(placement=3, points_awarded=0, coins_awarded=0)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[
+                _player_registration(placement=3, points_awarded=0, coins_awarded=0)
+            ],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -208,11 +211,10 @@ class TestPlayerController(TestCase):
         """A cancelled registration stays in the history, because the player
         did sign up and the screen has to be able to say so. It earned
         nothing, and the payload must not dress it up as a result."""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(status=RegistrationStatus.CANCELLED)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[_player_registration(status=RegistrationStatus.CANCELLED)],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -233,18 +235,19 @@ class TestPlayerController(TestCase):
         holds `open`, and publishing the column would make the screen offer
         sign-ups for a tournament that stopped taking them."""
         reference = now()
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(
-                tournament={
-                    "status": TournamentStatus.OPEN,
-                    "registration_closes_at": reference - timedelta(days=2),
-                    "starts_at": reference + timedelta(hours=1),
-                    "ends_at": reference + timedelta(hours=7),
-                }
-            )
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[
+                _player_registration(
+                    tournament={
+                        "status": TournamentStatus.OPEN,
+                        "registration_closes_at": reference - timedelta(days=2),
+                        "starts_at": reference + timedelta(hours=1),
+                        "ends_at": reference + timedelta(hours=7),
+                    }
+                )
+            ],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -259,18 +262,19 @@ class TestPlayerController(TestCase):
         `in_progress` from the hour of the day alone — for a tournament the
         organizer may never have started, with half the field absent."""
         reference = now()
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(
-                tournament={
-                    "status": TournamentStatus.IN_PROGRESS,
-                    "registration_closes_at": reference - timedelta(days=2),
-                    "starts_at": reference - timedelta(hours=1),
-                    "ends_at": reference + timedelta(hours=5),
-                }
-            )
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[
+                _player_registration(
+                    tournament={
+                        "status": TournamentStatus.IN_PROGRESS,
+                        "registration_closes_at": reference - timedelta(days=2),
+                        "starts_at": reference - timedelta(hours=1),
+                        "ends_at": reference + timedelta(hours=5),
+                    }
+                )
+            ],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -284,11 +288,10 @@ class TestPlayerController(TestCase):
         shared payloads: only its owner reads it, through /players/me. It
         still rides along on the domain registration, so this list is one
         serialization away from publishing it by accident."""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [
-            _player_registration(coins_awarded=45)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[_player_registration(coins_awarded=45)],
+        )
 
         response = self.client.get("/players/me/registrations")
 
@@ -300,9 +303,7 @@ class TestPlayerController(TestCase):
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_get_my_registrations_tournament_summary(self, mock_service_cls):
         """The tournament of a row carries exactly what the screen prints"""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = [_player_registration()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_my_registrations=[_player_registration()])
 
         response = self.client.get("/players/me/registrations")
 
@@ -326,9 +327,7 @@ class TestPlayerController(TestCase):
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_get_my_registrations_of_somebody_who_never_played(self, mock_service_cls):
         """A user with no registration reads an empty list, not a 404"""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.return_value = []
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_my_registrations=[])
 
         response = self.client.get("/players/me/registrations")
 
@@ -338,11 +337,12 @@ class TestPlayerController(TestCase):
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_get_my_registrations_of_an_organizer(self, mock_service_cls):
         """An organizer account answers 403"""
-        mock_service = MagicMock()
-        mock_service.list_my_registrations.side_effect = ForbiddenException(
-            "An organizer account has no player registrations."
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=ForbiddenException(
+                "An organizer account has no player registrations."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/players/me/registrations")
 
@@ -369,9 +369,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_ranking_needs_no_token(self, mock_service_cls):
         """A visitor deciding whether to play here reads it signed out"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = self._entries()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_ranking=self._entries())
 
         response = self.client.get("/players/ranking")
 
@@ -381,9 +379,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_ranking_never_answers_with_a_coin_balance(self, mock_service_cls):
         """The rule: a balance is personal, and this payload is public"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = self._entries()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_ranking=self._entries())
 
         response = self.client.get("/players/ranking")
 
@@ -397,9 +393,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_no_filter_asks_the_service_for_the_overall_ranking(self, mock_service_cls):
         """Nothing in the query string is the normal case"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         self.client.get("/players/ranking")
 
@@ -408,9 +402,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_game_is_read_off_the_query_string(self, mock_service_cls):
         """"Who is best at Magic" is one parameter"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         self.client.get("/players/ranking?game=magic")
 
@@ -421,9 +413,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_state_is_read_off_the_query_string(self, mock_service_cls):
         """The UF of the store that hosted the tournament"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         self.client.get("/players/ranking?state=RS")
 
@@ -432,9 +422,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_a_lowercase_state_is_normalized(self, mock_service_cls):
         """"rs" means the same state as "RS", and the column holds one of them"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         self.client.get("/players/ranking?state=rs")
 
@@ -443,9 +431,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_both_filters_travel_together(self, mock_service_cls):
         """The best Magic player in RS is one request"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         self.client.get("/players/ranking?game=magic&state=RS")
 
@@ -472,9 +458,7 @@ class TestGetRanking(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_an_empty_ranking_is_an_empty_envelope(self, mock_service_cls):
         """Nobody has scored in that game yet, which is not a 404"""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_ranking=[])
 
         response = self.client.get("/players/ranking?game=lorcana")
 
@@ -495,11 +479,12 @@ class TestGetMyStanding(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_standing_carries_the_coin_balance(self, mock_service_cls):
         """The navbar reads the balance here, the one place it is published"""
-        mock_service = MagicMock()
-        mock_service.get_standing.return_value = PlayerStanding(
-            player_id=40, name="Gilson", score=200, wins=1, coins=65, position=3
+        service_mock(
+            mock_service_cls,
+            get_standing=PlayerStanding(
+                player_id=40, name="Gilson", score=200, wins=1, coins=65, position=3
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/players/me")
 
@@ -511,11 +496,7 @@ class TestGetMyStanding(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_a_player_who_never_earned_a_coin_reads_zero(self, mock_service_cls):
         """Zero is a balance; null would be one the screen had to guess at"""
-        mock_service = MagicMock()
-        mock_service.get_standing.return_value = PlayerStanding(
-            player_id=40, name="Gilson"
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_standing=PlayerStanding(player_id=40, name="Gilson"))
 
         response = self.client.get("/players/me")
 
@@ -525,11 +506,7 @@ class TestGetMyStanding(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_an_account_without_a_player_profile_is_a_404(self, mock_service_cls):
         """An organizer, and anyone who never signed up, has no profile"""
-        mock_service = MagicMock()
-        mock_service.get_standing.side_effect = NotFoundException(
-            "Player profile not found."
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_standing=NotFoundException("Player profile not found."))
 
         response = self.client.get("/players/me")
 
@@ -613,9 +590,7 @@ class TestGetPlayerProfile(TestCase):
         """It is the page a visitor lands on from the public ranking, so
         demanding a login would make half the ranking unclickable for exactly
         the people the ranking is there to convince."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -627,9 +602,7 @@ class TestGetPlayerProfile(TestCase):
         """What the page is for: the tournaments somebody played, with where
         they finished and what it was worth. Without it the profile is a name
         and two numbers."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -661,9 +634,7 @@ class TestGetPlayerProfile(TestCase):
         """The page says "Geral #1, Magic #1", so the payload carries one row
         per slice of the ranking with the game spelled as the rest of the API
         spells it. A null game is the overall table, not a missing value."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -678,9 +649,7 @@ class TestGetPlayerProfile(TestCase):
         beside the score. There is no count of defeats next to them: the
         platform records where somebody finished a tournament, not who beat
         whom, so a loss is not a fact it holds."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -697,9 +666,7 @@ class TestGetPlayerProfile(TestCase):
         """The chart is drawn from this list, so each point needs the day, what
         that tournament paid and everything earned up to it. A date is a day
         and not an instant: the axis is afternoons at a store."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -718,9 +685,7 @@ class TestGetPlayerProfile(TestCase):
         """The insignias of the wireframe. The payload is already the profile
         of that player, so a player id on every badge would be noise, and the
         list is whatever the table holds — today, for everybody, nothing."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -741,9 +706,7 @@ class TestGetPlayerProfile(TestCase):
         """A player row points at an address and every one of them is null, so
         a city on the header would be an empty field on every profile. Where
         somebody plays is already readable from the stores in the history."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -758,9 +721,7 @@ class TestGetPlayerProfile(TestCase):
         balance is personal and only its owner reads it, through /players/me.
         The domain registration behind each history row still carries
         `coins_awarded`, so this is one careless mapper away from undoing it."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -774,9 +735,7 @@ class TestGetPlayerProfile(TestCase):
         """The player row holds the e-mail and the phone copied from the
         account, and this payload is served to anyone. RankingEntry exists so
         a public answer never reuses Player, and the profile follows it."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=self._profile())
 
         response = self.client.get("/players/2")
 
@@ -791,19 +750,20 @@ class TestGetPlayerProfile(TestCase):
     ):
         """An account that exists and never sat down is a real player with a
         real page. Answering 404 would read as "no such person"."""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.return_value = self._profile(
-            history=[],
-            position=None,
-            positions=[],
-            score=0,
-            wins=0,
-            tournaments_played=0,
-            podiums=0,
-            points_over_time=[],
-            achievements=[],
+        service_mock(
+            mock_service_cls,
+            get_public_profile=self._profile(
+                history=[],
+                position=None,
+                positions=[],
+                score=0,
+                wins=0,
+                tournaments_played=0,
+                podiums=0,
+                points_over_time=[],
+                achievements=[],
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/players/2")
 
@@ -820,11 +780,7 @@ class TestGetPlayerProfile(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_a_player_who_does_not_exist_is_a_404(self, mock_service_cls):
         """The id comes from the URL, so a visitor can type any number"""
-        mock_service = MagicMock()
-        mock_service.get_public_profile.side_effect = NotFoundException(
-            "Player not found."
-        )
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, get_public_profile=NotFoundException("Player not found."))
 
         response = self.client.get("/players/999")
 
@@ -835,9 +791,7 @@ class TestGetPlayerProfile(TestCase):
         """FastAPI matches routes in order, and a path parameter declared
         above /ranking or /me would answer both. Those two are the endpoints
         the whole player area is built on, so the order is load bearing."""
-        mock_service = MagicMock()
-        mock_service.list_ranking.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_ranking=[])
 
         response = self.client.get("/players/ranking")
 
@@ -868,9 +822,7 @@ class TestSearchPlayers(TestCase):
     def test_the_search_needs_no_token(self, mock_service_cls):
         """It leads to a public profile from a public ranking. Behind a login
         a visitor could read the leaderboard and not look anybody up."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = self._hits()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, search_by_name=self._hits())
 
         response = self.client.get("/players/search?q=dan")
 
@@ -881,9 +833,7 @@ class TestSearchPlayers(TestCase):
     def test_a_hit_carries_what_the_result_row_needs(self, mock_service_cls):
         """A result row prints a name, a score and a place, and clicking it
         needs the id. Exactly that and nothing more is the contract."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = self._hits()
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, search_by_name=self._hits())
 
         response = self.client.get("/players/search?q=dan")
 
@@ -908,11 +858,10 @@ class TestSearchPlayers(TestCase):
         """They exist and they have a profile, so the box has to find them.
         A null position is the honest answer, the same one /players/me gives
         somebody on zero, and the row still clicks through."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = [
-            PlayerSearchResult(player_id=9, name="Novato", score=0)
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            search_by_name=[PlayerSearchResult(player_id=9, name="Novato", score=0)],
+        )
 
         response = self.client.get("/players/search?q=nov")
 
@@ -952,9 +901,7 @@ class TestSearchPlayers(TestCase):
     def test_the_term_reaches_the_service_stripped(self, mock_service_cls):
         """A name pasted from somewhere else arrives padded, and the spaces
         would be searched for literally inside the LIKE pattern."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, search_by_name=[])
 
         self.client.get("/players/search?q=%20daniel%20")
 
@@ -964,9 +911,7 @@ class TestSearchPlayers(TestCase):
     def test_nobody_found_is_an_empty_list(self, mock_service_cls):
         """A name nobody has is an answer, and the dropdown prints "no
         results" from it instead of from an error."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = []
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, search_by_name=[])
 
         response = self.client.get("/players/search?q=zzz")
 
@@ -978,9 +923,7 @@ class TestSearchPlayers(TestCase):
         """FastAPI matches routes in order, and /players/{player_id} sits in
         the same prefix. Declared the other way round, /players/search would
         be an id that does not parse and the box would answer 422 forever."""
-        mock_service = MagicMock()
-        mock_service.search_by_name.return_value = self._hits()
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, search_by_name=self._hits())
 
         response = self.client.get("/players/search?q=dan")
 
@@ -1048,9 +991,7 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_the_wallet_carries_the_store_the_address_and_the_picture(self, service_cls):
         """One request draws the screen: no second call per store"""
-        service = MagicMock()
-        service.list_my_balances.return_value = [self._balance()]
-        service_cls.return_value = service
+        service_mock(service_cls, list_my_balances=[self._balance()])
 
         response = self.client.get("/players/me/credits")
 
@@ -1076,9 +1017,7 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_a_player_with_credit_nowhere_gets_an_empty_wallet(self, service_cls):
         """An empty list is an answer, and the screen prints it"""
-        service = MagicMock()
-        service.list_my_balances.return_value = []
-        service_cls.return_value = service
+        service_mock(service_cls, list_my_balances=[])
 
         response = self.client.get("/players/me/credits")
 
@@ -1088,20 +1027,14 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_an_account_with_no_player_profile_answers_404(self, service_cls):
         """An organizer holds no credit: only a player can"""
-        service = MagicMock()
-        service.list_my_balances.side_effect = NotFoundException(
-            "Player profile not found."
-        )
-        service_cls.return_value = service
+        service_mock(service_cls, list_my_balances=NotFoundException("Player profile not found."))
 
         self.assertEqual(self.client.get("/players/me/credits").status_code, 404)
 
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_the_statement_names_the_tournament_behind_a_movement(self, service_cls):
         """"Cashback do Cup do Bairro" instead of an amount with no story"""
-        service = MagicMock()
-        service.list_my_entries.return_value = [self._entry()]
-        service_cls.return_value = service
+        service_mock(service_cls, list_my_entries=[self._entry()])
 
         response = self.client.get("/players/me/credits/10/entries")
 
@@ -1124,17 +1057,18 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_the_statement_never_names_who_keyed_a_movement_in(self, service_cls):
         """Whoever was behind the counter is somebody else's name"""
-        service = MagicMock()
-        service.list_my_entries.return_value = [
-            self._entry(
-                reason=StoreCreditReason.REDEMPTION,
-                amount_cents=-2500,
-                note="Booster de Magic",
-                tournament_id=None,
-                tournament_name=None,
-            )
-        ]
-        service_cls.return_value = service
+        service_mock(
+            service_cls,
+            list_my_entries=[
+                self._entry(
+                    reason=StoreCreditReason.REDEMPTION,
+                    amount_cents=-2500,
+                    note="Booster de Magic",
+                    tournament_id=None,
+                    tournament_name=None,
+                )
+            ],
+        )
 
         payload = self.client.get("/players/me/credits/10/entries").json()[0]
 
@@ -1145,9 +1079,7 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_the_statement_is_read_for_the_store_in_the_path(self, service_cls):
         """The credit belongs to one store, so the id is part of the question"""
-        service = MagicMock()
-        service.list_my_entries.return_value = []
-        service_cls.return_value = service
+        service = service_mock(service_cls, list_my_entries=[])
 
         self.client.get("/players/me/credits/11/entries")
 
@@ -1158,8 +1090,7 @@ class TestGetMyCredits(TestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_credits_route_is_not_read_as_a_player_id(self, service_cls):
         """/players/{player_id} sits in the same prefix and must not win"""
-        service = MagicMock()
-        service_cls.return_value = service
+        service = service_mock(service_cls)
 
         with patch(
             "api.controllers.player_controller.StoreCreditsService"
