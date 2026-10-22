@@ -128,7 +128,7 @@ class TestOrganizerCompanyCreditsController(ApiTestCase):
     @patch("api.controllers.organizer_company_controller.StoreCreditsService")
     def test_get_entries_adds_who_keyed_the_movement_in(self, service_class):
         """The one field the organizer gets that the player does not"""
-        service = service_mock(service_class, list_company_entries=[_entry()])
+        service_mock(service_class, list_company_entries=[_entry()])
 
         response = self.client.get(ENTRIES_URL)
 
@@ -249,7 +249,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         self, companies_class, images_class
     ):
         """The id comes from the store the guard resolved, not from the name"""
-        companies = service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_own_company=_company())
         images = service_mock(images_class)
 
         response = self.client.put(
@@ -267,7 +267,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         self, companies_class, images_class
     ):
         """This one keeps the 404 the rest of the companies routes answer"""
-        companies = service_mock(
+        service_mock(
             companies_class,
             require_own_company=NotFoundException("Company not found."),
         )
@@ -286,7 +286,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         self, companies_class, images_class
     ):
         """The refusal comes from the service and lands as a 400"""
-        companies = service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_own_company=_company())
         service_mock(images_class, save=CompanyException("The picture must be one of jpg."))
 
         response = self.client.put(

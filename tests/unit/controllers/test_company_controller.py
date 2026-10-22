@@ -201,7 +201,11 @@ class TestGetCompanyImage(ApiTestCase):
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_the_picture_needs_no_token(self, images_class):
-        """It is drawn next to a store on screens a visitor sees"""
+        """It is drawn next to a store on screens a visitor sees.
+
+        A picture served at all also pins the route order: /companies/{company_id}
+        sits above this route and must not swallow it.
+        """
         picture = Path(self._folder.name) / "10.png"
         picture.write_bytes(b"\x89PNG\r\n\x1a\n")
         images_class.return_value.find.return_value = picture
@@ -219,14 +223,3 @@ class TestGetCompanyImage(ApiTestCase):
         )
 
         self.assertEqual(self.client.get("/companies/10/image").status_code, 404)
-
-    @patch("api.controllers.company_controller.CompanyImagesService")
-    def test_the_image_route_is_not_read_as_a_company_id(self, images_class):
-        """`/companies/{company_id}` sits above it and must not swallow it"""
-        picture = Path(self._folder.name) / "10.webp"
-        picture.write_bytes(b"RIFF0000WEBP")
-        images_class.return_value.find.return_value = picture
-
-        response = self.client.get("/companies/10/image")
-
-        self.assertEqual(response.status_code, 200)

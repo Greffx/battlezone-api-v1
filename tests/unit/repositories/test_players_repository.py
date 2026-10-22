@@ -65,7 +65,10 @@ class TestListRanking(RepositoryTestCase):
         self.sut.list_ranking(limit=100, game=CardGame.MAGIC)
 
         self.assertEqual(self._params()["game"], "magic")
-        self.assertIsInstance(self._params()["game"], str)
+        # `assertIsInstance` cannot fail here: CardGame is a StrEnum, so a
+        # member passes it. The point of the test is that the member was left
+        # behind and only its value travelled.
+        self.assertIs(type(self._params()["game"]), str)
 
     def test_the_state_travels_as_it_arrived(self):
         """The two letters are compared against the address of the store"""
@@ -107,7 +110,11 @@ class TestGetPosition(RepositoryTestCase):
     def test_a_game_narrows_the_position_to_that_ranking(self):
         """The profile prints a place per game, and each one is the place the
         ranking shows with that filter on. The same statement answers both, so
-        there is no second way of counting for them to disagree about."""
+        there is no second way of counting for them to disagree about.
+
+        The game travels as its value, not as the enum member: the column
+        holds the string, and psycopg2 would otherwise send the Python repr of
+        the StrEnum member and match nothing at all."""
         self._cursor_mock.fetchone.return_value = {"position": 12}
 
         position = self.sut.get_position(player_id=4, game=CardGame.YUGIOH)
@@ -117,17 +124,6 @@ class TestGetPosition(RepositoryTestCase):
             self._cursor_mock.execute.call_args.args[1],
             {"player_id": 4, "game": "yugioh", "state": None},
         )
-
-    def test_the_game_of_a_position_travels_as_its_value(self):
-        """The column holds the string, and psycopg2 would otherwise send the
-        Python repr of the StrEnum member and match nothing at all"""
-        self._cursor_mock.fetchone.return_value = {"position": 1}
-
-        self.sut.get_position(player_id=4, game=CardGame.MAGIC)
-
-        game = self._cursor_mock.execute.call_args.args[1]["game"]
-        self.assertEqual(game, "magic")
-        self.assertIsInstance(game, str)
 
     def test_a_player_who_has_not_scored_has_no_position(self):
         """The ranking lists who has points, so there is no place to report"""
@@ -409,7 +405,7 @@ class TestSearchPlayersByName(RepositoryTestCase):
             self.sut.search_by_name(term="dan", limit=10)
 
 
-class TestGetOrCreateByUser(TestCase):
+class TestGetOrCreateByUser(RepositoryTestCase):
     """The safety net that gives an account without a profile one
 
     The signup now creates the player profile of whoever chooses "Jogador",
@@ -418,12 +414,10 @@ class TestGetOrCreateByUser(TestCase):
     It has to keep creating the profile on the first registration.
     """
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+    repository = PlayersRepository
 
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
         self.user = User(
             id=7,
             name="Gilson",

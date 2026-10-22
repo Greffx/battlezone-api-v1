@@ -184,23 +184,12 @@ class TestCompaniesService(TestCase):
         self.assertIsNone(result.address.latitude)
         self.assertIsNone(result.address.longitude)
 
-    def test_create_company_when_the_address_is_not_found(self):
-        """An address the geocoder does not know leaves the coordinates empty"""
-        user = self._login_as()
-        self.repo.count_active_by_organizer.return_value = 0
-        self.repo.cnpj_exists.return_value = False
-        self.repo.create.side_effect = lambda company, **_: company
-        self.addresses_service.locate.return_value = (None, None)
-
-        result = self.sut.create_company(
-            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
-        )
-
-        self.assertIsNone(result.address.latitude)
-        self.assertIsNone(result.address.longitude)
-
     def test_create_company_never_falls_back_to_the_zip_code(self):
-        """A coarse position is worse than none, so there is no second source"""
+        """A coarse position is worse than none, so there is no second source.
+
+        An address the geocoder does not know leaves the coordinates empty,
+        and empty is where they stay.
+        """
         user = self._login_as()
         self.repo.count_active_by_organizer.return_value = 0
         self.repo.cnpj_exists.return_value = False
@@ -365,7 +354,10 @@ class TestCompaniesService(TestCase):
         )
 
     def test_activate_only_company_becomes_headquarters(self):
-        """With no other active company, the reactivated one is the headquarters"""
+        """With no other active company, the reactivated one is the headquarters.
+
+        It is also the plain happy path: an inactive store can be activated.
+        """
         user = self._login_as(GOLD)
         self.repo.count_active_by_organizer.return_value = 0
         self.repo.get_by_id.return_value = self._company(active=False, is_headquarters=False)
@@ -410,29 +402,6 @@ class TestCompaniesService(TestCase):
 
         self.assertEqual(len(result), 1)
         self.repo.list_by_organizer.assert_called_once_with(organizer_id=ORGANIZER_ID)
-
-    def test_activate_company_succeeds(self):
-        """An inactive company can be activated."""
-
-        user = self._login_as(GOLD)
-        self.repo.count_active_by_organizer.return_value = 0
-
-        company = self._company(
-            company_id=1,
-            active=False,
-            is_headquarters=False,
-        )
-
-        self.repo.get_by_id.return_value = company
-
-        self.sut.activate_company(
-            user=user,
-            company_id=1,
-        )
-
-        self.repo.activate.assert_called_once_with(
-            company_id=1,
-        )
 
     def test_activate_company_of_another_organizer_is_not_found(self):
         """A foreign company cannot be activated."""

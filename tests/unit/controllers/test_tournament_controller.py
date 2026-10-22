@@ -78,9 +78,7 @@ class TestTournamentController(ApiTestCase):
         store hosting it, and that route is addressed by company. Without the
         id the screen has nothing to ask for.
         """
-        mock_service = MagicMock()
-        mock_service.list_open.return_value = [_tournament()]
-        mock_service_cls.return_value = mock_service
+        service_mock(mock_service_cls, list_open=[_tournament()])
 
         body = self.client.get("/tournaments").json()[0]
 
@@ -338,7 +336,12 @@ class TestPublicRankingPoints(ApiTestCase):
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_detail_answers_the_points_of_each_placement(self, mock_service_cls):
-        """A cup doubles the base, and the screen shows it before signing up"""
+        """A cup doubles the base, and the screen shows it before signing up.
+
+        One row says both economies, because that is what the screen draws: a
+        cup weighs 2.0, so turning up is worth 20 and first place adds the
+        flat bonus of 25 on top of it.
+        """
         service_mock(mock_service_cls, get_open=_tournament())
 
         response = self.client.get("/tournaments/30")
@@ -353,22 +356,6 @@ class TestPublicRankingPoints(ApiTestCase):
                 {"placement": 4, "points": 70, "coins": 25},
                 {"placement": 5, "points": 50, "coins": 23},
             ],
-        )
-
-    @patch("api.controllers.tournament_controller.TournamentsService")
-    def test_the_detail_answers_the_coins_of_each_placement(self, mock_service_cls):
-        """The screen shows the coins beside the points, row by row.
-
-        A cup weighs 2.0, so turning up is worth 20 and first place adds the
-        flat bonus of 25 on top of it.
-        """
-        service_mock(mock_service_cls, get_open=_tournament())
-
-        response = self.client.get("/tournaments/30")
-
-        self.assertEqual(
-            [entry["coins"] for entry in response.json()["rankingPoints"]],
-            [45, 35, 30, 25, 23],
         )
 
     @patch("api.controllers.tournament_controller.TournamentsService")

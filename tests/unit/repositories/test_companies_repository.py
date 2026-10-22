@@ -8,9 +8,7 @@ entry left it. The reads and the plain writes are exercised through
 CompaniesService, which is where their rules live.
 """
 
-from unittest import TestCase
 
-from application.domain.enums.audit_action import AuditAction
 from application.domain.enums.audit_entity import AuditEntity
 from application.domain.models.address import Address
 from application.domain.models.audit import AuditEntry
@@ -290,11 +288,3 @@ class TestCompaniesRepositoryUndo(RepositoryTestCase):
                     call()
 
         self._conn_mock.commit.assert_not_called()
-
-
-class TestRestoredFieldAction(TestCase):
-    """What the entry of an undo says it did"""
-
-    def test_the_entry_of_an_undo_is_a_reversal(self):
-        """Nothing is deleted: the undo is a line of the history too"""
-        self.assertEqual(_reverted().action, AuditAction.REVERTED)

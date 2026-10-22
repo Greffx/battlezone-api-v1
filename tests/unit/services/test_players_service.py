@@ -78,19 +78,16 @@ class TestListRanking(TestCase):
         self.assertEqual([entry.position for entry in ranking], [1, 2])
 
     def test_the_ranking_is_capped(self):
-        """Nobody reads to the four hundredth place, and the table is wide"""
+        """Nobody reads to the four hundredth place, and the table is wide.
+
+        Asked with nothing filtered, because the overall table is the filtered
+        query with both filters left null.
+        """
         self.sut.list_ranking()
 
         self.repo.list_ranking.assert_called_once_with(
             limit=RANKING_SIZE, game=None, state=None
         )
-
-    def test_no_filter_asks_for_the_overall_ranking(self):
-        """The overall table is the filtered query with nothing filtered"""
-        self.sut.list_ranking()
-
-        self.assertIsNone(self.repo.list_ranking.call_args.kwargs["game"])
-        self.assertIsNone(self.repo.list_ranking.call_args.kwargs["state"])
 
     def test_the_game_filter_reaches_the_repository(self):
         """"Who is best at Magic" is answered by the same sum, narrowed"""

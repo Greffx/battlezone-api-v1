@@ -334,7 +334,11 @@ class TestAuditEntryFactories(TestCase):
         self.assertIsNone(entry.field)
 
     def test_an_undo_restates_the_field_with_the_values_swapped(self):
-        """It put the old value back, so that is its new value"""
+        """It put the old value back, so that is its new value.
+
+        Nothing is deleted: the undo is a line of the history too, which is
+        what its own action says.
+        """
         entry = AuditEntry.reverted(
             entity=AuditEntity.COMPANY,
             entity_id=10,

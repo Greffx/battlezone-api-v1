@@ -6,6 +6,7 @@ from datetime import datetime
 from unittest.mock import patch
 
 from fastapi import BackgroundTasks
+
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
 from application.domain.enums.registration_status import RegistrationStatus

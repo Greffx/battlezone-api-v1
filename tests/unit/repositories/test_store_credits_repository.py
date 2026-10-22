@@ -96,7 +96,11 @@ class TestStoreCreditsRepository(RepositoryTestCase):
     repository = StoreCreditsRepository
 
     def test_get_balance_reads_the_sum_of_the_movements(self):
-        """There is no balance column: the sum is the balance"""
+        """There is no balance column: the sum is the balance.
+
+        The sum is COALESCEd in the statement, so a player with no movement at
+        all reads zero and no caller has to handle a null.
+        """
         self._cursor_mock.fetchone.return_value = {"balance_cents": 7500}
 
         result = self.sut.get_balance(company_id=10, player_id=40)
@@ -106,12 +110,6 @@ class TestStoreCreditsRepository(RepositoryTestCase):
             self._executed(GET_STORE_CREDIT_BALANCE),
             [{"company_id": 10, "player_id": 40}],
         )
-
-    def test_get_balance_of_a_player_with_no_movement(self):
-        """COALESCE answers zero, so no caller has to handle a null"""
-        self._cursor_mock.fetchone.return_value = {"balance_cents": 0}
-
-        self.assertEqual(self.sut.get_balance(company_id=10, player_id=40), 0)
 
     def test_get_balance_wraps_a_failure(self):
         """A read that blows up leaves the layer as a RepositoryException"""

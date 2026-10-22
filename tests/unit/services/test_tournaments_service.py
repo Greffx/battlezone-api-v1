@@ -1090,12 +1090,6 @@ class TestFinishTournament(TestCase):
         self.assertEqual([award.points for award in self._awards()], [0] * 5)
         self.assertEqual(result.status, TournamentStatus.FINISHED)
 
-    def test_an_empty_list_still_pays_the_coins_of_everybody_who_played(self):
-        """Nobody placed, and they all still turned up on a Tuesday night"""
-        self._finish()
-
-        self.assertEqual([award.coins for award in self._awards()], [20] * 5)
-
     def test_a_started_tournament_whose_dates_passed_still_finishes(self):
         """The rule the organizer asked for: the standings go in the next day.
 
@@ -1414,7 +1408,11 @@ class TestFinishTournamentCoins(TestCase):
         }
 
     def test_participation_pays_the_weight_of_the_category(self):
-        """A cup is worth 10 x 2, before any placement bonus"""
+        """A cup is worth 10 x 2, before any placement bonus.
+
+        Nobody placed here, and they all still turned up on a Tuesday night,
+        so the whole field is credited.
+        """
         self._finish()
 
         self.assertEqual(self._coins_by_registration(), dict.fromkeys(range(50, 55), 20))

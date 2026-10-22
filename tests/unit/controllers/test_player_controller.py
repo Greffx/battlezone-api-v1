@@ -355,7 +355,12 @@ class TestGetRanking(ApiTestCase):
 
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_ranking_needs_no_token(self, mock_service_cls):
-        """A visitor deciding whether to play here reads it signed out"""
+        """A visitor deciding whether to play here reads it signed out.
+
+        A ranking answered at all is also the proof that the route order
+        holds: FastAPI matches in order, and a path parameter declared above
+        /ranking or /me would answer both.
+        """
         service_mock(mock_service_cls, list_ranking=self._entries())
 
         response = self.client.get("/players/ranking")
@@ -762,19 +767,6 @@ class TestGetPlayerProfile(ApiTestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    @patch("api.controllers.player_controller.PlayersService")
-    def test_the_profile_route_does_not_swallow_the_ranking(self, mock_service_cls):
-        """FastAPI matches routes in order, and a path parameter declared
-        above /ranking or /me would answer both. Those two are the endpoints
-        the whole player area is built on, so the order is load bearing."""
-        mock_service = service_mock(mock_service_cls, list_ranking=[])
-
-        response = self.client.get("/players/ranking")
-
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"items": []})
-        mock_service.get_public_profile.assert_not_called()
-
 
 class TestSearchPlayers(ApiTestCase):
     """The magnifier in the navbar, which is how anybody reaches a profile"""
@@ -791,7 +783,12 @@ class TestSearchPlayers(ApiTestCase):
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_search_needs_no_token(self, mock_service_cls):
         """It leads to a public profile from a public ranking. Behind a login
-        a visitor could read the leaderboard and not look anybody up."""
+        a visitor could read the leaderboard and not look anybody up.
+
+        That `search_by_name` is the method called is also what pins the route
+        order: /players/{player_id} sits in the same prefix, and declared the
+        other way round /players/search would be an id that does not parse and
+        the box would answer 422 forever."""
         mock_service = service_mock(mock_service_cls, search_by_name=self._hits())
 
         response = self.client.get("/players/search?q=dan")
@@ -888,18 +885,6 @@ class TestSearchPlayers(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"items": []})
 
-    @patch("api.controllers.player_controller.PlayersService")
-    def test_the_search_route_is_not_read_as_a_player_id(self, mock_service_cls):
-        """FastAPI matches routes in order, and /players/{player_id} sits in
-        the same prefix. Declared the other way round, /players/search would
-        be an id that does not parse and the box would answer 422 forever."""
-        mock_service = service_mock(mock_service_cls, search_by_name=self._hits())
-
-        response = self.client.get("/players/search?q=dan")
-
-        self.assertEqual(response.status_code, 200, response.text)
-        mock_service.get_public_profile.assert_not_called()
-
 
 class TestGetMyCredits(ApiTestCase):
     """The wallet of the logged-in player, and the statement behind it"""
@@ -981,7 +966,11 @@ class TestGetMyCredits(ApiTestCase):
 
     @patch("api.controllers.player_controller.StoreCreditsService")
     def test_a_player_with_credit_nowhere_gets_an_empty_wallet(self, service_cls):
-        """An empty list is an answer, and the screen prints it"""
+        """An empty list is an answer, and the screen prints it.
+
+        A wallet answered at all also pins the route order: /players/{player_id}
+        sits in the same prefix and must not win.
+        """
         service_mock(service_cls, list_my_balances=[])
 
         response = self.client.get("/players/me/credits")
@@ -1051,17 +1040,3 @@ class TestGetMyCredits(ApiTestCase):
         self.assertEqual(
             service.list_my_entries.call_args.kwargs, {"company_id": 11}
         )
-
-    @patch("api.controllers.player_controller.PlayersService")
-    def test_the_credits_route_is_not_read_as_a_player_id(self, service_cls):
-        """/players/{player_id} sits in the same prefix and must not win"""
-        service = service_mock(service_cls)
-
-        with patch(
-            "api.controllers.player_controller.StoreCreditsService"
-        ) as credits_cls:
-            credits_cls.return_value.list_my_balances.return_value = []
-            response = self.client.get("/players/me/credits")
-
-        self.assertEqual(response.status_code, 200)
-        service.get_public_profile.assert_not_called()

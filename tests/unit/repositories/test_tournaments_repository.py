@@ -572,36 +572,14 @@ class TestFinishTournament(RepositoryTestCase):
         data.update(overrides)
         return TournamentAward(**data)
 
-    def test_only_the_champion_takes_a_win(self):
-        """`wins` counts tournaments won, and only one player wins one.
-
-        Nothing in the system records a match result, so a first place is the
-        only win it can honestly report. Second place scores points and no
-        win, and nobody takes a loss for placing.
-        """
-        self._cursor_mock.fetchone.return_value = self.tournament_row
-
-        self.sut.finish(
-            tournament_id=30,
-            credit_entries=[],
-            awards=[
-                self._award(),
-                self._award(
-                    registration_id=51,
-                    player_id=41,
-                    placement=2,
-                    points=140,
-                    coins=35,
-                ),
-            ],
-        )
-
-        wins = [params["wins"] for params in self._executed(ADD_PLAYER_RESULT)]
-
-        self.assertEqual(wins, [1, 0])
-
     def test_finish_writes_the_awards_and_the_totals(self):
-        """One award is one registration updated and one set of totals raised"""
+        """One award is one registration updated and one set of totals raised.
+
+        `wins` counts tournaments won, and only one player wins one: nothing
+        in the system records a match result, so a first place is the only win
+        it can honestly report. Second place scores points and no win, and
+        nobody takes a loss for placing.
+        """
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
         result = self.sut.finish(
