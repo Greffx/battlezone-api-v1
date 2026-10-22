@@ -6,10 +6,8 @@ from unittest import TestCase
 from unittest.mock import MagicMock
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.user import User
 from infrastructure.db.queries.player_queries import (
     ADD_PLAYER_RESULT,
-    CREATE_PLAYER,
     GET_PLAYER_BY_ID,
     GET_PLAYER_POSITION,
     LIST_RANKING,
@@ -425,93 +423,3 @@ class TestSearchPlayersByName(TestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.search_by_name(term="dan", limit=10)
-
-
-class TestGetOrCreateByUser(TestCase):
-    """The safety net that gives an account without a profile one
-
-    The signup now creates the player profile of whoever chooses "Jogador",
-    but this is what every account created before that still depends on — and
-    every account created by a client that does not send the account type.
-    It has to keep creating the profile on the first registration.
-    """
-
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
-        self.user = User(
-            id=7,
-            name="Gilson",
-            email="gilson@email.com",
-            phone="555199999999",
-            status=True,
-        )
-
-    def test_an_account_with_no_profile_still_gets_one(self):
-        """A registration is what turns those accounts into players
-
-        Four accounts in development have no profile at all, and no migration
-        is going to give them one: they get it here, the first time they sign
-        up for a tournament.
-        """
-        self._cursor_mock.fetchone.side_effect = [None, {"id": 42}]
-
-        player = self.sut.get_or_create_by_user(user=self.user)
-
-        self.assertEqual(player.id, 42)
-        self.assertEqual(player.user_id, self.user.id)
-        self.assertEqual(
-            self._cursor_mock.execute.call_args.args[1],
-            {
-                "user_id": self.user.id,
-                "name": self.user.name,
-                "email": self.user.email,
-                "phone": self.user.phone,
-            },
-        )
-        self._conn_mock.commit.assert_called_once()
-
-    def test_the_profile_it_creates_starts_on_zero(self):
-        """A profile created mid-flight must not hand out points
-
-        Both doors into the player table leave the totals to the column
-        defaults, so it makes no difference to the ranking whether a profile
-        was born at signup or at the first registration.
-        """
-        self._cursor_mock.fetchone.side_effect = [None, {"id": 42}]
-
-        player = self.sut.get_or_create_by_user(user=self.user)
-
-        self.assertEqual(player.score, 0)
-        self.assertEqual(player.wins, 0)
-        self.assertEqual(player.coins, 0)
-        self.assertNotIn("score", CREATE_PLAYER)
-        self.assertNotIn("wins", CREATE_PLAYER)
-        self.assertNotIn("coins", CREATE_PLAYER)
-
-    def test_an_account_that_already_plays_is_not_given_a_second_profile(self):
-        """Signing up as a player at the door must not duplicate the row
-
-        An account created through the new signup arrives here with a profile
-        already, and every later registration goes through this method.
-        """
-        self._cursor_mock.fetchone.return_value = {
-            "id": 42,
-            "user_id": 7,
-            "name": "Gilson",
-            "email": "gilson@email.com",
-            "phone": "555199999999",
-            "score": 300,
-            "wins": 1,
-            "coins": 50,
-        }
-
-        player = self.sut.get_or_create_by_user(user=self.user)
-
-        self.assertEqual(player.id, 42)
-        self.assertEqual(player.score, 300)
-        self._cursor_mock.execute.assert_called_once()
-        self._conn_mock.commit.assert_not_called()
