@@ -122,8 +122,16 @@ class TestPublicListingE2E(TestCase):
 
         self.assertNotIn(tournament_id, self._listed_ids())
 
-    def test_a_tournament_already_running_is_not_listed(self):
-        """Nobody signs up for something that started an hour ago"""
+    def test_a_tournament_past_its_deadline_with_the_start_behind_it_is_not_listed(self):
+        """Pushed into the past wholesale, it is off the shelf.
+
+        Starting a tournament is the organizer's action now, not the clock's,
+        so `starts_at` in the past no longer means "under way", and `ends_at`
+        is not among the listing's filters at all. The row below is moved back
+        wholesale, deadline included, and `registration_closes_at > now` alone
+        already drops it, so the test cannot tell which guard fired: it pins
+        the outcome, not the reason.
+        """
         tournament_id = self._create()
         self.assertIn(tournament_id, self._listed_ids())
 
@@ -137,8 +145,14 @@ class TestPublicListingE2E(TestCase):
 
         self.assertNotIn(tournament_id, self._listed_ids())
 
-    def test_a_tournament_already_over_is_not_listed(self):
-        """Finished by the clock, with no action from anyone"""
+    def test_a_tournament_past_its_deadline_with_both_dates_behind_it_is_not_listed(self):
+        """The same outcome with `ends_at` behind us too, which changes nothing.
+
+        Nothing in the listing reads `ends_at`, so a row whose end has passed
+        is hidden by the very thing that hides the one above: its deadline is
+        gone. Kept apart only because the old pair of names promised a
+        difference between "running" and "over" that the rules no longer draw.
+        """
         tournament_id = self._create()
 
         now = datetime_utils.now()

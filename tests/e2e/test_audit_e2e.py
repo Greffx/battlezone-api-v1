@@ -64,16 +64,17 @@ class CompanyAuditCase(E2ETestCase):
         # had. Every assertion is a delta on both, because the development
         # database is shared.
         self.stored = company_row(self.company_id)
-        self.known = {entry["id"] for entry in self._entries()}
+        # From the snapshot on, the store can be left changed, so the undo is
+        # armed before anything else can raise. The history read below goes to
+        # the database too, and a `tearDown` would not run if it blew up —
+        # leaving the shared development store edited.
+        self.addCleanup(restore_company, self.company_id, self.stored)
 
-    def tearDown(self):
-        restore_company(self.company_id, self.stored)
-        purge_audit(
-            entry_ids=[
-                entry["id"]
-                for entry in self._entries()
-                if entry["id"] not in self.known
-            ]
+        self.known = {entry["id"] for entry in self._entries()}
+        # `self.known` only exists now, and the entries to purge only exist
+        # once the test has run, so this one has to be deferred by a lambda.
+        self.addCleanup(
+            lambda: purge_audit(entry_ids=[entry["id"] for entry in self._written()])
         )
 
     def _entries(self) -> list:

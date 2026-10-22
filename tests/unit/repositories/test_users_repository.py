@@ -182,14 +182,16 @@ class TestUsersRepository(RepositoryTestCase):
     def test_a_database_error_is_raised_as_a_repository_exception(self):
         """Every failure of this repository surfaces as RepositoryException"""
         for method, call, rolls_back in (
-            # `create` writes two rows in one transaction, so a failure has to
-            # undo it; the others either only read, or — like `activate_user` —
-            # never reach the commit, and the repository does not undo them on
-            # the way out, so asserting a rollback there would be a claim about
-            # the repository and not about the test.
+            # `create` writes two rows in one transaction and `delete` writes
+            # one, so a failure has to undo them; the others either only read,
+            # or — like `activate_user` — never reach the commit, and the
+            # repository does not undo them on the way out, so asserting a
+            # rollback there would be a claim about the repository and not
+            # about the test.
             ("create", lambda: self.sut.create(User(**self.user)), True),
             ("get_by_email", lambda: self.sut.get_by_email(self.user["email"]), False),
             ("activate_user", lambda: self.sut.activate_user(User(**self.user)), False),
+            ("delete", lambda: self.sut.delete(user_id=self.user["id"]), True),
             ("get_by_username", lambda: self.sut.get_by_username("erroruser"), False),
         ):
             with self.subTest(method=method):
