@@ -9,14 +9,17 @@ exists to make that decision once and to give each test a clean slate.
 """
 
 import os
-from datetime import timedelta
+import unittest
+from datetime import datetime, timedelta
 from typing import Optional
+from unittest import TestCase
 
 import psycopg2
 from fastapi.testclient import TestClient
 from httpx import Response
 
 from application.services.security_service import SecurityService
+from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
@@ -27,6 +30,16 @@ ORGANIZER_EMAIL = "battlezonetcgoficial@gmail.com"
 PLAYER_EMAIL = "jogador@example.com"
 
 TOKEN_SECONDS = 3600
+
+# How the date columns of this schema are written: naive local time, no zone.
+# One spelling, because a tournament whose dates were formatted some other way
+# is refused by the API for reasons that have nothing to do with the test.
+STAMP = "%Y-%m-%dT%H:%M:%S"
+
+# The reason every suite that writes a tournament skips on a database that was
+# never seeded. No route creates a store without a subscription, so this is a
+# state of the environment and not a broken expectation.
+NO_ACTIVE_COMPANY = "the seeded organizer has no active company"
 
 
 def database_available() -> bool:
@@ -127,9 +140,9 @@ def tournament_payload(company_id: int, **overrides) -> dict:
         "maxPlayers": 8,
         "entryFee": 1000,
         "allowsWaitlist": True,
-        "startsAt": (now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S"),
-        "endsAt": (now + timedelta(days=30, hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
-        "registrationClosesAt": (now + timedelta(days=29)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "startsAt": stamp(now + timedelta(days=30)),
+        "endsAt": stamp(now + timedelta(days=30, hours=6)),
+        "registrationClosesAt": stamp(now + timedelta(days=29)),
     }
     body.update(overrides)
 
@@ -160,6 +173,43 @@ def table_exists(table: str) -> bool:
             cur.execute("SELECT to_regclass(%(table)s) AS found", {"table": table})
 
             return cur.fetchone()["found"] is not None
+    finally:
+        connection.close()
+
+
+def purge_account(email: str) -> None:
+    """Remove an account created by a test, profiles and all.
+
+    Signing up is the one flow that cannot borrow a seeded account: what it
+    writes is the account itself. The rows have to go again, or every run
+    would leave another account behind and the next one would be refused the
+    email it already reserved.
+
+    Args:
+        email (str): email the test signed up with
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM player
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                """
+                DELETE FROM organizer
+                WHERE user_id IN (SELECT id FROM users WHERE email = %(email)s)
+                """,
+                {"email": email},
+            )
+            cur.execute(
+                "DELETE FROM users WHERE email = %(email)s", {"email": email}
+            )
+            connection.commit()
     finally:
         connection.close()
 
@@ -736,3 +786,218 @@ def restore_company(company_id: int, stored: dict) -> None:
             connection.commit()
     finally:
         connection.close()
+
+
+def stamp(moment: datetime) -> str:
+    """Format a moment the way the date columns of this schema store it.
+
+    Args:
+        moment (datetime): naive local time
+    Returns:
+        str: the moment as the API and the columns spell it
+    """
+    return moment.strftime(STAMP)
+
+
+def reschedule(
+    tournament_id: int,
+    *,
+    starts_in: timedelta,
+    ends_in: timedelta,
+    closes_in: timedelta,
+) -> None:
+    """Move the dates of a tournament, relative to the application clock.
+
+    The API refuses to create a tournament that already started and refuses to
+    publish one whose deadline has passed, both rightly. Creating a valid
+    tournament and moving it afterwards is the only way to reach the states the
+    clock derives without weakening either rule.
+
+    Args:
+        tournament_id (int): tournament to move
+        starts_in (timedelta): how far from now it starts, negative for the past
+        ends_in (timedelta): how far from now it ends
+        closes_in (timedelta): how far from now the registrations close
+    """
+    now = datetime_utils.now()
+
+    shift_tournament_dates(
+        tournament_id,
+        stamp(now + starts_in),
+        stamp(now + ends_in),
+        stamp(now + closes_in),
+    )
+
+
+def open_tournament(
+    client: TestClient, headers: dict, company_id: int, **overrides
+) -> int:
+    """Create a tournament of a store and publish it, through the real routes.
+
+    The pair is what every suite needs before it has anything to drive: a
+    tournament is born as a draft, and a draft is invisible to the player side.
+
+    Args:
+        client (TestClient): client of the suite
+        headers (dict): bearer header of the organizer who owns the store
+        company_id (int): store the tournament belongs to
+        **overrides: fields to replace in the body
+    Returns:
+        int: id of the published tournament
+    Raises:
+        AssertionError: when either route refuses
+    """
+    created = client.post(
+        "/organizers/me/tournaments",
+        json=tournament_payload(company_id, **overrides),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    tournament_id = created.json()["id"]
+
+    published = client.post(
+        f"/organizers/me/tournaments/{tournament_id}/publish",
+        headers=headers,
+    )
+    assert published.status_code == 200, published.text
+
+    return tournament_id
+
+
+def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -> int:
+    """Sign a player up for a tournament, through the route the screen uses.
+
+    Through the API and not through SQL, because this is the seat the test then
+    drives: a row written straight into the table would have skipped the very
+    rules the registration is supposed to have gone through.
+
+    Args:
+        client (TestClient): client of the suite
+        headers (dict): bearer header of the player signing up
+        tournament_id (int): tournament to sign up for
+    Returns:
+        int: id of the registration
+    Raises:
+        AssertionError: when the route refuses
+    """
+    registered = client.post(
+        f"/tournaments/{tournament_id}/registrations", headers=headers
+    )
+    assert registered.status_code in (200, 201), registered.text
+
+    return registered.json()["id"]
+
+
+class E2ETestCase(TestCase):
+    """A suite that drives the real API against the development database.
+
+    Every one of them starts from the same things: a client, a token for the
+    seeded organizer and one for the seeded player, and an active store of that
+    organizer to hang a tournament off. A database without the store is a
+    reason to skip, so that decision is made here once.
+
+    A tournament left in `self.tournament_id` is deleted afterwards, and
+    `snapshots_players` is for the suites that close one: closing pays for
+    real, and the seeded players are shared with every other suite and with
+    whoever is using the development database.
+
+    Both are registered as cleanups instead of being written into a
+    `tearDown`, so a subclass that needs a `tearDown` of its own does not have
+    to remember to call `super()`, and so they still run when the `setUp` of a
+    subclass raises halfway through.
+    """
+
+    snapshots_players = False
+
+    def setUp(self):
+        self.client = TestClient(app)
+        self.organizer = auth_header(ORGANIZER_EMAIL)
+        self.player = auth_header(PLAYER_EMAIL)
+        self.tournament_id = None
+
+        if self.snapshots_players:
+            self.addCleanup(restore_player_totals, snapshot_player_totals())
+
+        self.addCleanup(self._purge_tournament)
+
+        self.company_id = active_company_id()
+        if self.company_id is None:
+            raise unittest.SkipTest(NO_ACTIVE_COMPANY)
+
+    def _purge_tournament(self) -> None:
+        """Delete the tournament of this test, if it created one at all."""
+        if self.tournament_id:
+            purge_tournament(self.tournament_id)
+
+    def move_to_the_past(self) -> None:
+        """Put the tournament two days behind, so it reads as already played.
+
+        The API refuses to create a tournament that already started, which is
+        right, and a tournament only pays once it has been played.
+        """
+        reschedule(
+            self.tournament_id,
+            starts_in=-timedelta(days=2),
+            ends_in=-timedelta(days=2) + timedelta(hours=6),
+            closes_in=-timedelta(days=3),
+        )
+
+    def move_to_the_day(self) -> None:
+        """Put the start an hour behind and the end ahead: the event is now."""
+        reschedule(
+            self.tournament_id,
+            starts_in=-timedelta(hours=1),
+            ends_in=timedelta(hours=5),
+            closes_in=-timedelta(hours=2),
+        )
+
+    def create_tournament(self, **overrides) -> int:
+        """Create a tournament of the seeded store and leave it a draft.
+
+        For the suites whose subject is read straight out of the tables, and
+        which have no use for the tournament being visible to a player.
+
+        Args:
+            **overrides: fields to replace in the body
+        Returns:
+            int: id of the draft
+        """
+        created = self.client.post(
+            "/organizers/me/tournaments",
+            json=tournament_payload(self.company_id, **overrides),
+            headers=self.organizer,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+
+        return created.json()["id"]
+
+    def open_tournament(self, **overrides) -> int:
+        """Create and publish a tournament of the seeded store.
+
+        Args:
+            **overrides: fields to replace in the body
+        Returns:
+            int: id of the published tournament
+        """
+        return open_tournament(
+            self.client, self.organizer, self.company_id, **overrides
+        )
+
+    def seat_player(
+        self, tournament_id: Optional[int] = None, headers: Optional[dict] = None
+    ) -> int:
+        """Sign a player up, through the route the screen uses.
+
+        Args:
+            tournament_id (Optional[int]): tournament, `self.tournament_id`
+                when omitted
+            headers (Optional[dict]): bearer header, the seeded player when
+                omitted
+        Returns:
+            int: id of the registration
+        """
+        return seat_player_via_api(
+            self.client,
+            headers or self.player,
+            self.tournament_id if tournament_id is None else tournament_id,
+        )

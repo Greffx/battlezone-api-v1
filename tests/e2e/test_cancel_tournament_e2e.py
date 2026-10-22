@@ -28,35 +28,27 @@ leftovers.
 import unittest
 from datetime import timedelta
 from typing import Optional
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
 from httpx import Response
 
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     STRANGER_EMAIL,
-    active_company_id,
+    E2ETestCase,
     auth_header,
     create_stranger_organizer,
     database_available,
     delete_stranger_organizer,
     purge_tournament,
+    reschedule,
     seed_active_registrations,
-    shift_tournament_dates,
     tournament_payload,
 )
-from utils import datetime_utils
 
 HAS_DATABASE = database_available()
 
-# Naive local time, which is what the tournament date columns hold.
-STAMP = "%Y-%m-%dT%H:%M:%S"
-
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestCancelTournamentE2E(TestCase):
+class TestCancelTournamentE2E(E2ETestCase):
     """Calling a tournament off, and the start being what makes it too late"""
 
     @classmethod
@@ -68,16 +60,15 @@ class TestCancelTournamentE2E(TestCase):
         delete_stranger_organizer()
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
+        super().setUp()
         self.stranger = auth_header(STRANGER_EMAIL)
+        # This suite creates a tournament per state it wants to reach, so it
+        # keeps a list of its own instead of the single one the base deletes.
         self.created = []
+        self.addCleanup(self._purge_created)
 
-        self.company_id = active_company_id()
-        if self.company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-    def tearDown(self):
+    def _purge_created(self) -> None:
+        """Delete every tournament this test created."""
         for tournament_id in self.created:
             purge_tournament(tournament_id)
 
@@ -105,32 +96,9 @@ class TestCancelTournamentE2E(TestCase):
 
         return tournament_id
 
-    def _reschedule(
-        self,
-        tournament_id: int,
-        *,
-        starts_in: timedelta,
-        ends_in: timedelta,
-        closes_in: timedelta,
-    ) -> None:
-        """Move the dates of a tournament, relative to the application clock.
-
-        The API refuses to create a tournament that already started and
-        refuses to publish one whose deadline has passed, both rightly. A
-        valid tournament moved afterwards is the only way to reach the states
-        the clock derives without weakening either rule.
-        """
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            tournament_id,
-            (now + starts_in).strftime(STAMP),
-            (now + ends_in).strftime(STAMP),
-            (now + closes_in).strftime(STAMP),
-        )
-
     def _make_it_closed(self, tournament_id: int) -> None:
         """Shut the registrations while the event itself is still ahead."""
-        self._reschedule(
+        reschedule(
             tournament_id,
             starts_in=timedelta(hours=5),
             ends_in=timedelta(hours=11),
@@ -144,7 +112,7 @@ class TestCancelTournamentE2E(TestCase):
         so. It does not any more: the tournament reads `closed` here, and only
         the start route writes `in_progress`.
         """
-        self._reschedule(
+        reschedule(
             tournament_id,
             starts_in=-timedelta(hours=1),
             ends_in=timedelta(hours=5),
@@ -153,7 +121,7 @@ class TestCancelTournamentE2E(TestCase):
 
     def _make_it_a_day_that_never_happened(self, tournament_id: int) -> None:
         """Put the whole thing two days behind, with nobody ever starting it."""
-        self._reschedule(
+        reschedule(
             tournament_id,
             starts_in=-timedelta(days=2),
             ends_in=-timedelta(days=2) + timedelta(hours=6),

@@ -2,8 +2,6 @@
 @module: test_users_repository
 """
 
-from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -11,16 +9,14 @@ from application.domain.models.user import User
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 
 @pytest.mark.usefixtures("user")
-class TestUsersRepository(TestCase):
+class TestUsersRepository(RepositoryTestCase):
     """Tests for UsersRepository class"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self.sut = UsersRepository(connection=self._conn_mock)
+    repository = UsersRepository
 
     def test_create_user_success(self):
         """Test creating a user successfully on repo"""
@@ -105,16 +101,6 @@ class TestUsersRepository(TestCase):
         self._conn_mock.commit.assert_not_called()
         self._conn_mock.rollback.assert_called_once()
 
-    def test_create_user_exception(self):
-        """Test exception on create user"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.create(User(**self.user))
-
-        self._conn_mock.commit.assert_not_called()
-        self._conn_mock.rollback.assert_called_once()
-
     def test_get_by_email_success(self):
         """Test get user by email successfully"""
         self._cursor_mock.fetchone.return_value = self.user
@@ -133,25 +119,12 @@ class TestUsersRepository(TestCase):
 
         self.assertIsNone(result)
 
-    def test_get_by_email_exception(self):
-        """Test exception on get_by_email"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_email(self.user["email"])
-
     def test_activate_user_success(self):
         """Test activate user successfully"""
         self.sut.activate_user(User(**self.user))
 
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_called_once()
-
-    def test_activate_user_exception(self):
-        """Test exception on activate_user"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.activate_user(User(**self.user))
 
     def test_delete_user_success(self):
         """Test logical delete user successfully"""
@@ -189,15 +162,6 @@ class TestUsersRepository(TestCase):
         self.assertIsNone(result)
         self._cursor_mock.execute.assert_called_once()
 
-    def test_get_by_username_exception(self):
-        """Test get_by_username raises RepositoryException on error"""
-        self._cursor_mock.execute.side_effect = Exception("DB error")
-
-        with self.assertRaises(RepositoryException):
-            self.sut.get_by_username("erroruser")
-
-        self._cursor_mock.execute.assert_called_once()
-
     def test_email_exists_returns_true(self):
         """Test email_exists returns True"""
 
@@ -214,3 +178,37 @@ class TestUsersRepository(TestCase):
         result = self.sut.email_exists("free@email.com")
 
         self.assertFalse(result)
+
+    def test_a_database_error_is_raised_as_a_repository_exception(self):
+        """Every failure of this repository surfaces as RepositoryException"""
+        for method, call, rolls_back in (
+            # `create` writes two rows in one transaction, so a failure has to
+            # undo it; the others either only read, or — like `activate_user` —
+            # never reach the commit, and the repository does not undo them on
+            # the way out, so asserting a rollback there would be a claim about
+            # the repository and not about the test.
+            ("create", lambda: self.sut.create(User(**self.user)), True),
+            ("get_by_email", lambda: self.sut.get_by_email(self.user["email"]), False),
+            ("activate_user", lambda: self.sut.activate_user(User(**self.user)), False),
+            ("get_by_username", lambda: self.sut.get_by_username("erroruser"), False),
+        ):
+            with self.subTest(method=method):
+                # Each round starts from a clean slate. The calls recorded by
+                # the previous one would make `rollback.assert_called_once()`
+                # fail from the second write on, and dropping that assertion
+                # is exactly the coverage this loop cannot afford to lose.
+                self._conn_mock.reset_mock()
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.execute.side_effect = Exception("DB error")
+
+                with self.assertRaises(RepositoryException):
+                    call()
+
+                # It gives up on the first statement.
+                self._cursor_mock.execute.assert_called_once()
+
+                # Nothing a failed call did is kept.
+                self._conn_mock.commit.assert_not_called()
+
+                if rolls_back:
+                    self._conn_mock.rollback.assert_called_once()

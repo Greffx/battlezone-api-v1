@@ -53,12 +53,6 @@ LOGICAL_DELETE_USER = """
     RETURNING id
 """
 
-GET_ALL_USERS = """
-    SELECT *
-    FROM users
-    WHERE deleted_at IS NULL
-"""
-
 EMAIL_EXISTS = """
     SELECT 1
     FROM users

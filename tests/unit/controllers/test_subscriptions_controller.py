@@ -2,12 +2,9 @@
 @module: test_subscriptions_controller
 """
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
-
 from api.controllers import subscriptions_controller
 from api.validation.user_auth import get_current_user
 from application.domain.enums.subscription_status import SubscriptionStatus
@@ -18,6 +15,8 @@ from application.domain.models.user import User
 from main import app
 from utils.exceptions.common_exceptions import SubscriptionException
 
+from tests.unit.unit_support import ApiTestCase
+
 
 @pytest.mark.usefixtures(
     "user",
@@ -26,31 +25,29 @@ from utils.exceptions.common_exceptions import SubscriptionException
     "subscription",
     "subscription_with_joins",
 )
-class TestSubscriptionsController(TestCase):
+class TestSubscriptionsController(ApiTestCase):
     """Test class for the subscriptions controller"""
 
-    def setUp(self):
-        self.subscription_service = MagicMock()
-        self.organizer_service = MagicMock()
-
-        self.client = TestClient(app)
-
-        app.dependency_overrides[get_current_user] = lambda: User(
+    overrides = {
+        get_current_user: lambda: User(
             id=1,
             name="Gilson",
             email="gilson@email.com",
             phone="555199999999",
             status=True,
         )
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.subscription_service = MagicMock()
+        self.organizer_service = MagicMock()
 
         subscriptions_controller.SubscriptionsService = (
             lambda: self.subscription_service
         )
 
         subscriptions_controller.OrganizersService = lambda: self.organizer_service
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
 
     def test_create_subscription_success(self):
         """Test POST /subscriptions returns 201"""

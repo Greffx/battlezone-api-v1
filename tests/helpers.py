@@ -1,6 +1,7 @@
 import json
 import warnings
 from pathlib import Path
+from unittest.mock import MagicMock
 
 
 def load_directory(directory: str) -> dict:
@@ -22,26 +23,41 @@ def load_directory(directory: str) -> dict:
     return fixtures
 
 
-def load_file(file_path: str) -> dict:
-    path = Path(file_path)
-    if not path.exists():
-        path = Path(f"tests/{file_path}")
+def service_mock(service_cls, **answers):
+    """Stand up the instance a patched service class will hand the controller.
 
-    with open(path.resolve(), encoding="utf-8") as file:
-        return json.load(file)
+    A controller builds its service inside the handler (`service = XService()`),
+    so a test that patches the class has to say what the instance answers. That
+    is three lines every time — build the mock, set the answers, hand it to the
+    class — and the only part that differs is the answers.
 
+    An exception is what the method raises and anything else is what it
+    returns, because a controller test only ever asks one of those two
+    questions of a service.
 
-def load_fixture(fixture_name: str, file_path: str = None) -> dict:
-    if file_path is None:
-        file_path = "tests/mocks/fixtures.json"
+    Args:
+        service_cls (MagicMock): the patched service class
+        **answers: one entry per method of the service; an exception instance
+            becomes its `side_effect`, any other value its `return_value`
+    Returns:
+        MagicMock: the instance the controller under test will get
+    """
+    service = MagicMock()
 
-    fixture_paths = fixture_name.split("/")
+    for method, answer in answers.items():
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            # The class, not an instance: it would fall through to
+            # `return_value` and the method would hand the exception back
+            # instead of raising it, which reads as a passing test.
+            raise TypeError(
+                f"{method}: pass the exception instance, not {answer.__name__}"
+            )
 
-    json_file: dict = load_file(file_path)
+        if isinstance(answer, BaseException):
+            getattr(service, method).side_effect = answer
+        else:
+            getattr(service, method).return_value = answer
 
-    result = json_file
-    for p in fixture_paths:
-        if p != "":
-            result = result.get(p)
+    service_cls.return_value = service
 
-    return result
+    return service

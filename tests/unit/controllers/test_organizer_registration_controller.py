@@ -3,11 +3,9 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi import BackgroundTasks
-from fastapi.testclient import TestClient
 
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
@@ -23,6 +21,9 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+
+from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -56,15 +57,10 @@ def _registration(**overrides) -> Registration:
     return Registration(**data)
 
 
-class TestOrganizerRegistrationController(TestCase):
+class TestOrganizerRegistrationController(ApiTestCase):
     """Test class for the organizer side of registrations"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _call_every_route(self, headers: dict = None) -> list:
         """Hit every organizer route once and collect the responses."""
@@ -107,9 +103,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_get_tournament_registrations_success(self, mock_service_cls):
         """GET answers the registrations with the contact data of the players"""
-        mock_service = MagicMock()
-        mock_service.list_tournament_registrations.return_value = [_registration()]
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            list_tournament_registrations=[_registration()],
+        )
 
         response = self.client.get("/organizers/me/tournaments/30/registrations")
 
@@ -127,9 +124,7 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_get_tournament_registrations_filtered_by_status(self, mock_service_cls):
         """The status filter reaches the service already typed"""
-        mock_service = MagicMock()
-        mock_service.list_tournament_registrations.return_value = []
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_tournament_registrations=[])
 
         response = self.client.get(
             "/organizers/me/tournaments/30/registrations?status=waitlisted"
@@ -146,13 +141,14 @@ class TestOrganizerRegistrationController(TestCase):
         place the player holds in the public ranking and the points behind it
         travel with every row of the list, so the organizer can see who is
         turning up before a single match is played."""
-        mock_service = MagicMock()
-        mock_service.list_tournament_registrations.return_value = [
-            _registration(
-                player=Player(id=40, user_id=2, name="Gilson", score=1200, position=41)
-            )
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_tournament_registrations=[
+                _registration(
+                    player=Player(id=40, user_id=2, name="Gilson", score=1200, position=41)
+                )
+            ],
+        )
 
         body = self.client.get("/organizers/me/tournaments/30/registrations").json()[0]
 
@@ -165,11 +161,12 @@ class TestOrganizerRegistrationController(TestCase):
         all the same. The row is there with a null position, which the screen
         prints as "sem ranking" — leaving them out would mean an organizer
         counting heads against a list shorter than their tournament."""
-        mock_service = MagicMock()
-        mock_service.list_tournament_registrations.return_value = [
-            _registration(player=Player(id=40, user_id=2, name="Gilson"))
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_tournament_registrations=[
+                _registration(player=Player(id=40, user_id=2, name="Gilson"))
+            ],
+        )
 
         body = self.client.get("/organizers/me/tournaments/30/registrations").json()
 
@@ -189,11 +186,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_get_tournament_registrations_of_another_organizer(self, mock_service_cls):
         """A tournament of somebody else answers 404"""
-        mock_service = MagicMock()
-        mock_service.list_tournament_registrations.side_effect = NotFoundException(
-            "Tournament not found."
+        service_mock(
+            mock_service_cls,
+            list_tournament_registrations=NotFoundException("Tournament not found."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.get("/organizers/me/tournaments/30/registrations")
 
@@ -202,11 +198,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_patch_tournament_registration_checks_a_player_in(self, mock_service_cls):
         """PATCH with checked_in answers the registration and queues no email"""
-        mock_service = MagicMock()
-        mock_service.update_registration.return_value = _registration(
-            status=RegistrationStatus.CHECKED_IN
+        mock_service = service_mock(
+            mock_service_cls,
+            update_registration=_registration(status=RegistrationStatus.CHECKED_IN),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.patch(
             "/organizers/me/tournaments/30/registrations/50",
@@ -225,11 +220,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_patch_tournament_registration_removes_a_player(self, mock_service_cls):
         """PATCH with cancelled takes the seat back"""
-        mock_service = MagicMock()
-        mock_service.update_registration.return_value = _registration(
-            status=RegistrationStatus.CANCELLED
+        service_mock(
+            mock_service_cls,
+            update_registration=_registration(status=RegistrationStatus.CANCELLED),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.patch(
             "/organizers/me/tournaments/30/registrations/50",
@@ -253,11 +247,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_patch_tournament_registration_not_confirmed_yet(self, mock_service_cls):
         """Checking a player in who is not confirmed answers 409"""
-        mock_service = MagicMock()
-        mock_service.update_registration.side_effect = ConflictException(
-            "Only a confirmed player can check in."
+        service_mock(
+            mock_service_cls,
+            update_registration=ConflictException("Only a confirmed player can check in."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.patch(
             "/organizers/me/tournaments/30/registrations/50",
@@ -269,11 +262,10 @@ class TestOrganizerRegistrationController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_patch_tournament_registration_of_another_tournament(self, mock_service_cls):
         """A registration that is not part of the tournament answers 404"""
-        mock_service = MagicMock()
-        mock_service.update_registration.side_effect = NotFoundException(
-            "Registration not found."
+        service_mock(
+            mock_service_cls,
+            update_registration=NotFoundException("Registration not found."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self.client.patch(
             "/organizers/me/tournaments/30/registrations/50",
@@ -282,15 +274,10 @@ class TestOrganizerRegistrationController(TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-class TestBatchCheckInController(TestCase):
+class TestBatchCheckInController(ApiTestCase):
     """The route the player screen uses to wave a whole field in at once"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _post(self, body: dict):
         """Call the batch check-in route with this body."""
@@ -303,14 +290,15 @@ class TestBatchCheckInController(TestCase):
         """Two lists, because "it worked" and "it was already like that" are
         different answers: the screen redraws the rows this call moved and
         leaves the rest alone."""
-        mock_service = MagicMock()
-        mock_service.check_in_registrations.return_value = BatchCheckIn(
-            checked_in=[_registration(status=RegistrationStatus.CHECKED_IN)],
-            already_checked_in=[
-                _registration(id=51, status=RegistrationStatus.CHECKED_IN)
-            ],
+        mock_service = service_mock(
+            mock_service_cls,
+            check_in_registrations=BatchCheckIn(
+                checked_in=[_registration(status=RegistrationStatus.CHECKED_IN)],
+                already_checked_in=[
+                    _registration(id=51, status=RegistrationStatus.CHECKED_IN)
+                ],
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self._post({"registrationIds": [50, 51]})
 
@@ -345,13 +333,14 @@ class TestBatchCheckInController(TestCase):
         """All or nothing, and the refusal carries the identifier the screen
         switches on plus the rows in the way. Matching the English sentence
         would break the Portuguese screen on the next rewording."""
-        mock_service = MagicMock()
-        mock_service.check_in_registrations.side_effect = ConflictException(
-            "1 of the 2 registrations cannot be checked in.",
-            reason="registrations_not_confirmed",
-            details={"refused": [{"registrationId": 51, "status": "cancelled"}]},
+        service_mock(
+            mock_service_cls,
+            check_in_registrations=ConflictException(
+                "1 of the 2 registrations cannot be checked in.",
+                reason="registrations_not_confirmed",
+                details={"refused": [{"registrationId": 51, "status": "cancelled"}]},
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self._post({"registrationIds": [50, 51]})
 
@@ -363,11 +352,12 @@ class TestBatchCheckInController(TestCase):
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_a_registration_of_another_tournament_answers_404(self, mock_service_cls):
         """Guessing registration ids does not reach another tournament"""
-        mock_service = MagicMock()
-        mock_service.check_in_registrations.side_effect = NotFoundException(
-            "Registration(s) 999 are not part of this tournament."
+        service_mock(
+            mock_service_cls,
+            check_in_registrations=NotFoundException(
+                "Registration(s) 999 are not part of this tournament."
+            ),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self._post({"registrationIds": [999]})
 
@@ -388,11 +378,10 @@ class TestBatchCheckInController(TestCase):
         """The two new fields of resultData are left out of every refusal that
         does not set them, so an error answered before they existed looks
         exactly as it did."""
-        mock_service = MagicMock()
-        mock_service.check_in_registrations.side_effect = NotFoundException(
-            "Registration not found."
+        service_mock(
+            mock_service_cls,
+            check_in_registrations=NotFoundException("Registration not found."),
         )
-        mock_service_cls.return_value = mock_service
 
         response = self._post({"registrationIds": [50]})
 

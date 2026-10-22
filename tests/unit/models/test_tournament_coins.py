@@ -131,17 +131,16 @@ class TestPlacementBonusCoins(TestCase):
 class TestCoinsFor(TestCase):
     """What one player takes home, which is the number that gets written"""
 
-    def test_a_player_who_placed_takes_participation_and_the_bonus(self):
-        """First place in a cup is 20 for playing plus 25 for winning"""
-        self.assertEqual(coins_for(TournamentCategory.CUP, 1), 45)
-
     def test_a_player_who_did_not_place_takes_participation_alone(self):
         """Finishing last is still a night spent playing"""
         self.assertEqual(coins_for(TournamentCategory.CUP), 20)
         self.assertEqual(coins_for(TournamentCategory.CUP, None), 20)
 
     def test_the_whole_table_of_a_cup(self):
-        """One place, one number, so the e2e can be read against it"""
+        """One place, one number, so the e2e can be read against it.
+
+        First place in a cup is the 20 for playing plus the 25 for winning.
+        """
         self.assertEqual(
             [coins_for(TournamentCategory.CUP, place) for place in range(1, 6)],
             [45, 35, 30, 25, 23],

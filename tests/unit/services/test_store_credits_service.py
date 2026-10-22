@@ -70,8 +70,13 @@ def _entry(**overrides) -> StoreCreditEntry:
     return StoreCreditEntry(**data)
 
 
-class TestPlayerStoreCredit(TestCase):
-    """The wallet and the statement, as the player reads them"""
+class _StoreCreditsServiceTestCase(TestCase):
+    """The service with its three repositories and the pictures mocked.
+
+    A store that exists and a player that exists, because that is the state
+    every one of these suites starts from; a suite that is about one of them
+    being missing says so itself.
+    """
 
     def setUp(self):
         self.repo = MagicMock()
@@ -79,8 +84,8 @@ class TestPlayerStoreCredit(TestCase):
         self.players_repo = MagicMock()
         self.images_service = MagicMock()
 
-        self.players_repo.get_by_user_id.return_value = PLAYER
-        self.images_service.exists.return_value = False
+        self.companies_repo.get_by_id.return_value = _company()
+        self.players_repo.get_by_id.return_value = PLAYER
 
         self.sut = StoreCreditsService(
             repo=self.repo,
@@ -88,6 +93,15 @@ class TestPlayerStoreCredit(TestCase):
             players_repo=self.players_repo,
             images_service=self.images_service,
         )
+
+
+class TestPlayerStoreCredit(_StoreCreditsServiceTestCase):
+    """The wallet and the statement, as the player reads them"""
+
+    def setUp(self):
+        super().setUp()
+        self.players_repo.get_by_user_id.return_value = PLAYER
+        self.images_service.exists.return_value = False
 
     def test_the_wallet_is_read_for_the_player_behind_the_account(self):
         """The token names a user; the credit belongs to their player row"""
@@ -146,23 +160,8 @@ class TestPlayerStoreCredit(TestCase):
             self.sut.list_my_entries(LOGGED_USER, company_id=10)
 
 
-class TestOrganizerStoreCredit(TestCase):
+class TestOrganizerStoreCredit(_StoreCreditsServiceTestCase):
     """The counter: who holds credit here, and what moved it"""
-
-    def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.players_repo = MagicMock()
-
-        self.companies_repo.get_by_id.return_value = _company()
-        self.players_repo.get_by_id.return_value = PLAYER
-
-        self.sut = StoreCreditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            players_repo=self.players_repo,
-            images_service=MagicMock(),
-        )
 
     def test_the_search_term_travels_to_the_repository(self):
         """Matching on a piece of the name is what the counter types"""
@@ -229,26 +228,14 @@ class TestOrganizerStoreCredit(TestCase):
             self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=40)
 
 
-class TestAddStoreCreditEntry(TestCase):
+class TestAddStoreCreditEntry(_StoreCreditsServiceTestCase):
     """Keying a movement in, which is the only way credit is ever spent"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.players_repo = MagicMock()
-
-        self.companies_repo.get_by_id.return_value = _company()
-        self.players_repo.get_by_id.return_value = PLAYER
+        super().setUp()
         self.repo.get_balance.return_value = 10000
         self.repo.add_entry.side_effect = lambda entry: entry.model_copy(
             update={"id": 500, "created_at": WHEN}
-        )
-
-        self.sut = StoreCreditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            players_repo=self.players_repo,
-            images_service=MagicMock(),
         )
 
     def _add(self, **overrides):
@@ -404,24 +391,8 @@ class TestAddStoreCreditEntry(TestCase):
         self.assertEqual(written.note, "Troca de carta avulsa")
 
 
-class TestStoreCreditCanUndo(TestCase):
+class TestStoreCreditCanUndo(_StoreCreditsServiceTestCase):
     """Which movement the counter is offered the undo arrow on"""
-
-    def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.players_repo = MagicMock()
-        self.images_service = MagicMock()
-
-        self.companies_repo.get_by_id.return_value = _company()
-        self.players_repo.get_by_id.return_value = PLAYER
-
-        self.sut = StoreCreditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            players_repo=self.players_repo,
-            images_service=self.images_service,
-        )
 
     def _statement(self, *entries) -> list:
         """Read the statement the counter sees, with the flag filled in."""
@@ -490,30 +461,17 @@ class TestStoreCreditCanUndo(TestCase):
         self.assertTrue(entry.can_undo)
 
 
-class TestStoreCreditUndo(TestCase):
+class TestStoreCreditUndo(_StoreCreditsServiceTestCase):
     """Taking the newest movement of a balance back"""
 
     def setUp(self):
-        self.repo = MagicMock()
-        self.companies_repo = MagicMock()
-        self.players_repo = MagicMock()
-        self.images_service = MagicMock()
-
-        self.companies_repo.get_by_id.return_value = _company()
-        self.players_repo.get_by_id.return_value = PLAYER
+        super().setUp()
         self.repo.get_entry.return_value = _entry(id=500, amount_cents=-2500)
         self.repo.get_last_entry_id.return_value = 500
         self.repo.add_reversal.return_value = _entry(
             id=501, amount_cents=2500, reason=StoreCreditReason.ADJUSTMENT
         )
         self.repo.get_balance.return_value = 7500
-
-        self.sut = StoreCreditsService(
-            repo=self.repo,
-            companies_repo=self.companies_repo,
-            players_repo=self.players_repo,
-            images_service=self.images_service,
-        )
 
     def _undo(self):
         """Take the movement this suite drives back."""

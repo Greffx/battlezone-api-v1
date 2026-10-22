@@ -80,13 +80,12 @@ class TestStoreCreditReason(TestCase):
             ],
         )
 
-    def test_the_tournament_reasons_are_not_offered_to_a_client(self):
-        """Only the close of a tournament writes them, never a request"""
-        self.assertNotIn(StoreCreditReason.TOURNAMENT_CASHBACK, CLIENT_REASONS)
-        self.assertNotIn(StoreCreditReason.TOURNAMENT_PRIZE, CLIENT_REASONS)
-
     def test_the_counter_has_exactly_three_reasons(self):
-        """Granting, spending and correcting: nothing else is keyed in"""
+        """Granting, spending and correcting: nothing else is keyed in.
+
+        Which is also what keeps the two tournament reasons out of it: only
+        the close of a tournament writes them, never a request.
+        """
         self.assertEqual(
             CLIENT_REASONS,
             {

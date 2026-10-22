@@ -2,32 +2,29 @@
 @module: test_plan_controller
 """
 from decimal import Decimal
-from unittest import TestCase
-from unittest.mock import MagicMock, patch
-
-from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 from application.domain.models.plan import Plan
-from main import app
+
+from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 
-class TestPlanController(TestCase):
+class TestPlanController(ApiTestCase):
     """Test class for the plans controller"""
-
-    def setUp(self):
-        self.client = TestClient(app)
 
     @patch("api.controllers.plan_controller.PlansService")
     def test_get_plans_is_public_and_camel_cased(self, mock_service_cls):
         """GET /plans needs no token and exposes the limit of each plan"""
-        mock_service = MagicMock()
-        mock_service.list_active.return_value = [
-            Plan(id=1, name="Normal", price=Decimal("39.00"), billing_period="monthly",
-                 company_limit=1, active=True),
-            Plan(id=3, name="Diamante", price=Decimal("199.00"), billing_period="monthly",
-                 company_limit=None, active=True),
-        ]
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_active=[
+                Plan(id=1, name="Normal", price=Decimal("39.00"), billing_period="monthly",
+                     company_limit=1, active=True),
+                Plan(id=3, name="Diamante", price=Decimal("199.00"), billing_period="monthly",
+                     company_limit=None, active=True),
+            ],
+        )
 
         response = self.client.get("/plans")
 

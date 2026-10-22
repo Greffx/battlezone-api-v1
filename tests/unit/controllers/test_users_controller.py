@@ -1,12 +1,9 @@
 """
 @module: test_users_controller
 """
-from unittest import TestCase
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
-
 from api.validation.user_auth import get_current_user
 from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
@@ -14,16 +11,20 @@ from main import app
 from api.controllers import user_controller
 from utils.exceptions.common_exceptions import UserException
 
+from tests.unit.unit_support import ApiTestCase
+
 @pytest.mark.usefixtures("activate_user")
-class TestUsersController(TestCase):
+class TestUsersController(ApiTestCase):
     """Test class for the users controller"""
 
     def setUp(self):
+        super().setUp()
         self.mock_service = MagicMock()
-        self.client = TestClient(app)
 
         user_controller.UsersService = lambda: self.mock_service
 
+        # The account comes off a fixture, which only exists once the class is
+        # set up, so this one override cannot be a class attribute.
         self.logged_user = User.model_validate(self.activate_user)
         app.dependency_overrides[get_current_user] = lambda: self.logged_user
 
@@ -199,7 +200,11 @@ class TestUsersController(TestCase):
         self.mock_service.delete_user.assert_called_once_with(user=self.logged_user)
 
     def test_resend_verification_success(self):
-        """POST /users/resend-verification answers 204 and triggers the resend"""
+        """POST /users/resend-verification answers 204 and triggers the resend
+
+        The 204 is what the route answers whatever the service found, which is
+        what keeps an unknown e-mail from being told apart from a known one.
+        """
         self.mock_service.resend_verification_email.return_value = None
 
         response = self.client.post(
@@ -210,16 +215,6 @@ class TestUsersController(TestCase):
         self.mock_service.resend_verification_email.assert_called_once_with(
             email="eduardo@example.com"
         )
-
-    def test_resend_verification_hides_unknown_account(self):
-        """Unknown email also answers 204, so account existence is not revealed"""
-        self.mock_service.resend_verification_email.return_value = None
-
-        response = self.client.post(
-            "/users/resend-verification", json={"email": "ninguem@example.com"}
-        )
-
-        self.assertEqual(response.status_code, 204)
 
     def test_resend_verification_rejects_invalid_email(self):
         """A malformed email never reaches the service"""

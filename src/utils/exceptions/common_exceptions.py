@@ -16,12 +16,6 @@ class CommonException(Exception):
         super().__init__(message)
 
 
-class ConfigException(CommonException):
-    """
-    Config Exception
-    """
-
-
 class RepositoryException(CommonException):
     """
     Repository Exception

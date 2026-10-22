@@ -8,10 +8,7 @@ entry left it. The reads and the plain writes are exercised through
 CompaniesService, which is where their rules live.
 """
 
-from unittest import TestCase
-from unittest.mock import MagicMock
 
-from application.domain.enums.audit_action import AuditAction
 from application.domain.enums.audit_entity import AuditEntity
 from application.domain.models.address import Address
 from application.domain.models.audit import AuditEntry
@@ -27,6 +24,8 @@ from infrastructure.db.queries.company_queries import (
 )
 from infrastructure.repositories.companies_repository import CompaniesRepository
 from utils.exceptions.common_exceptions import RepositoryException
+
+from tests.unit.unit_support import RepositoryTestCase
 
 ADDRESS = Address(
     street="Av Ipiranga 100", city="Porto Alegre", state="RS", zip_code="90160091"
@@ -70,19 +69,10 @@ def _reverted(field: str = "name") -> AuditEntry:
     )
 
 
-class TestCompaniesRepositoryAudit(TestCase):
+class TestCompaniesRepositoryAudit(RepositoryTestCase):
     """The log is written by the transaction that changes the store"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = CompaniesRepository(connection=self._conn_mock)
-
-    def _queries(self) -> list:
-        """Every query the cursor was given, in order."""
-        return [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+    repository = CompaniesRepository
 
     def _logged(self) -> list:
         """The parameters of every audit insert the cursor got."""
@@ -187,19 +177,10 @@ class TestCompaniesRepositoryAudit(TestCase):
         self.assertEqual(self._logged()[0]["action"], "deactivated")
 
 
-class TestCompaniesRepositoryUndo(TestCase):
+class TestCompaniesRepositoryUndo(RepositoryTestCase):
     """The two guarded writes an undo needs"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = CompaniesRepository(connection=self._conn_mock)
-
-    def _queries(self) -> list:
-        """Every query the cursor was given, in order."""
-        return [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+    repository = CompaniesRepository
 
     def test_a_store_that_is_still_inactive_comes_back_and_is_logged(self):
         """One transaction: the store is active and the log says who did it"""
@@ -307,11 +288,3 @@ class TestCompaniesRepositoryUndo(TestCase):
                     call()
 
         self._conn_mock.commit.assert_not_called()
-
-
-class TestRestoredFieldAction(TestCase):
-    """What the entry of an undo says it did"""
-
-    def test_the_entry_of_an_undo_is_a_reversal(self):
-        """Nothing is deleted: the undo is a line of the history too"""
-        self.assertEqual(_reverted().action, AuditAction.REVERTED)

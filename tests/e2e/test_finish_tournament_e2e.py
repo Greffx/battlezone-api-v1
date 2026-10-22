@@ -13,28 +13,18 @@ a run of this suite leaves the development database as it found it.
 import unittest
 from datetime import timedelta
 from typing import Optional
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
 from httpx import Response
 
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     PLAYER_EMAIL,
-    active_company_id,
-    auth_header,
+    E2ETestCase,
     database_available,
     player_totals,
-    purge_tournament,
     put_under_way,
-    restore_player_totals,
+    reschedule,
     seed_active_registrations,
-    shift_tournament_dates,
-    snapshot_player_totals,
-    tournament_payload,
 )
-from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
@@ -93,40 +83,15 @@ def registration_award(registration_id: int) -> Optional[dict]:
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestFinishTournamentE2E(TestCase):
+class TestFinishTournamentE2E(E2ETestCase):
     """The organizer closes the tournament and the standings become totals"""
 
+    snapshots_players = True
+
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.assertIn(registered.status_code, (200, 201), registered.text)
-        self.registration_id = registered.json()["id"]
+        super().setUp()
+        self.tournament_id = self.open_tournament()
+        self.registration_id = self.seat_player()
 
         # The cup floor, minus the player this suite drives.
         self.filler_ids = seed_active_registrations(
@@ -136,43 +101,6 @@ class TestFinishTournamentE2E(TestCase):
             raise unittest.SkipTest("not enough seeded players to reach the floor")
 
         self.before = player_totals(PLAYER_EMAIL)
-
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
-
-    def _move_to_the_past(self) -> None:
-        """Put the tournament two days behind, so its dates are all over.
-
-        The API refuses to create a tournament that started, which is right,
-        and the standings of a tournament are typed after it was played. The
-        dates alone never make it closable: that takes the start, and what
-        they clear is the two date requirements of the start route.
-        """
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
-        )
-
-    def _play_it(self) -> None:
-        """Walk the afternoon the organizer walks, up to the standings.
-
-        The dates go behind us, the field is ticked in and the start is
-        pressed: a tournament reading `in_progress`, which is the one state
-        whose standings can be typed. Every test here whose subject is what
-        closing pays starts from this, because the clock stopped being able
-        to say an afternoon happened.
-        """
-        self._move_to_the_past()
-
-        started = self._start_it()
-
-        self.assertEqual(started.status_code, 200, started.text)
 
     def _finish(self, placements: list) -> Response:
         """Call the closing route with these standings."""
@@ -194,12 +122,11 @@ class TestFinishTournamentE2E(TestCase):
         to get there, because the API rightly refuses to create a tournament
         that already began.
         """
-        now = datetime_utils.now()
-        shift_tournament_dates(
+        reschedule(
             self.tournament_id,
-            (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S"),
+            starts_in=-timedelta(hours=1),
+            ends_in=timedelta(hours=5),
+            closes_in=-timedelta(days=2),
         )
 
     def _start_it(self) -> Response:
@@ -213,6 +140,21 @@ class TestFinishTournamentE2E(TestCase):
         seat back is left out of the check-in instead of failing the batch.
         """
         return put_under_way(self.client, self.organizer, self.tournament_id)
+
+    def _play_it(self) -> None:
+        """Walk the afternoon the organizer walks, up to the standings.
+
+        The dates go behind us, the field is ticked in and the start is
+        pressed: a tournament reading `in_progress`, which is the one state
+        whose standings can be typed. Every test here whose subject is what
+        closing pays starts from this, because the clock stopped being able
+        to say an afternoon happened.
+        """
+        self.move_to_the_past()
+
+        started = self._start_it()
+
+        self.assertEqual(started.status_code, 200, started.text)
 
     def _my_row(self) -> dict:
         """The row of this tournament in the player's own registration list."""
@@ -239,18 +181,6 @@ class TestFinishTournamentE2E(TestCase):
         self.assertEqual(
             player_totals(PLAYER_EMAIL)["score"],
             self.before["score"] + FIRST_PLACE_POINTS_IN_A_CUP,
-        )
-
-    def test_finishing_pays_the_coins_of_the_placement(self):
-        """Winning a cup is 20 coins for playing plus the 25 of first place"""
-        self._play_it()
-
-        response = self._win_it()
-
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(
-            player_totals(PLAYER_EMAIL)["coins"],
-            self.before["coins"] + FIRST_PLACE_COINS_IN_A_CUP,
         )
 
     def test_the_registration_records_what_it_earned(self):
@@ -335,7 +265,7 @@ class TestFinishTournamentE2E(TestCase):
         the standings, and nothing pays points over an afternoon that never
         took place.
         """
-        self._move_to_the_past()
+        self.move_to_the_past()
 
         response = self._win_it()
 
@@ -481,45 +411,16 @@ class TestFinishTournamentE2E(TestCase):
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestFinishBelowTheFloorE2E(TestCase):
+class TestFinishBelowTheFloorE2E(E2ETestCase):
     """A turnout under the floor of its category mints nothing at all"""
 
+    snapshots_players = True
+
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.registration_id = registered.json()["id"]
-
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
-        )
+        super().setUp()
+        self.tournament_id = self.open_tournament()
+        self.registration_id = self.seat_player()
+        self.move_to_the_past()
 
         # A tournament of one player is still a tournament that was played,
         # and every test here closes it: the one seat checks in and the start
@@ -529,12 +430,6 @@ class TestFinishBelowTheFloorE2E(TestCase):
         self.assertEqual(started.status_code, 200, started.text)
 
         self.before = player_totals(PLAYER_EMAIL)
-
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
 
     def test_a_cup_of_one_player_pays_neither_points_nor_coins(self):
         """Nobody can mint a shop balance by closing a tournament of friends"""

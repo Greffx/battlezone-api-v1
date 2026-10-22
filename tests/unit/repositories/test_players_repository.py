@@ -3,11 +3,12 @@
 """
 
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 from application.domain.enums.card_game import CardGame
+from application.domain.models.user import User
 from infrastructure.db.queries.player_queries import (
     ADD_PLAYER_RESULT,
+    CREATE_PLAYER,
     GET_PLAYER_BY_ID,
     GET_PLAYER_POSITION,
     LIST_RANKING,
@@ -20,6 +21,8 @@ from infrastructure.db.queries.registration_queries import (
 from infrastructure.repositories.players_repository import PlayersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 RANKING_ROW = {
     "position": 1,
     "player_id": 2,
@@ -29,16 +32,14 @@ RANKING_ROW = {
 }
 
 
-class TestListRanking(TestCase):
+class TestListRanking(RepositoryTestCase):
     """The ranking is summed by the database, filters and all"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self._cursor_mock.fetchall.return_value = [RANKING_ROW]
+    repository = PlayersRepository
 
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.fetchall.return_value = [RANKING_ROW]
 
     def _params(self) -> dict:
         """The parameters the cursor was handed."""
@@ -64,7 +65,10 @@ class TestListRanking(TestCase):
         self.sut.list_ranking(limit=100, game=CardGame.MAGIC)
 
         self.assertEqual(self._params()["game"], "magic")
-        self.assertIsInstance(self._params()["game"], str)
+        # `assertIsInstance` cannot fail here: CardGame is a StrEnum, so a
+        # member passes it. The point of the test is that the member was left
+        # behind and only its value travelled.
+        self.assertIs(type(self._params()["game"]), str)
 
     def test_the_state_travels_as_it_arrived(self):
         """The two letters are compared against the address of the store"""
@@ -86,15 +90,10 @@ class TestListRanking(TestCase):
             self.sut.list_ranking(limit=100)
 
 
-class TestGetPosition(TestCase):
+class TestGetPosition(RepositoryTestCase):
     """The position a player reads about themselves"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def test_the_position_is_counted_over_the_unfiltered_ranking(self):
         """Their own screen shows one position, not one per game"""
@@ -111,7 +110,11 @@ class TestGetPosition(TestCase):
     def test_a_game_narrows_the_position_to_that_ranking(self):
         """The profile prints a place per game, and each one is the place the
         ranking shows with that filter on. The same statement answers both, so
-        there is no second way of counting for them to disagree about."""
+        there is no second way of counting for them to disagree about.
+
+        The game travels as its value, not as the enum member: the column
+        holds the string, and psycopg2 would otherwise send the Python repr of
+        the StrEnum member and match nothing at all."""
         self._cursor_mock.fetchone.return_value = {"position": 12}
 
         position = self.sut.get_position(player_id=4, game=CardGame.YUGIOH)
@@ -121,17 +124,12 @@ class TestGetPosition(TestCase):
             self._cursor_mock.execute.call_args.args[1],
             {"player_id": 4, "game": "yugioh", "state": None},
         )
-
-    def test_the_game_of_a_position_travels_as_its_value(self):
-        """The column holds the string, and psycopg2 would otherwise send the
-        Python repr of the StrEnum member and match nothing at all"""
-        self._cursor_mock.fetchone.return_value = {"position": 1}
-
-        self.sut.get_position(player_id=4, game=CardGame.MAGIC)
-
-        game = self._cursor_mock.execute.call_args.args[1]["game"]
-        self.assertEqual(game, "magic")
-        self.assertIsInstance(game, str)
+        # The equality above cannot fail on this: CardGame is a StrEnum, so
+        # the member compares equal to its own value. Only the type tells the
+        # two apart, which is the promise the docstring makes.
+        self.assertIs(
+            type(self._cursor_mock.execute.call_args.args[1]["game"]), str
+        )
 
     def test_a_player_who_has_not_scored_has_no_position(self):
         """The ranking lists who has points, so there is no place to report"""
@@ -147,15 +145,10 @@ class TestGetPosition(TestCase):
             self.sut.get_position(player_id=4)
 
 
-class TestListPositions(TestCase):
+class TestListPositions(RepositoryTestCase):
     """Every slice of the ranking a profile prints, read from the ranking"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def _games_asked(self) -> list:
         """The `game` parameter of every statement the cursor was handed."""
@@ -296,15 +289,10 @@ class TestRankingQueries(TestCase):
         self.assertIn("coins = coins + %(coins)s", ADD_PLAYER_RESULT)
 
 
-class TestGetPlayerById(TestCase):
+class TestGetPlayerById(RepositoryTestCase):
     """Reading one player by id, for the profile anyone can open"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def test_the_player_is_read_by_id(self):
         """The profile is opened by the id the ranking reports, not by the
@@ -349,18 +337,16 @@ class TestGetPlayerById(TestCase):
             self.sut.get_by_id(player_id=2)
 
 
-class TestSearchPlayersByName(TestCase):
+class TestSearchPlayersByName(RepositoryTestCase):
     """Finding a player by a piece of their name, without a login"""
 
+    repository = PlayersRepository
+
     def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        super().setUp()
         self._cursor_mock.fetchall.return_value = [
             {"player_id": 2, "name": "Daniel Zieppe", "score": 800, "position": 1}
         ]
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
 
     def _params(self) -> dict:
         """The parameters the cursor was handed."""
@@ -423,3 +409,91 @@ class TestSearchPlayersByName(TestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.search_by_name(term="dan", limit=10)
+
+
+class TestGetOrCreateByUser(RepositoryTestCase):
+    """The safety net that gives an account without a profile one
+
+    The signup now creates the player profile of whoever chooses "Jogador",
+    but this is what every account created before that still depends on — and
+    every account created by a client that does not send the account type.
+    It has to keep creating the profile on the first registration.
+    """
+
+    repository = PlayersRepository
+
+    def setUp(self):
+        super().setUp()
+        self.user = User(
+            id=7,
+            name="Gilson",
+            email="gilson@email.com",
+            phone="555199999999",
+            status=True,
+        )
+
+    def test_an_account_with_no_profile_still_gets_one(self):
+        """A registration is what turns those accounts into players
+
+        Four accounts in development have no profile at all, and no migration
+        is going to give them one: they get it here, the first time they sign
+        up for a tournament.
+        """
+        self._cursor_mock.fetchone.side_effect = [None, {"id": 42}]
+
+        player = self.sut.get_or_create_by_user(user=self.user)
+
+        self.assertEqual(player.id, 42)
+        self.assertEqual(player.user_id, self.user.id)
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args[1],
+            {
+                "user_id": self.user.id,
+                "name": self.user.name,
+                "email": self.user.email,
+                "phone": self.user.phone,
+            },
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_profile_it_creates_starts_on_zero(self):
+        """A profile created mid-flight must not hand out points
+
+        Both doors into the player table leave the totals to the column
+        defaults, so it makes no difference to the ranking whether a profile
+        was born at signup or at the first registration.
+        """
+        self._cursor_mock.fetchone.side_effect = [None, {"id": 42}]
+
+        player = self.sut.get_or_create_by_user(user=self.user)
+
+        self.assertEqual(player.score, 0)
+        self.assertEqual(player.wins, 0)
+        self.assertEqual(player.coins, 0)
+        self.assertNotIn("score", CREATE_PLAYER)
+        self.assertNotIn("wins", CREATE_PLAYER)
+        self.assertNotIn("coins", CREATE_PLAYER)
+
+    def test_an_account_that_already_plays_is_not_given_a_second_profile(self):
+        """Signing up as a player at the door must not duplicate the row
+
+        An account created through the new signup arrives here with a profile
+        already, and every later registration goes through this method.
+        """
+        self._cursor_mock.fetchone.return_value = {
+            "id": 42,
+            "user_id": 7,
+            "name": "Gilson",
+            "email": "gilson@email.com",
+            "phone": "555199999999",
+            "score": 300,
+            "wins": 1,
+            "coins": 50,
+        }
+
+        player = self.sut.get_or_create_by_user(user=self.user)
+
+        self.assertEqual(player.id, 42)
+        self.assertEqual(player.score, 300)
+        self._cursor_mock.execute.assert_called_once()
+        self._conn_mock.commit.assert_not_called()

@@ -29,19 +29,12 @@ it.
 """
 
 import unittest
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
-
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     PLAYER_EMAIL,
-    active_company_id,
+    E2ETestCase,
     auth_header,
     database_available,
-    purge_tournament,
-    tournament_payload,
 )
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
@@ -49,8 +42,11 @@ from utils.sql_db_utils import DbUtils
 HAS_DATABASE = database_available()
 
 
-def seat_player(tournament_id: int, player_id: int, *, status: str) -> int:
+def seat_player_row(tournament_id: int, player_id: int, *, status: str) -> int:
     """Put one player in a tournament, in the status the test needs.
+
+    Straight through SQL: what is under test is what the listing reads, and
+    the seeded players have no password this suite could sign them in with.
 
     Args:
         tournament_id (int): tournament the registration belongs to
@@ -95,17 +91,11 @@ def seat_player(tournament_id: int, player_id: int, *, status: str) -> int:
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestOrganizerRegistrationsRankingE2E(TestCase):
+class TestOrganizerRegistrationsRankingE2E(E2ETestCase):
     """The RANKING column of the organizer's list of who signed up"""
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.tournament_id = None
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+        super().setUp()
 
         me = self.client.get("/players/me", headers=auth_header(PLAYER_EMAIL))
         if me.status_code != 200:
@@ -123,17 +113,7 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         # name without reading the ranking again.
         self.scorer = ranking[0]
 
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-    def tearDown(self):
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
+        self.tournament_id = self.create_tournament()
 
     def _ranking(self) -> list:
         """The public ranking, read without a token."""
@@ -169,7 +149,7 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         same place in the public table. One fragment counts both, so the two
         cannot drift: a second ordering written for this screen would answer
         its own number the first time the tie-breaking rules changed."""
-        seat_player(self.tournament_id, self.scorer["playerId"], status="confirmed")
+        seat_player_row(self.tournament_id, self.scorer["playerId"], status="confirmed")
 
         row = self._row_of(self.scorer["playerId"])
 
@@ -188,7 +168,7 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         between a list of who signed up and a list of who has points. Most of
         a field has never placed in anything; they are on the list, with a
         null position the screen prints as "sem ranking"."""
-        seat_player(self.tournament_id, self.unranked_id, status="confirmed")
+        seat_player_row(self.tournament_id, self.unranked_id, status="confirmed")
 
         row = self._row_of(self.unranked_id)
 
@@ -199,8 +179,8 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         """The two cases together, which is what an organizer actually opens:
         a tournament is a handful of ranked players and a crowd of newcomers,
         and all of them have to be in the one list the screen draws."""
-        seat_player(self.tournament_id, self.scorer["playerId"], status="confirmed")
-        seat_player(self.tournament_id, self.unranked_id, status="confirmed")
+        seat_player_row(self.tournament_id, self.scorer["playerId"], status="confirmed")
+        seat_player_row(self.tournament_id, self.unranked_id, status="confirmed")
 
         positions = {
             row["playerId"]: row["playerPosition"] for row in self._registrations()
@@ -215,8 +195,8 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         it changed nothing else about it: the organizer still opens the
         waitlist and the confirmed players separately, and each of those rows
         still carries its position."""
-        seat_player(self.tournament_id, self.scorer["playerId"], status="waitlisted")
-        seat_player(self.tournament_id, self.unranked_id, status="confirmed")
+        seat_player_row(self.tournament_id, self.scorer["playerId"], status="waitlisted")
+        seat_player_row(self.tournament_id, self.unranked_id, status="confirmed")
 
         waitlisted = self._registrations("waitlisted")
         confirmed = self._registrations("confirmed")
@@ -232,7 +212,7 @@ class TestOrganizerRegistrationsRankingE2E(TestCase):
         reading their own tournament and they have to be able to reach the
         people in it, which is why the e-mail and the phone are here and in no
         public answer."""
-        seat_player(self.tournament_id, self.unranked_id, status="confirmed")
+        seat_player_row(self.tournament_id, self.unranked_id, status="confirmed")
 
         row = self._row_of(self.unranked_id)
 

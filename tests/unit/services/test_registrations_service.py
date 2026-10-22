@@ -185,6 +185,23 @@ class TestRegistrationsService(TestCase):
         """Answer what the repository would answer after reviving a row."""
         return _registration(id=registration_id, status=status, registered_at=registered_at)
 
+    def _update(self, status: RegistrationStatus, registration_id: int = 50):
+        """Have the organizer move one registration of the tournament.
+
+        Args:
+            status (RegistrationStatus): status the organizer is setting
+            registration_id (int): registration being moved
+        Returns:
+            Registration: the row as stored
+        """
+        return self.sut.update_registration(
+            ORGANIZER,
+            tournament_id=TOURNAMENT_ID,
+            registration_id=registration_id,
+            status=status,
+            tasks=self.tasks,
+        )
+
     def test_register_with_a_free_seat(self):
         """A tournament with room answers a confirmed registration"""
         result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
@@ -611,13 +628,7 @@ class TestRegistrationsService(TestCase):
         """Check-in moves a confirmed player, and frees no seat"""
         self.repo.get_by_id.return_value = _registration()
 
-        result = self.sut.update_registration(
-            ORGANIZER,
-            tournament_id=TOURNAMENT_ID,
-            registration_id=50,
-            status=RegistrationStatus.CHECKED_IN,
-            tasks=self.tasks,
-        )
+        result = self._update(RegistrationStatus.CHECKED_IN)
 
         self.assertEqual(result.status, RegistrationStatus.CHECKED_IN)
         self.repo.list_waitlisted.assert_not_called()
@@ -629,13 +640,7 @@ class TestRegistrationsService(TestCase):
         )
 
         with self.assertRaises(ConflictException):
-            self.sut.update_registration(
-                ORGANIZER,
-                tournament_id=TOURNAMENT_ID,
-                registration_id=50,
-                status=RegistrationStatus.CHECKED_IN,
-                tasks=self.tasks,
-            )
+            self._update(RegistrationStatus.CHECKED_IN)
 
         self.repo.update_status.assert_not_called()
 
@@ -644,13 +649,7 @@ class TestRegistrationsService(TestCase):
         self.repo.get_by_id.return_value = _registration()
         self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
 
-        result = self.sut.update_registration(
-            ORGANIZER,
-            tournament_id=TOURNAMENT_ID,
-            registration_id=50,
-            status=RegistrationStatus.CANCELLED,
-            tasks=self.tasks,
-        )
+        result = self._update(RegistrationStatus.CANCELLED)
 
         self.assertEqual(result.status, RegistrationStatus.CANCELLED)
         self.assertEqual(self.notifications_service.notify.call_count, 2)
@@ -661,50 +660,26 @@ class TestRegistrationsService(TestCase):
         self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CANCELLED)
 
         with self.assertRaises(ConflictException):
-            self.sut.update_registration(
-                ORGANIZER,
-                tournament_id=TOURNAMENT_ID,
-                registration_id=50,
-                status=RegistrationStatus.CANCELLED,
-                tasks=self.tasks,
-            )
+            self._update(RegistrationStatus.CANCELLED)
 
     def test_update_registration_of_another_tournament(self):
         """A registration of another tournament answers 404"""
         self.repo.get_by_id.return_value = _registration(tournament_id=999)
 
         with self.assertRaises(NotFoundException):
-            self.sut.update_registration(
-                ORGANIZER,
-                tournament_id=TOURNAMENT_ID,
-                registration_id=50,
-                status=RegistrationStatus.CHECKED_IN,
-                tasks=self.tasks,
-            )
+            self._update(RegistrationStatus.CHECKED_IN)
 
     def test_update_registration_that_does_not_exist(self):
         """A missing registration answers 404"""
         self.repo.get_by_id.return_value = None
 
         with self.assertRaises(NotFoundException):
-            self.sut.update_registration(
-                ORGANIZER,
-                tournament_id=TOURNAMENT_ID,
-                registration_id=50,
-                status=RegistrationStatus.CHECKED_IN,
-                tasks=self.tasks,
-            )
+            self._update(RegistrationStatus.CHECKED_IN)
 
     def test_update_registration_with_a_status_the_organizer_cannot_set(self):
         """The organizer does not hold seats for players"""
         with self.assertRaises(ConflictException):
-            self.sut.update_registration(
-                ORGANIZER,
-                tournament_id=TOURNAMENT_ID,
-                registration_id=50,
-                status=RegistrationStatus.HELD,
-                tasks=self.tasks,
-            )
+            self._update(RegistrationStatus.HELD)
 
         self.repo.get_by_id.assert_not_called()
 

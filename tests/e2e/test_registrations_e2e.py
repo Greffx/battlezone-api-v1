@@ -13,14 +13,15 @@ from fastapi.testclient import TestClient
 
 from main import app
 from tests.e2e.e2e_support import (
+    NO_ACTIVE_COMPANY,
     ORGANIZER_EMAIL,
     PLAYER_EMAIL,
     active_company_id,
     auth_header,
     database_available,
+    open_tournament,
     purge_player_registrations,
     purge_tournament,
-    tournament_payload,
 )
 
 HAS_DATABASE = database_available()
@@ -40,21 +41,9 @@ class TestRegistrationsE2E(TestCase):
 
         company_id = active_company_id()
         if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+            raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
-        created = cls.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=cls.organizer,
-        )
-        assert created.status_code == 201, created.text
-        cls.tournament_id = created.json()["id"]
-
-        published = cls.client.post(
-            f"/organizers/me/tournaments/{cls.tournament_id}/publish",
-            headers=cls.organizer,
-        )
-        assert published.status_code == 200, published.text
+        cls.tournament_id = open_tournament(cls.client, cls.organizer, company_id)
 
     @classmethod
     def tearDownClass(cls):
@@ -237,7 +226,11 @@ class TestRegistrationsE2E(TestCase):
         self.assertEqual(again.json()["status"], "confirmed")
 
     def test_an_organizer_cannot_sign_up(self):
-        """The two profiles are exclusive, and the API is where that holds"""
+        """The two profiles are exclusive, and the API is where that holds.
+
+        It is also the only door into the field a closing tournament pays, and
+        it is shut: an organizer has no player row to credit.
+        """
         response = self.client.post(
             f"/tournaments/{self.tournament_id}/registrations",
             headers=self.organizer,

@@ -3,16 +3,16 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
-from unittest.mock import MagicMock, patch
-
-from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
 from application.domain.enums.notification_type import NotificationType
 from application.domain.models.notification import Notification
 from application.domain.models.user import User
 from main import app
+
+from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -38,15 +38,10 @@ def _notification(**overrides) -> Notification:
     return Notification(**data)
 
 
-class TestNotificationController(TestCase):
+class TestNotificationController(ApiTestCase):
     """Test class for the bell of the logged-in user"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_every_route_requires_a_token(self, mock_service_cls):
@@ -64,10 +59,11 @@ class TestNotificationController(TestCase):
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_get_my_notifications_success(self, mock_service_cls):
         """GET answers the notifications and the badge in one request"""
-        mock_service = MagicMock()
-        mock_service.list_my_notifications.return_value = [_notification()]
-        mock_service.count_unread.return_value = 1
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(
+            mock_service_cls,
+            list_my_notifications=[_notification()],
+            count_unread=1,
+        )
 
         response = self.client.get("/notifications/me")
 
@@ -85,10 +81,7 @@ class TestNotificationController(TestCase):
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_get_my_notifications_forwards_the_page(self, mock_service_cls):
         """The page travels to the service already typed"""
-        mock_service = MagicMock()
-        mock_service.list_my_notifications.return_value = []
-        mock_service.count_unread.return_value = 0
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, list_my_notifications=[], count_unread=0)
 
         response = self.client.get("/notifications/me?page=2&pageSize=5")
 
@@ -107,12 +100,11 @@ class TestNotificationController(TestCase):
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_get_my_notifications_already_read(self, mock_service_cls):
         """A read notification carries the moment it was opened"""
-        mock_service = MagicMock()
-        mock_service.list_my_notifications.return_value = [
-            _notification(read_at=datetime(2099, 9, 2, 8))
-        ]
-        mock_service.count_unread.return_value = 0
-        mock_service_cls.return_value = mock_service
+        service_mock(
+            mock_service_cls,
+            list_my_notifications=[_notification(read_at=datetime(2099, 9, 2, 8))],
+            count_unread=0,
+        )
 
         body = self.client.get("/notifications/me").json()
 
@@ -122,9 +114,7 @@ class TestNotificationController(TestCase):
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_post_notifications_read_success(self, mock_service_cls):
         """POST answers how many notifications were still unread"""
-        mock_service = MagicMock()
-        mock_service.mark_all_as_read.return_value = 3
-        mock_service_cls.return_value = mock_service
+        mock_service = service_mock(mock_service_cls, mark_all_as_read=3)
 
         response = self.client.post("/notifications/me/read")
 

@@ -14,12 +14,14 @@ from fastapi.testclient import TestClient
 
 from main import app
 from tests.e2e.e2e_support import (
+    NO_ACTIVE_COMPANY,
     ORGANIZER_EMAIL,
     active_company_id,
     auth_header,
     database_available,
     purge_tournament,
     shift_tournament_dates,
+    stamp,
     tournament_payload,
 )
 from utils import datetime_utils
@@ -41,7 +43,7 @@ class TestPublicListingE2E(TestCase):
 
         cls.company_id = active_company_id()
         if cls.company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+            raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
     @classmethod
     def tearDownClass(cls):
@@ -68,11 +70,6 @@ class TestPublicListingE2E(TestCase):
             self.assertEqual(published.status_code, 200, published.text)
 
         return tournament_id
-
-    @staticmethod
-    def _stamp(moment):
-        """Format a moment the way the columns store it: local, no zone."""
-        return moment.strftime("%Y-%m-%dT%H:%M:%S")
 
     def _listed_ids(self, **params):
         response = self.client.get("/tournaments", params=params)
@@ -118,9 +115,9 @@ class TestPublicListingE2E(TestCase):
         now = datetime_utils.now()
         shift_tournament_dates(
             tournament_id,
-            starts_at=self._stamp(now + timedelta(hours=2)),
-            ends_at=self._stamp(now + timedelta(hours=8)),
-            registration_closes_at=self._stamp(now - timedelta(hours=1)),
+            starts_at=stamp(now + timedelta(hours=2)),
+            ends_at=stamp(now + timedelta(hours=8)),
+            registration_closes_at=stamp(now - timedelta(hours=1)),
         )
 
         self.assertNotIn(tournament_id, self._listed_ids())
@@ -133,9 +130,9 @@ class TestPublicListingE2E(TestCase):
         now = datetime_utils.now()
         shift_tournament_dates(
             tournament_id,
-            starts_at=self._stamp(now - timedelta(hours=1)),
-            ends_at=self._stamp(now + timedelta(hours=5)),
-            registration_closes_at=self._stamp(now - timedelta(days=2)),
+            starts_at=stamp(now - timedelta(hours=1)),
+            ends_at=stamp(now + timedelta(hours=5)),
+            registration_closes_at=stamp(now - timedelta(days=2)),
         )
 
         self.assertNotIn(tournament_id, self._listed_ids())
@@ -147,9 +144,9 @@ class TestPublicListingE2E(TestCase):
         now = datetime_utils.now()
         shift_tournament_dates(
             tournament_id,
-            starts_at=self._stamp(now - timedelta(days=2)),
-            ends_at=self._stamp(now - timedelta(days=1)),
-            registration_closes_at=self._stamp(now - timedelta(days=3)),
+            starts_at=stamp(now - timedelta(days=2)),
+            ends_at=stamp(now - timedelta(days=1)),
+            registration_closes_at=stamp(now - timedelta(days=3)),
         )
 
         self.assertNotIn(tournament_id, self._listed_ids())

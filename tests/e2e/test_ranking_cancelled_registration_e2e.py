@@ -25,19 +25,12 @@ is ever written, so a run leaves the development database as it found it.
 """
 
 import unittest
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
-
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     PLAYER_EMAIL,
-    active_company_id,
+    E2ETestCase,
     auth_header,
     database_available,
-    purge_tournament,
-    tournament_payload,
 )
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
@@ -140,17 +133,11 @@ def seed_award(
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestCancelledRegistrationInRankingE2E(TestCase):
+class TestCancelledRegistrationInRankingE2E(E2ETestCase):
     """A seat given back pays no points, wins nothing and moves nobody"""
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.tournament_id = None
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+        super().setUp()
 
         me = self.client.get("/players/me", headers=auth_header(PLAYER_EMAIL))
         if me.status_code != 200:
@@ -168,19 +155,8 @@ class TestCancelledRegistrationInRankingE2E(TestCase):
         # ranking that counted it would have to reorder the whole list.
         self.scorer = self.ranking_before[-1]
 
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
+        self.tournament_id = self.create_tournament()
         finish_tournament(self.tournament_id)
-
-    def tearDown(self):
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
 
     def _ranking(self) -> list:
         """The public ranking, read without a token."""

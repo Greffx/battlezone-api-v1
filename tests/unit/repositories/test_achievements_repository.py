@@ -4,11 +4,12 @@
 
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 from infrastructure.db.queries.achievement_queries import LIST_ACHIEVEMENTS_BY_PLAYER
 from infrastructure.repositories.achievements_repository import AchievementsRepository
 from utils.exceptions.common_exceptions import RepositoryException
+
+from tests.unit.unit_support import RepositoryTestCase
 
 ACHIEVEMENT_ROW = {
     "id": 4,
@@ -19,15 +20,10 @@ ACHIEVEMENT_ROW = {
 }
 
 
-class TestListByPlayer(TestCase):
+class TestListByPlayer(RepositoryTestCase):
     """The badges a public profile draws, read from the table that holds them"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = AchievementsRepository(connection=self._conn_mock)
+    repository = AchievementsRepository
 
     def test_the_badges_are_read_with_the_player_alone(self):
         """One player, one named parameter: the profile already knows who it

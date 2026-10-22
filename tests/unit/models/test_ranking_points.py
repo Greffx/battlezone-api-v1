@@ -60,13 +60,12 @@ class TestRankingPoints(TestCase):
         self.assertEqual(PLACEMENT_BASE_POINTS, {1: 100, 2: 70, 3: 50, 4: 35, 5: 25})
         self.assertEqual((MIN_PLACEMENT, MAX_PLACEMENT), (1, 5))
 
-    def test_the_category_multiplies_the_base(self):
-        """The two examples the rule is written with"""
-        self.assertEqual(points_for(TournamentCategory.CUP, 1), 200)
-        self.assertEqual(points_for(TournamentCategory.REGIONAL, 5), 75)
-
     def test_a_regional_is_worth_three_times_the_base(self):
-        """Weight 3.0 lands on whole points at every placement"""
+        """Weight 3.0 lands on whole points at every placement.
+
+        The category is what multiplies the base, and these are the numbers
+        the rule was written with: a fifth place in a regional is 75.
+        """
         self.assertEqual(
             [points_for(TournamentCategory.REGIONAL, p) for p in range(1, 6)],
             [300, 210, 150, 105, 75],
