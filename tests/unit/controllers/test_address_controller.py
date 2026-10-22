@@ -2,10 +2,7 @@
 @module: test_address_controller
 """
 
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
 from application.domain.models.address import Address
@@ -17,6 +14,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -34,15 +32,10 @@ ADDRESS = Address(
 )
 
 
-class TestAddressController(TestCase):
+class TestAddressController(ApiTestCase):
     """Test class for the addresses controller"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @patch("api.controllers.address_controller.AddressesService")
     def test_get_address_by_zip_code(self, mock_service_cls):

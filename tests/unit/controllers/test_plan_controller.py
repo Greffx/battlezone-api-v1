@@ -2,22 +2,16 @@
 @module: test_plan_controller
 """
 from decimal import Decimal
-from unittest import TestCase
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-
 from application.domain.models.plan import Plan
-from main import app
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 
-class TestPlanController(TestCase):
+class TestPlanController(ApiTestCase):
     """Test class for the plans controller"""
-
-    def setUp(self):
-        self.client = TestClient(app)
 
     @patch("api.controllers.plan_controller.PlansService")
     def test_get_plans_is_public_and_camel_cased(self, mock_service_cls):

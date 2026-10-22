@@ -3,8 +3,6 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,19 +11,16 @@ from application.domain.models.notification import Notification
 from infrastructure.repositories.notifications_repository import NotificationsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 NOW = datetime(2099, 10, 1, 12)
 
 
 @pytest.mark.usefixtures("notification_row")
-class TestNotificationsRepository(TestCase):
+class TestNotificationsRepository(RepositoryTestCase):
     """Tests for NotificationsRepository"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = NotificationsRepository(connection=self._conn_mock)
+    repository = NotificationsRepository
 
     def test_create_notification_success(self):
         """Create inserts, reloads the row and commits"""

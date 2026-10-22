@@ -3,7 +3,6 @@
 """
 
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.user import User
@@ -22,6 +21,8 @@ from infrastructure.db.queries.registration_queries import (
 from infrastructure.repositories.players_repository import PlayersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 RANKING_ROW = {
     "position": 1,
     "player_id": 2,
@@ -31,16 +32,14 @@ RANKING_ROW = {
 }
 
 
-class TestListRanking(TestCase):
+class TestListRanking(RepositoryTestCase):
     """The ranking is summed by the database, filters and all"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self._cursor_mock.fetchall.return_value = [RANKING_ROW]
+    repository = PlayersRepository
 
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.fetchall.return_value = [RANKING_ROW]
 
     def _params(self) -> dict:
         """The parameters the cursor was handed."""
@@ -88,15 +87,10 @@ class TestListRanking(TestCase):
             self.sut.list_ranking(limit=100)
 
 
-class TestGetPosition(TestCase):
+class TestGetPosition(RepositoryTestCase):
     """The position a player reads about themselves"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def test_the_position_is_counted_over_the_unfiltered_ranking(self):
         """Their own screen shows one position, not one per game"""
@@ -149,15 +143,10 @@ class TestGetPosition(TestCase):
             self.sut.get_position(player_id=4)
 
 
-class TestListPositions(TestCase):
+class TestListPositions(RepositoryTestCase):
     """Every slice of the ranking a profile prints, read from the ranking"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def _games_asked(self) -> list:
         """The `game` parameter of every statement the cursor was handed."""
@@ -298,15 +287,10 @@ class TestRankingQueries(TestCase):
         self.assertIn("coins = coins + %(coins)s", ADD_PLAYER_RESULT)
 
 
-class TestGetPlayerById(TestCase):
+class TestGetPlayerById(RepositoryTestCase):
     """Reading one player by id, for the profile anyone can open"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
+    repository = PlayersRepository
 
     def test_the_player_is_read_by_id(self):
         """The profile is opened by the id the ranking reports, not by the
@@ -351,18 +335,16 @@ class TestGetPlayerById(TestCase):
             self.sut.get_by_id(player_id=2)
 
 
-class TestSearchPlayersByName(TestCase):
+class TestSearchPlayersByName(RepositoryTestCase):
     """Finding a player by a piece of their name, without a login"""
 
+    repository = PlayersRepository
+
     def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        super().setUp()
         self._cursor_mock.fetchall.return_value = [
             {"player_id": 2, "name": "Daniel Zieppe", "score": 800, "position": 1}
         ]
-
-        self.sut = PlayersRepository(connection=self._conn_mock)
 
     def _params(self) -> dict:
         """The parameters the cursor was handed."""

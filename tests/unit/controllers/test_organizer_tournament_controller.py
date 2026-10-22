@@ -3,10 +3,7 @@
 """
 
 from datetime import datetime, timedelta
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
@@ -31,6 +28,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -109,15 +107,10 @@ def _tournament(**overrides) -> Tournament:
     return Tournament(**data)
 
 
-class TestOrganizerTournamentController(TestCase):
+class TestOrganizerTournamentController(ApiTestCase):
     """Test class for the organizer side of tournaments"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _call_every_route(self, headers: dict = None) -> list:
         """Hit every organizer route once and collect the status codes."""
@@ -532,15 +525,10 @@ class TestOrganizerTournamentController(TestCase):
         )
 
 
-class TestFinishTournamentRoute(TestCase):
+class TestFinishTournamentRoute(ApiTestCase):
     """POST /organizers/me/tournaments/{id}/finish"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     @staticmethod
     def _finished() -> Tournament:
@@ -700,15 +688,10 @@ class TestFinishTournamentRoute(TestCase):
         mock_service_cls.assert_not_called()
 
 
-class TestStoredStatus(TestCase):
+class TestStoredStatus(ApiTestCase):
     """The pair of statuses the organizer screen reads the rules from"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_a_tournament_whose_dates_passed_reads_closed_and_not_finished(
@@ -775,7 +758,7 @@ class TestStoredStatus(TestCase):
         self.assertEqual(response.json()["status"], "draft")
         self.assertEqual(response.json()["storedStatus"], "draft")
 
-class TestStartTournamentRoute(TestCase):
+class TestStartTournamentRoute(ApiTestCase):
     """POST /organizers/me/tournaments/{id}/start
 
     The route that writes `in_progress`. Everything here is about what the
@@ -784,12 +767,7 @@ class TestStartTournamentRoute(TestCase):
     the numbers, not only a sentence.
     """
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _post(self):
         """Call the start route."""

@@ -3,10 +3,7 @@
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
 from application.domain.models.address import Address
@@ -20,6 +17,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -59,15 +57,10 @@ def _company(**overrides) -> Company:
     return Company(**data)
 
 
-class TestCompanyController(TestCase):
+class TestCompanyController(ApiTestCase):
     """Test class for the companies controller"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     def test_post_company_requires_a_token(self):
         """Without the Authorization header the endpoint answers 401"""
@@ -198,16 +191,13 @@ class TestCompanyController(TestCase):
         self.assertEqual(response.status_code, 409)
 
 
-class TestGetCompanyImage(TestCase):
+class TestGetCompanyImage(ApiTestCase):
     """The picture of a store, served to anybody"""
 
     def setUp(self):
-        self.client = TestClient(app)
+        super().setUp()
         self._folder = TemporaryDirectory()
         self.addCleanup(self._folder.cleanup)
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_the_picture_needs_no_token(self, images_class):

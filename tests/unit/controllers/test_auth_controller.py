@@ -2,25 +2,23 @@
 @module: test_auth_controller
 """
 
-from unittest import TestCase
 from unittest.mock import MagicMock
 
-from fastapi.testclient import TestClient
-
 from api.controllers import auth_controller
-from main import app
 from utils.exceptions.common_exceptions import (
     EmailNotVerifiedException,
     UserException,
 )
 
+from tests.unit.unit_support import ApiTestCase
 
-class TestAuthController(TestCase):
+
+class TestAuthController(ApiTestCase):
     """Tests for the auth controller"""
 
     def setUp(self):
+        super().setUp()
         self.mock_service = MagicMock()
-        self.client = TestClient(app)
 
         auth_controller.UsersService = lambda: self.mock_service
 

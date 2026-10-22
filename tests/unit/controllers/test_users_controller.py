@@ -1,12 +1,9 @@
 """
 @module: test_users_controller
 """
-from unittest import TestCase
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
-
 from api.validation.user_auth import get_current_user
 from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
@@ -14,16 +11,20 @@ from main import app
 from api.controllers import user_controller
 from utils.exceptions.common_exceptions import UserException
 
+from tests.unit.unit_support import ApiTestCase
+
 @pytest.mark.usefixtures("activate_user")
-class TestUsersController(TestCase):
+class TestUsersController(ApiTestCase):
     """Test class for the users controller"""
 
     def setUp(self):
+        super().setUp()
         self.mock_service = MagicMock()
-        self.client = TestClient(app)
 
         user_controller.UsersService = lambda: self.mock_service
 
+        # The account comes off a fixture, which only exists once the class is
+        # set up, so this one override cannot be a class attribute.
         self.logged_user = User.model_validate(self.activate_user)
         app.dependency_overrides[get_current_user] = lambda: self.logged_user
 

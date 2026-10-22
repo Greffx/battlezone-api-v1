@@ -2,8 +2,6 @@
 @module: test_subscriptions_repository
 """
 
-from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,6 +14,8 @@ from infrastructure.repositories.subscriptions_repository import (
 )
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 
 @pytest.mark.usefixtures(
     "user",
@@ -24,20 +24,13 @@ from utils.exceptions.common_exceptions import RepositoryException
     "subscription",
     "subscription_with_joins"
 )
-class TestSubscriptionsRepository(TestCase):
+class TestSubscriptionsRepository(RepositoryTestCase):
     """Tests for SubscriptionsRepository"""
 
+    repository = SubscriptionsRepository
+
     def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-
-        self._conn_mock.cursor.return_value.__enter__.return_value = (
-            self._cursor_mock
-        )
-
-        self.sut = SubscriptionsRepository(
-            connection=self._conn_mock
-        )
+        super().setUp()
 
         self.plan = Plan(**self.plan)
         self.organizer = Organizer(**self.organizer)

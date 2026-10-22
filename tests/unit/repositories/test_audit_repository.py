@@ -27,6 +27,8 @@ from infrastructure.repositories.audit_repository import (
 )
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 WHEN = datetime(2026, 3, 1, 19, 30)
 
 
@@ -48,23 +50,10 @@ def _entry_row(**overrides) -> dict:
     return row
 
 
-class TestAuditRepository(TestCase):
+class TestAuditRepository(RepositoryTestCase):
     """Tests for AuditRepository"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = AuditRepository(connection=self._conn_mock)
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
+    repository = AuditRepository
 
     def test_get_by_id_reads_the_entry_with_the_name_behind_it(self):
         """An id answers nothing: the screen asks who did this"""

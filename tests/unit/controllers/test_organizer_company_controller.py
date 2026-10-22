@@ -3,10 +3,7 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.audit_action import AuditAction
@@ -27,6 +24,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 ORGANIZER = Organizer(id=7, user_id=1, name="Matheus", email="matheus@example.com")
 WHEN = datetime(2026, 3, 1, 19, 30)
@@ -70,15 +68,10 @@ def _entry(**overrides) -> StoreCreditEntry:
     return StoreCreditEntry(**data)
 
 
-class TestOrganizerCompanyCreditsController(TestCase):
+class TestOrganizerCompanyCreditsController(ApiTestCase):
     """The counter endpoints: looking credit up and moving it"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     def test_the_credits_listing_requires_a_token(self):
         """Without the guard the endpoint answers 401"""
@@ -245,15 +238,10 @@ class TestOrganizerCompanyCreditsController(TestCase):
         self.assertEqual(response.status_code, 422)
 
 
-class TestOrganizerCompanyImageController(TestCase):
+class TestOrganizerCompanyImageController(ApiTestCase):
     """Uploading the picture of a store"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
     @patch("api.controllers.organizer_company_controller.CompaniesService")
@@ -309,15 +297,10 @@ class TestOrganizerCompanyImageController(TestCase):
         self.assertEqual(response.status_code, 400)
 
 
-class TestOrganizerCompanyCreditUndoController(TestCase):
+class TestOrganizerCompanyCreditUndoController(ApiTestCase):
     """The route that takes the newest movement of a balance back"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     def test_the_undo_requires_a_token(self):
         """Without the guard the endpoint answers 401"""
@@ -410,15 +393,10 @@ class TestOrganizerCompanyCreditUndoController(TestCase):
         )
 
 
-class TestOrganizerCompanyAuditController(TestCase):
+class TestOrganizerCompanyAuditController(ApiTestCase):
     """The history of one store, read from its own screen"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     def test_the_history_requires_a_token(self):
         """Without the guard the endpoint answers 401"""

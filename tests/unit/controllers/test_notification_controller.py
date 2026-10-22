@@ -3,10 +3,7 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
 from application.domain.enums.notification_type import NotificationType
@@ -15,6 +12,7 @@ from application.domain.models.user import User
 from main import app
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -40,15 +38,10 @@ def _notification(**overrides) -> Notification:
     return Notification(**data)
 
 
-class TestNotificationController(TestCase):
+class TestNotificationController(ApiTestCase):
     """Test class for the bell of the logged-in user"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @patch("api.controllers.notification_controller.NotificationsService")
     def test_every_route_requires_a_token(self, mock_service_cls):

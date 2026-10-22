@@ -3,12 +3,9 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi import BackgroundTasks
-from fastapi.testclient import TestClient
-
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
 from application.domain.enums.registration_status import RegistrationStatus
@@ -25,6 +22,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -58,15 +56,10 @@ def _registration(**overrides) -> Registration:
     return Registration(**data)
 
 
-class TestOrganizerRegistrationController(TestCase):
+class TestOrganizerRegistrationController(ApiTestCase):
     """Test class for the organizer side of registrations"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _call_every_route(self, headers: dict = None) -> list:
         """Hit every organizer route once and collect the responses."""
@@ -280,15 +273,10 @@ class TestOrganizerRegistrationController(TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-class TestBatchCheckInController(TestCase):
+class TestBatchCheckInController(ApiTestCase):
     """The route the player screen uses to wave a whole field in at once"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: LOGGED_ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
 
     def _post(self, body: dict):
         """Call the batch check-in route with this body."""

@@ -3,10 +3,7 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.audit_action import AuditAction
@@ -21,6 +18,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 ORGANIZER = Organizer(id=7, user_id=1, name="Matheus", email="matheus@example.com")
 WHEN = datetime(2026, 3, 1, 19, 30)
@@ -49,15 +47,10 @@ def _entry(**overrides) -> AuditEntry:
     return AuditEntry(**data)
 
 
-class TestOrganizerAuditListing(TestCase):
+class TestOrganizerAuditListing(ApiTestCase):
     """The log of every store of the organizer"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     def test_the_listing_requires_a_token(self):
         """Without the guard the endpoint answers 401"""
@@ -131,15 +124,10 @@ class TestOrganizerAuditListing(TestCase):
         self.assertEqual(self.client.get(AUDIT_URL).json(), [])
 
 
-class TestOrganizerAuditUndo(TestCase):
+class TestOrganizerAuditUndo(ApiTestCase):
     """The route that undoes the last change of a store"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_organizer] = lambda: ORGANIZER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_organizer: lambda: ORGANIZER}
 
     def test_the_undo_requires_a_token(self):
         """Without the guard the endpoint answers 401"""

@@ -2,8 +2,6 @@
 @module: test_users_repository
 """
 
-from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -11,16 +9,14 @@ from application.domain.models.user import User
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 
 @pytest.mark.usefixtures("user")
-class TestUsersRepository(TestCase):
+class TestUsersRepository(RepositoryTestCase):
     """Tests for UsersRepository class"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self.sut = UsersRepository(connection=self._conn_mock)
+    repository = UsersRepository
 
     def test_create_user_success(self):
         """Test creating a user successfully on repo"""

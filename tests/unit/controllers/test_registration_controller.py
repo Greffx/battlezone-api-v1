@@ -3,12 +3,9 @@
 """
 
 from datetime import datetime
-from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi import BackgroundTasks
-from fastapi.testclient import TestClient
-
 from api.validation.user_auth import get_current_user
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
@@ -22,6 +19,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -45,15 +43,10 @@ def _registration(**overrides) -> Registration:
     return Registration(**data)
 
 
-class TestRegistrationController(TestCase):
+class TestRegistrationController(ApiTestCase):
     """Test class for the player side of registrations"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     def _call_every_route(self, headers: dict = None) -> list:
         """Hit every player route once and collect the responses."""

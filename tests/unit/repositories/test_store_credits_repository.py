@@ -4,7 +4,6 @@
 
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.store_credit import StoreCreditEntry
@@ -28,6 +27,8 @@ from infrastructure.repositories.store_credits_repository import (
     escape_like,
 )
 from utils.exceptions.common_exceptions import RepositoryException
+
+from tests.unit.unit_support import RepositoryTestCase
 
 WHEN = datetime(2026, 3, 1, 19, 30)
 
@@ -89,27 +90,10 @@ def _balance_row(**overrides) -> dict:
     return row
 
 
-class TestStoreCreditsRepository(TestCase):
+class TestStoreCreditsRepository(RepositoryTestCase):
     """Tests for StoreCreditsRepository"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = StoreCreditsRepository(connection=self._conn_mock)
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
-
-    def _queries(self) -> list:
-        """Every query the cursor was given, in order."""
-        return [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+    repository = StoreCreditsRepository
 
     def test_get_balance_reads_the_sum_of_the_movements(self):
         """There is no balance column: the sum is the balance"""
@@ -371,27 +355,10 @@ class TestStoreCreditHelpers(TestCase):
         self.assertEqual(escape_like("Gilson"), "Gilson")
 
 
-class TestStoreCreditReversal(TestCase):
+class TestStoreCreditReversal(RepositoryTestCase):
     """Reading a movement back, and writing the opposite of it"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = StoreCreditsRepository(connection=self._conn_mock)
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
-
-    def _queries(self) -> list:
-        """Every query the cursor was given, in order."""
-        return [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+    repository = StoreCreditsRepository
 
     def test_get_entry_reads_one_movement_with_its_joined_names(self):
         """The undo needs the amount and the reason of what it reverses"""

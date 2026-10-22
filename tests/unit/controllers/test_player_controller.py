@@ -4,10 +4,7 @@
 
 from datetime import date, datetime, timedelta
 from typing import Optional
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_game import CardGame
@@ -38,6 +35,7 @@ from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import ForbiddenException, NotFoundException
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -91,15 +89,10 @@ def _player_registration(
     )
 
 
-class TestPlayerController(TestCase):
+class TestPlayerController(ApiTestCase):
     """Test class for what the logged-in player reads about themselves"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_get_my_registrations_requires_a_token(self, mock_service_cls):
@@ -350,14 +343,8 @@ class TestPlayerController(TestCase):
         self.assertIn("organizer", response.json()["resultData"]["description"])
 
 
-class TestGetRanking(TestCase):
+class TestGetRanking(ApiTestCase):
     """The public ranking, and the filters that slice it"""
-
-    def setUp(self):
-        self.client = TestClient(app)
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
 
     @staticmethod
     def _entries() -> list:
@@ -466,15 +453,10 @@ class TestGetRanking(TestCase):
         self.assertEqual(response.json(), {"items": []})
 
 
-class TestGetMyStanding(TestCase):
+class TestGetMyStanding(ApiTestCase):
     """What the logged-in player reads about themselves"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @patch("api.controllers.player_controller.PlayersService")
     def test_the_standing_carries_the_coin_balance(self, mock_service_cls):
@@ -523,14 +505,8 @@ class TestGetMyStanding(TestCase):
         mock_service_cls.assert_not_called()
 
 
-class TestGetPlayerProfile(TestCase):
+class TestGetPlayerProfile(ApiTestCase):
     """The public profile a visitor opens from the ranking"""
-
-    def setUp(self):
-        self.client = TestClient(app)
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
 
     @staticmethod
     def _profile(**overrides) -> PlayerProfile:
@@ -800,14 +776,8 @@ class TestGetPlayerProfile(TestCase):
         mock_service.get_public_profile.assert_not_called()
 
 
-class TestSearchPlayers(TestCase):
+class TestSearchPlayers(ApiTestCase):
     """The magnifier in the navbar, which is how anybody reaches a profile"""
-
-    def setUp(self):
-        self.client = TestClient(app)
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
 
     @staticmethod
     def _hits() -> list:
@@ -931,15 +901,10 @@ class TestSearchPlayers(TestCase):
         mock_service.get_public_profile.assert_not_called()
 
 
-class TestGetMyCredits(TestCase):
+class TestGetMyCredits(ApiTestCase):
     """The wallet of the logged-in player, and the statement behind it"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     @staticmethod
     def _balance(**overrides) -> StoreCreditBalance:

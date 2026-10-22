@@ -4,7 +4,6 @@
 
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -31,17 +30,14 @@ from infrastructure.db.queries.tournament_queries import (
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 
 @pytest.mark.usefixtures("tournament_row")
-class TestTournamentsRepository(TestCase):
+class TestTournamentsRepository(RepositoryTestCase):
     """Tests for TournamentsRepository"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = TournamentsRepository(connection=self._conn_mock)
+    repository = TournamentsRepository
 
     def _stored(self):
         """Build the tournament the repository rebuilds from the fixture row."""
@@ -61,14 +57,6 @@ class TestTournamentsRepository(TestCase):
         }
         row.update(overrides)
         return row
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
 
     def test_get_by_id_builds_company_and_address(self):
         """The joined columns become the nested company and address"""
@@ -532,16 +520,14 @@ class TestListOpenTournamentsQuery(TestCase):
 
 
 @pytest.mark.usefixtures("tournament_row")
-class TestFinishTournament(TestCase):
+class TestFinishTournament(RepositoryTestCase):
     """The transaction that closes a tournament and pays the ranking points"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self._cursor_mock.rowcount = 1
+    repository = TournamentsRepository
 
-        self.sut = TournamentsRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.rowcount = 1
 
     def _rowcount_per_query(self, **by_query) -> None:
         """Make the cursor report a row count that depends on the statement.
@@ -564,14 +550,6 @@ class TestFinishTournament(TestCase):
                 self._cursor_mock.rowcount = 1
 
         self._cursor_mock.execute.side_effect = execute
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
 
     @staticmethod
     def _award(**overrides) -> TournamentAward:
@@ -817,16 +795,14 @@ class TestFinishTournamentQueries(TestCase):
         self.assertIn("coins = coins + %(coins)s", ADD_PLAYER_RESULT)
 
 @pytest.mark.usefixtures("tournament_row")
-class TestStartTournament(TestCase):
+class TestStartTournament(RepositoryTestCase):
     """The conditional write that puts a tournament under way exactly once"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self._cursor_mock.rowcount = 1
+    repository = TournamentsRepository
 
-        self.sut = TournamentsRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.rowcount = 1
 
     def test_starting_writes_the_status_and_commits(self):
         """One statement moves the row, and the tournament is read back from
@@ -869,24 +845,14 @@ class TestStartTournament(TestCase):
 
 
 @pytest.mark.usefixtures("tournament_row")
-class TestFinishTournamentStoreCredit(TestCase):
+class TestFinishTournamentStoreCredit(RepositoryTestCase):
     """The store credit written by the transaction that closes a tournament"""
 
+    repository = TournamentsRepository
+
     def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        super().setUp()
         self._cursor_mock.rowcount = 1
-
-        self.sut = TournamentsRepository(connection=self._conn_mock)
-
-    def _executed(self, query: str) -> list:
-        """The parameters of every call the cursor got for one query."""
-        return [
-            call.args[1]
-            for call in self._cursor_mock.execute.call_args_list
-            if call.args[0] == query
-        ]
 
     @staticmethod
     def _credit(**overrides) -> StoreCreditEntry:

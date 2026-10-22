@@ -4,10 +4,7 @@
 
 from datetime import datetime
 from decimal import Decimal
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.schemas.tournament_request_schemas import DEFAULT_RADIUS_KM, MAX_RADIUS_KM
 from application.domain.enums.card_game import CardGame
@@ -19,10 +16,10 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
-from main import app
 from utils.exceptions.common_exceptions import NotFoundException
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 
 def _tournament(**overrides) -> Tournament:
@@ -55,11 +52,8 @@ def _tournament(**overrides) -> Tournament:
     )
 
 
-class TestTournamentController(TestCase):
+class TestTournamentController(ApiTestCase):
     """Test class for the player side of tournaments"""
-
-    def setUp(self):
-        self.client = TestClient(app)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_is_public(self, mock_service_cls):
@@ -339,11 +333,8 @@ class TestTournamentController(TestCase):
         self.assertEqual(response.status_code, 404)
 
 
-class TestPublicRankingPoints(TestCase):
+class TestPublicRankingPoints(ApiTestCase):
     """What the detail tells a player about playing for the ranking"""
-
-    def setUp(self):
-        self.client = TestClient(app)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_the_detail_answers_the_points_of_each_placement(self, mock_service_cls):

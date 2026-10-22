@@ -4,7 +4,6 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -29,19 +28,16 @@ from infrastructure.db.queries.tournament_queries import LOCK_TOURNAMENT
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
+from tests.unit.unit_support import RepositoryTestCase
+
 NOW = datetime(2099, 10, 1, 12)
 
 
 @pytest.mark.usefixtures("registration_row", "player_registration_row")
-class TestRegistrationsRepository(TestCase):
+class TestRegistrationsRepository(RepositoryTestCase):
     """Tests for RegistrationsRepository"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-
-        self.sut = RegistrationsRepository(connection=self._conn_mock)
+    repository = RegistrationsRepository
 
     def test_get_by_id_builds_the_player(self):
         """The joined columns become the nested player"""
@@ -604,16 +600,14 @@ class TestTournamentRegistrationsQuery(TestCase):
         self.assertIn("p.phone AS player_phone", LIST_REGISTRATIONS_BY_TOURNAMENT)
 
 @pytest.mark.usefixtures("registration_row")
-class TestBatchCheckInRepository(TestCase):
+class TestBatchCheckInRepository(RepositoryTestCase):
     """The one transaction that checks a whole selection of players in"""
 
-    def setUp(self):
-        self._conn_mock = MagicMock()
-        self._cursor_mock = MagicMock()
-        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
-        self._cursor_mock.rowcount = 2
+    repository = RegistrationsRepository
 
-        self.sut = RegistrationsRepository(connection=self._conn_mock)
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.rowcount = 2
 
     def _rows(self, *registration_ids: int) -> list:
         """Rows the cursor hands back for these registrations."""

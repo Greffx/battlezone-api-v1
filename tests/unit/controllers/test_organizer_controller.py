@@ -1,10 +1,7 @@
 """
 @module: test_organizer_controller
 """
-from unittest import TestCase
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 from api.validation.user_auth import get_current_user
 from application.domain.models.organizer import Organizer
@@ -16,6 +13,7 @@ from utils.exceptions.common_exceptions import (
 )
 
 from tests.helpers import service_mock
+from tests.unit.unit_support import ApiTestCase
 
 LOGGED_USER = User(
     id=1,
@@ -37,15 +35,10 @@ def _organizer() -> Organizer:
     )
 
 
-class TestOrganizerController(TestCase):
+class TestOrganizerController(ApiTestCase):
     """Test class for the organizers controller"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        app.dependency_overrides[get_current_user] = lambda: LOGGED_USER
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
+    overrides = {get_current_user: lambda: LOGGED_USER}
 
     def test_post_organizer_requires_a_token(self):
         """Without the Authorization header the endpoint answers 401"""
