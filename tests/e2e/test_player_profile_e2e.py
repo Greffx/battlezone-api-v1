@@ -12,28 +12,15 @@ back afterwards, so a run leaves the development database as it found it.
 """
 
 import unittest
-from datetime import timedelta
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
 from httpx import Response
 
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
-    PLAYER_EMAIL,
-    active_company_id,
-    auth_header,
+    E2ETestCase,
     database_available,
-    purge_tournament,
     put_under_way,
-    restore_player_totals,
     seed_active_registrations,
-    shift_tournament_dates,
-    snapshot_player_totals,
-    tournament_payload,
 )
-from utils import datetime_utils
 
 HAS_DATABASE = database_available()
 
@@ -60,57 +47,27 @@ UNKNOWN_PLAYER_ID = 999_999_999
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestPlayerProfileE2E(TestCase):
+class TestPlayerProfileE2E(E2ETestCase):
     """What a visitor reads about a player, and what they must never read"""
 
-    def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
+    snapshots_players = True
 
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+    def setUp(self):
+        super().setUp()
 
         me = self.client.get("/players/me", headers=self.player)
         if me.status_code != 200:
             raise unittest.SkipTest("the seeded player has no profile yet")
         self.player_id = me.json()["id"]
 
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.assertIn(registered.status_code, (200, 201), registered.text)
-        self.registration_id = registered.json()["id"]
+        self.tournament_id = self.open_tournament()
+        self.registration_id = self.seat_player()
 
         # The cup floor, minus the player this suite drives, so a placement is
         # worth something and the history has a number in it.
         filler_ids = seed_active_registrations(self.tournament_id, CUP_PLAYER_FLOOR - 1)
         if len(filler_ids) < CUP_PLAYER_FLOOR - 1:
             raise unittest.SkipTest("not enough seeded players to reach the floor")
-
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
 
     def _play_it(self) -> None:
         """Run the afternoon: move the dates behind us, then start it.
@@ -121,13 +78,7 @@ class TestPlayerProfileE2E(TestCase):
         on the calendar cannot say an afternoon was played. So the field is
         ticked in and the start is pressed, exactly as the organizer does it.
         """
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=2) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S"),
-            (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
-        )
+        self.move_to_the_past()
 
         started = put_under_way(self.client, self.organizer, self.tournament_id)
 

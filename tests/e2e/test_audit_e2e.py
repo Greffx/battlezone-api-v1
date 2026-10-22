@@ -26,16 +26,11 @@ is not this suite's to wipe.
 """
 
 import unittest
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
-
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     PLAYER_EMAIL,
     STRANGER_EMAIL,
-    active_company_id,
+    E2ETestCase,
     audit_entries,
     auth_header,
     company_row,
@@ -60,17 +55,11 @@ RUNS_CREDIT_UNDO = HAS_DATABASE and HAS_STORE_CREDIT
 WHY_CREDIT_SKIPPED = "needs a live database with changeSet 034 applied"
 
 
-class CompanyAuditCase(TestCase):
+class CompanyAuditCase(E2ETestCase):
     """A store of the seeded organizer, driven and handed back"""
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-
-        self.company_id = active_company_id()
-        if self.company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
+        super().setUp()
         # Whatever the store reads right now, and whatever history it already
         # had. Every assertion is a delta on both, because the development
         # database is shared.
@@ -399,17 +388,13 @@ class TestAuditOfAnotherOrganizerE2E(CompanyAuditCase):
 
 
 @unittest.skipUnless(RUNS_CREDIT_UNDO, WHY_CREDIT_SKIPPED)
-class TestStoreCreditUndoE2E(TestCase):
+class TestStoreCreditUndoE2E(E2ETestCase):
     """Taking the newest movement of a balance back, against the real table"""
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
+        super().setUp()
         self.written: list[int] = []
-
-        self.company_id = active_company_id()
-        if self.company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
+        self.addCleanup(lambda: purge_store_credit(entry_ids=self.written))
 
         totals = player_totals(PLAYER_EMAIL)
         if totals is None:
@@ -417,9 +402,6 @@ class TestStoreCreditUndoE2E(TestCase):
 
         self.player_id = totals["id"]
         self.before = store_credit_balance(self.company_id, self.player_id)
-
-    def tearDown(self):
-        purge_store_credit(entry_ids=self.written)
 
     def _entries_url(self) -> str:
         """The counter route for the player this suite drives."""

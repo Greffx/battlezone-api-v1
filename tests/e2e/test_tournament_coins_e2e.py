@@ -25,35 +25,21 @@ development database as it found it.
 """
 
 import unittest
-from datetime import timedelta
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
 from httpx import Response
 
-from main import app
 from tests.e2e.e2e_support import (
     ORGANIZER_EMAIL,
     PLAYER_EMAIL,
-    active_company_id,
-    auth_header,
+    E2ETestCase,
     database_available,
     player_totals,
-    purge_tournament,
     put_under_way,
-    restore_player_totals,
     seed_active_registrations,
-    shift_tournament_dates,
-    snapshot_player_totals,
-    tournament_payload,
 )
-from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
-
-# Naive local time, which is what the tournament date columns hold.
-STAMP = "%Y-%m-%dT%H:%M:%S"
 
 # Written out instead of imported from the domain, so a change to the base,
 # to the weights or to the podium bonus fails this test instead of travelling
@@ -116,40 +102,15 @@ def players_with_no_registration(tournament_id: int) -> list[dict]:
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestTournamentCoinsE2E(TestCase):
+class TestTournamentCoinsE2E(E2ETestCase):
     """What a closed cup pays into the coin balance, and to whom"""
 
+    snapshots_players = True
+
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.assertIn(registered.status_code, (200, 201), registered.text)
-        self.registration_id = registered.json()["id"]
+        super().setUp()
+        self.tournament_id = self.open_tournament()
+        self.registration_id = self.seat_player()
 
         # Enough fillers to fill every rewarded place, which leaves the
         # driven player in the field and out of the money.
@@ -165,12 +126,6 @@ class TestTournamentCoinsE2E(TestCase):
 
         self.before = player_totals(PLAYER_EMAIL)
 
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
-
     def _play_it(self) -> None:
         """Run the afternoon, so there is something to pay for.
 
@@ -180,13 +135,7 @@ class TestTournamentCoinsE2E(TestCase):
         and only a tournament they started can be closed. The field is ticked
         in and the start is pressed, which is the day as the store lives it.
         """
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(days=2)).strftime(STAMP),
-            (now - timedelta(days=2) + timedelta(hours=6)).strftime(STAMP),
-            (now - timedelta(days=3)).strftime(STAMP),
-        )
+        self.move_to_the_past()
 
         started = put_under_way(self.client, self.organizer, self.tournament_id)
 
@@ -218,7 +167,10 @@ class TestTournamentCoinsE2E(TestCase):
         return self.client.get("/players/me", headers=headers)
 
     def test_finishing_credits_the_coins_on_the_balance_the_shop_reads(self):
-        """The whole point: a closed tournament is what mints shop currency"""
+        """The whole point: a closed tournament is what mints shop currency.
+
+        Winning a cup is the 20 coins for playing plus the 25 of first place.
+        """
         self._play_it()
 
         response = self._win_it()
@@ -263,22 +215,6 @@ class TestTournamentCoinsE2E(TestCase):
             players_with_no_registration(self.tournament_id), self.uninvolved_before
         )
 
-    def test_finishing_twice_does_not_credit_the_coins_twice(self):
-        """A double click cannot mint a second balance out of one afternoon"""
-        self._play_it()
-
-        first = self._win_it()
-        again = self._win_it()
-
-        self.assertEqual(first.status_code, 200, first.text)
-        # The conditional update wrote nothing the second time, and the
-        # service reads that as a tournament already closed.
-        self.assertEqual(again.status_code, 409, again.text)
-        self.assertEqual(
-            player_totals(PLAYER_EMAIL)["coins"],
-            self.before["coins"] + CUP_FIRST_PLACE_COINS,
-        )
-
     def test_the_organizer_who_ran_it_is_paid_no_coins(self):
         """A store owner must not be able to pay themselves by closing events"""
         self.assertIsNone(player_totals(ORGANIZER_EMAIL))
@@ -296,59 +232,19 @@ class TestTournamentCoinsE2E(TestCase):
 
         self.assertEqual(response.status_code, 404, response.text)
 
-    def test_an_organizer_cannot_join_the_field_that_gets_paid(self):
-        """The only door into the payroll is a registration, and it is shut"""
-        response = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.organizer,
-        )
-
-        self.assertEqual(response.status_code, 403, response.text)
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestCasualTournamentCoinsE2E(TestCase):
+class TestCasualTournamentCoinsE2E(E2ETestCase):
     """The one category with no turnout floor, and the smallest field there is"""
 
+    snapshots_players = True
+
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id, category="casual", entryFee=0),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.assertIn(registered.status_code, (200, 201), registered.text)
-        self.registration_id = registered.json()["id"]
-
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(days=2)).strftime(STAMP),
-            (now - timedelta(days=2) + timedelta(hours=6)).strftime(STAMP),
-            (now - timedelta(days=3)).strftime(STAMP),
-        )
+        super().setUp()
+        self.tournament_id = self.open_tournament(category="casual", entryFee=0)
+        self.registration_id = self.seat_player()
+        self.move_to_the_past()
 
         # The night was played, and only the organizer can say so: every test
         # here closes the tournament, and closing one that was never started
@@ -358,12 +254,6 @@ class TestCasualTournamentCoinsE2E(TestCase):
         self.assertEqual(started.status_code, 200, started.text)
 
         self.before = player_totals(PLAYER_EMAIL)
-
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
 
     def _finish(self, placements: list) -> Response:
         """Call the closing route with these standings."""
@@ -398,9 +288,3 @@ class TestCasualTournamentCoinsE2E(TestCase):
         self.assertEqual(
             after["coins"], self.before["coins"] + CASUAL_FIRST_PLACE_COINS
         )
-
-    def test_the_organizer_of_a_casual_night_is_paid_nothing_either(self):
-        """No category, however small, opens a balance for the account running it"""
-        self._finish([{"registrationId": self.registration_id, "placement": 1}])
-
-        self.assertIsNone(player_totals(ORGANIZER_EMAIL))

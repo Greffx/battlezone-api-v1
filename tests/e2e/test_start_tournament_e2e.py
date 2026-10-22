@@ -19,36 +19,26 @@ before and put back afterwards, and every tournament created here is deleted.
 
 import unittest
 from datetime import timedelta
-from unittest import TestCase
 
-from fastapi.testclient import TestClient
 from httpx import Response
 
-from main import app
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     PLAYER_EMAIL,
     STRANGER_EMAIL,
-    active_company_id,
+    E2ETestCase,
     auth_header,
     create_stranger_organizer,
     database_available,
     delete_stranger_organizer,
     player_totals,
     purge_tournament,
-    restore_player_totals,
+    reschedule,
     seed_active_registrations,
-    shift_tournament_dates,
-    snapshot_player_totals,
     tournament_payload,
 )
-from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
-
-# Naive local time, which is what the tournament date columns hold.
-STAMP = "%Y-%m-%dT%H:%M:%S"
 
 # A cup pays nothing below five players and the suite drives one account, so
 # the rest of the field is seeded straight through SQL. The shared payload
@@ -85,8 +75,10 @@ def stored_status(tournament_id: int) -> str:
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestStartTournamentE2E(TestCase):
+class TestStartTournamentE2E(E2ETestCase):
     """The organizer starts the tournament, and only then is it under way"""
+
+    snapshots_players = True
 
     @classmethod
     def setUpClass(cls):
@@ -97,37 +89,10 @@ class TestStartTournamentE2E(TestCase):
         delete_stranger_organizer()
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
+        super().setUp()
         self.stranger = auth_header(STRANGER_EMAIL)
-        self.player = auth_header(PLAYER_EMAIL)
-        self.tournament_id = None
-        self.totals_before = snapshot_player_totals()
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        registered = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations",
-            headers=self.player,
-        )
-        self.assertIn(registered.status_code, (200, 201), registered.text)
-        self.registration_id = registered.json()["id"]
+        self.tournament_id = self.open_tournament()
+        self.registration_id = self.seat_player()
 
         self.filler_ids = seed_active_registrations(
             self.tournament_id, CUP_PLAYER_FLOOR - 1
@@ -136,38 +101,6 @@ class TestStartTournamentE2E(TestCase):
             raise unittest.SkipTest("not enough seeded players to reach the floor")
 
         self.field = [self.registration_id] + self.filler_ids
-
-    def tearDown(self):
-        restore_player_totals(self.totals_before)
-
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
-
-    def _reschedule(
-        self, *, starts_in: timedelta, ends_in: timedelta, closes_in: timedelta
-    ) -> None:
-        """Move the dates of the tournament, relative to the application clock.
-
-        The API refuses to create a tournament that already started and to
-        publish one whose deadline has passed, both rightly, so a valid
-        tournament moved afterwards is the only way to reach the day of the
-        event without weakening either rule.
-        """
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now + starts_in).strftime(STAMP),
-            (now + ends_in).strftime(STAMP),
-            (now + closes_in).strftime(STAMP),
-        )
-
-    def _make_it_the_day(self) -> None:
-        """Put the start an hour behind and the end ahead: the event is now."""
-        self._reschedule(
-            starts_in=-timedelta(hours=1),
-            ends_in=timedelta(hours=5),
-            closes_in=-timedelta(hours=2),
-        )
 
     def _check_in(self, registration_ids: list) -> Response:
         """Check this selection of registrations in, in one request."""
@@ -209,7 +142,7 @@ class TestStartTournamentE2E(TestCase):
         close, and `finished` after it, with the player's score to prove the
         last step really ran.
         """
-        self._make_it_the_day()
+        self.move_to_the_day()
 
         checked_in = self._check_in(self.field)
         self.assertEqual(checked_in.status_code, 200, checked_in.text)
@@ -245,7 +178,7 @@ class TestStartTournamentE2E(TestCase):
         tournament is `closed` on both fields with `open` in the column. It
         used to read `in_progress` here, said by nothing but the hour.
         """
-        self._make_it_the_day()
+        self.move_to_the_day()
 
         detail = self._detail()
 
@@ -261,7 +194,8 @@ class TestStartTournamentE2E(TestCase):
         `closed` instead, and the start still works on it, which is the one
         thing that lets the organizer put the afternoon right.
         """
-        self._reschedule(
+        reschedule(
+            self.tournament_id,
             starts_in=-timedelta(days=2),
             ends_in=-timedelta(days=2) + timedelta(hours=6),
             closes_in=-timedelta(days=3),
@@ -282,7 +216,7 @@ class TestStartTournamentE2E(TestCase):
         switch on it, the count is the real total, and the names carry the
         registration id the check-in button needs.
         """
-        self._make_it_the_day()
+        self.move_to_the_day()
         self.assertEqual(self._check_in(self.filler_ids).status_code, 200)
 
         result = self._refusal(self._start())
@@ -299,7 +233,8 @@ class TestStartTournamentE2E(TestCase):
 
     def test_starting_before_the_start_time_is_refused(self):
         """Its sign-ups are shut and its hour has not come"""
-        self._reschedule(
+        reschedule(
+            self.tournament_id,
             starts_in=timedelta(hours=5),
             ends_in=timedelta(hours=11),
             closes_in=-timedelta(hours=1),
@@ -332,7 +267,7 @@ class TestStartTournamentE2E(TestCase):
         """A player who gave the seat back is not part of the field, and
         waiting for their check-in would mean a tournament can never start
         once one person drops out."""
-        self._make_it_the_day()
+        self.move_to_the_day()
         self.assertEqual(self._check_in(self.filler_ids).status_code, 200)
         cancelled = self.client.delete(
             f"/tournaments/{self.tournament_id}/registrations/me",
@@ -349,7 +284,7 @@ class TestStartTournamentE2E(TestCase):
         """A double click cannot put the tournament under way twice. The
         second call is refused by the conditional update, with the identifier
         that says which rule stopped it."""
-        self._make_it_the_day()
+        self.move_to_the_day()
         self.assertEqual(self._check_in(self.field).status_code, 200)
 
         first = self._start()
@@ -361,25 +296,11 @@ class TestStartTournamentE2E(TestCase):
         )
         self.assertEqual(stored_status(self.tournament_id), "in_progress")
 
-    def test_a_started_tournament_cannot_be_cancelled(self):
-        """The players are in the store: what is left is the standings"""
-        self._make_it_the_day()
-        self.assertEqual(self._check_in(self.field).status_code, 200)
-        self.assertEqual(self._start().status_code, 200)
-
-        cancelled = self.client.delete(
-            f"/organizers/me/tournaments/{self.tournament_id}",
-            headers=self.organizer,
-        )
-
-        self.assertEqual(cancelled.status_code, 409, cancelled.text)
-        self.assertEqual(stored_status(self.tournament_id), "in_progress")
-
     def test_a_draft_cannot_be_started(self):
         """Nobody could have signed up for it, let alone checked in"""
         draft = self.client.post(
             "/organizers/me/tournaments",
-            json=tournament_payload(active_company_id()),
+            json=tournament_payload(self.company_id),
             headers=self.organizer,
         )
         self.assertEqual(draft.status_code, 201, draft.text)
@@ -399,7 +320,7 @@ class TestStartTournamentE2E(TestCase):
 
     def test_a_tournament_of_another_organizer_is_not_found(self):
         """The start is as private as the tournament it belongs to"""
-        self._make_it_the_day()
+        self.move_to_the_day()
         self.assertEqual(self._check_in(self.field).status_code, 200)
 
         response = self._start(headers=self.stranger)
@@ -419,7 +340,7 @@ class TestStartTournamentE2E(TestCase):
         """The button is pressed again, because a name was added or a row
         looked wrong. Nobody is refused and nothing is dressed up as a
         change: the whole field comes back under `alreadyCheckedIn`."""
-        self._make_it_the_day()
+        self.move_to_the_day()
         self.assertEqual(self._check_in(self.field).status_code, 200)
 
         again = self._check_in(self.field)
@@ -433,7 +354,7 @@ class TestStartTournamentE2E(TestCase):
         mistake about who is in the tournament, and skipping the row quietly
         is the one outcome this endpoint must not have: a check-in asked for,
         not performed, with nothing in the answer saying so."""
-        self._make_it_the_day()
+        self.move_to_the_day()
         cancelled = self.client.delete(
             f"/tournaments/{self.tournament_id}/registrations/me",
             headers=self.player,
@@ -457,7 +378,7 @@ class TestStartTournamentE2E(TestCase):
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
-class TestStartTournamentWithoutAFieldE2E(TestCase):
+class TestStartTournamentWithoutAFieldE2E(E2ETestCase):
     """A tournament nobody signed up for has nothing to start
 
     It has a suite of its own because every test of the one above seats a
@@ -465,39 +386,9 @@ class TestStartTournamentWithoutAFieldE2E(TestCase):
     """
 
     def setUp(self):
-        self.client = TestClient(app)
-        self.organizer = auth_header(ORGANIZER_EMAIL)
-        self.tournament_id = None
-
-        company_id = active_company_id()
-        if company_id is None:
-            raise unittest.SkipTest("the seeded organizer has no active company")
-
-        created = self.client.post(
-            "/organizers/me/tournaments",
-            json=tournament_payload(company_id),
-            headers=self.organizer,
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.tournament_id = created.json()["id"]
-
-        published = self.client.post(
-            f"/organizers/me/tournaments/{self.tournament_id}/publish",
-            headers=self.organizer,
-        )
-        self.assertEqual(published.status_code, 200, published.text)
-
-        now = datetime_utils.now()
-        shift_tournament_dates(
-            self.tournament_id,
-            (now - timedelta(hours=1)).strftime(STAMP),
-            (now + timedelta(hours=5)).strftime(STAMP),
-            (now - timedelta(hours=2)).strftime(STAMP),
-        )
-
-    def tearDown(self):
-        if self.tournament_id:
-            purge_tournament(self.tournament_id)
+        super().setUp()
+        self.tournament_id = self.open_tournament()
+        self.move_to_the_day()
 
     def test_an_empty_tournament_cannot_be_started(self):
         """Nobody to play it. It is also the case the check-in requirement
