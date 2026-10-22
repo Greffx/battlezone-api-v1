@@ -77,6 +77,22 @@ class TestTournamentController(TestCase):
         self.assertTrue(body["requiresDecklist"])
 
     @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournaments_carries_the_store_id(self, mock_service_cls):
+        """The nested store carries its id, which addresses its picture
+
+        A tournament with no art of its own falls back to the picture of the
+        store hosting it, and that route is addressed by company. Without the
+        id the screen has nothing to ask for.
+        """
+        mock_service = MagicMock()
+        mock_service.list_open.return_value = [_tournament()]
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/tournaments").json()[0]
+
+        self.assertEqual(body["store"]["id"], 10)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_hides_internal_fields(self, mock_service_cls):
         """Players never receive the status, the company id or the cnpj"""
         mock_service = MagicMock()

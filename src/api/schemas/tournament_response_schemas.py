@@ -80,6 +80,11 @@ class TournamentResponse(ApiModel):
 class TournamentStoreResponse(ApiModel):
     """Store hosting the tournament, as players see it."""
 
+    # The id is here for the store picture: a tournament with no art of its own
+    # falls back to the picture of the store that hosts it, and the image route
+    # is addressed by company. Nothing private rides along, and that route is
+    # public anyway, so exposing the id costs nothing.
+    id: int
     name: str
     address: AddressResponse
 
