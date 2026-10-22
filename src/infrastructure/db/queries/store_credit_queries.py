@@ -2,6 +2,11 @@
 @module: store credit queries
 """
 
+from infrastructure.db.queries.shared_fragments import (
+    ACTOR_DISPLAY_NAME,
+    ACTOR_PROFILE_JOINS,
+)
+
 # Written by the transaction that closes a tournament, where the amount is
 # always a grant and the guarded version below would have nothing to guard.
 # Unguarded on purpose: a close that silently skipped a cashback row would owe
@@ -98,7 +103,17 @@ GET_STORE_CREDIT_BALANCE = """
 # of the same player in one transaction, on the same timestamp, and a
 # statement whose order changes between two reads is a statement nobody
 # trusts.
-_STORE_CREDIT_ENTRY_COLUMNS = """
+#
+# Who keyed it in is named with ACTOR_DISPLAY_NAME and not with `u.name`: the
+# counter reads this statement to ask who put a movement in, and the answer
+# has to be the name the rest of the screen gives that person. See
+# ACTOR_PROFILE_JOINS for why the account name is not it.
+#
+# The profile joins hang off the account, which is itself joined on the
+# nullable `created_by`: a movement the close of a tournament wrote has nobody
+# behind it, every join misses, and the column comes back null exactly as
+# before.
+_STORE_CREDIT_ENTRY_COLUMNS = f"""
     SELECT
         e.id,
         e.company_id,
@@ -110,11 +125,10 @@ _STORE_CREDIT_ENTRY_COLUMNS = """
         e.tournament_id,
         e.created_at,
         t.name AS tournament_name,
-        u.name AS created_by_name
+        {ACTOR_DISPLAY_NAME} AS created_by_name
     FROM store_credit_entry e
     LEFT JOIN tournament t ON t.id = e.tournament_id
-    LEFT JOIN users u ON u.id = e.created_by
-"""
+    LEFT JOIN users u ON u.id = e.created_by""" + ACTOR_PROFILE_JOINS
 
 LIST_STORE_CREDIT_ENTRIES = _STORE_CREDIT_ENTRY_COLUMNS + """
     WHERE e.company_id = %(company_id)s

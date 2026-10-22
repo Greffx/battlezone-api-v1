@@ -109,6 +109,13 @@ class TestStoreCreditCounterE2E(TestCase):
 
         return response.json()["name"]
 
+    def _organizer_name(self) -> str:
+        """Name of the organizer profile, as the whole interface shows it."""
+        response = self.client.get("/organizers/me", headers=self.organizer)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        return response.json()["name"]
+
     def _entries_url(self) -> str:
         """The counter route for the player this suite drives."""
         return (
@@ -201,6 +208,24 @@ class TestStoreCreditCounterE2E(TestCase):
         self.assertEqual(statement.status_code, 200, statement.text)
         mine = [row for row in statement.json() if row["id"] in self.written]
         self.assertIsNotNone(mine[0]["createdByName"])
+
+    def test_the_movement_is_credited_to_the_profile_and_not_the_account(self):
+        """The name on the movement is the name the rest of the screen shows.
+
+        The account and the organizer profile keep separate names, and they
+        are routinely different: the seeded organizer signs in as an account
+        called "teste" and appears as "Matheus" everywhere in the interface.
+        A statement that credited the movement to "teste" would be naming
+        somebody the reader of the screen has never seen.
+        """
+        self._grant(5000)
+        profile_name = self._organizer_name()
+
+        statement = self.client.get(self._entries_url(), headers=self.organizer)
+
+        self.assertEqual(statement.status_code, 200, statement.text)
+        mine = [row for row in statement.json() if row["id"] in self.written]
+        self.assertEqual(mine[0]["createdByName"], profile_name)
 
     def test_the_organizer_finds_the_player_by_a_piece_of_the_name(self):
         """Typed with the player standing at the counter, case and all"""

@@ -17,6 +17,10 @@ from infrastructure.db.queries.store_credit_queries import (
     LOCK_PLAYER_FOR_CREDIT,
     SEARCH_STORE_CREDIT_BALANCES_BY_COMPANY,
 )
+from infrastructure.db.queries.shared_fragments import (
+    ACTOR_DISPLAY_NAME,
+    ACTOR_PROFILE_JOINS,
+)
 from infrastructure.repositories.store_credits_repository import (
     StoreCreditsRepository,
     entry_params,
@@ -175,6 +179,33 @@ class TestStoreCreditsRepository(TestCase):
         self.assertEqual(
             self._executed(LIST_STORE_CREDIT_ENTRIES),
             [{"company_id": 10, "player_id": 40}],
+        )
+
+    def test_the_statement_names_the_profile_and_not_the_account(self):
+        """Who keyed a movement in is named as the screen names them.
+
+        `organizer` and `player` each keep a `name` of their own, copied from
+        `users` when the profile is created, and the interface shows that one
+        everywhere: the same screen that writes "Organizador - Matheus" in the
+        navbar cannot credit the movement to an account called "teste". The
+        account name stays last, for whoever has no profile at all.
+        """
+        self.assertIn(
+            ACTOR_DISPLAY_NAME + " AS created_by_name", LIST_STORE_CREDIT_ENTRIES
+        )
+        self.assertIn(ACTOR_PROFILE_JOINS.strip(), LIST_STORE_CREDIT_ENTRIES)
+        self.assertNotIn("u.name AS created_by_name", LIST_STORE_CREDIT_ENTRIES)
+
+    def test_the_account_is_the_last_resort_and_not_dropped(self):
+        """A user with no profile still has to come back with a name.
+
+        Not every account has an organizer or a player row, so the COALESCE
+        keeps `u.name` at the end. Dropping it would answer the counter with
+        an empty column instead of a worse name.
+        """
+        self.assertTrue(ACTOR_DISPLAY_NAME.endswith("u.name)"), ACTOR_DISPLAY_NAME)
+        self.assertIn(
+            ACTOR_DISPLAY_NAME + " AS created_by_name", GET_STORE_CREDIT_ENTRY_BY_ID
         )
 
     def test_search_balances_wraps_the_term_in_a_like_pattern(self):
