@@ -129,6 +129,18 @@ def _to_prize_responses(prizes: list[TournamentPrize]) -> list[TournamentPrizeRe
 def to_response(tournament: Tournament) -> TournamentResponse:
     """Map the domain tournament to the organizer DTO.
 
+    Deliberately narrower than the public one: `ranking_points` and
+    `participation_coins` are left out, and `cashback` and `prizes` are not.
+
+    The two sides read the same tournament for different reasons. The player
+    is deciding whether to come, and points and coins are the pull — what the
+    afternoon is worth to a ranking and to a collection. The organizer is
+    settling the day: the cashback is money their own store owes back, and the
+    prizes are what goes over the counter. Points and coins cost the shop
+    nothing and the organizer does not act on them, so putting them here would
+    be answering a question nobody asked, in the screen where the amounts that
+    do matter have to be easy to find.
+
     Args:
         tournament (Tournament): domain tournament with its company
     Returns:

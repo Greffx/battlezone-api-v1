@@ -352,11 +352,11 @@ class TestAuditOfAnotherOrganizerE2E(CompanyAuditCase):
     def setUp(self):
         super().setUp()
         create_stranger_organizer()
+        # Registrado na linha seguinte a criacao, e nao num tearDown: e dai em
+        # diante que o organizador estranho existe no banco, e um tearDown nao
+        # roda quando o setUp levanta depois desta linha.
+        self.addCleanup(delete_stranger_organizer)
         self.stranger = auth_header(STRANGER_EMAIL)
-
-    def tearDown(self):
-        super().tearDown()
-        delete_stranger_organizer()
 
     def test_reading_the_history_of_another_store_answers_404(self):
         """The ownership rule of the stores routes, which this one is"""
