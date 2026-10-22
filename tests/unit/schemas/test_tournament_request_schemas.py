@@ -12,6 +12,7 @@ from api.schemas.tournament_request_schemas import (
     MAX_RADIUS_KM,
     TournamentRequest,
     TournamentSearchRequest,
+    TournamentUpdateRequest,
 )
 
 BRASILIA = timezone(timedelta(hours=-3))
@@ -60,6 +61,44 @@ class TestTournamentRequestDates(TestCase):
 
         self.assertEqual(request.starts_at, datetime(2026, 11, 1, 19, 0))
         self.assertIsNone(request.starts_at.tzinfo)
+
+
+class TestTournamentCashback(TestCase):
+    """The announced store credit is money, so it follows the entry fee rules"""
+
+    def test_a_body_without_a_cashback_announces_zero(self):
+        """Most tournaments give nothing back and should not have to say so"""
+        request = TournamentRequest(**_payload())
+
+        self.assertEqual(request.cashback, 0)
+
+    def test_the_cashback_arrives_in_cents(self):
+        """Ten reais back is 1000, the same unit entry_fee is stored in"""
+        request = TournamentRequest(**_payload(cashback=1000))
+
+        self.assertEqual(request.cashback, 1000)
+
+    def test_a_negative_cashback_is_refused(self):
+        """Giving back less than nothing is not an offer"""
+        with self.assertRaises(ValidationError):
+            TournamentRequest(**_payload(cashback=-1))
+
+    def test_an_update_without_a_cashback_leaves_it_alone(self):
+        """None is what tells the service to keep the stored value"""
+        request = TournamentUpdateRequest(name="Copa Ferro")
+
+        self.assertIsNone(request.cashback)
+
+    def test_an_update_may_withdraw_the_cashback(self):
+        """Zero is a value the organizer can type and not an omission"""
+        request = TournamentUpdateRequest(cashback=0)
+
+        self.assertEqual(request.cashback, 0)
+
+    def test_a_negative_cashback_is_refused_on_an_update_too(self):
+        """The floor holds on both routes"""
+        with self.assertRaises(ValidationError):
+            TournamentUpdateRequest(cashback=-1)
 
 
 class TestTournamentSearchRequest(TestCase):

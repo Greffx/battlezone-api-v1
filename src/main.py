@@ -14,6 +14,7 @@ from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
 from api.controllers.address_controller import address_controller
 from api.controllers.notification_controller import notification_controller
+from api.controllers.organizer_company_controller import organizer_company_controller
 from api.controllers.organizer_registration_controller import (
     organizer_registration_controller,
 )
@@ -54,6 +55,7 @@ app.include_router(plan_controller)
 app.include_router(subscriptions_controller)
 app.include_router(tournament_controller)
 app.include_router(organizer_tournament_controller)
+app.include_router(organizer_company_controller)
 app.include_router(registration_controller)
 app.include_router(player_controller)
 app.include_router(organizer_registration_controller)

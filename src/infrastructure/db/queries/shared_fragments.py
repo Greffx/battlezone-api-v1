@@ -22,3 +22,33 @@ each other and nothing would load at all.
 # tournament a player cancelled disappeared from their history and went on
 # paying points in the table. One name, one rule, one place to change it.
 ACTIVE_REGISTRATION_STATUSES = "('confirmed', 'checked_in')"
+
+
+# The name to put on an action, in SQL: the organizer profile first, then the
+# player profile, and only then the account.
+#
+# The account and the profiles keep separate names in this schema. `player`
+# and `organizer` each carry a `name` column of their own, copied from `users`
+# when the profile is created instead of read from there, and the two drift
+# apart the moment somebody edits one of them. The interface shows the profile
+# name everywhere: the navbar writes "Organizador · Matheus" out of
+# `organizer.name` while the account behind it is still called "teste". A log
+# that answers "quem fez isso" with the account name names somebody the reader
+# has never seen, which is the one thing a log of changes cannot do.
+#
+# The organizer profile comes first because every screen that reads these
+# names is a screen behind the counter, where the person is acting as the
+# organizer and is named as the organizer in the same layout.
+#
+# The account is the last resort and not an alternative: not every user has a
+# profile, and the column must not come back empty.
+#
+# Both joins hang off the account, so a statement using them has to have
+# `users` joined under the alias `u` — which is the alias every statement that
+# needs a name already uses.
+ACTOR_PROFILE_JOINS = """
+    LEFT JOIN organizer actor_organizer ON actor_organizer.user_id = u.id
+    LEFT JOIN player actor_player ON actor_player.user_id = u.id
+"""
+
+ACTOR_DISPLAY_NAME = "COALESCE(actor_organizer.name, actor_player.name, u.name)"

@@ -134,6 +134,102 @@ def tournament_payload(company_id: int, **overrides) -> dict:
     return body
 
 
+def table_exists(table: str) -> bool:
+    """Whether a table is in the database this suite is pointed at.
+
+    The development database is not migrated by the suite, so a feature whose
+    changeSet has not been applied yet has to be skipped rather than fail: a
+    missing table is a state of the environment, not a broken expectation.
+    Asked per table instead of per migration, because what a test needs is the
+    table and not the bookkeeping row that says it was created.
+
+    Args:
+        table (str): table name, unqualified
+    Returns:
+        bool: True when the table is there
+    """
+    if not database_available():
+        return False
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT to_regclass(%(table)s) AS found", {"table": table})
+
+            return cur.fetchone()["found"] is not None
+    finally:
+        connection.close()
+
+
+def purge_store_credit(
+    *, tournament_id: Optional[int] = None, entry_ids: Optional[list[int]] = None
+) -> None:
+    """Delete the store credit movements a test caused, and only those.
+
+    Movements are never deleted by the product — the balance is their sum, so
+    deleting one is rewriting history — which is exactly why a test has to
+    clean up after itself here. By tournament or by id, never by player: the
+    development database is shared, and wiping the statement of a store is not
+    this suite's business. A no-op when the table is not there yet.
+
+    Args:
+        tournament_id (Optional[int]): remove the movements of this tournament
+        entry_ids (Optional[list[int]]): remove these movements by id
+    """
+    if not table_exists("store_credit_entry"):
+        return
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            if tournament_id is not None:
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE tournament_id = %(id)s",
+                    {"id": tournament_id},
+                )
+
+            if entry_ids:
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE id = ANY(%(ids)s)",
+                    {"ids": list(entry_ids)},
+                )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def store_credit_balance(company_id: int, player_id: int) -> int:
+    """Balance of a player at a store, summed straight from the movements.
+
+    Read through SQL and not through the API, so the assertion about what the
+    endpoint answers is not checked against the endpoint itself.
+
+    Args:
+        company_id (int): store that owes the credit
+        player_id (int): player holding it
+    Returns:
+        int: balance in cents
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(amount_cents), 0) AS balance_cents
+                FROM store_credit_entry
+                WHERE company_id = %(company_id)s AND player_id = %(player_id)s
+                """,
+                {"company_id": company_id, "player_id": player_id},
+            )
+
+            return cur.fetchone()["balance_cents"]
+    finally:
+        connection.close()
+
+
 def purge_tournament(tournament_id: int) -> None:
     """Remove a tournament and everything hanging off it.
 
@@ -145,12 +241,23 @@ def purge_tournament(tournament_id: int) -> None:
     Args:
         tournament_id (int): tournament created by the test
     """
+    # The movements go first: store_credit_entry points at the tournament, so
+    # a cashback row would hold the delete below with a foreign key.
+    purge_store_credit(tournament_id=tournament_id)
+
     connection = DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
+                {"id": tournament_id},
+            )
+            # The prizes point at the tournament as well, and a tournament
+            # created with a credit prize cannot be deleted while they are
+            # there.
+            cur.execute(
+                "DELETE FROM tournament_prize WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
             )
             cur.execute(

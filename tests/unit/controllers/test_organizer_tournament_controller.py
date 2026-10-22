@@ -212,6 +212,38 @@ class TestOrganizerTournamentController(TestCase):
         self.assertEqual(sent, prizes)
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_with_a_store_credit_prize(self, mock_service_cls):
+        """Credit at the store travels as "credit" and keeps its amount in cents"""
+        prizes = [
+            TournamentPrize(placement=1, kind=PrizeKind.STORE_CREDIT, amount_cents=30000)
+        ]
+        mock_service = MagicMock()
+        mock_service.create_tournament.return_value = _tournament(prizes=prizes)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.post(
+            "/organizers/me/tournaments",
+            json={
+                **PAYLOAD,
+                "prizes": [{"placement": 1, "kind": "credit", "amountCents": 30000}],
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json()["prizes"],
+            [
+                {
+                    "placement": 1,
+                    "kind": "credit",
+                    "amountCents": 30000,
+                    "description": None,
+                }
+            ],
+        )
+        self.assertEqual(mock_service.create_tournament.call_args.kwargs["prizes"], prizes)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_without_prizes(self, mock_service_cls):
         """Leaving the list out sends None, which the service reads as no prizes"""
         mock_service = MagicMock()
@@ -226,7 +258,7 @@ class TestOrganizerTournamentController(TestCase):
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_with_an_unknown_prize_kind(self, mock_service_cls):
-        """A kind outside money and product never reaches the service"""
+        """A kind outside the PrizeKind enum never reaches the service"""
         mock_service_cls.return_value = MagicMock()
 
         response = self.client.post(
@@ -413,6 +445,69 @@ class TestOrganizerTournamentController(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["requiresDecklist"])
         self.assertIs(mock_service.update_tournament.call_args.kwargs["requires_decklist"], False)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_forwards_the_cashback(self, mock_service_cls):
+        """The announced store credit reaches the service and comes back in the body"""
+        mock_service = MagicMock()
+        mock_service.create_tournament.return_value = _tournament(cashback=1000)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.post(
+            "/organizers/me/tournaments", json={**PAYLOAD, "cashback": 1000}
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["cashback"], 1000)
+        self.assertEqual(mock_service.create_tournament.call_args.kwargs["cashback"], 1000)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_without_a_cashback_sends_zero(self, mock_service_cls):
+        """Leaving the field out is an offer of nothing, not an unknown"""
+        mock_service = MagicMock()
+        mock_service.create_tournament.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["cashback"], 0)
+        self.assertEqual(mock_service.create_tournament.call_args.kwargs["cashback"], 0)
+
+    def test_post_tournament_rejects_a_negative_cashback(self):
+        """A cashback below zero never reaches the service"""
+        response = self.client.post(
+            "/organizers/me/tournaments", json={**PAYLOAD, "cashback": -1}
+        )
+
+        self.assertEqual(response.status_code, 422)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_forwards_the_cashback(self, mock_service_cls):
+        """Zero on an update is a withdrawal the service has to tell from an omission"""
+        mock_service = MagicMock()
+        mock_service.update_tournament.return_value = _tournament(cashback=0)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.put("/organizers/me/tournaments/30", json={"cashback": 0})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cashback"], 0)
+        self.assertEqual(mock_service.update_tournament.call_args.kwargs["cashback"], 0)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_without_the_cashback_sends_none(self, mock_service_cls):
+        """An edit of another field must not read as withdrawing the offer"""
+        mock_service = MagicMock()
+        mock_service.update_tournament.return_value = _tournament(cashback=1000)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.put(
+            "/organizers/me/tournaments/30", json={"name": "Cup do Bairro - Final"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(mock_service.update_tournament.call_args.kwargs["cashback"])
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_finished_tournament(self, mock_service_cls):

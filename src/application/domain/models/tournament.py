@@ -94,6 +94,11 @@ class Tournament(BaseModel):
     top_cut: Optional[int] = None
     max_players: int
     entry_fee: int = 0
+    # How much of the entry fee comes back to the player as credit at the
+    # store, in cents. The tournament only advertises it; the movement is
+    # written when the tournament is closed, in the same transaction that
+    # pays the points and the coins.
+    cashback: int = 0
     # What the top five take home, one entry per rewarded placement, ordered
     # by placement. A placement with no prize has no entry, so an empty list
     # means the tournament hands out nothing. The public listing does not load

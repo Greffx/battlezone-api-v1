@@ -22,6 +22,7 @@ _TOURNAMENT_COLUMNS = """
         t.top_cut,
         t.max_players,
         t.entry_fee,
+        t.cashback,
         t.requires_decklist,
         t.allows_waitlist,
         t.starts_at,
@@ -141,6 +142,7 @@ CREATE_TOURNAMENT = """
         top_cut,
         max_players,
         entry_fee,
+        cashback,
         requires_decklist,
         allows_waitlist,
         starts_at,
@@ -159,6 +161,7 @@ CREATE_TOURNAMENT = """
         %(top_cut)s,
         %(max_players)s,
         %(entry_fee)s,
+        %(cashback)s,
         %(requires_decklist)s,
         %(allows_waitlist)s,
         %(starts_at)s,
@@ -238,6 +241,7 @@ UPDATE_TOURNAMENT = """
         top_cut = %(top_cut)s,
         max_players = %(max_players)s,
         entry_fee = %(entry_fee)s,
+        cashback = %(cashback)s,
         requires_decklist = %(requires_decklist)s,
         allows_waitlist = %(allows_waitlist)s,
         starts_at = %(starts_at)s,
@@ -292,10 +296,11 @@ LOCK_TOURNAMENT = """
     FOR UPDATE
 """
 
-# The prizes live in their own table because a prize is either money or a
-# product, and never both. They are read apart from the tournament instead of
-# joined into it: a join would repeat the whole tournament row once per prize,
-# and the public listing skips them altogether.
+# The prizes live in their own table because a prize carries either an amount
+# or a description, and never both, and because the set of kinds grows. They
+# are read apart from the tournament instead of joined into it: a join would
+# repeat the whole tournament row once per prize, and the public listing skips
+# them altogether.
 _PRIZE_COLUMNS = """
     SELECT
         id,
