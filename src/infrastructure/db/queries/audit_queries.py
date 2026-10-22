@@ -2,6 +2,11 @@
 @module: audit queries
 """
 
+from infrastructure.db.queries.shared_fragments import (
+    ACTOR_DISPLAY_NAME,
+    ACTOR_PROFILE_JOINS,
+)
+
 # Written on the cursor that is already changing the record, never on one of
 # its own: an entry that says a store was renamed, next to a store that was
 # not renamed because the transaction rolled back, is worse than no log at
@@ -34,7 +39,13 @@ CREATE_AUDIT_ENTRY = """
 # asks is "quem fez isso", and an id answers nothing. An INNER JOIN, because
 # `user_id` is mandatory and references `users` — a row with nobody behind it
 # cannot exist.
-_AUDIT_ENTRY_COLUMNS = """
+#
+# The name itself is ACTOR_DISPLAY_NAME and not `u.name`, because `u.name` is
+# the wrong one of the two names this schema keeps. The log is read on the
+# same screen whose navbar already names the person out of their profile, and
+# an entry that answers "quem fez isso" with an account name the reader has
+# never seen does not identify anybody. ACTOR_PROFILE_JOINS says the rest.
+_AUDIT_ENTRY_COLUMNS = f"""
     SELECT
         a.id,
         a.entity,
@@ -45,10 +56,9 @@ _AUDIT_ENTRY_COLUMNS = """
         a.old_value,
         a.new_value,
         a.created_at,
-        u.name AS user_name
+        {ACTOR_DISPLAY_NAME} AS user_name
     FROM audit_entry a
-    JOIN users u ON u.id = a.user_id
-"""
+    JOIN users u ON u.id = a.user_id""" + ACTOR_PROFILE_JOINS
 
 GET_AUDIT_ENTRY_BY_ID = _AUDIT_ENTRY_COLUMNS + """
     WHERE a.id = %(id)s
@@ -76,7 +86,12 @@ LIST_AUDIT_ENTRIES_BY_ENTITY = _AUDIT_ENTRY_COLUMNS + """
 # entity_id is not a secret, and this is the only place that turns it into
 # ownership. It also names the store on every line, which the screen needs
 # because the entries of several stores are mixed here.
-LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER = """
+#
+# It names the actor the same way as the read above, through the same
+# fragments: the two statements feed the same list on the same screen, and a
+# spelling of the rule in only one of them would make the log of one store
+# disagree with the log of all of them about who the person is.
+LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER = f"""
     SELECT
         a.id,
         a.entity,
@@ -87,11 +102,11 @@ LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER = """
         a.old_value,
         a.new_value,
         a.created_at,
-        u.name AS user_name,
+        {ACTOR_DISPLAY_NAME} AS user_name,
         c.name AS company_name
     FROM audit_entry a
     JOIN users u ON u.id = a.user_id
-    JOIN company c ON c.id = a.entity_id
+    JOIN company c ON c.id = a.entity_id""" + ACTOR_PROFILE_JOINS + """
     WHERE a.entity = %(entity)s
       AND c.organizer_id = %(organizer_id)s
     ORDER BY a.id DESC

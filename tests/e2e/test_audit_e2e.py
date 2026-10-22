@@ -103,6 +103,13 @@ class CompanyAuditCase(TestCase):
         """The history route of the store this suite drives."""
         return f"/organizers/me/companies/{self.company_id}/audit"
 
+    def _organizer_name(self) -> str:
+        """Name of the organizer profile, as the whole interface shows it."""
+        response = self.client.get("/organizers/me", headers=self.organizer)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        return response.json()["name"]
+
     def _rename(self, name: str):
         """Edit the store through the API, as the stores screen would."""
         return self.client.put(
@@ -164,6 +171,36 @@ class TestCompanyAuditLogE2E(CompanyAuditCase):
         mine = [line for line in history if line["id"] not in self.known]
 
         self.assertEqual([line["canUndo"] for line in mine], [True, False])
+
+    def test_the_log_names_the_actor_by_their_profile_and_not_their_account(self):
+        """The name in the log is the name the rest of the screen shows.
+
+        The account and the organizer profile keep separate names, and they
+        are routinely different: the seeded organizer signs in as an account
+        called "teste" and appears as "Matheus" everywhere in the interface.
+        The navbar of this very screen writes the profile name, so a log that
+        said "teste mudou o nome de..." next to it names a stranger.
+        """
+        self._rename("E2E - Loja Renomeada")
+        profile_name = self._organizer_name()
+
+        history = self.client.get(self._audit_url(), headers=self.organizer)
+
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json()[0]["userName"], profile_name)
+
+    def test_the_whole_log_of_the_organizer_names_the_actor_the_same_way(self):
+        """Two statements, one list: they cannot disagree about the person"""
+        self._rename("E2E - Loja Renomeada")
+        profile_name = self._organizer_name()
+
+        history = self.client.get("/organizers/me/audit", headers=self.organizer)
+
+        self.assertEqual(history.status_code, 200, history.text)
+        mine = [
+            line for line in history.json() if line["companyId"] == self.company_id
+        ]
+        self.assertEqual(mine[0]["userName"], profile_name)
 
     def test_the_whole_log_of_the_organizer_names_the_store(self):
         """Several stores are mixed in it, so every line says which"""

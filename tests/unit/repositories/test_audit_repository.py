@@ -16,6 +16,10 @@ from infrastructure.db.queries.audit_queries import (
     LIST_AUDIT_ENTRIES_BY_ENTITY,
     LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER,
 )
+from infrastructure.db.queries.shared_fragments import (
+    ACTOR_DISPLAY_NAME,
+    ACTOR_PROFILE_JOINS,
+)
 from infrastructure.repositories.audit_repository import (
     AuditRepository,
     audit_params,
@@ -126,6 +130,53 @@ class TestAuditRepository(TestCase):
             "c.organizer_id = %(organizer_id)s",
             LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER,
         )
+
+    def test_the_log_names_the_profile_and_not_the_account(self):
+        """The log identifies the actor with the name the screen shows.
+
+        `organizer` and `player` each keep a `name` of their own, copied from
+        `users` when the profile is created, so the two drift apart: the same
+        screen whose navbar reads "Organizador - Matheus" was writing "teste
+        mudou o telefone de...". A name the reader has never seen identifies
+        nobody, which is the one thing a log of changes cannot do.
+        """
+        self.assertIn(
+            ACTOR_DISPLAY_NAME + " AS user_name", LIST_AUDIT_ENTRIES_BY_ENTITY
+        )
+        self.assertIn(ACTOR_PROFILE_JOINS.strip(), LIST_AUDIT_ENTRIES_BY_ENTITY)
+        self.assertNotIn("u.name AS user_name", LIST_AUDIT_ENTRIES_BY_ENTITY)
+        self.assertIn(
+            ACTOR_DISPLAY_NAME + " AS user_name", GET_AUDIT_ENTRY_BY_ID
+        )
+
+    def test_the_log_of_an_organizer_names_the_actor_the_same_way(self):
+        """Both reads feed the same screen, so one spelling of the rule.
+
+        The log of one store and the log of every store are two statements
+        behind one list. With the rule written in only one of them, the two
+        would disagree about who the person is.
+        """
+        self.assertIn(
+            ACTOR_DISPLAY_NAME + " AS user_name",
+            LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER,
+        )
+        self.assertIn(
+            ACTOR_PROFILE_JOINS.strip(), LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER
+        )
+        self.assertNotIn(
+            "u.name AS user_name", LIST_COMPANY_AUDIT_ENTRIES_BY_ORGANIZER
+        )
+
+    def test_the_account_is_the_last_resort_and_not_dropped(self):
+        """A user with no profile still has to come back with a name.
+
+        `user_id` is mandatory, so every entry has an account behind it, but
+        not every account has an organizer or a player row. The COALESCE keeps
+        `u.name` at the end: a worse name beats an empty column.
+        """
+        self.assertTrue(ACTOR_DISPLAY_NAME.endswith("u.name)"), ACTOR_DISPLAY_NAME)
+        self.assertIn("LEFT JOIN organizer", ACTOR_PROFILE_JOINS)
+        self.assertIn("LEFT JOIN player", ACTOR_PROFILE_JOINS)
 
     def test_the_last_entry_of_a_record_is_read_by_the_pair(self):
         """Asked again by the undo, because the rule is about the present"""
