@@ -13,6 +13,7 @@ from application.domain.enums.tournament_start_refusal import TournamentStartRef
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.enums.prize_kind import PrizeKind
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.organizer import Organizer
 from application.domain.models.ranking_points import (
     MAX_PLACEMENT,
@@ -25,6 +26,7 @@ from application.domain.models.registration_placement import (
     RegistrationPlacement,
     TournamentAward,
 )
+from application.domain.models.store_credit import StoreCreditEntry
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
@@ -47,6 +49,17 @@ TOP_CUT_SIZES = (2, 4, 8, 16, 32, 64)
 # Only the competitive categories play by a format with a legal deck, so only
 # they can demand the list. A casual night would just be turning players away.
 DECKLIST_CATEGORIES = (TournamentCategory.CUP, TournamentCategory.REGIONAL)
+
+# Which field of a prize carries the prize, by kind: the ones paid in cents
+# fill amount_cents, the ones handed over fill description.
+#
+# Both sets are spelled out in full and a kind in neither of them is refused,
+# because the kinds grow and these rules do not grow with them on their own. A
+# single "everything else" branch here would quietly validate the next kind by
+# the rules of whichever branch came last, which is how store credit would
+# have been asked for a description and forbidden an amount.
+AMOUNT_PRIZE_KINDS = frozenset({PrizeKind.MONEY, PrizeKind.STORE_CREDIT})
+DESCRIBED_PRIZE_KINDS = frozenset({PrizeKind.PRODUCT})
 
 # How many players a refusal spells out by name when the check-ins are
 # missing. A tournament of 64 with half the field absent would otherwise dump
@@ -213,6 +226,7 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: int,
         entry_fee: int = 0,
+        cashback: int = 0,
         prizes: Optional[list[TournamentPrize]] = None,
         requires_decklist: bool = False,
         allows_waitlist: bool = False,
@@ -236,6 +250,7 @@ class TournamentsService:
             top_cut (Optional[int]): players that advance to the elimination phase
             max_players (int): player limit
             entry_fee (int): entry fee in cents
+            cashback (int): store credit advertised back to the player, in cents
             prizes (Optional[list[TournamentPrize]]): what the top placements
                 take home, one entry per rewarded placement
             requires_decklist (bool): whether players hand in a decklist to sign up
@@ -279,6 +294,7 @@ class TournamentsService:
             top_cut=top_cut,
             max_players=max_players,
             entry_fee=entry_fee,
+            cashback=cashback,
             prizes=self._ordered_prizes(prizes or []),
             requires_decklist=requires_decklist,
             allows_waitlist=allows_waitlist,
@@ -344,6 +360,7 @@ class TournamentsService:
         top_cut: Optional[int] = None,
         max_players: Optional[int] = None,
         entry_fee: Optional[int] = None,
+        cashback: Optional[int] = None,
         prizes: Optional[list[TournamentPrize]] = None,
         requires_decklist: Optional[bool] = None,
         allows_waitlist: Optional[bool] = None,
@@ -374,6 +391,7 @@ class TournamentsService:
             top_cut (Optional[int]): new top cut size
             max_players (Optional[int]): new player limit
             entry_fee (Optional[int]): new entry fee in cents
+            cashback (Optional[int]): new store credit advertised back, in cents
             prizes (Optional[list[TournamentPrize]]): prize list that replaces
                 the stored one; None keeps it, an empty list clears it
             requires_decklist (Optional[bool]): whether players now hand in a decklist
@@ -413,6 +431,7 @@ class TournamentsService:
                 "top_cut": top_cut,
                 "max_players": max_players or tournament.max_players,
                 "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
+                "cashback": cashback if cashback is not None else tournament.cashback,
                 "prizes": self._ordered_prizes(prizes) if prizes is not None
                 else tournament.prizes,
                 "requires_decklist": requires_decklist if requires_decklist is not None
@@ -530,6 +549,15 @@ class TournamentsService:
         top five get a flat bonus on top. A player who cancelled or stayed in
         the queue earns nothing, because they did not play.
 
+        Store credit is born here too, in the same transaction and for the
+        same reason: the cashback the tournament advertised goes to everybody
+        who played it, and a placement whose prize is credit gets what it was
+        promised. Both are movements of `store_credit_entry` at the company
+        hosting the tournament, with no balance written anywhere. Closing
+        twice pays once — the conditional status update in the repository is
+        what guarantees it, and it guards the credit exactly as it already
+        guards the points and the coins.
+
         The list may be shorter than five places, and it may be empty: a
         tournament with four players has no fifth place, and a tournament
         nobody scored in is still a tournament that ended. What it may not do
@@ -563,15 +591,34 @@ class TournamentsService:
         self._require_finishable(tournament)
         self._validate_placements(placements)
 
-        awards = self._price_awards(tournament=tournament, placements=placements)
+        registrations = {
+            registration.id: registration
+            for registration in self._registrations_repo.list_by_tournament(
+                tournament_id=tournament.id
+            )
+        }
+        placed = self._resolve_placements(
+            registrations=registrations, placements=placements
+        )
+
+        awards = self._price_awards(
+            tournament=tournament, registrations=registrations, placed=placed
+        )
+        credit_entries = self._tournament_credits(
+            tournament=tournament, registrations=registrations, placed=placed
+        )
 
         logger.info(
-            "Finishing tournament %s with %s placement(s) over %s player(s).",
+            "Finishing tournament %s with %s placement(s) over %s player(s) "
+            "and %s store credit movement(s).",
             tournament_id,
             len(placements),
             len(awards),
+            len(credit_entries),
         )
-        finished = self._repo.finish(tournament_id=tournament_id, awards=awards)
+        finished = self._repo.finish(
+            tournament_id=tournament_id, awards=awards, credit_entries=credit_entries
+        )
 
         if not finished:
             # Somebody closed it between the check and the write. The guard in
@@ -602,7 +649,11 @@ class TournamentsService:
         self._repo.update_status(tournament_id=tournament_id, status=TournamentStatus.CANCELLED)
 
     def _price_awards(
-        self, *, tournament: Tournament, placements: list[RegistrationPlacement]
+        self,
+        *,
+        tournament: Tournament,
+        registrations: dict[int, Registration],
+        placed: dict[int, int],
     ) -> list[TournamentAward]:
         """Turn the standings into the rows the transaction writes.
 
@@ -611,8 +662,8 @@ class TournamentsService:
         standings only decide who also gets ranking points and a bonus. A
         player who cancelled, or who never left the queue, gets no row at all.
 
-        Each line of the standings is resolved against the registrations of
-        the tournament, so a placement can only go to somebody who really
+        The standings arrive already resolved against the registrations of the
+        tournament, so a placement can only belong to somebody who really
         played it, and both prices come from the category of the tournament.
 
         A tournament below the player floor of its category still records its
@@ -621,21 +672,12 @@ class TournamentsService:
 
         Args:
             tournament (Tournament): tournament being closed
-            placements (list[RegistrationPlacement]): standings as they arrived
+            registrations (dict[int, Registration]): registrations of the
+                tournament, by id
+            placed (dict[int, int]): placement of each placed registration
         Returns:
             list[TournamentAward]: one award per active registration
-        Raises:
-            NotFoundException: a registration is not part of this tournament
-            ConflictException: a registration is not an active one
-            TournamentException: the same player holds two placements
         """
-        registrations = {
-            registration.id: registration
-            for registration in self._registrations_repo.list_by_tournament(
-                tournament_id=tournament.id
-            )
-        }
-
         # A small turnout closes the tournament and records who won, but pays
         # nothing: without a floor, a "regional" between two friends would
         # hand its winner 300 points, and the ranking would end up measuring
@@ -654,10 +696,6 @@ class TournamentsService:
                 tournament.id,
                 players,
             )
-
-        placed = self._resolve_placements(
-            registrations=registrations, placements=placements
-        )
 
         return [
             TournamentAward(
@@ -678,6 +716,89 @@ class TournamentsService:
             for registration in registrations.values()
             if registration.is_active()
         ]
+
+    @staticmethod
+    def _tournament_credits(
+        *,
+        tournament: Tournament,
+        registrations: dict[int, Registration],
+        placed: dict[int, int],
+    ) -> list[StoreCreditEntry]:
+        """Work out the store credit the closing of this tournament hands out.
+
+        Two kinds of movement come out of a close. The cashback is the offer
+        the tournament advertised — pay forty, get ten back — and it goes to
+        everybody who actually played, which is the same field the coins
+        reach. A prize of kind `credit` goes to the placement that won it.
+
+        The credit belongs to the company hosting the tournament and never to
+        the organizer, so a chain crediting the wrong shop is impossible by
+        construction: the company of the tournament is the one the player will
+        walk into.
+
+        The turnout floor of the category is deliberately not applied here.
+        It exists so that a "regional" between two friends cannot mint ranking
+        points or shop coins out of nothing, which is a question about the
+        leaderboard. Cashback is not a reward for playing well, it is a term
+        of the offer the player paid an entry fee against, and a prize is what
+        the organizer put on the table. Withholding either because six people
+        turned up instead of ten would be the platform keeping money that is
+        not its own.
+
+        Nothing is written for an amount of zero. A tournament that advertises
+        no cashback, or a prize of zero credit, has nothing to hand over, and
+        a row of zero cents would be a movement that moves nothing — noise in
+        every statement that is read from here on.
+
+        Args:
+            tournament (Tournament): tournament being closed
+            registrations (dict[int, Registration]): registrations of the
+                tournament, by id
+            placed (dict[int, int]): placement of each placed registration
+        Returns:
+            list[StoreCreditEntry]: movements to write in the same
+                transaction, empty when the tournament hands out no credit
+        """
+        company_id = tournament.company.id
+        entries: list[StoreCreditEntry] = []
+
+        if tournament.cashback > 0:
+            entries.extend(
+                StoreCreditEntry(
+                    company_id=company_id,
+                    player_id=registration.player.id,
+                    amount_cents=tournament.cashback,
+                    reason=StoreCreditReason.TOURNAMENT_CASHBACK,
+                    tournament_id=tournament.id,
+                )
+                for registration in registrations.values()
+                if registration.is_active()
+            )
+
+        credit_prizes = {
+            prize.placement: prize.amount_cents or 0
+            for prize in tournament.prizes
+            if prize.kind == PrizeKind.STORE_CREDIT
+        }
+
+        # By placement and not by the order the standings were typed in, so
+        # the statement of a tournament reads first place first however the
+        # organizer filled the form.
+        for registration_id, placement in sorted(placed.items(), key=lambda it: it[1]):
+            amount = credit_prizes.get(placement, 0)
+
+            if amount > 0:
+                entries.append(
+                    StoreCreditEntry(
+                        company_id=company_id,
+                        player_id=registrations[registration_id].player.id,
+                        amount_cents=amount,
+                        reason=StoreCreditReason.TOURNAMENT_PRIZE,
+                        tournament_id=tournament.id,
+                    )
+                )
+
+        return entries
 
     def _resolve_placements(
         self,
@@ -1044,38 +1165,62 @@ class TournamentsService:
 
             rewarded.add(prize.placement)
 
-            if prize.kind == PrizeKind.MONEY:
-                TournamentsService._validate_money_prize(prize)
-            else:
-                TournamentsService._validate_product_prize(prize)
+            TournamentsService._validate_prize_fields(prize)
 
     @staticmethod
-    def _validate_money_prize(prize: TournamentPrize) -> None:
-        """Check a prize paid in money.
+    def _validate_prize_fields(prize: TournamentPrize) -> None:
+        """Check a prize against the field its kind is carried in.
+
+        Args:
+            prize (TournamentPrize): prize about to be stored
+        Raises:
+            TournamentException: the fields do not match the kind, or the kind
+                is listed in neither set of kinds
+        """
+        if prize.kind in AMOUNT_PRIZE_KINDS:
+            TournamentsService._validate_amount_prize(prize)
+            return
+
+        if prize.kind in DESCRIBED_PRIZE_KINDS:
+            TournamentsService._validate_described_prize(prize)
+            return
+
+        # A kind added to PrizeKind and to neither set above ends up here.
+        # Refusing it is wrong in a way whoever added the kind sees at once,
+        # while handing it to one of the two checks would store a prize that
+        # was validated by rules written for something else.
+        raise TournamentException(
+            f"The prize of placement {prize.placement} is of a kind this "
+            "tournament cannot hand out."
+        )
+
+    @staticmethod
+    def _validate_amount_prize(prize: TournamentPrize) -> None:
+        """Check a prize paid in cents, be it money or credit at the store.
 
         The amount is the whole prize, so it has to be there, and a
         description alongside it would be a second prize nobody reads.
 
         Args:
-            prize (TournamentPrize): prize of kind money
+            prize (TournamentPrize): prize of a kind in AMOUNT_PRIZE_KINDS
         Raises:
             TournamentException: the amount is missing or negative, or a
                 description was sent with it
         """
         if prize.amount_cents is None or prize.amount_cents < 0:
             raise TournamentException(
-                f"The money prize of placement {prize.placement} needs an "
-                "amount in cents of zero or more."
+                f"The {prize.kind.value} prize of placement {prize.placement} "
+                "needs an amount in cents of zero or more."
             )
 
         if prize.description is not None:
             raise TournamentException(
-                f"The money prize of placement {prize.placement} cannot "
-                "carry a description."
+                f"The {prize.kind.value} prize of placement {prize.placement} "
+                "cannot carry a description."
             )
 
     @staticmethod
-    def _validate_product_prize(prize: TournamentPrize) -> None:
+    def _validate_described_prize(prize: TournamentPrize) -> None:
         """Check a prize handed over as a product.
 
         The description is the whole prize here, so blank is as empty as
@@ -1083,20 +1228,21 @@ class TournamentsService:
         part of the deal.
 
         Args:
-            prize (TournamentPrize): prize of kind product
+            prize (TournamentPrize): prize of a kind in DESCRIBED_PRIZE_KINDS
         Raises:
             TournamentException: the description is missing or blank, or an
                 amount was sent with it
         """
         if not (prize.description or "").strip():
             raise TournamentException(
-                f"The product prize of placement {prize.placement} needs a description."
+                f"The {prize.kind.value} prize of placement {prize.placement} "
+                "needs a description."
             )
 
         if prize.amount_cents is not None:
             raise TournamentException(
-                f"The product prize of placement {prize.placement} cannot "
-                "carry an amount."
+                f"The {prize.kind.value} prize of placement {prize.placement} "
+                "cannot carry an amount."
             )
 
     @staticmethod

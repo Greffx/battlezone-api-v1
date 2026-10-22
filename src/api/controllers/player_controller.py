@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from api.mappers import player_mapper, registration_mapper
+from api.mappers import player_mapper, registration_mapper, store_credit_mapper
 from api.schemas.player_request_schemas import (
     PlayerSearchRequest,
     RankingSearchRequest,
@@ -18,10 +18,15 @@ from api.schemas.player_response_schemas import (
     RankingResponse,
 )
 from api.schemas.registration_response_schemas import PlayerRegistrationListResponse
+from api.schemas.store_credit_response_schemas import (
+    StoreCreditBalanceResponse,
+    StoreCreditEntryResponse,
+)
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.players_service import PlayersService
 from application.services.registrations_service import RegistrationsService
+from application.services.store_credits_service import StoreCreditsService
 
 player_controller = APIRouter(prefix="/players", tags=["players"])
 
@@ -98,6 +103,75 @@ def get_my_standing(user: User = Depends(get_current_user)) -> PlayerStandingRes
     """
     service = PlayersService()
     return player_mapper.to_standing_response(service.get_standing(user))
+
+
+@player_controller.get("/me/credits", response_model=list[StoreCreditBalanceResponse])
+def get_my_credits(
+    user: User = Depends(get_current_user),
+) -> list[StoreCreditBalanceResponse]:
+    """List the stores the logged-in player has credit to spend at
+
+    The wallet. Store credit is money a shop owes the player — part of an
+    entry fee handed back, a prize paid in credit, something granted at the
+    counter — and it is owed by one shop: a chain with three stores keeps
+    three balances, because the credit is spent over a counter and that
+    counter is in one city.
+
+    Only stores with something in them are listed. A balance spent to the last
+    cent is not somewhere there is money to spend, and the statement of that
+    store can still be opened directly.
+
+    Each row carries the address of the store and whether it has a picture, so
+    the screen is drawn with one request.
+
+    Args:
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        list[StoreCreditBalanceResponse]: balances, by store name, empty when
+            the player has credit nowhere
+    Raises:
+        NotFoundException: 404 when the account has no player profile, which
+            is the case for an organizer and for anyone who never signed up
+    """
+    service = StoreCreditsService()
+
+    return [
+        store_credit_mapper.to_balance_response(balance)
+        for balance in service.list_my_balances(user)
+    ]
+
+
+@player_controller.get(
+    "/me/credits/{company_id}/entries", response_model=list[StoreCreditEntryResponse]
+)
+def get_my_credit_entries(
+    company_id: int,
+    user: User = Depends(get_current_user),
+) -> list[StoreCreditEntryResponse]:
+    """Read the statement of the logged-in player at one store, newest first
+
+    Every movement that made the balance, which is all there is: no total is
+    stored anywhere, the balance is the sum of these rows. A movement from a
+    tournament names the tournament; one keyed in at the counter carries the
+    note the organizer typed.
+
+    A store the player has never been to answers an empty list, not a 404:
+    there is nothing private about a balance of nothing.
+
+    Args:
+        company_id (int): store whose statement to read
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        list[StoreCreditEntryResponse]: movements, newest first
+    Raises:
+        NotFoundException: 404 when the account has no player profile
+    """
+    service = StoreCreditsService()
+
+    return [
+        store_credit_mapper.to_entry_response(entry)
+        for entry in service.list_my_entries(user, company_id=company_id)
+    ]
 
 
 @player_controller.get("/search", response_model=PlayerSearchResponse)

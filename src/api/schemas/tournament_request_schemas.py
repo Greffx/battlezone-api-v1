@@ -149,6 +149,9 @@ class TournamentRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: int = Field(ge=2, le=1024)
     entry_fee: int = Field(default=0, ge=0)
+    # Store credit advertised back to the player, in cents. Zero means the
+    # tournament gives nothing back, which is why it is not optional here.
+    cashback: int = Field(default=0, ge=0)
     # What the top placements take home, in any order. A placement with no
     # prize is simply not in the list, and no list at all means no prizes.
     prizes: Optional[list[TournamentPrizeRequest]] = None
@@ -181,6 +184,7 @@ class TournamentUpdateRequest(ApiModel):
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: Optional[int] = Field(default=None, ge=2, le=1024)
     entry_fee: Optional[int] = Field(default=None, ge=0)
+    cashback: Optional[int] = Field(default=None, ge=0)
     # The list that arrives replaces the stored one as a whole, so an empty
     # list clears the prizes. Omitting the field keeps what is stored.
     prizes: Optional[list[TournamentPrizeRequest]] = None

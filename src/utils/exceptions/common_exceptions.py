@@ -176,6 +176,37 @@ class TournamentException(BaseApiException):
         super().__init__(error_message, HTTPStatus.BAD_REQUEST)
 
 
+class CompanyException(BaseApiException):
+    """
+    CompanyException class, raised when the data of a store breaks a rule
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+
+
+class StoreCreditException(BaseApiException):
+    """
+    StoreCreditException class, raised when a store credit movement is refused
+
+    It is a 400 and not a 409 on purpose: the movement that would overdraw a
+    balance, or the manual grant that arrived without a note, is a request the
+    counter has to correct before sending it again — not a race with another
+    writer. `details` carries the balance that is actually available, so the
+    screen can write its own sentence about it instead of parsing the prose.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        details: Optional[dict] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST, details=details)
+
+
 class ExternalServiceException(BaseApiException):
     """
     ExternalServiceException class, raised when a third party service is down.

@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The balance of store credit a player holds, kept as the movements that
+       made it and never as a number.
+
+       There is no `balance_cents` column anywhere on purpose. `player.score`
+       is the cautionary tale: it is written straight by the closing
+       transaction, it drifted from the sum of the registrations behind it,
+       and changeSet 032 had to reconcile it by hand. A balance is worse than
+       a score, because it is money the store owes: the day it disagrees with
+       its movements there is no way to tell which of the two is the truth.
+       Here the sum IS the balance, so the question cannot be asked.
+
+       The credit belongs to the store and not to the organizer who runs it.
+       A chain with three shops keeps three balances, because the credit is
+       spent over a counter: the one in Porto Alegre cannot hand over a
+       booster paid for in Canoas. That is why the key of every read is
+       (company_id, player_id) and why company_id is on the row rather than
+       reached through the tournament — a manual entry at the counter has no
+       tournament behind it at all.
+
+       Nothing in here expires. Expiry would mean a second kind of row that
+       nobody asked for and a job to write it; when the product wants it, it
+       arrives as a movement like everything else. -->
+  <changeSet id="034-create-store-credit-entry" author="matheus">
+    <createTable tableName="store_credit_entry">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <!-- The store that owes the credit, which is what makes the balance of
+           a chain one balance per shop. -->
+      <column name="company_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_store_credit_entry_company"
+          references="company(id)"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_store_credit_entry_player"
+          references="player(id)"/>
+      </column>
+      <!-- Signed, in cents like every other amount in this schema: positive
+           grants credit, negative consumes it. One signed column instead of
+           a pair of them, or of a direction flag, because the balance is a
+           plain SUM over it and a reader cannot get the sign wrong. -->
+      <column name="amount_cents" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Why the movement exists: tournament_cashback, tournament_prize,
+           manual, redemption or adjustment. VARCHAR and not a database enum,
+           the same way tournament.status and tournament_prize.kind are
+           stored: StoreCreditReason in the domain is what defines the values,
+           and growing a database enum takes a migration of its own.
+
+           20 and not 10. `tournament_cashback` is 19 characters, and
+           tournament_prize.kind is the lesson: it was declared VARCHAR(10)
+           and Postgres then refused `store_credit`, which is why that value
+           is stored as the shorter `credit` to this day. The longest reason
+           has one character to spare here, and a value that outgrows the
+           column widens it in a changeSet instead of being abbreviated. -->
+      <column name="reason" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- What the organizer typed at the counter: which booster was handed
+           over, which mistake is being corrected. Free text, and null for
+           the movements the closing transaction writes by itself, which have
+           nothing to say that `reason` and `tournament_id` do not. -->
+      <column name="note" type="VARCHAR(255)"/>
+      <!-- Who keyed it in, null when nobody did: cashback and prizes are
+           written by the transaction that closes the tournament, and naming
+           the organizer who pressed the button would read as a manual
+           movement at the counter. -->
+      <column name="created_by" type="BIGINT">
+        <constraints
+          foreignKeyName="fk_store_credit_entry_created_by"
+          references="users(id)"/>
+      </column>
+      <!-- Where the credit came from, when it came from a tournament. It is
+           what lets the player's statement say "cashback do Cup do Bairro"
+           instead of an amount with no story, and null for a manual entry. -->
+      <column name="tournament_id" type="BIGINT">
+        <constraints
+          foreignKeyName="fk_store_credit_entry_tournament"
+          references="tournament(id)"/>
+      </column>
+      <column name="created_at" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <!-- Every read of this table starts here: the balance of one player at
+         one store, the statement behind that balance, and the balances of a
+         whole store grouped by player. The counter adds one more read to
+         that list on every sale, so the sum has to come off an index rather
+         than off a scan of the movements of the chain. -->
+    <createIndex tableName="store_credit_entry" indexName="idx_store_credit_entry_company_player">
+      <column name="company_id"/>
+      <column name="player_id"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="store_credit_entry"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

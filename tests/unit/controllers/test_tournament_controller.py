@@ -77,6 +77,22 @@ class TestTournamentController(TestCase):
         self.assertTrue(body["requiresDecklist"])
 
     @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournaments_carries_the_store_id(self, mock_service_cls):
+        """The nested store carries its id, which addresses its picture
+
+        A tournament with no art of its own falls back to the picture of the
+        store hosting it, and that route is addressed by company. Without the
+        id the screen has nothing to ask for.
+        """
+        mock_service = MagicMock()
+        mock_service.list_open.return_value = [_tournament()]
+        mock_service_cls.return_value = mock_service
+
+        body = self.client.get("/tournaments").json()[0]
+
+        self.assertEqual(body["store"]["id"], 10)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_hides_internal_fields(self, mock_service_cls):
         """Players never receive the status, the company id or the cnpj"""
         mock_service = MagicMock()
@@ -262,6 +278,43 @@ class TestTournamentController(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["id"], 30)
         mock_service.get_open.assert_called_once_with(tournament_id=30)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournament_answers_the_cashback(self, mock_service_cls):
+        """Players decide on the fee and what comes back, so the detail shows both"""
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament(cashback=1000)
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["entryFee"], 4000)
+        self.assertEqual(response.json()["cashback"], 1000)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournaments_answer_the_cashback(self, mock_service_cls):
+        """The listing carries it too: it is part of comparing two nights out"""
+        mock_service = MagicMock()
+        mock_service.list_open.return_value = [_tournament(cashback=1000)]
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["cashback"], 1000)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_a_tournament_with_no_cashback_answers_zero(self, mock_service_cls):
+        """Nothing back is zero and never null, so the screen needs no fallback"""
+        mock_service = MagicMock()
+        mock_service.get_open.return_value = _tournament()
+        mock_service_cls.return_value = mock_service
+
+        response = self.client.get("/tournaments/30")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cashback"], 0)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournament_answers_the_prizes(self, mock_service_cls):

@@ -136,6 +136,102 @@ def tournament_payload(company_id: int, **overrides) -> dict:
     return body
 
 
+def table_exists(table: str) -> bool:
+    """Whether a table is in the database this suite is pointed at.
+
+    The development database is not migrated by the suite, so a feature whose
+    changeSet has not been applied yet has to be skipped rather than fail: a
+    missing table is a state of the environment, not a broken expectation.
+    Asked per table instead of per migration, because what a test needs is the
+    table and not the bookkeeping row that says it was created.
+
+    Args:
+        table (str): table name, unqualified
+    Returns:
+        bool: True when the table is there
+    """
+    if not database_available():
+        return False
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT to_regclass(%(table)s) AS found", {"table": table})
+
+            return cur.fetchone()["found"] is not None
+    finally:
+        connection.close()
+
+
+def purge_store_credit(
+    *, tournament_id: Optional[int] = None, entry_ids: Optional[list[int]] = None
+) -> None:
+    """Delete the store credit movements a test caused, and only those.
+
+    Movements are never deleted by the product — the balance is their sum, so
+    deleting one is rewriting history — which is exactly why a test has to
+    clean up after itself here. By tournament or by id, never by player: the
+    development database is shared, and wiping the statement of a store is not
+    this suite's business. A no-op when the table is not there yet.
+
+    Args:
+        tournament_id (Optional[int]): remove the movements of this tournament
+        entry_ids (Optional[list[int]]): remove these movements by id
+    """
+    if not table_exists("store_credit_entry"):
+        return
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            if tournament_id is not None:
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE tournament_id = %(id)s",
+                    {"id": tournament_id},
+                )
+
+            if entry_ids:
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE id = ANY(%(ids)s)",
+                    {"ids": list(entry_ids)},
+                )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def store_credit_balance(company_id: int, player_id: int) -> int:
+    """Balance of a player at a store, summed straight from the movements.
+
+    Read through SQL and not through the API, so the assertion about what the
+    endpoint answers is not checked against the endpoint itself.
+
+    Args:
+        company_id (int): store that owes the credit
+        player_id (int): player holding it
+    Returns:
+        int: balance in cents
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(amount_cents), 0) AS balance_cents
+                FROM store_credit_entry
+                WHERE company_id = %(company_id)s AND player_id = %(player_id)s
+                """,
+                {"company_id": company_id, "player_id": player_id},
+            )
+
+            return cur.fetchone()["balance_cents"]
+    finally:
+        connection.close()
+
+
 def purge_tournament(tournament_id: int) -> None:
     """Remove a tournament and everything hanging off it.
 
@@ -147,12 +243,23 @@ def purge_tournament(tournament_id: int) -> None:
     Args:
         tournament_id (int): tournament created by the test
     """
+    # The movements go first: store_credit_entry points at the tournament, so
+    # a cashback row would hold the delete below with a foreign key.
+    purge_store_credit(tournament_id=tournament_id)
+
     connection = DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
+                {"id": tournament_id},
+            )
+            # The prizes point at the tournament as well, and a tournament
+            # created with a credit prize cannot be deleted while they are
+            # there.
+            cur.execute(
+                "DELETE FROM tournament_prize WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
             )
             cur.execute(
@@ -504,6 +611,127 @@ def delete_stranger_organizer() -> None:
             )
             cur.execute(
                 "DELETE FROM users WHERE email = %(email)s", {"email": STRANGER_EMAIL}
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def purge_audit(*, entry_ids: Optional[list[int]] = None) -> None:
+    """Delete the audit entries a test caused, and only those.
+
+    The product never deletes an entry — an undo writes a new one — which is
+    exactly why a test has to clean up after itself here. By id and never by
+    record: the development database is shared, and the history a store
+    already had is not this suite's to wipe. A no-op when the table is not
+    there yet.
+
+    Args:
+        entry_ids (Optional[list[int]]): entries this test wrote
+    """
+    if not entry_ids or not table_exists("audit_entry"):
+        return
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM audit_entry WHERE id = ANY(%(ids)s)",
+                {"ids": list(entry_ids)},
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def audit_entries(*, entity: str = "company", entity_id: int) -> list[dict]:
+    """The history of one record, newest first, straight from SQL.
+
+    Read through SQL and not through the API, so an assertion about what the
+    endpoint answers is not checked against the endpoint itself.
+
+    Args:
+        entity (str): kind of record
+        entity_id (int): record whose history to read
+    Returns:
+        list[dict]: rows of audit_entry, newest first
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, entity, entity_id, user_id, action, field,
+                       old_value, new_value, created_at
+                FROM audit_entry
+                WHERE entity = %(entity)s AND entity_id = %(entity_id)s
+                ORDER BY id DESC
+                """,
+                {"entity": entity, "entity_id": entity_id},
+            )
+
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        connection.close()
+
+
+def company_row(company_id: int) -> Optional[dict]:
+    """The stored fields of a store, as the audit log compares them.
+
+    Args:
+        company_id (int): store to read
+    Returns:
+        Optional[dict]: `name`, `email`, `phone`, `is_headquarters` and
+            `active`, or None when there is no such store
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT name, email, phone, is_headquarters, active
+                FROM company
+                WHERE id = %(id)s
+                """,
+                {"id": company_id},
+            )
+            row = cur.fetchone()
+
+            return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def restore_company(company_id: int, stored: dict) -> None:
+    """Put a store back exactly as a test found it.
+
+    The suites that drive the stores screen edit and deactivate a seeded
+    store, because that is the only store the seeded organizer has. Whatever
+    the test did to it — including an undo that was refused halfway — this
+    hands it back.
+
+    Args:
+        company_id (int): store the test drove
+        stored (dict): snapshot taken by company_row
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE company
+                SET name = %(name)s,
+                    email = %(email)s,
+                    phone = %(phone)s,
+                    is_headquarters = %(is_headquarters)s,
+                    active = %(active)s
+                WHERE id = %(id)s
+                """,
+                {**stored, "id": company_id},
             )
             connection.commit()
     finally:

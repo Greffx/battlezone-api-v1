@@ -15,6 +15,7 @@ from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.organizer import Organizer
 from application.domain.models.plan import Plan
 from application.domain.models.player import Player
@@ -115,6 +116,13 @@ def _product(placement: int, description: str) -> TournamentPrize:
     )
 
 
+def _store_credit(placement: int, amount_cents: int) -> TournamentPrize:
+    """Build a prize paid as credit to spend at the store."""
+    return TournamentPrize(
+        placement=placement, kind=PrizeKind.STORE_CREDIT, amount_cents=amount_cents
+    )
+
+
 def _subscription(status: SubscriptionStatus = SubscriptionStatus.ACTIVE) -> Subscription:
     """Build a subscription of the logged-in organizer."""
     now = datetime_utils.now()
@@ -188,7 +196,7 @@ class TestTournamentsService(TestCase):
         )
         self.repo.create.side_effect = lambda tournament: tournament
         self.repo.update.side_effect = lambda tournament: tournament
-        self.repo.finish.side_effect = lambda tournament_id, awards: _tournament(
+        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: _tournament(
             status=TournamentStatus.FINISHED
         )
         self.registrations_repo.list_by_tournament.return_value = []
@@ -687,6 +695,70 @@ class TestTournamentsService(TestCase):
         with self.assertRaises(TournamentException):
             self.sut.create_tournament(ORGANIZER, **_create_kwargs(prizes=[prize]))
 
+    def test_create_tournament_with_a_store_credit_prize(self):
+        """Credit at the store is paid in cents, like money, and is accepted as such"""
+        result = self.sut.create_tournament(
+            ORGANIZER, **_create_kwargs(prizes=[_store_credit(1, 30000)])
+        )
+
+        self.assertEqual(len(result.prizes), 1)
+        self.assertEqual(result.prizes[0].kind, PrizeKind.STORE_CREDIT)
+        self.assertEqual(result.prizes[0].amount_cents, 30000)
+        self.assertIsNone(result.prizes[0].description)
+
+    def test_create_tournament_with_a_store_credit_prize_without_an_amount(self):
+        """Credit with no amount is credit for nothing, the same as money"""
+        prize = TournamentPrize(placement=1, kind=PrizeKind.STORE_CREDIT)
+
+        with self.assertRaises(TournamentException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(prizes=[prize]))
+
+        self.repo.create.assert_not_called()
+
+    def test_create_tournament_with_a_store_credit_prize_carrying_a_description(self):
+        """The amount is the whole prize, so a description would be a second one"""
+        prize = TournamentPrize(
+            placement=1,
+            kind=PrizeKind.STORE_CREDIT,
+            amount_cents=30000,
+            description="Booster box",
+        )
+
+        with self.assertRaises(TournamentException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(prizes=[prize]))
+
+        self.repo.create.assert_not_called()
+
+    def test_create_tournament_with_a_negative_store_credit_prize(self):
+        """A negative amount would charge the winner, credit or not"""
+        with self.assertRaises(TournamentException):
+            self.sut.create_tournament(
+                ORGANIZER, **_create_kwargs(prizes=[_store_credit(1, -1)])
+            )
+
+        self.repo.create.assert_not_called()
+
+    def test_create_tournament_with_a_prize_of_every_kind(self):
+        """The three kinds live in the same list, each carrying only its own field"""
+        result = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                prizes=[
+                    _money(1, 50000),
+                    _store_credit(2, 30000),
+                    _product(3, "Booster box de Phantom Nightmare"),
+                ]
+            ),
+        )
+
+        self.assertEqual(
+            [prize.kind for prize in result.prizes],
+            [PrizeKind.MONEY, PrizeKind.STORE_CREDIT, PrizeKind.PRODUCT],
+        )
+        self.assertEqual(
+            [prize.amount_cents for prize in result.prizes], [50000, 30000, None]
+        )
+
     def test_create_tournament_with_a_placement_past_the_top_five(self):
         """The ranking rules pay five places, so a sixth has nowhere to come from"""
         with self.assertRaises(TournamentException):
@@ -866,6 +938,51 @@ class TestTournamentsService(TestCase):
             self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
 
         self.repo.update_status.assert_not_called()
+
+    def test_create_tournament_keeps_the_announced_cashback(self):
+        """The store credit the organizer advertises is stored as typed"""
+        result = self.sut.create_tournament(ORGANIZER, **_create_kwargs(cashback=1000))
+
+        self.assertEqual(result.cashback, 1000)
+
+    def test_create_tournament_without_a_cashback_gives_nothing_back(self):
+        """A tournament that advertises nothing back announces zero, never null"""
+        result = self.sut.create_tournament(ORGANIZER, **_create_kwargs())
+
+        self.assertEqual(result.cashback, 0)
+
+    def test_update_tournament_changes_the_cashback(self):
+        """The organizer may raise or lower what comes back while the tournament is editable"""
+        self.repo.get_by_id.return_value = _tournament(cashback=1000)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, cashback=1500)
+
+        self.assertEqual(result.cashback, 1500)
+
+    def test_update_tournament_omitting_the_cashback_keeps_the_stored_one(self):
+        """Editing another field must not quietly withdraw the offer"""
+        self.repo.get_by_id.return_value = _tournament(cashback=1000)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, name="Cup do Bairro - Final")
+
+        self.assertEqual(result.cashback, 1000)
+
+    def test_update_tournament_can_drop_the_cashback_to_zero(self):
+        """Zero is a value and not an omission, so it has to go through"""
+        self.repo.get_by_id.return_value = _tournament(cashback=1000)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, cashback=0)
+
+        self.assertEqual(result.cashback, 0)
+
+    def test_the_cashback_leaves_the_entry_fee_alone(self):
+        """They are two independent numbers: nothing is deducted from the fee"""
+        result = self.sut.create_tournament(
+            ORGANIZER, **_create_kwargs(entry_fee=4000, cashback=1000)
+        )
+
+        self.assertEqual(result.entry_fee, 4000)
+        self.assertEqual(result.cashback, 1000)
 
 
 class TestFinishTournament(TestCase):
@@ -1691,3 +1808,211 @@ class TestStartTournament(TestCase):
             self.repo.get_by_id.return_value.effective_status(),
             TournamentStatus.CLOSED,
         )
+
+
+class TestFinishTournamentStoreCredit(TestCase):
+    """The store credit a closing tournament hands out
+
+    Cashback and prizes paid in credit are born here, in the transaction that
+    writes the points and the coins, and they are movements of
+    `store_credit_entry` rather than a balance anybody keeps. These tests pin
+    who gets one, for how much, and which rules of the ranking do not reach
+    them.
+    """
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.registrations_repo = MagicMock()
+        self.subscriptions_service = MagicMock()
+
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription()
+        )
+        self.repo.get_by_id.return_value = _played(cashback=1000)
+        self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: (
+            _played(status=TournamentStatus.FINISHED)
+        )
+        # Five active players: the floor a cup needs before it pays points.
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50 + i, 40 + i) for i in range(5)
+        ]
+
+        self.sut = TournamentsService(
+            repo=self.repo,
+            companies_service=MagicMock(),
+            subscriptions_service=self.subscriptions_service,
+            registrations_repo=self.registrations_repo,
+        )
+
+    def _finish(self, *placements: tuple[int, int]) -> Tournament:
+        """Finish the tournament with (registration id, placement) pairs."""
+        return self.sut.finish_tournament(
+            ORGANIZER,
+            30,
+            placements=[
+                RegistrationPlacement(registration_id=registration_id, placement=place)
+                for registration_id, place in placements
+            ],
+        )
+
+    def _credit_entries(self) -> list:
+        """The movements the service handed to the repository."""
+        return self.repo.finish.call_args.kwargs["credit_entries"]
+
+    def _by_reason(self, reason: StoreCreditReason) -> list:
+        """Only the movements of one reason, in the order they were built."""
+        return [entry for entry in self._credit_entries() if entry.reason == reason]
+
+    def test_the_cashback_reaches_everybody_who_played(self):
+        """It is a term of the offer, not a reward for finishing well"""
+        self._finish((50, 1), (51, 2))
+
+        cashback = self._by_reason(StoreCreditReason.TOURNAMENT_CASHBACK)
+
+        self.assertEqual([entry.player_id for entry in cashback], [40, 41, 42, 43, 44])
+        self.assertEqual({entry.amount_cents for entry in cashback}, {1000})
+
+    def test_the_cashback_is_credited_at_the_company_hosting_it(self):
+        """The credit is spent over a counter, and this is the counter"""
+        self._finish()
+
+        self.assertEqual({entry.company_id for entry in self._credit_entries()}, {10})
+
+    def test_every_movement_names_the_tournament_and_no_author(self):
+        """Nobody keyed these in: the closing transaction wrote them"""
+        self._finish((50, 1))
+
+        for entry in self._credit_entries():
+            self.assertEqual(entry.tournament_id, 30)
+            self.assertIsNone(entry.created_by)
+            self.assertIsNone(entry.note)
+
+    def test_whoever_did_not_play_gets_no_cashback(self):
+        """A cancelled seat was given back, and a queued one never had it"""
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50 + i, 40 + i) for i in range(5)
+        ] + [
+            _registration(60, 50, status=RegistrationStatus.CANCELLED),
+            _registration(61, 51, status=RegistrationStatus.WAITLISTED),
+        ]
+
+        self._finish((50, 1))
+
+        players = {entry.player_id for entry in self._credit_entries()}
+
+        self.assertNotIn(50, players)
+        self.assertNotIn(51, players)
+
+    def test_a_tournament_without_cashback_credits_nothing_for_playing(self):
+        """Zero is not an offer, and a movement of zero moves nothing"""
+        self.repo.get_by_id.return_value = _played(cashback=0)
+
+        self._finish((50, 1))
+
+        self.assertEqual(self._credit_entries(), [])
+
+    def test_a_prize_paid_in_credit_goes_to_the_placement_that_won_it(self):
+        """The other half of what a close hands out"""
+        self.repo.get_by_id.return_value = _played(
+            cashback=0, prizes=[_store_credit(1, 30000), _store_credit(2, 15000)]
+        )
+
+        self._finish((50, 1), (51, 2), (52, 3))
+
+        prizes = self._by_reason(StoreCreditReason.TOURNAMENT_PRIZE)
+
+        self.assertEqual([entry.player_id for entry in prizes], [40, 41])
+        self.assertEqual([entry.amount_cents for entry in prizes], [30000, 15000])
+
+    def test_the_prizes_are_built_in_placement_order(self):
+        """So the statement of a tournament reads first place first"""
+        self.repo.get_by_id.return_value = _played(
+            cashback=0, prizes=[_store_credit(1, 30000), _store_credit(2, 15000)]
+        )
+
+        self._finish((51, 2), (50, 1))
+
+        self.assertEqual(
+            [entry.amount_cents for entry in self._credit_entries()], [30000, 15000]
+        )
+
+    def test_a_prize_of_money_or_a_product_credits_nothing(self):
+        """Those are handed over at the counter, not as credit"""
+        self.repo.get_by_id.return_value = _played(
+            cashback=0, prizes=[_money(1, 30000), _product(2, "Booster box")]
+        )
+
+        self._finish((50, 1), (51, 2))
+
+        self.assertEqual(self._credit_entries(), [])
+
+    def test_a_placement_nobody_reached_pays_no_prize(self):
+        """A tournament of four players has no fifth place to credit"""
+        self.repo.get_by_id.return_value = _played(
+            cashback=0, prizes=[_store_credit(5, 5000)]
+        )
+
+        self._finish((50, 1))
+
+        self.assertEqual(self._credit_entries(), [])
+
+    def test_the_champion_takes_the_cashback_and_the_prize(self):
+        """Two movements, because they are two different promises"""
+        self.repo.get_by_id.return_value = _played(
+            cashback=1000, prizes=[_store_credit(1, 30000)]
+        )
+
+        self._finish((50, 1))
+
+        mine = [
+            entry for entry in self._credit_entries() if entry.player_id == 40
+        ]
+
+        self.assertEqual(
+            [(entry.reason, entry.amount_cents) for entry in mine],
+            [
+                (StoreCreditReason.TOURNAMENT_CASHBACK, 1000),
+                (StoreCreditReason.TOURNAMENT_PRIZE, 30000),
+            ],
+        )
+
+    def test_the_turnout_floor_does_not_withhold_the_cashback(self):
+        """The floor guards the leaderboard, not money the player paid for.
+
+        Two friends cannot mint ranking points or coins, and that is the whole
+        purpose of the floor. Cashback is a term of the offer they paid an
+        entry fee against, so withholding it would be the platform keeping
+        somebody else's money.
+        """
+        self.repo.get_by_id.return_value = _played(
+            cashback=1000, prizes=[_store_credit(1, 30000)]
+        )
+        self.registrations_repo.list_by_tournament.return_value = [
+            _registration(50, 40),
+            _registration(51, 41),
+        ]
+
+        self._finish((50, 1), (51, 2))
+
+        self.assertEqual(
+            [entry.amount_cents for entry in self._credit_entries()],
+            [1000, 1000, 30000],
+        )
+        # And the same close still pays no points and no coins.
+        self.assertEqual(
+            {award.points for award in self.repo.finish.call_args.kwargs["awards"]},
+            {0},
+        )
+
+    def test_closing_a_tournament_twice_credits_nobody_twice(self):
+        """The conditional status update in the repository is the guard.
+
+        The service always builds the same movements; what makes the close
+        idempotent is that a second call writes nothing at all and answers
+        None, which lands here as the 409 the organizer sees.
+        """
+        self.repo.finish.side_effect = None
+        self.repo.finish.return_value = None
+
+        with self.assertRaises(ConflictException):
+            self._finish((50, 1))

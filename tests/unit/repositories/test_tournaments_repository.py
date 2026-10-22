@@ -10,11 +10,14 @@ import pytest
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.registration_placement import TournamentAward
+from application.domain.models.store_credit import StoreCreditEntry
 from application.domain.models.tournament_prize import TournamentPrize
 from application.domain.enums.prize_kind import PrizeKind
 from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
+from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
@@ -250,6 +253,37 @@ class TestTournamentsRepository(TestCase):
         self.assertIn("requires_decklist", params)
         self.assertFalse(params["requires_decklist"])
 
+    def test_get_by_id_reads_the_cashback(self):
+        """The column travels into the domain tournament like the entry fee"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        result = self.sut.get_by_id(tournament_id=30)
+
+        self.assertEqual(result.cashback, 1000)
+
+    def test_create_tournament_writes_the_cashback(self):
+        """The announced store credit is one of the columns the insert carries"""
+        tournament = self._stored()
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.side_effect = [{"id": 30}, self.tournament_row]
+
+        self.sut.create(tournament=tournament)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["cashback"], 1000)
+
+    def test_update_tournament_writes_the_cashback(self):
+        """Withdrawing the offer travels as zero, not as a missing key"""
+        tournament = self._stored().model_copy(update={"cashback": 0})
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.update(tournament=tournament)
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertIn("cashback", params)
+        self.assertEqual(params["cashback"], 0)
+
     def test_get_by_id_builds_the_prizes(self):
         """The prize rows become the prize list of the tournament"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
@@ -276,6 +310,53 @@ class TestTournamentsRepository(TestCase):
         self.assertEqual(
             self._executed(LIST_PRIZES_BY_TOURNAMENT), [{"tournament_id": 30}]
         )
+
+    def test_get_by_id_builds_a_store_credit_prize(self):
+        """A credit row comes back as credit, with the amount it was stored with"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+        self._cursor_mock.fetchall.return_value = [
+            self._prize_row(kind="credit", amount_cents=30000)
+        ]
+
+        result = self.sut.get_by_id(tournament_id=30)
+
+        self.assertEqual(result.prizes[0].kind, PrizeKind.STORE_CREDIT)
+        self.assertEqual(result.prizes[0].amount_cents, 30000)
+        self.assertIsNone(result.prizes[0].description)
+
+    def test_create_writes_a_store_credit_prize_with_its_amount(self):
+        """The kind goes to the column as text and the amount survives the trip"""
+        tournament = self._stored().model_copy(
+            update={
+                "prizes": [
+                    TournamentPrize(
+                        placement=1, kind=PrizeKind.STORE_CREDIT, amount_cents=30000
+                    )
+                ]
+            }
+        )
+        self._cursor_mock.reset_mock()
+        self._cursor_mock.fetchone.side_effect = [{"id": 30}, self.tournament_row]
+        self._cursor_mock.fetchall.return_value = [
+            self._prize_row(kind="credit", amount_cents=30000)
+        ]
+
+        result = self.sut.create(tournament=tournament)
+
+        self.assertEqual(
+            self._executed(CREATE_TOURNAMENT_PRIZE),
+            [
+                {
+                    "tournament_id": 30,
+                    "placement": 1,
+                    "kind": "credit",
+                    "amount_cents": 30000,
+                    "description": None,
+                }
+            ],
+        )
+        self.assertEqual(result.prizes[0].kind, PrizeKind.STORE_CREDIT)
+        self.assertEqual(result.prizes[0].amount_cents, 30000)
 
     def test_create_writes_one_row_per_prize(self):
         """Each prize of the tournament becomes a row, with the kind stored as text"""
@@ -516,6 +597,7 @@ class TestFinishTournament(TestCase):
 
         self.sut.finish(
             tournament_id=30,
+            credit_entries=[],
             awards=[
                 self._award(),
                 self._award(
@@ -538,6 +620,7 @@ class TestFinishTournament(TestCase):
 
         result = self.sut.finish(
             tournament_id=30,
+            credit_entries=[],
             awards=[
                 self._award(),
                 self._award(
@@ -585,6 +668,7 @@ class TestFinishTournament(TestCase):
 
         self.sut.finish(
             tournament_id=30,
+            credit_entries=[],
             awards=[
                 self._award(
                     registration_id=52, player_id=42, placement=None, points=0, coins=20
@@ -615,6 +699,7 @@ class TestFinishTournament(TestCase):
 
         self.sut.finish(
             tournament_id=30,
+            credit_entries=[],
             awards=[
                 self._award(
                     registration_id=53, player_id=43, placement=4, points=0, coins=0
@@ -629,7 +714,9 @@ class TestFinishTournament(TestCase):
         """The player did win it: the turnout only decides what it was worth"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
-        self.sut.finish(tournament_id=30, awards=[self._award(points=0, coins=0)])
+        self.sut.finish(
+            tournament_id=30, awards=[self._award(points=0, coins=0)], credit_entries=[]
+        )
 
         self.assertEqual(
             self._executed(ADD_PLAYER_RESULT),
@@ -640,7 +727,9 @@ class TestFinishTournament(TestCase):
         """The guarded update is the lock, so nothing is paid before it lands"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
-        self.sut.finish(tournament_id=30, awards=[self._award()])
+        self.sut.finish(
+            tournament_id=30, awards=[self._award()], credit_entries=[]
+        )
 
         queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
         self.assertEqual(queries[0], FINISH_TOURNAMENT)
@@ -653,7 +742,9 @@ class TestFinishTournament(TestCase):
         """A tournament nobody played still ends, and nobody gains anything"""
         self._cursor_mock.fetchone.return_value = self.tournament_row
 
-        result = self.sut.finish(tournament_id=30, awards=[])
+        result = self.sut.finish(
+            tournament_id=30, awards=[], credit_entries=[]
+        )
 
         self.assertEqual(result.id, 30)
         self.assertEqual(self._executed(SET_REGISTRATION_AWARD), [])
@@ -664,7 +755,9 @@ class TestFinishTournament(TestCase):
         """The guard matched no row: this call is not the one that closed it"""
         self._rowcount_per_query(finish=0)
 
-        result = self.sut.finish(tournament_id=30, awards=[self._award()])
+        result = self.sut.finish(
+            tournament_id=30, awards=[self._award()], credit_entries=[]
+        )
 
         self.assertIsNone(result)
         self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
@@ -676,7 +769,9 @@ class TestFinishTournament(TestCase):
         self._rowcount_per_query(award=0)
 
         with self.assertRaises(RepositoryException):
-            self.sut.finish(tournament_id=30, awards=[self._award()])
+            self.sut.finish(
+                tournament_id=30, awards=[self._award()], credit_entries=[]
+            )
 
         self.assertEqual(self._executed(ADD_PLAYER_RESULT), [])
         self._conn_mock.rollback.assert_called_once()
@@ -687,7 +782,9 @@ class TestFinishTournament(TestCase):
         self._cursor_mock.execute.side_effect = Exception("DB error")
 
         with self.assertRaises(RepositoryException):
-            self.sut.finish(tournament_id=30, awards=[self._award()])
+            self.sut.finish(
+                tournament_id=30, awards=[self._award()], credit_entries=[]
+            )
 
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
@@ -769,3 +866,115 @@ class TestStartTournament(TestCase):
         what makes the transition idempotent rather than merely validated."""
         self.assertIn("SET status = 'in_progress'", START_TOURNAMENT)
         self.assertIn("AND status = 'open'", START_TOURNAMENT)
+
+
+@pytest.mark.usefixtures("tournament_row")
+class TestFinishTournamentStoreCredit(TestCase):
+    """The store credit written by the transaction that closes a tournament"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+        self._cursor_mock.rowcount = 1
+
+        self.sut = TournamentsRepository(connection=self._conn_mock)
+
+    def _executed(self, query: str) -> list:
+        """The parameters of every call the cursor got for one query."""
+        return [
+            call.args[1]
+            for call in self._cursor_mock.execute.call_args_list
+            if call.args[0] == query
+        ]
+
+    @staticmethod
+    def _credit(**overrides) -> StoreCreditEntry:
+        """Build a movement the close hands out, a cashback by default."""
+        data = {
+            "company_id": 10,
+            "player_id": 40,
+            "amount_cents": 1000,
+            "reason": StoreCreditReason.TOURNAMENT_CASHBACK,
+            "tournament_id": 30,
+        }
+        data.update(overrides)
+        return StoreCreditEntry(**data)
+
+    def test_the_credit_is_written_on_the_cursor_that_closes_it(self):
+        """One transaction, one commit: the credit cannot outlive a rollback"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(
+            tournament_id=30,
+            awards=[],
+            credit_entries=[self._credit(), self._credit(player_id=41)],
+        )
+
+        written = self._executed(CREATE_STORE_CREDIT_ENTRY)
+
+        self.assertEqual([params["player_id"] for params in written], [40, 41])
+        self.assertEqual(
+            [params["reason"] for params in written],
+            ["tournament_cashback", "tournament_cashback"],
+        )
+        self.assertEqual({params["created_by"] for params in written}, {None})
+        self.assertEqual({params["tournament_id"] for params in written}, {30})
+        self._conn_mock.commit.assert_called_once()
+
+    def test_a_tournament_with_no_credit_never_touches_the_table(self):
+        """Which is what keeps the close working before the table exists"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(tournament_id=30, awards=[], credit_entries=[])
+
+        self.assertEqual(self._executed(CREATE_STORE_CREDIT_ENTRY), [])
+
+    def test_a_second_close_credits_nothing(self):
+        """The conditional status update is what makes the close idempotent.
+
+        It wrote no row, so this answers None before anything is paid, and the
+        rollback frees the lock for whoever is waiting behind it. Encerrar
+        duas vezes nao pode pagar duas vezes.
+        """
+        self._cursor_mock.rowcount = 0
+
+        result = self.sut.finish(
+            tournament_id=30, awards=[], credit_entries=[self._credit()]
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(self._executed(CREATE_STORE_CREDIT_ENTRY), [])
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_the_credit_is_written_after_the_status_change(self):
+        """The guard has to run first, or a second close would pay again"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.finish(
+            tournament_id=30, awards=[], credit_entries=[self._credit()]
+        )
+
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+
+        self.assertLess(
+            queries.index(FINISH_TOURNAMENT), queries.index(CREATE_STORE_CREDIT_ENTRY)
+        )
+
+    def test_a_failing_credit_rolls_the_whole_close_back(self):
+        """A tournament closed with half the cashback paid is unrecoverable"""
+
+        def execute(query, *_args):
+            if query == CREATE_STORE_CREDIT_ENTRY:
+                raise Exception("boom")
+
+        self._cursor_mock.execute.side_effect = execute
+
+        with self.assertRaises(RepositoryException):
+            self.sut.finish(
+                tournament_id=30, awards=[], credit_entries=[self._credit()]
+            )
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()

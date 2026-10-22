@@ -24,4 +24,7 @@
   <include file="changelogs/017-drop-player-losses.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/018-coins-and-awarded.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/019-reconcile-player-wins.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/020-tournament-cashback.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/021-store-credit.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/022-audit-entry.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

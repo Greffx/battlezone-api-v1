@@ -148,6 +148,7 @@ def to_response(tournament: Tournament) -> TournamentResponse:
         max_players=tournament.max_players,
         occupied_seats=tournament.occupied_seats,
         entry_fee=tournament.entry_fee,
+        cashback=tournament.cashback,
         prizes=_to_prize_responses(tournament.prizes),
         requires_decklist=tournament.requires_decklist,
         allows_waitlist=tournament.allows_waitlist,
@@ -184,6 +185,7 @@ def to_public_response(tournament: Tournament) -> TournamentPublicResponse:
         occupied_seats=tournament.occupied_seats,
         waitlisted_count=tournament.waitlisted_count,
         entry_fee=tournament.entry_fee,
+        cashback=tournament.cashback,
         prizes=_to_prize_responses(tournament.prizes),
         requires_decklist=tournament.requires_decklist,
         allows_waitlist=tournament.allows_waitlist,
@@ -194,6 +196,7 @@ def to_public_response(tournament: Tournament) -> TournamentPublicResponse:
         min_players_to_score=tournament.min_players_to_score(),
         participation_coins=tournament.participation_coins(),
         store=TournamentStoreResponse(
+            id=tournament.company.id,
             name=tournament.company.name,
             address=company_mapper.to_address_response(tournament.company.address),
         ),
