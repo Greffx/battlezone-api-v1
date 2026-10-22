@@ -14,7 +14,6 @@ from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
     LOGICAL_DELETE_USER,
-    GET_ALL_USERS,
     ACTIVATE_USER,
     GET_USER_BY_USERNAME,
     EMAIL_EXISTS,
@@ -146,23 +145,6 @@ class UsersRepository:
             self._conn.rollback()
             logger.error(exc)
             raise RepositoryException(f"Error while deleting user: {exc}") from exc
-
-    def get_all(self) -> list[User]:
-        """get all users
-
-        Returns:
-            list[User]: all users
-        Raises:
-              RepositoryException: custom exception while getting all users
-        """
-        try:
-            with self._conn.cursor() as cur:
-                cur.execute(GET_ALL_USERS)
-                rows = cur.fetchall()
-                return [User(**row) for row in rows]
-        except Exception as exc:
-            logger.error(exc)
-            raise RepositoryException(f"Error while getting all users: {exc}") from exc
 
     def get_by_username(self, username: str) -> Optional[User]:
         """Get user by username

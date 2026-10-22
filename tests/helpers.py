@@ -20,28 +20,3 @@ def load_directory(directory: str) -> dict:
                 print(f"Error when reading {path_file}: Invalid Json")
 
     return fixtures
-
-
-def load_file(file_path: str) -> dict:
-    path = Path(file_path)
-    if not path.exists():
-        path = Path(f"tests/{file_path}")
-
-    with open(path.resolve(), encoding="utf-8") as file:
-        return json.load(file)
-
-
-def load_fixture(fixture_name: str, file_path: str = None) -> dict:
-    if file_path is None:
-        file_path = "tests/mocks/fixtures.json"
-
-    fixture_paths = fixture_name.split("/")
-
-    json_file: dict = load_file(file_path)
-
-    result = json_file
-    for p in fixture_paths:
-        if p != "":
-            result = result.get(p)
-
-    return result

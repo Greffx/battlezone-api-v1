@@ -17,13 +17,3 @@ def get_status():
         str: Ok
     """
     return Response(status_code=HTTPStatus.OK, content="Ok")
-
-@status_controller.get("/test")
-def get_test():
-    """
-    Method just for testing purposes
-
-    Returns:
-        str: test
-    """
-    return Response(status_code=HTTPStatus.OK, content="Test")

@@ -42,20 +42,16 @@ class ResultData(ApiModel):
     details: Optional[dict] = None
 
     @classmethod
-    def from_code(cls, code: int, description: str, response_id: Optional[str] = None):
+    def from_code(cls, code: int, description: str):
         return cls(
             code=code,
             description=description,
-            response_id=response_id or str(uuid4()),
+            response_id=str(uuid4()),
         )
 
 class BaseResponse(ApiModel):
     """Envelope padrao de resposta da API, com metadados em result_data."""
     result_data: ResultData
-
-    @classmethod
-    def ok(cls, description: str = "Success"):
-        return cls(result_data=ResultData.from_code(200, description))
 
     @classmethod
     def from_exception(cls, exc: BaseApiException):
