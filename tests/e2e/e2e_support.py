@@ -542,3 +542,124 @@ def delete_stranger_organizer() -> None:
             connection.commit()
     finally:
         connection.close()
+
+
+def purge_audit(*, entry_ids: Optional[list[int]] = None) -> None:
+    """Delete the audit entries a test caused, and only those.
+
+    The product never deletes an entry — an undo writes a new one — which is
+    exactly why a test has to clean up after itself here. By id and never by
+    record: the development database is shared, and the history a store
+    already had is not this suite's to wipe. A no-op when the table is not
+    there yet.
+
+    Args:
+        entry_ids (Optional[list[int]]): entries this test wrote
+    """
+    if not entry_ids or not table_exists("audit_entry"):
+        return
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM audit_entry WHERE id = ANY(%(ids)s)",
+                {"ids": list(entry_ids)},
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def audit_entries(*, entity: str = "company", entity_id: int) -> list[dict]:
+    """The history of one record, newest first, straight from SQL.
+
+    Read through SQL and not through the API, so an assertion about what the
+    endpoint answers is not checked against the endpoint itself.
+
+    Args:
+        entity (str): kind of record
+        entity_id (int): record whose history to read
+    Returns:
+        list[dict]: rows of audit_entry, newest first
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, entity, entity_id, user_id, action, field,
+                       old_value, new_value, created_at
+                FROM audit_entry
+                WHERE entity = %(entity)s AND entity_id = %(entity_id)s
+                ORDER BY id DESC
+                """,
+                {"entity": entity, "entity_id": entity_id},
+            )
+
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        connection.close()
+
+
+def company_row(company_id: int) -> Optional[dict]:
+    """The stored fields of a store, as the audit log compares them.
+
+    Args:
+        company_id (int): store to read
+    Returns:
+        Optional[dict]: `name`, `email`, `phone`, `is_headquarters` and
+            `active`, or None when there is no such store
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT name, email, phone, is_headquarters, active
+                FROM company
+                WHERE id = %(id)s
+                """,
+                {"id": company_id},
+            )
+            row = cur.fetchone()
+
+            return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def restore_company(company_id: int, stored: dict) -> None:
+    """Put a store back exactly as a test found it.
+
+    The suites that drive the stores screen edit and deactivate a seeded
+    store, because that is the only store the seeded organizer has. Whatever
+    the test did to it — including an undo that was refused halfway — this
+    hands it back.
+
+    Args:
+        company_id (int): store the test drove
+        stored (dict): snapshot taken by company_row
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE company
+                SET name = %(name)s,
+                    email = %(email)s,
+                    phone = %(phone)s,
+                    is_headquarters = %(is_headquarters)s,
+                    active = %(active)s
+                WHERE id = %(id)s
+                """,
+                {**stored, "id": company_id},
+            )
+            connection.commit()
+    finally:
+        connection.close()

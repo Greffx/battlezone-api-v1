@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- What was done to a record, by whom, and what it looked like before.
+
+       The store registration is the first thing written in here and the
+       table is not about stores: `entity` plus `entity_id` is a soft key to
+       any row of the schema, with no foreign key behind it on purpose. A
+       foreign key per audited table would mean a migration for every new
+       audited entity and a cascade that deletes the history of a record when
+       the record goes — which is the one thing a log exists to survive. The
+       price is that nothing stops a row from naming an entity_id that was
+       deleted, and that is acceptable here: this product deactivates and
+       never deletes.
+
+       One row per field changed, rather than a snapshot of the row before
+       the change. It is what lets the screen say "o nome passou de Loja
+       Ferro para Loja Nova" without diffing two blobs, and it is what makes
+       a single change undoable on its own. The cost is that an edit touching
+       three fields writes three rows, which is cheap.
+
+       The undo writes a `reverted` row and never deletes the row it undoes:
+       the log of a change that was undone is still the log of a change that
+       happened. There is no `reverted_entry_id` column because only the last
+       entry of an entity can be undone, so the entry a `reverted` row refers
+       to is always the one immediately above it — a column would be a second
+       answer to a question the ordering already answers, and the two could
+       disagree. A `reverted` row of an edit restates the field it put back,
+       with the values swapped, so the screen can print the line without
+       reading its neighbour; a `reverted` row of a deactivation leaves all
+       three null, because the active flag has no field name in this
+       vocabulary. -->
+  <changeSet id="035-create-audit-entry" author="matheus">
+    <createTable tableName="audit_entry">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <!-- Which kind of record this is about: `company` today, and whatever
+           is audited next without a migration.
+
+           30 because the real values are the names of the things this schema
+           stores, and the longest table in it is
+           `tournament_structure_guideline`, at exactly 30 characters. A value
+           that outgrows the column widens it in a changeSet instead of being
+           abbreviated — `tournament_prize.kind` was declared VARCHAR(10),
+           Postgres refused `store_credit`, and that value is stored as the
+           shorter `credit` to this day. -->
+      <column name="entity" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- The id of that record. BIGINT, like every primary key here, and
+           deliberately not a foreign key: see the note above. -->
+      <column name="entity_id" type="BIGINT">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Who did it. The account and not the organizer profile, because an
+           organizer is a profile of a user and the question the screen asks
+           is "quem fez isso", which is answered by `users.name`. Mandatory:
+           an entry nobody is responsible for is not an audit entry. -->
+      <column name="user_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_audit_entry_user"
+          references="users(id)"/>
+      </column>
+      <!-- created, updated, deactivated or reverted. VARCHAR and not a
+           database enum, the same way tournament.status and
+           store_credit_entry.reason are stored: AuditAction in the domain is
+           what defines the values, and growing a database enum takes a
+           migration of its own.
+
+           20 and not 12. The longest value is `deactivated`, at 11
+           characters, and the column is sized for the vocabulary growing a
+           word rather than for the four it holds today. -->
+      <column name="action" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Which field moved, for an `updated` row and for the `reverted` row
+           that puts it back. Null for a creation and for a deactivation,
+           which are about the record and not about one of its fields.
+
+           40 because the values are column names of this schema, where the
+           longest is `registration_closes_at` at 22 characters, and the
+           longest audited field of a store is `is_headquarters` at 15. -->
+      <column name="field" type="VARCHAR(40)"/>
+      <!-- What the field read before and after. Text whatever the column it
+           came from, because one pair of columns has to hold a name, an
+           e-mail, a phone and a boolean: the log is read, not computed on.
+
+           255 is the width of the widest audited column — `company.name` and
+           `company.email` are both VARCHAR(255) — so a value can be stored
+           as it was, never truncated. A boolean is stored as `true` or
+           `false`, the way the domain writes it.
+
+           Null is a value here and means "the field was empty", which is why
+           a store with no phone that gets one writes a row with a null
+           `old_value` instead of an empty string. -->
+      <column name="old_value" type="VARCHAR(255)"/>
+      <column name="new_value" type="VARCHAR(255)"/>
+      <!-- Filled by the application from datetime_utils.now(), like every
+           other date in this schema, and not left to a column default: the
+           default would be CURRENT_TIMESTAMP, and the one clock that agrees
+           with these naive TIMESTAMP columns whatever timezone the machine
+           runs in is the application's. -->
+      <column name="created_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <!-- Every read of this table is the history of one record, newest first,
+         and every undo asks which entry is the last one of that record. Both
+         come off this index: the pair locates the record and the id answers
+         the order, so neither the screen nor the undo has to sort the log of
+         the whole platform to find out what happened last. -->
+    <createIndex tableName="audit_entry" indexName="idx_audit_entry_entity">
+      <column name="entity"/>
+      <column name="entity_id"/>
+      <column name="id"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="audit_entry"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

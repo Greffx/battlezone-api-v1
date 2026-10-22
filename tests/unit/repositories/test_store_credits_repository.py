@@ -10,6 +10,7 @@ from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.store_credit import StoreCreditEntry
 from infrastructure.db.queries.store_credit_queries import (
     CREATE_STORE_CREDIT_ENTRY_IF_COVERED,
+    GET_LAST_STORE_CREDIT_ENTRY_ID,
     GET_STORE_CREDIT_BALANCE,
     GET_STORE_CREDIT_ENTRY_BY_ID,
     LIST_STORE_CREDIT_BALANCES_BY_PLAYER,
@@ -368,3 +369,132 @@ class TestStoreCreditHelpers(TestCase):
     def test_escape_like_leaves_an_ordinary_name_alone(self):
         """Most names carry none of the three characters"""
         self.assertEqual(escape_like("Gilson"), "Gilson")
+
+
+class TestStoreCreditReversal(TestCase):
+    """Reading a movement back, and writing the opposite of it"""
+
+    def setUp(self):
+        self._conn_mock = MagicMock()
+        self._cursor_mock = MagicMock()
+        self._conn_mock.cursor.return_value.__enter__.return_value = self._cursor_mock
+
+        self.sut = StoreCreditsRepository(connection=self._conn_mock)
+
+    def _executed(self, query: str) -> list:
+        """The parameters of every call the cursor got for one query."""
+        return [
+            call.args[1]
+            for call in self._cursor_mock.execute.call_args_list
+            if call.args[0] == query
+        ]
+
+    def _queries(self) -> list:
+        """Every query the cursor was given, in order."""
+        return [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+
+    def test_get_entry_reads_one_movement_with_its_joined_names(self):
+        """The undo needs the amount and the reason of what it reverses"""
+        self._cursor_mock.fetchone.return_value = _entry_row()
+
+        result = self.sut.get_entry(entry_id=500)
+
+        self.assertEqual(result.id, 500)
+        self.assertEqual(result.amount_cents, -2500)
+        self.assertEqual(self._executed(GET_STORE_CREDIT_ENTRY_BY_ID), [{"id": 500}])
+
+    def test_get_entry_answers_none_when_there_is_no_such_movement(self):
+        """The service turns that into a 404 of its own"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_entry(entry_id=500))
+
+    def test_the_last_movement_is_read_by_the_pair(self):
+        """The key of every read of this table is (company, player)"""
+        self._cursor_mock.fetchone.return_value = {"last_id": 501}
+
+        result = self.sut.get_last_entry_id(company_id=10, player_id=40)
+
+        self.assertEqual(result, 501)
+        self.assertEqual(
+            self._executed(GET_LAST_STORE_CREDIT_ENTRY_ID),
+            [{"company_id": 10, "player_id": 40}],
+        )
+
+    def test_a_player_with_no_movement_has_no_last_one(self):
+        """MAX over nothing is null, and nothing is undoable"""
+        self._cursor_mock.fetchone.return_value = {"last_id": None}
+
+        self.assertIsNone(self.sut.get_last_entry_id(company_id=10, player_id=40))
+
+    def test_a_reversal_checks_the_last_movement_inside_the_lock(self):
+        """Two undos arriving together would otherwise both reverse it.
+
+        The order is the whole protection: the lock serializes the player, the
+        read of the last movement then sees whatever was written a millisecond
+        earlier, and only then is the opposite movement inserted.
+        """
+        self._cursor_mock.rowcount = 1
+        self._cursor_mock.fetchone.side_effect = [
+            {"last_id": 500},
+            {"id": 501},
+            _entry_row(id=501, amount_cents=2500, reason="adjustment"),
+        ]
+
+        result = self.sut.add_reversal(
+            _entry(amount_cents=2500, reason=StoreCreditReason.ADJUSTMENT),
+            undone_id=500,
+        )
+
+        self.assertEqual(result.id, 501)
+        self.assertEqual(
+            self._queries(),
+            [
+                LOCK_PLAYER_FOR_CREDIT,
+                GET_LAST_STORE_CREDIT_ENTRY_ID,
+                CREATE_STORE_CREDIT_ENTRY_IF_COVERED,
+                GET_STORE_CREDIT_ENTRY_BY_ID,
+            ],
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_a_movement_that_is_no_longer_the_last_one_writes_nothing(self):
+        """A sale was rung up between the decision and this write"""
+        self._cursor_mock.rowcount = 1
+        self._cursor_mock.fetchone.side_effect = [{"last_id": 502}]
+
+        result = self.sut.add_reversal(
+            _entry(amount_cents=2500, reason=StoreCreditReason.ADJUSTMENT),
+            undone_id=500,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(
+            self._queries(), [LOCK_PLAYER_FOR_CREDIT, GET_LAST_STORE_CREDIT_ENTRY_ID]
+        )
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_a_reversal_that_would_overdraw_the_balance_writes_nothing(self):
+        """The same guard every movement goes through, and the same refusal"""
+        self._cursor_mock.rowcount = 0
+        self._cursor_mock.fetchone.side_effect = [{"last_id": 500}]
+
+        result = self.sut.add_reversal(
+            _entry(amount_cents=-2500, reason=StoreCreditReason.ADJUSTMENT),
+            undone_id=500,
+        )
+
+        self.assertIsNone(result)
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_a_reversal_rolls_back_a_failing_transaction(self):
+        """A half-written movement is money nobody can account for"""
+        self._cursor_mock.rowcount = 1
+        self._cursor_mock.fetchone.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.add_reversal(_entry(), undone_id=500)
+
+        self._conn_mock.rollback.assert_called_once()

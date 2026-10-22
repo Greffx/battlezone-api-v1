@@ -47,6 +47,12 @@ class StoreCreditEntry(BaseModel):
     tournament_name: Optional[str] = None
     # Resolved by the read as well. None for the movements nobody keyed in.
     created_by_name: Optional[str] = None
+    # Whether the counter can take this movement back, answered by the
+    # service on every read and never stored. It is a question about the
+    # present — is this still the newest movement of the pair — and the answer
+    # changes without this row changing at all, which is exactly why it is not
+    # a column.
+    can_undo: bool = False
 
 
 class StoreCreditBalance(BaseModel):

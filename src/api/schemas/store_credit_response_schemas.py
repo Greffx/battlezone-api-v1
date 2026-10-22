@@ -50,12 +50,19 @@ class StoreCreditEntryResponse(ApiModel):
 class OrganizerStoreCreditEntryResponse(StoreCreditEntryResponse):
     """The same movement as read from behind the counter.
 
-    It adds the one thing the organizer asks that the player does not: who
-    keyed this in. Null for the movements nobody keyed in, which are the ones
-    a closing tournament wrote by itself.
+    It adds the two things the organizer asks that the player does not: who
+    keyed this in — null for the movements nobody keyed in, which are the ones
+    a closing tournament wrote by itself — and whether it can still be taken
+    back.
     """
 
     created_by_name: Optional[str] = None
+    # Whether `POST .../entries/{entryId}/undo` will accept this movement:
+    # true only for the newest movement of this player at this store, and only
+    # when the counter is the one who wrote it. Answered by the server so the
+    # screen draws the undo arrow where the rule allows it instead of working
+    # the rule out again from the order of the list.
+    can_undo: bool = False
 
 
 class PlayerStoreCreditResponse(ApiModel):

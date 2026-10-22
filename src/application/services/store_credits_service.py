@@ -24,6 +24,7 @@ from infrastructure.repositories.companies_repository import CompaniesRepository
 from infrastructure.repositories.players_repository import PlayersRepository
 from infrastructure.repositories.store_credits_repository import StoreCreditsRepository
 from utils.exceptions.common_exceptions import (
+    ConflictException,
     ForbiddenException,
     NotFoundException,
     StoreCreditException,
@@ -54,6 +55,14 @@ class StoreCreditsService:
     There is exactly one rule about the number itself: a movement may not take
     the balance below zero. A negative balance would be the shop asking a
     player for money, which is not a thing this product does.
+
+    A movement is never deleted or edited, so taking one back means writing
+    the opposite one. Only the newest movement of a (company, player) pair can
+    be taken back, and only when the counter is the one who wrote it: what the
+    close of a tournament handed out belongs to the story of that tournament,
+    and an organizer who needs to correct it keys an adjustment of their own.
+    `can_undo` answers that question on every read, so the screen draws the
+    arrow where the rule actually allows it instead of guessing.
     """
 
     def __init__(
@@ -156,6 +165,11 @@ class StoreCreditsService:
         behind the counter the question is often "who gave this credit away",
         and the name is the only thing that answers it.
 
+        Each movement also says whether it can be taken back, answered here
+        and not on the screen: the rule is about the newest movement of this
+        pair and about who wrote it, and a client that worked it out from the
+        order of the list would be a second copy of a rule that lives here.
+
         Args:
             organizer (Organizer): logged-in organizer
             company_id (int): store of the organizer
@@ -169,7 +183,16 @@ class StoreCreditsService:
         self._require_own_company(organizer=organizer, company_id=company_id)
         self._require_player_by_id(player_id)
 
-        return self._repo.list_entries(company_id=company_id, player_id=player_id)
+        entries = self._repo.list_entries(company_id=company_id, player_id=player_id)
+        # The newest by id and not the first of the list: the order of the
+        # statement is a presentation choice, and which movement is the last
+        # one is the rule.
+        last_id = max((entry.id for entry in entries), default=None)
+
+        for entry in entries:
+            entry.can_undo = entry.id == last_id and self._is_reversible(entry)
+
+        return entries
 
     def add_entry(
         self,
@@ -246,8 +269,164 @@ class StoreCreditsService:
                 self._repo.get_balance(company_id=company_id, player_id=player_id)
             )
 
+        # It is the newest movement of the pair as of this write, so the
+        # counter can take it straight back — which is what the screen that
+        # just drew this line needs to know.
+        entry.can_undo = self._is_reversible(entry)
+
         return entry, self._repo.get_balance(
             company_id=company_id, player_id=player_id
+        )
+
+    def undo_entry(
+        self, organizer: Organizer, *, company_id: int, player_id: int, entry_id: int
+    ) -> tuple[StoreCreditEntry, int]:
+        """Take the newest movement of a balance back, by writing its opposite
+
+        Nothing is deleted and nothing is edited: the undo is a movement like
+        any other, with the opposite amount, the reason `adjustment` and a
+        note that says which movement it reverses. The statement therefore
+        reads as what really happened — credit was granted, and then taken
+        back by whoever took it back — instead of as a line that silently
+        changed its mind.
+
+        Three rules, and all three are the same rules `can_undo` answers with:
+        only the newest movement of the pair can be taken back, only a
+        movement the counter itself keyed in can, and the balance may not end
+        up negative. The last one cannot actually trigger for the newest
+        movement — undoing it restores the balance the store had before it,
+        which was not negative — and it is still checked, because the
+        statement that writes the row is the authority on that and not this
+        reasoning.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            company_id (int): store of the organizer
+            player_id (int): player whose balance moves back
+            entry_id (int): movement to take back
+        Returns:
+            tuple[StoreCreditEntry, int]: the opposite movement as stored, and
+                the balance it leaves behind
+        Raises:
+            NotFoundException: there is no such store, player or movement, or
+                the movement belongs to another pair
+            ForbiddenException: the store belongs to another organizer
+            ConflictException: the movement is not the newest one of the pair,
+                or it is one the close of a tournament wrote
+            StoreCreditException: the opposite movement would leave the
+                balance negative
+        """
+        self._require_own_company(organizer=organizer, company_id=company_id)
+        self._require_player_by_id(player_id)
+
+        entry = self._repo.get_entry(entry_id=entry_id)
+
+        # The pair is checked and not trusted from the path: a movement of
+        # another store, or of another player of this store, is not this
+        # request's to reverse, and answering 404 says exactly as much about
+        # it as the organizer is owed.
+        if (
+            entry is None
+            or entry.company_id != company_id
+            or entry.player_id != player_id
+        ):
+            raise NotFoundException("Store credit movement not found.")
+
+        if not self._is_reversible(entry):
+            raise ConflictException(
+                f"A {entry.reason.value} is written by the close of a tournament "
+                f"and is part of its story, so it cannot be undone. Key an "
+                f"adjustment in instead.",
+                reason="reason_not_undoable",
+            )
+
+        if self._last_entry_id(company_id, player_id) != entry.id:
+            raise self._not_the_last_movement()
+
+        logger.info(
+            "Reversing the store credit movement %s of player %s at company %s.",
+            entry.id,
+            player_id,
+            company_id,
+        )
+        stored = self._repo.add_reversal(
+            StoreCreditEntry(
+                company_id=company_id,
+                player_id=player_id,
+                amount_cents=-entry.amount_cents,
+                reason=StoreCreditReason.ADJUSTMENT,
+                note=(
+                    f"Reversal of movement {entry.id}, keyed in as "
+                    f"{entry.reason.value}."
+                ),
+                created_by=organizer.user_id,
+            ),
+            undone_id=entry.id,
+        )
+
+        if stored is None:
+            # The write refused it. Which of the two guards did is read back
+            # here only to pick the refusal to print: the row was not written
+            # either way.
+            if self._last_entry_id(company_id, player_id) != entry.id:
+                raise self._not_the_last_movement()
+
+            raise self._overdraft(
+                self._repo.get_balance(company_id=company_id, player_id=player_id)
+            )
+
+        stored.can_undo = self._is_reversible(stored)
+
+        return stored, self._repo.get_balance(
+            company_id=company_id, player_id=player_id
+        )
+
+    def _last_entry_id(self, company_id: int, player_id: int) -> Optional[int]:
+        """Read which movement of a balance is the newest one.
+
+        Args:
+            company_id (int): store that owes the credit
+            player_id (int): player holding it
+        Returns:
+            Optional[int]: id of the newest movement, None when there is none
+        """
+        return self._repo.get_last_entry_id(
+            company_id=company_id, player_id=player_id
+        )
+
+    @staticmethod
+    def _is_reversible(entry: StoreCreditEntry) -> bool:
+        """Whether a movement is one the counter may take back at all.
+
+        CLIENT_REASONS and not a list of its own, and the overlap is not a
+        coincidence: what the counter was allowed to write, the counter is
+        allowed to take back. The two tournament reasons are written by the
+        close of a tournament, and undoing one would leave the tournament
+        saying it paid a cashback that the balance no longer shows.
+
+        The reversal itself is an `adjustment`, so it is reversible in turn:
+        undoing an undo re-applies the original movement, and both of them
+        stay in the statement, which is the honest reading of what happened.
+
+        Args:
+            entry (StoreCreditEntry): movement being considered
+        Returns:
+            bool: True when its reason is one the counter writes
+        """
+        return entry.reason in CLIENT_REASONS
+
+    @staticmethod
+    def _not_the_last_movement() -> ConflictException:
+        """Build the refusal of an undo that is not the newest movement.
+
+        Returns:
+            ConflictException: the refusal to raise
+        """
+        return ConflictException(
+            "Only the newest movement of this player at this store can be "
+            "undone, and this one is not it any more. Reload the statement to "
+            "see what was keyed in after it.",
+            reason="not_the_last_entry",
         )
 
     @staticmethod

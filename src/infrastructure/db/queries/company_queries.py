@@ -210,6 +210,59 @@ ACTIVATE_COMPANY = """
     RETURNING id, active
 """
 
+# The reactivation an undo does, with the state it expects written into the
+# statement instead of only checked before it. The service reads the store
+# first, so the refusal can say what happened; this WHERE is what makes the
+# refusal true when two organizers of the same chain click undo at the same
+# instant, or when somebody reactivated the store from the stores screen
+# between the read and the click.
+#
+# Writing nothing is how it refuses: rowcount zero, and the caller answers the
+# 409 it would have answered from the reading.
+REACTIVATE_INACTIVE_COMPANY = """
+    UPDATE company
+    SET active = TRUE
+    WHERE id = %(id)s
+      AND active = FALSE
+    RETURNING id, active
+"""
+
+# One statement per field an undo can put back, keyed by the field name.
+#
+# A dict and not one statement with the column interpolated: the field travels
+# in a row of the audit log, and a column name built from stored data is the
+# one thing SQL written by hand must never do. A field that is not a key here
+# has no statement, which is also how the repository refuses a field the
+# domain does not allow an undo to touch.
+#
+# Every one of them is guarded on the value the entry said the field holds
+# now. IS NOT DISTINCT FROM and not `=`, so a field that is legitimately null
+# — a store that never had a phone — compares as a value instead of as
+# unknown, which `=` would answer with NULL and never match.
+RESTORE_COMPANY_FIELD = {
+    "name": """
+        UPDATE company
+        SET name = %(value)s
+        WHERE id = %(id)s
+          AND name IS NOT DISTINCT FROM %(expected)s
+        RETURNING id
+    """,
+    "email": """
+        UPDATE company
+        SET email = %(value)s
+        WHERE id = %(id)s
+          AND email IS NOT DISTINCT FROM %(expected)s
+        RETURNING id
+    """,
+    "phone": """
+        UPDATE company
+        SET phone = %(value)s
+        WHERE id = %(id)s
+          AND phone IS NOT DISTINCT FROM %(expected)s
+        RETURNING id
+    """,
+}
+
 CLEAR_HEADQUARTERS = """
     UPDATE company
     SET is_headquarters = FALSE
