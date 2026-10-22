@@ -91,12 +91,18 @@ class TestEffectiveStatus(TestCase):
         happened: the column still held `open`, no placement had been written
         and no coin credited, yet every screen called it finished. It stays
         `closed`, which says what is true — nobody started it and nobody
-        closed it — and `can_be_finished` keeps the door open.
+        closed it.
+
+        And nothing about it is recordable either, which is the other half of
+        the same honesty: the standings are opened by the organizer starting
+        the tournament, not by the end of a plan nobody carried out. The rule
+        takes no reference time at all any more, because there is no date left
+        in it to compare one against.
         """
         tournament = _tournament(TournamentStatus.OPEN, starts_at=NOW - timedelta(days=1))
 
         self.assertEqual(tournament.effective_status(NOW), TournamentStatus.CLOSED)
-        self.assertTrue(tournament.can_be_finished(NOW))
+        self.assertFalse(tournament.can_be_finished())
 
     def test_a_started_tournament_reads_in_progress_from_the_column(self):
         """The only way into `in_progress`, and the clock cannot take it back.

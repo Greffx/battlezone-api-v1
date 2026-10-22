@@ -130,16 +130,25 @@ class TestRankingPoints(TestCase):
 class TestTournamentCanBeCancelled(TestCase):
     """When the organizer can still call the tournament off"""
 
-    def test_a_running_tournament_cannot_be_cancelled(self):
+    def test_a_started_tournament_cannot_be_cancelled(self):
         """The players are in the store: what is left is to record the result.
 
-        The stored status is still `open` while a tournament is being played,
-        so a check on the column alone would let this through.
+        What says they are in the store is the organizer having started it, so
+        the column says it on its own: `in_progress` is written by the start
+        route and by nothing else, and it is where the door closes.
         """
-        self.assertFalse(_tournament().can_be_cancelled())
+        self.assertFalse(
+            _tournament(status=TournamentStatus.IN_PROGRESS).can_be_cancelled()
+        )
 
-    def test_a_tournament_that_already_ended_cannot_be_cancelled(self):
-        """Nothing to call off once the end date has passed"""
+    def test_a_tournament_whose_dates_passed_still_cancels(self):
+        """An afternoon that was scheduled and never began is what this is for.
+
+        The end date going by used to close the door, which left the store
+        that found out at six that nobody was coming unable to call off a
+        tournament that never happened — and the players unrefunded. The hour
+        on the calendar is a plan, and only the start makes it a fact.
+        """
         starts_at = datetime_utils.now() - timedelta(days=3)
         over = _tournament(
             starts_at=starts_at,
@@ -147,7 +156,7 @@ class TestTournamentCanBeCancelled(TestCase):
             registration_closes_at=starts_at - timedelta(days=1),
         )
 
-        self.assertFalse(over.can_be_cancelled())
+        self.assertTrue(over.can_be_cancelled())
 
     def test_a_tournament_still_ahead_can_be_cancelled(self):
         """Calling it off the night before is what the refund exists for"""
@@ -196,45 +205,37 @@ class TestTournamentCanBeCancelled(TestCase):
             _tournament(status=TournamentStatus.FINISHED).can_be_cancelled()
         )
 
-    def test_cancelling_and_finishing_never_both_apply(self):
-        """One door opens exactly as the other closes.
-
-        The two rules read the same clock from opposite sides, so a tournament
-        is either still callable off or already recordable, never both and
-        never neither while the column stays open.
-        """
-        now = datetime_utils.now()
-        momentos = [
-            now + timedelta(days=2),
-            now + timedelta(hours=5),
-            now - timedelta(hours=1),
-            now - timedelta(days=3),
-        ]
-
-        for starts_at in momentos:
-            with self.subTest(starts_at=starts_at):
-                t = _tournament(
-                    starts_at=starts_at,
-                    ends_at=starts_at + timedelta(hours=6),
-                    registration_closes_at=starts_at - timedelta(days=1),
-                )
-
-                self.assertNotEqual(t.can_be_cancelled(), t.can_be_finished())
-
 
 class TestTournamentCanBeFinished(TestCase):
     """When the organizer is allowed to type the standings in"""
 
-    def test_a_running_tournament_can_be_finished(self):
-        """The usual case: the event is on and the standings are known"""
-        self.assertTrue(_tournament().can_be_finished())
+    def test_an_open_tournament_inside_its_own_window_has_no_standings(self):
+        """The hour of the first round is not the first round being played.
 
-    def test_a_tournament_whose_dates_passed_can_still_be_finished(self):
-        """The standings are typed the next day, not between rounds.
+        The clock is between the two dates here, which is as close as a date
+        can come to saying "it is happening", and the answer is still no: the
+        organizer never pressed start, so possibly nobody turned up and
+        certainly nothing was played. This is the case the old rule let
+        through on the strength of the calendar alone.
+        """
+        starts_at = datetime_utils.now() - timedelta(hours=2)
+        tournament = _tournament(
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(hours=6),
+            registration_closes_at=starts_at - timedelta(days=1),
+        )
 
-        And the tournament reads `closed` while they are not typed, never
-        `finished`: nobody closed it, so the points it owes are still unpaid
-        and the door to recording them is exactly what has to stay open.
+        self.assertFalse(tournament.can_be_finished())
+
+    def test_a_tournament_nobody_started_has_no_standings_however_late(self):
+        """Days late and still nothing to type: plans are missed.
+
+        A tournament whose dates went by with nobody starting it reads
+        `closed`, which is honest — nobody started it and nobody closed it —
+        and it has no standings to record, because what says an afternoon
+        happened is the organizer saying so. The store that ran the day
+        offline is not stranded: the start stays available to it, and the
+        batch check-in marks a field that already played present in one go.
         """
         ended = datetime_utils.now() - timedelta(days=5)
         tournament = _tournament(
@@ -242,7 +243,7 @@ class TestTournamentCanBeFinished(TestCase):
         )
 
         self.assertEqual(tournament.effective_status(), TournamentStatus.CLOSED)
-        self.assertTrue(tournament.can_be_finished())
+        self.assertFalse(tournament.can_be_finished())
 
     def test_a_started_tournament_can_be_finished(self):
         """The ordinary path now: the organizer started it, so it is being
@@ -298,6 +299,97 @@ class TestTournamentCanBeFinished(TestCase):
         self.assertFalse(
             _tournament(status=TournamentStatus.CANCELLED).can_be_finished()
         )
+
+
+class TestTheOrganizerBoundary(TestCase):
+    """The single line between calling a tournament off and recording it
+
+    The two rules are one rule read from both sides, and the bug they were
+    written against came from touching one of them alone: cancelling closed
+    at the end date while recording refused anything that had not started, so
+    a tournament could spend the evening with both doors shut and its players
+    neither refunded nor paid. Whoever moves one side now has to move this
+    table too, which is the point of it being here.
+    """
+
+    # What (can_be_cancelled, can_be_finished) answers for every status the
+    # column can hold. `closed` is deliberately absent: it is derived from the
+    # clock, never stored, and neither rule ever sees it.
+    DOORS = {
+        TournamentStatus.DRAFT: (True, False),
+        TournamentStatus.OPEN: (True, False),
+        TournamentStatus.IN_PROGRESS: (False, True),
+        TournamentStatus.FINISHED: (False, False),
+        TournamentStatus.CANCELLED: (False, False),
+    }
+
+    # The statuses of a tournament still in the game. The two terminal ones
+    # answer no to both, which closes no door that was open: the points were
+    # already paid, or the tournament never happened.
+    ALIVE = (
+        TournamentStatus.DRAFT,
+        TournamentStatus.OPEN,
+        TournamentStatus.IN_PROGRESS,
+    )
+
+    def test_every_stored_status_answers_the_table(self):
+        """The whole rule, one row at a time"""
+        for status, (cancels, finishes) in self.DOORS.items():
+            with self.subTest(status=status):
+                tournament = _tournament(status=status)
+
+                self.assertEqual(tournament.can_be_cancelled(), cancels)
+                self.assertEqual(tournament.can_be_finished(), finishes)
+
+    def test_the_table_covers_every_status_a_column_can_hold(self):
+        """A new status has to pick a side, and cannot slip past this suite"""
+        self.assertEqual(
+            set(self.DOORS) | {TournamentStatus.CLOSED}, set(TournamentStatus)
+        )
+
+    def test_a_living_tournament_has_exactly_one_door_open(self):
+        """Never both, so nothing can be refunded and recorded at once, and
+        never neither, so no organizer is left with a tournament they can
+        neither call off nor close"""
+        for status in self.ALIVE:
+            with self.subTest(status=status):
+                tournament = _tournament(status=status)
+
+                self.assertNotEqual(
+                    tournament.can_be_cancelled(), tournament.can_be_finished()
+                )
+
+    def test_the_clock_moves_neither_door(self):
+        """Both rules read the column and nothing else.
+
+        The same five statuses answered against four schedules — the night
+        before, the afternoon itself, the morning after and a week later. The
+        answers never move, because the boundary is an act of the organizer
+        and the hour of the day has no vote on it.
+        """
+        now = datetime_utils.now()
+        schedules = [
+            now + timedelta(days=2),
+            now - timedelta(hours=2),
+            now - timedelta(days=1),
+            now - timedelta(days=7),
+        ]
+
+        for status, doors in self.DOORS.items():
+            for starts_at in schedules:
+                with self.subTest(status=status, starts_at=starts_at):
+                    tournament = _tournament(
+                        status=status,
+                        starts_at=starts_at,
+                        ends_at=starts_at + timedelta(hours=6),
+                        registration_closes_at=starts_at - timedelta(days=1),
+                    )
+
+                    self.assertEqual(
+                        (tournament.can_be_cancelled(), tournament.can_be_finished()),
+                        doors,
+                    )
+
 
 class TestTournamentIsEditable(TestCase):
     """Which tournaments the organizer can still change

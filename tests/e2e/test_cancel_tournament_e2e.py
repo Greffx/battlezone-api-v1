@@ -5,21 +5,24 @@ End-to-end of the organizer calling a tournament off: the real app, the real
 database, no mocks. Skips when there is no Postgres, which is the case on the
 pipeline runner.
 
-What it is here to pin down is when cancelling stops being possible, which is
-read from two different things. `in_progress` is a stored status, written by
-the organizer starting the tournament, and that alone closes the door. The
-clock closes it too, from the start time onwards, for a tournament nobody
-started: the afternoon may well have been run without anybody touching the
-app, and cancelling it the day after would refund a field that played.
+What it is here to pin down is when cancelling stops being possible, and that
+is read from one thing only: the stored status. `in_progress` is written by
+the organizer starting the tournament, and that is what closes the door — the
+field is in the store and what is left is to record the standings. The clock
+has no say in it. An afternoon whose hour came and went with nobody starting
+it never happened as far as the platform knows, and refusing to call it off
+would leave a store that found out at six that nobody was coming with a
+tournament it could neither cancel nor close, and a field unrefunded.
 
 `closed` is the one status still derived, out of `open` and the sign-up
 deadline, and it cancels: registrations being shut is not the tournament
 having happened.
 
-Nothing here closes a tournament that anybody played, so no player total is
-moved and there is nothing to put back. Every tournament the suite creates is
-deleted afterwards, because the API only cancels and the development database
-would otherwise fill up with leftovers.
+The two tournaments this suite closes are both under the turnout floor of
+their category, so closing them pays neither points nor coins and no player
+total moves. Every tournament the suite creates is deleted afterwards, because
+the API only cancels and the development database would otherwise fill up with
+leftovers.
 """
 
 import unittest
@@ -54,7 +57,7 @@ STAMP = "%Y-%m-%dT%H:%M:%S"
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
 class TestCancelTournamentE2E(TestCase):
-    """Calling a tournament off, and the clock deciding when it is too late"""
+    """Calling a tournament off, and the start being what makes it too late"""
 
     @classmethod
     def setUpClass(cls):
@@ -148,8 +151,8 @@ class TestCancelTournamentE2E(TestCase):
             closes_in=-timedelta(hours=2),
         )
 
-    def _make_it_played(self, tournament_id: int) -> None:
-        """Put the whole thing two days behind, so it reads as played."""
+    def _make_it_a_day_that_never_happened(self, tournament_id: int) -> None:
+        """Put the whole thing two days behind, with nobody ever starting it."""
         self._reschedule(
             tournament_id,
             starts_in=-timedelta(days=2),
@@ -196,8 +199,9 @@ class TestCancelTournamentE2E(TestCase):
     def _finish(self, tournament_id: int) -> Response:
         """Close a tournament with no standings at all.
 
-        An empty list still closes it, and this suite seats no players, so
-        nothing is paid and no player total has to be put back.
+        An empty list still closes it, and the fields this suite seats are
+        under the floor of a cup, so nothing is paid and no player total has
+        to be put back.
         """
         return self.client.post(
             f"/organizers/me/tournaments/{tournament_id}/finish",
@@ -247,7 +251,7 @@ class TestCancelTournamentE2E(TestCase):
         self.assertEqual(response.status_code, 204, response.text)
         self.assertEqual(self._detail(tournament_id)["storedStatus"], "cancelled")
 
-    def test_the_clock_passing_the_start_does_not_put_it_in_progress(self):
+    def test_the_hour_of_the_first_round_does_not_close_the_cancelling(self):
         """The hour of the first round coming round is not the first round.
 
         The clock used to answer `in_progress` for exactly this tournament,
@@ -255,8 +259,11 @@ class TestCancelTournamentE2E(TestCase):
         never started it. It reads `closed` now, both fields agreeing that
         nobody has done anything to it since the sign-ups shut.
 
-        Cancelling is still refused, and that part has not changed: its hour
-        has come, so for all the platform knows the players are in the store.
+        And cancelling it is allowed, which is the half that changed: the
+        refusal used to come from the hour, and it was aimed at a tournament
+        being played. This one is not being played — nobody started it — and
+        the store that is standing in an empty shop at six has to be able to
+        call it off and refund the field.
         """
         tournament_id = self._open()
         self._make_its_start_time_pass(tournament_id)
@@ -266,10 +273,24 @@ class TestCancelTournamentE2E(TestCase):
 
         response = self._cancel(tournament_id)
 
-        self.assertEqual(response.status_code, 409, response.text)
-        after = self._detail(tournament_id)
-        self.assertEqual(after["status"], "closed")
-        self.assertEqual(after["storedStatus"], "open")
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(self._detail(tournament_id)["storedStatus"], "cancelled")
+
+    def test_a_tournament_whose_dates_all_passed_still_cancels(self):
+        """Two days late, never started, and still nothing but a plan to undo.
+
+        The end date going by used to refuse this, which is how a tournament
+        could end up with both doors shut: too late to call off, and never
+        started, so nothing to record either. The column is `open` here and
+        that is all either rule reads.
+        """
+        tournament_id = self._open()
+        self._make_it_a_day_that_never_happened(tournament_id)
+
+        response = self._cancel(tournament_id)
+
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(self._detail(tournament_id)["storedStatus"], "cancelled")
 
     def test_a_started_tournament_cannot_be_cancelled(self):
         """The real thing, now that it can be reached: the organizer started
@@ -290,9 +311,14 @@ class TestCancelTournamentE2E(TestCase):
         self.assertEqual(self._detail(tournament_id)["storedStatus"], "in_progress")
 
     def test_a_refused_cancellation_leaves_the_tournament_fit_to_be_finished(self):
-        """A 409 must not half-cancel it: the standings are still to be typed"""
-        tournament_id = self._open()
-        self._make_its_start_time_pass(tournament_id)
+        """A 409 must not half-cancel it: the standings are still to be typed.
+
+        The two rules are one boundary read from both sides, and this is the
+        side the refusal lands on. A tournament that was started refuses the
+        cancellation and stays exactly as it was, with the one thing left to
+        do on it still available.
+        """
+        tournament_id = self._started()
         self.assertEqual(self._cancel(tournament_id).status_code, 409)
 
         finished = self._finish(tournament_id)
@@ -302,8 +328,7 @@ class TestCancelTournamentE2E(TestCase):
 
     def test_a_finished_tournament_cannot_be_cancelled(self):
         """The points and the coins are paid, and a refund cannot unpay them"""
-        tournament_id = self._open()
-        self._make_it_played(tournament_id)
+        tournament_id = self._started()
         self.assertEqual(self._finish(tournament_id).status_code, 200)
 
         response = self._cancel(tournament_id)
