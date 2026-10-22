@@ -45,6 +45,14 @@ def service_mock(service_cls, **answers):
     service = MagicMock()
 
     for method, answer in answers.items():
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            # The class, not an instance: it would fall through to
+            # `return_value` and the method would hand the exception back
+            # instead of raising it, which reads as a passing test.
+            raise TypeError(
+                f"{method}: pass the exception instance, not {answer.__name__}"
+            )
+
         if isinstance(answer, BaseException):
             getattr(service, method).side_effect = answer
         else:

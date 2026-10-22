@@ -124,6 +124,12 @@ class TestGetPosition(RepositoryTestCase):
             self._cursor_mock.execute.call_args.args[1],
             {"player_id": 4, "game": "yugioh", "state": None},
         )
+        # The equality above cannot fail on this: CardGame is a StrEnum, so
+        # the member compares equal to its own value. Only the type tells the
+        # two apart, which is the promise the docstring makes.
+        self.assertIs(
+            type(self._cursor_mock.execute.call_args.args[1]["game"]), str
+        )
 
     def test_a_player_who_has_not_scored_has_no_position(self):
         """The ranking lists who has points, so there is no place to report"""
