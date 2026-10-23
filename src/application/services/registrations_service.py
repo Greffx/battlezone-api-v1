@@ -23,6 +23,7 @@ from application.domain.models.registration import (
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from application.interfaces.task_scheduler import TaskScheduler
+from application.services.card_images_service import CardImagesService
 from application.services.notifications_service import NotificationsService
 from application.services.organizers_service import OrganizersService
 from application.services.tournaments_service import TournamentsService
@@ -99,6 +100,7 @@ class RegistrationsService:
         organizers_service: Optional[OrganizersService] = None,
         notifications_service: Optional[NotificationsService] = None,
         resend_client: Optional[ResendClient] = None,
+        card_images_service: Optional[CardImagesService] = None,
     ):
         self._repo = repo or RegistrationsRepository()
         self._tournaments_service = tournaments_service or TournamentsService()
@@ -106,6 +108,7 @@ class RegistrationsService:
         self._organizers_service = organizers_service or OrganizersService()
         self._notifications_service = notifications_service or NotificationsService()
         self._resend_client = resend_client or ResendClient()
+        self._card_images_service = card_images_service or CardImagesService()
 
     def register(self, user: User, tournament_id: int) -> Registration:
         """Sign the logged-in user up for a tournament
@@ -503,12 +506,19 @@ class RegistrationsService:
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         self._require_decklist_tournament(tournament)
 
-        return self._repo.get_decklist(registration_id=registration.id) or Decklist(
+        decklist = self._repo.get_decklist(registration_id=registration.id) or Decklist(
             registration_id=registration.id
         )
 
+        return self._card_images_service.localize(tournament.game, decklist)
+
     def save_my_decklist(
-        self, user: User, tournament_id: int, *, cards: list[DecklistCard]
+        self,
+        user: User,
+        tournament_id: int,
+        *,
+        cards: list[DecklistCard],
+        tasks: Optional[TaskScheduler] = None,
     ) -> Decklist:
         """Save the decklist of the logged-in user as a draft
 
@@ -519,6 +529,8 @@ class RegistrationsService:
             user (User): logged-in user
             tournament_id (int): tournament id
             cards (list[DecklistCard]): the whole list, replacing the stored one
+            tasks (Optional[TaskScheduler]): queue that downloads the pictures
+                of its cards after the response
         Returns:
             Decklist: decklist as stored
         Raises:
@@ -527,10 +539,15 @@ class RegistrationsService:
                 sent (reason `decklist_already_sent`)
             UnprocessableException: a card in a section the game has not
         """
-        return self._write_decklist(user, tournament_id, cards=cards, submit=False)
+        return self._write_decklist(user, tournament_id, cards=cards, submit=False, tasks=tasks)
 
     def submit_my_decklist(
-        self, user: User, tournament_id: int, *, cards: Optional[list[DecklistCard]] = None
+        self,
+        user: User,
+        tournament_id: int,
+        *,
+        cards: Optional[list[DecklistCard]] = None,
+        tasks: Optional[TaskScheduler] = None,
     ) -> Decklist:
         """Send the decklist of the logged-in user, which confirms the registration
 
@@ -542,6 +559,8 @@ class RegistrationsService:
             tournament_id (int): tournament id
             cards (Optional[list[DecklistCard]]): the list to send; the stored
                 draft is sent when omitted
+            tasks (Optional[TaskScheduler]): queue that downloads the pictures
+                of its cards after the response
         Returns:
             Decklist: decklist as stored, with its `submitted_at`
         Raises:
@@ -550,7 +569,7 @@ class RegistrationsService:
                 the minimum of the game (reason `decklist_too_small`)
             UnprocessableException: a card in a section the game has not
         """
-        return self._write_decklist(user, tournament_id, cards=cards, submit=True)
+        return self._write_decklist(user, tournament_id, cards=cards, submit=True, tasks=tasks)
 
     def _write_decklist(
         self,
@@ -559,6 +578,7 @@ class RegistrationsService:
         *,
         cards: Optional[list[DecklistCard]],
         submit: bool,
+        tasks: Optional[TaskScheduler],
     ) -> Decklist:
         """Write the decklist under the locks of its tournament and registration.
 
@@ -571,6 +591,7 @@ class RegistrationsService:
             tournament_id (int): tournament id
             cards (Optional[list[DecklistCard]]): new list, None keeps the stored one
             submit (bool): whether this sends the list or only saves a draft
+            tasks (Optional[TaskScheduler]): queue for the picture downloads
         Returns:
             Decklist: decklist as stored
         Raises:
@@ -597,7 +618,9 @@ class RegistrationsService:
             )
 
             self._require_decklist_open(tournament, registration, stored, reference)
-            cards = stored.cards if cards is None else cards
+            cards = self._card_images_service.restore(
+                tournament.game, stored.cards if cards is None else cards
+            )
 
             if not submit and registration.status == RegistrationStatus.CONFIRMED:
                 raise ConflictException(
@@ -628,7 +651,15 @@ class RegistrationsService:
             if confirms:
                 self._notify_confirmed(registration=registration, tournament=tournament)
 
-            return saved
+            if tasks is not None:
+                # After the response: the save never waits on, nor fails by, a picture.
+                tasks.add_task(
+                    self._card_images_service.download_missing,
+                    tournament.game,
+                    [card.api_id for card in saved.cards],
+                )
+
+            return self._card_images_service.localize(tournament.game, saved)
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
@@ -647,8 +678,9 @@ class RegistrationsService:
         foreign = sorted({card.section.value for card in cards if not rules.allows(card.section)})
 
         if foreign:
+            names = ", ".join(foreign)
             raise UnprocessableException(
-                f"A {tournament.game.value} deck has no {', '.join(foreign)} section."
+                f"A {tournament.game.value} deck has no {names} section."
             )
 
     @staticmethod
@@ -823,7 +855,7 @@ class RegistrationsService:
                 reason=DECKLIST_NOT_SENT_REASON,
             )
 
-        return decklist
+        return self._card_images_service.localize(tournament.game, decklist)
 
     def check_in_registrations(
         self,

@@ -196,13 +196,17 @@ def get_my_decklist(
 def put_my_decklist(
     tournament_id: int,
     body: DecklistRequest,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
 ) -> DecklistResponse:
     """Save the decklist of the logged-in user as a draft, without sending it
 
+    The pictures of its cards are downloaded after the response.
+
     Args:
         tournament_id (int): tournament id
         body (DecklistRequest): the whole list
+        background_tasks (BackgroundTasks): queue that downloads the card pictures
         user (User): logged-in user, resolved from the bearer token
     Returns:
         DecklistResponse: the list as stored
@@ -219,7 +223,10 @@ def put_my_decklist(
 
     return decklist_mapper.to_response(
         service.save_my_decklist(
-            user, tournament_id=tournament_id, cards=decklist_mapper.to_cards(body)
+            user,
+            tournament_id=tournament_id,
+            cards=decklist_mapper.to_cards(body),
+            tasks=background_tasks,
         )
     )
 
@@ -229,13 +236,17 @@ def put_my_decklist(
 )
 def submit_my_decklist(
     tournament_id: int,
+    background_tasks: BackgroundTasks,
     body: Optional[DecklistRequest] = None,
     user: User = Depends(get_current_user),
 ) -> DecklistResponse:
     """Send the decklist of the logged-in user, which confirms the registration
 
+    The pictures of its cards are downloaded after the response.
+
     Args:
         tournament_id (int): tournament id
+        background_tasks (BackgroundTasks): queue that downloads the card pictures
         body (Optional[DecklistRequest]): the list to send; without a body the
             stored draft is sent
         user (User): logged-in user, resolved from the bearer token
@@ -258,5 +269,6 @@ def submit_my_decklist(
             user,
             tournament_id=tournament_id,
             cards=decklist_mapper.to_cards(body) if body else None,
+            tasks=background_tasks,
         )
     )

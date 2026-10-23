@@ -9,6 +9,7 @@ from typing import Optional
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.db.queries.card_queries import (
+    GET_CARD,
     GET_CARD_SEARCH,
     LIST_CARDS_BY_NAME,
     UPSERT_CARD,
@@ -30,6 +31,27 @@ class CardsRepository:
 
     def __init__(self, connection: Optional[DbUtils] = None):
         self._conn = connection or DbUtils.connect()
+
+    def get(self, game: CardGame, api_id: str) -> Optional[Card]:
+        """A stored card of a game by its id on the API
+
+        Args:
+            game (CardGame): game of the card
+            api_id (str): id of the card on the API of the game
+        Returns:
+            Optional[Card]: the card, None when it was never fetched
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_CARD, {"game": game.value, "api_id": api_id})
+                row = cur.fetchone()
+
+                return Card.model_validate(row) if row else None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card: {exc}") from exc
 
     def get_searched_at(self, game: CardGame, term: str) -> Optional[datetime]:
         """When a term was last searched on the API of the game

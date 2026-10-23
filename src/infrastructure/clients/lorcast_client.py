@@ -20,7 +20,8 @@ def _translate(card: dict) -> dict:
     return {
         "api_id": card["id"],
         "name": f"{name} - {version}" if version else name,
-        "image_url": card["image_uris"]["digital"]["normal"],
+        # The small one is what the deck builder shows and what gets stored.
+        "image_url": card["image_uris"]["digital"]["small"],
         "type": " ".join(card["type"]),
         "set_name": card["set"]["name"],
     }

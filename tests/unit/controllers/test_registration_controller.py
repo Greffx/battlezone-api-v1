@@ -3,7 +3,7 @@
 """
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from fastapi import BackgroundTasks
 from api.validation.user_auth import get_current_user
@@ -357,7 +357,11 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         mock_service.save_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=[CARD]
+            LOGGED_USER, tournament_id=30, cards=[CARD], tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.save_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -416,6 +420,21 @@ class TestRegistrationController(ApiTestCase):
         self.assertEqual(sent.status_code, 422)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_our_own_image_address(self, mock_service_cls):
+        """The address the list was answered with comes back and is accepted,
+        but only our address of that very card"""
+        service_mock(mock_service_cls, save_my_decklist=_decklist())
+        own = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{CARD_BODY['apiId']}/image"}
+        other = {**CARD_BODY, "imageUrl": "/cards/yugioh/1/image"}
+        bare = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{CARD_BODY['apiId']}"}
+
+        self.assertEqual(self.client.put(DECKLIST_URL, json={"cards": [own]}).status_code, 200)
+        for card in (other, bare):
+            with self.subTest(image_url=card["imageUrl"]):
+                response = self.client.put(DECKLIST_URL, json={"cards": [card]})
+                self.assertEqual(response.status_code, 422)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_takes_an_https_image(self, mock_service_cls):
         """An https address goes through as it was sent, whatever the case of
         the scheme"""
@@ -453,7 +472,11 @@ class TestRegistrationController(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["submittedAt"], "2099-09-02T10:00:00")
         mock_service.submit_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=[CARD]
+            LOGGED_USER, tournament_id=30, cards=[CARD], tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.submit_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -465,7 +488,11 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         mock_service.submit_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=None
+            LOGGED_USER, tournament_id=30, cards=None, tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.submit_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")

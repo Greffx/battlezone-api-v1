@@ -231,13 +231,17 @@ class TestLorcastClient(TestCase):
         "type": ["Character"],
         "set": {"name": "Winterspell"},
         "image_uris": {
-            "digital": {"normal": "https://cards.lorcast.io/card/digital/normal/crd_a6.avif"}
+            "digital": {
+                "small": "https://cards.lorcast.io/card/digital/small/crd_a6.avif",
+                "normal": "https://cards.lorcast.io/card/digital/normal/crd_a6.avif",
+            }
         },
     }
 
     @patch("infrastructure.clients.lorcast_client.requests.get")
     def test_search_translates_and_skips_the_bad_card(self, mock_get):
-        """The version joins the name; a card missing its images is skipped"""
+        """The version joins the name, the small picture is kept; a card missing
+        its images is skipped"""
         no_images = {**self.ELSA, "id": "x"}
         del no_images["image_uris"]
         no_version = {**self.ELSA, "id": "y", "version": None, "type": ["Action", "Song"]}
@@ -249,10 +253,10 @@ class TestLorcastClient(TestCase):
             [_fields(card) for card in cards],
             [
                 (CardGame.LORCANA, self.ELSA["id"], "Elsa - Concerned Sister",
-                 "https://cards.lorcast.io/card/digital/normal/crd_a6.avif",
+                 "https://cards.lorcast.io/card/digital/small/crd_a6.avif",
                  "Character", "Winterspell"),
                 (CardGame.LORCANA, "y", "Elsa",
-                 "https://cards.lorcast.io/card/digital/normal/crd_a6.avif",
+                 "https://cards.lorcast.io/card/digital/small/crd_a6.avif",
                  "Action Song", "Winterspell"),
             ],
         )

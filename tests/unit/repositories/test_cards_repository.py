@@ -7,6 +7,7 @@ from datetime import datetime
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.db.queries.card_queries import (
+    GET_CARD,
     GET_CARD_SEARCH,
     LIST_CARDS_BY_NAME,
     UPSERT_CARD,
@@ -47,6 +48,24 @@ class TestCardsRepository(RepositoryTestCase):
     """Test CardsRepository class"""
 
     repository = CardsRepository
+
+    def test_get(self):
+        """A stored card by game and id; None when it was never fetched"""
+        self._cursor_mock.fetchone.side_effect = [ROW, None]
+
+        self.assertEqual(self.sut.get(CardGame.MAGIC, "s1"), Card.model_validate(ROW))
+        self.assertIsNone(self.sut.get(CardGame.MAGIC, "s2"))
+        self.assertEqual(
+            self._executed(GET_CARD),
+            [{"game": "magic", "api_id": "s1"}, {"game": "magic", "api_id": "s2"}],
+        )
+
+    def test_get_when_the_query_fails(self):
+        """A database error becomes a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get(CardGame.MAGIC, "s1")
 
     def test_get_searched_at(self):
         """The moment of the last search of the term in that game"""

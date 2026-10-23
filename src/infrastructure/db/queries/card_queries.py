@@ -10,6 +10,21 @@ GET_CARD_SEARCH = """
       AND term = %(term)s
 """
 
+GET_CARD = """
+    SELECT
+        id,
+        game,
+        api_id,
+        name,
+        image_url,
+        type,
+        set_name,
+        fetched_at
+    FROM card
+    WHERE game = %(game)s
+      AND api_id = %(api_id)s
+"""
+
 # `term` arrives with LIKE wildcards already escaped, so a "%" typed by the
 # player is a percent sign and not "anything". ILIKE: the name matches however
 # it is capitalized.

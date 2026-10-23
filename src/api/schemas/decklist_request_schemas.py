@@ -2,10 +2,12 @@
 @module: decklist request schemas
 """
 
-from pydantic import Field, field_validator
+from pydantic import Field, model_validator
 
 from api.schemas.common_schemas import ApiModel
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.services.card_images_service import local_url
 
 # shortcut: a flat cap of 200 items so the JSONB is not a dump; no game's deck
 # comes near it (Main + Extra + Side of Yu-Gi-Oh! is 90 cards at most). Replace
@@ -24,15 +26,20 @@ class DecklistCardRequest(ApiModel):
     # real copy limit per game and per card belongs to the format validation.
     qty: int = Field(ge=1, le=99)
 
-    @field_validator("image_url")
-    @classmethod
-    def https_only(cls, value: str) -> str:
-        """Refuse anything but an https address: the lists of other players are
-        shown on the organizer screen, and `javascript:` is an address too."""
+    @model_validator(mode="after")
+    def https_or_our_own(self) -> "DecklistCardRequest":
+        """Refuse anything but an https address, or our own address of this
+        card's picture, which is what the list was answered with: the lists of
+        other players are shown on the organizer screen, and `javascript:` is an
+        address too."""
+        if self.image_url in {local_url(game, self.api_id) for game in CardGame}:
+            return self
+
+        value = self.image_url
         if not value.lower().startswith("https://") or len(value) == len("https://"):
             raise ValueError("The image address must start with https://.")
 
-        return value
+        return self
 
 
 class DecklistRequest(ApiModel):

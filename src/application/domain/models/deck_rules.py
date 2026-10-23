@@ -1,8 +1,9 @@
 """
 @module: deck rules domain
 
-What a deck of each game is made of: its sections and the size of its Main. The one place that knows it: the service
-reads it to refuse a list, and nothing else spells the games out again.
+What a deck of each game is made of: its sections and the size of its Main.
+The one place that knows it: the service reads it to refuse a list, and
+nothing else spells the games out again.
 """
 
 from pydantic import BaseModel, ConfigDict

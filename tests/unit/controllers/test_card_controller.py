@@ -2,6 +2,8 @@
 @module: test_card_controller
 """
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
@@ -9,7 +11,7 @@ from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from application.domain.models.user import User
 from main import app
-from utils.exceptions.common_exceptions import BadGatewayException
+from utils.exceptions.common_exceptions import BadGatewayException, NotFoundException
 
 from tests.helpers import service_mock
 from tests.unit.unit_support import ApiTestCase
@@ -108,3 +110,32 @@ class TestCardController(ApiTestCase):
         response = self.client.get("/cards/search", params={"game": "magic", "q": "shock"})
 
         self.assertEqual(response.status_code, 401)
+
+
+class TestCardImageRoute(ApiTestCase):
+    """GET /cards/{game}/{api_id}/image, public like the art of a tournament"""
+
+    @patch("api.controllers.card_controller.CardImagesService")
+    def test_get_card_image(self, mock_service_cls):
+        """The stored file is served without a token"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "46986414.webp"
+            path.write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+            service = service_mock(mock_service_cls, find=path)
+
+            response = self.client.get("/cards/yugioh/46986414/image")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "image/webp")
+        service.find.assert_called_once_with(game=CardGame.YUGIOH, api_id="46986414")
+
+    @patch("api.controllers.card_controller.CardImagesService")
+    def test_get_card_image_not_stored(self, mock_service_cls):
+        """No file answers 404"""
+        service_mock(mock_service_cls, find=NotFoundException("Card image not found."))
+
+        self.assertEqual(self.client.get("/cards/yugioh/1/image").status_code, 404)
+
+    def test_get_card_image_of_an_unknown_game(self):
+        """A game outside the enum answers 422"""
+        self.assertEqual(self.client.get("/cards/chess/1/image").status_code, 422)
