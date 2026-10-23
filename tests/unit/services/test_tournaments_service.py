@@ -1367,6 +1367,57 @@ class TestFinishTournament(_FinishTournamentTestCase):
         )
 
 
+class TestFinishRefusalSentences(_FinishTournamentTestCase):
+    """Each refusal to close a tournament says which door is shut.
+
+    All three answer 409, so the status code cannot tell them apart and the
+    sentence is the whole signal. And the sentences are not interchangeable:
+    "it was already closed" and "it never started" are opposite problems, and
+    the organizer does opposite things about them — one goes and reads the
+    standings that were already paid, the other starts the afternoon that was
+    played and types them in.
+
+    Which is why the three guards are pinned here one by one. Drop any of
+    them and the question falls through to the next check, which still refuses
+    with a 409 — nothing a status assertion would notice — but refuses with
+    the wrong explanation.
+    """
+
+    def _refusal_sentence(self) -> str:
+        """The sentence the refused close answered with."""
+        with self.assertRaises(ConflictException) as caught:
+            self._finish((50, 1))
+
+        self.repo.finish.assert_not_called()
+
+        return caught.exception.error_message
+
+    def test_a_finished_tournament_is_told_it_was_already_finished(self):
+        """Not "it has not started": it started, it ended, and it was paid"""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.FINISHED)
+
+        self.assertEqual(
+            self._refusal_sentence(), "This tournament was already finished."
+        )
+
+    def test_a_cancelled_tournament_is_told_it_was_cancelled(self):
+        """The afternoon was called off and refunded, which is its own answer"""
+        self.repo.get_by_id.return_value = _played(status=TournamentStatus.CANCELLED)
+
+        self.assertEqual(
+            self._refusal_sentence(), "A cancelled tournament cannot be finished."
+        )
+
+    def test_a_tournament_nobody_started_is_told_to_start_it_first(self):
+        """The one refusal with a way out, so it has to name the way out"""
+        self.repo.get_by_id.return_value = _played(**_played_schedule(hours_ago=48))
+
+        self.assertEqual(
+            self._refusal_sentence(),
+            "Only a tournament that has already started can be finished.",
+        )
+
+
 class TestFinishTournamentCoins(_FinishTournamentTestCase):
     """The coins a closing tournament credits, which the profile shop spends"""
 
