@@ -3,10 +3,13 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Response
 
-from api.mappers import registration_mapper
+from api.mappers import decklist_mapper, registration_mapper
+from api.schemas.decklist_request_schemas import DecklistRequest
+from api.schemas.decklist_response_schemas import DecklistResponse
 from api.schemas.registration_response_schemas import RegistrationResponse
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
@@ -158,4 +161,97 @@ def confirm_my_registration(
 
     return registration_mapper.to_response(
         service.confirm_own_registration(user, tournament_id=tournament_id)
+    )
+
+
+@registration_controller.get(
+    "/{tournament_id}/registrations/me/decklist", response_model=DecklistResponse
+)
+def get_my_decklist(
+    tournament_id: int,
+    user: User = Depends(get_current_user),
+) -> DecklistResponse:
+    """Get the decklist of the logged-in user, draft or sent
+
+    Args:
+        tournament_id (int): tournament id
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        DecklistResponse: the list, with no cards when none was saved yet
+    Raises:
+        NotFoundException: 404 when the user never signed up for this tournament
+        ConflictException: 409 when the tournament takes no decklist; there
+            is no deadline here, past it the list is read-only
+    """
+    service = RegistrationsService()
+
+    return decklist_mapper.to_response(
+        service.get_my_decklist(user, tournament_id=tournament_id)
+    )
+
+
+@registration_controller.put(
+    "/{tournament_id}/registrations/me/decklist", response_model=DecklistResponse
+)
+def put_my_decklist(
+    tournament_id: int,
+    body: DecklistRequest,
+    user: User = Depends(get_current_user),
+) -> DecklistResponse:
+    """Save the decklist of the logged-in user as a draft, without sending it
+
+    Args:
+        tournament_id (int): tournament id
+        body (DecklistRequest): the whole list
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        DecklistResponse: the list as stored
+    Raises:
+        NotFoundException: 404 when the user never signed up for this tournament
+        ConflictException: 409 when the tournament takes no decklist, its
+            deadline passed or it is no longer open (reason `decklist_closed`),
+            the registration does not take one, or the list was already sent
+            (reason `decklist_already_sent`)
+    """
+    service = RegistrationsService()
+
+    return decklist_mapper.to_response(
+        service.save_my_decklist(
+            user, tournament_id=tournament_id, cards=decklist_mapper.to_cards(body)
+        )
+    )
+
+
+@registration_controller.post(
+    "/{tournament_id}/registrations/me/decklist/submit", response_model=DecklistResponse
+)
+def submit_my_decklist(
+    tournament_id: int,
+    body: Optional[DecklistRequest] = None,
+    user: User = Depends(get_current_user),
+) -> DecklistResponse:
+    """Send the decklist of the logged-in user, which confirms the registration
+
+    Args:
+        tournament_id (int): tournament id
+        body (Optional[DecklistRequest]): the list to send; without a body the
+            stored draft is sent
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        DecklistResponse: the list as stored, with its `submittedAt`
+    Raises:
+        NotFoundException: 404 when the user never signed up for this tournament
+        ConflictException: 409 when the tournament takes no decklist, its
+            deadline passed or it is no longer open (reason `decklist_closed`),
+            or the registration does not take one
+            — and when the main deck is empty (reason `decklist_empty`)
+    """
+    service = RegistrationsService()
+
+    return decklist_mapper.to_response(
+        service.submit_my_decklist(
+            user,
+            tournament_id=tournament_id,
+            cards=decklist_mapper.to_cards(body) if body else None,
+        )
     )

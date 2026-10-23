@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The decklist a player sends for a registration, one document per list
+       and not one row per card: nothing validates the format of a deck yet,
+       and normalizing the cards now would be structure for a rule that does
+       not exist. Each item of `cards` is
+       {"apiId", "name", "imageUrl", "section", "qty"}. -->
+  <changeSet id="036-create-decklist" author="matheus">
+    <createTable tableName="decklist">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <!-- BIGINT like the key it points to. Unique: one list per registration,
+           which is what lets the save be an upsert on this column. -->
+      <column name="registration_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          unique="true"
+          uniqueConstraintName="uq_decklist_registration_id"
+          foreignKeyName="fk_decklist_registration"
+          references="registration(id)"/>
+      </column>
+      <column name="cards" type="JSONB" defaultValueComputed="'[]'::jsonb">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Null while the list is a draft. Filled by the application clock,
+           like every date here, and moved forward by every new send. -->
+      <column name="submitted_at" type="TIMESTAMP"/>
+      <column name="updated_at" type="TIMESTAMP"/>
+    </createTable>
+
+    <rollback>
+      <dropTable tableName="decklist"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
