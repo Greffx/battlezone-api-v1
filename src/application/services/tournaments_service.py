@@ -1261,16 +1261,18 @@ class TournamentsService:
 
     @staticmethod
     def _validate_round_robin(tournament: Tournament) -> None:
-        """Check that a round robin plays everyone against everyone.
+        """Check that a round robin has at least n-1 rounds.
 
-        The number of rounds is not a free choice here: with an even field each
-        player meets the other n-1, and an odd field needs one more round so
-        the bye rotates.
+        The full count (n-1 for an even field, n for an odd one, so the bye
+        rotates) is only the suggested value; the organizer may set any number
+        from n-1 up to the schema ceiling. The floor guarantees an even field
+        is covered completely and an odd field misses at most the pairs of a
+        single round, never more.
 
         Args:
             tournament (Tournament): tournament about to be stored
         Raises:
-            TournamentException: the number of rounds does not cover the field
+            TournamentException: fewer than n-1 rounds
         """
         if tournament.structure != TournamentStructure.ROUND_ROBIN:
             return
@@ -1278,14 +1280,10 @@ class TournamentsService:
         if tournament.rounds is None:
             return
 
-        expected = (
-            tournament.max_players - 1
-            if tournament.max_players % 2 == 0
-            else tournament.max_players
-        )
+        max_players = tournament.max_players
 
-        if tournament.rounds != expected:
+        if tournament.rounds < max_players - 1:
             raise TournamentException(
-                f"A round robin with {tournament.max_players} players "
-                f"needs exactly {expected} rounds."
+                f"A round robin with {max_players} players "
+                f"needs at least {max_players - 1} rounds."
             )
