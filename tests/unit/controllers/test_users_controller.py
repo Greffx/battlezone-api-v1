@@ -216,6 +216,25 @@ class TestUsersController(ApiTestCase):
             email="eduardo@example.com"
         )
 
+    def test_resend_verification_documents_the_204_it_answers(self):
+        """The 204 of the decorator is read by the schema, not off the wire
+
+        The handler returns an explicit `Response(status_code=204)`, and an
+        explicit response wins over the `status_code=` of the route: the
+        number in the decorator never reaches the wire, so no assertion on
+        `response.status_code` can tell whether it moved — the test above
+        keeps passing with the decorator reading 200.
+
+        What the decorator does feed is the OpenAPI schema, which /docs shows
+        and the generated clients are built from. A route documented as 200
+        while it answers 204 is a client written to parse a body that never
+        arrives, so the documented status is pinned here, where it is the only
+        thing that can see it.
+        """
+        documented = app.openapi()["paths"]["/users/resend-verification"]["post"]
+
+        self.assertEqual(sorted(documented["responses"]), ["204", "422"])
+
     def test_resend_verification_rejects_invalid_email(self):
         """A malformed email never reaches the service"""
         response = self.client.post(
