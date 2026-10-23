@@ -111,13 +111,17 @@ class EmailNotVerifiedException(BaseApiException):
 class NotFoundException(BaseApiException):
     """
     NotFoundException class
+
+    `reason` tells apart the one 404 a screen acts on — a decklist that exists
+    but was not sent — from the plain "no such record".
     """
 
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
     ):
-        super().__init__(error_message, HTTPStatus.NOT_FOUND)
+        super().__init__(error_message, HTTPStatus.NOT_FOUND, reason)
 
 class ConflictException(BaseApiException):
     """

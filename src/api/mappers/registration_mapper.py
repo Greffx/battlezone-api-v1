@@ -55,6 +55,7 @@ def to_tournament_response(registration: Registration) -> TournamentRegistration
         # ranking: either way there is no place to print.
         player_position=registration.player.position,
         player_score=registration.player.score,
+        decklist_submitted_at=registration.decklist_submitted_at,
         status=registration.status.value,
         placement=registration.placement,
         registered_at=registration.registered_at,

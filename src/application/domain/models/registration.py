@@ -57,6 +57,9 @@ class Registration(BaseModel):
     held_until: Optional[datetime] = None
     waitlist_notified_at: Optional[datetime] = None
     waitlist_email_id: Optional[str] = None
+    # When the decklist of this registration was sent, None while it was not.
+    # Only the reads that join the decklist fill it; the rest leave it None.
+    decklist_submitted_at: Optional[datetime] = None
 
     def occupies_seat(
         self, now: Optional[datetime] = None, *, starts_at: datetime

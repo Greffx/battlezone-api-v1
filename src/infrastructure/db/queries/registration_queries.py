@@ -108,6 +108,18 @@ _PLAYER_POSITION_SOURCE = """
         ON ranked.player_id = p.id
 """
 
+# When the list of each registration was sent, for the "Ver decklist" button
+# of the organizer: a LEFT JOIN, since most registrations have none, and only
+# the date, since the cards are read one registration at a time.
+_DECKLIST_SENT_COLUMN = """,
+
+        sent.submitted_at AS decklist_submitted_at"""
+
+_DECKLIST_SENT_SOURCE = """
+    LEFT JOIN decklist sent
+        ON sent.registration_id = r.id
+"""
+
 # Oldest first, because the queue is read in the order people joined it.
 #
 # `game` and `state` are the two optional filters of the ranking, riding in
@@ -117,8 +129,10 @@ _PLAYER_POSITION_SOURCE = """
 LIST_REGISTRATIONS_BY_TOURNAMENT = (
     _REGISTRATION_COLUMNS
     + _PLAYER_POSITION_COLUMN
+    + _DECKLIST_SENT_COLUMN
     + _REGISTRATION_SOURCE
     + _PLAYER_POSITION_SOURCE
+    + _DECKLIST_SENT_SOURCE
     + """
     WHERE r.tournament_id = %(tournament_id)s
       AND (%(status)s IS NULL OR r.status = %(status)s)

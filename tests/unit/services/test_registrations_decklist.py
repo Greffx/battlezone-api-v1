@@ -15,11 +15,13 @@ from application.services.registrations_service import (
     DECKLIST_ALREADY_SENT_REASON,
     DECKLIST_CLOSED_REASON,
     DECKLIST_EMPTY_REASON,
+    DECKLIST_NOT_SENT_REASON,
     RegistrationsService,
 )
 from utils.exceptions.common_exceptions import ConflictException, NotFoundException
 
 from tests.unit.services.test_registrations_service import (
+    ORGANIZER,
     PLAYER,
     TOURNAMENT_ID,
     USER,
@@ -409,3 +411,91 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(result.submitted_at, EARLIER)
         self.repo.save_decklist.assert_called_once()
+
+
+@patch("application.services.registrations_service.now", return_value=EARLIER)
+class TestOrganizerReadsTheDecklist(TestCase):
+    """The organizer reads the list a player sent, and nothing else"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.tournaments_service = MagicMock()
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT
+        )
+        self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CONFIRMED)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], submitted_at=EARLIER
+        )
+
+        self.sut = RegistrationsService(
+            repo=self.repo,
+            tournaments_service=self.tournaments_service,
+            players_repo=MagicMock(),
+            organizers_service=MagicMock(),
+            notifications_service=MagicMock(),
+            resend_client=MagicMock(),
+        )
+
+    def _read(self, registration_id: int = 50):
+        """Read the list of a registration in the test tournament."""
+        return self.sut.get_tournament_decklist(
+            ORGANIZER, tournament_id=TOURNAMENT_ID, registration_id=registration_id
+        )
+
+    def _wrote_nothing(self):
+        """The read never takes a lock nor writes."""
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.save_decklist.assert_not_called()
+        self.repo.update_status.assert_not_called()
+
+    def test_answers_the_sent_list(self, _now):
+        """The tournament is checked as the organizer's own, then the list read"""
+        result = self._read()
+
+        self.assertEqual(result.cards, [CARD])
+        self.tournaments_service.get_my_tournament.assert_called_once_with(
+            organizer=ORGANIZER, tournament_id=TOURNAMENT_ID
+        )
+        self.repo.get_by_id.assert_called_once_with(registration_id=50)
+        self.repo.get_decklist.assert_called_once_with(registration_id=50)
+        self._wrote_nothing()
+
+    def test_another_organizer_reads_nothing(self, _now):
+        """A tournament of another store is not found, and no list is read"""
+        self.tournaments_service.get_my_tournament.side_effect = NotFoundException(
+            "Tournament not found."
+        )
+
+        with self.assertRaises(NotFoundException):
+            self._read()
+
+        self.repo.get_by_id.assert_not_called()
+        self.repo.get_decklist.assert_not_called()
+
+    def test_a_registration_of_another_tournament_reads_nothing(self, _now):
+        """An id from somebody else's tournament, with the organizer's own
+        tournament in the path, is not found; a missing id neither"""
+        for registration in (_registration(tournament_id=999), None):
+            with self.subTest(registration=registration):
+                self.repo.get_by_id.return_value = registration
+
+                with self.assertRaises(NotFoundException) as refusal:
+                    self._read()
+
+                self.assertIsNone(refusal.exception.reason)
+
+        self.repo.get_decklist.assert_not_called()
+
+    def test_a_draft_is_not_read(self, _now):
+        """A list never sent, or no list at all, is 404 decklist_not_sent"""
+        for stored in (Decklist(registration_id=50, cards=[CARD]), None):
+            with self.subTest(stored=stored):
+                self.repo.get_decklist.return_value = stored
+
+                with self.assertRaises(NotFoundException) as refusal:
+                    self._read()
+
+                self.assertEqual(refusal.exception.reason, DECKLIST_NOT_SENT_REASON)
+
+        self._wrote_nothing()

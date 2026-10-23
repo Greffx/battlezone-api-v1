@@ -16,6 +16,7 @@ from infrastructure.db.queries.decklist_queries import (
 from infrastructure.db.queries.registration_queries import (
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_TOURNAMENT,
     UPDATE_REGISTRATION_STATUS,
 )
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
@@ -199,3 +200,30 @@ class TestMyRegistrationsDecklistSummary(RepositoryTestCase):
         )
         self.assertIn("jsonb_array_elements(d.cards)", LIST_REGISTRATIONS_BY_PLAYER)
         self.assertNotIn("JOIN decklist", LIST_PLAYED_REGISTRATIONS_BY_PLAYER)
+
+
+@pytest.mark.usefixtures("registration_row")
+class TestOrganizerListDecklistSent(RepositoryTestCase):
+    """The organizer listing says when each list was sent"""
+
+    repository = RegistrationsRepository
+
+    def test_the_sent_date_reaches_the_registration(self):
+        """The joined column fills decklist_submitted_at; null stays None"""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.registration_row, "decklist_submitted_at": NOW},
+            {**self.registration_row, "id": 51, "decklist_submitted_at": None},
+        ]
+
+        result = self.sut.list_by_tournament(tournament_id=30)
+
+        self.assertEqual([r.decklist_submitted_at for r in result], [NOW, None])
+
+    def test_the_listing_joins_the_decklist_once_and_left(self):
+        """Same statement, a LEFT JOIN so nobody without a list falls out"""
+        self.assertIn("LEFT JOIN decklist sent", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertIn("ON sent.registration_id = r.id", LIST_REGISTRATIONS_BY_TOURNAMENT)
+        self.assertIn(
+            "sent.submitted_at AS decklist_submitted_at", LIST_REGISTRATIONS_BY_TOURNAMENT
+        )
+        self.assertEqual(LIST_REGISTRATIONS_BY_TOURNAMENT.count("JOIN decklist"), 1)

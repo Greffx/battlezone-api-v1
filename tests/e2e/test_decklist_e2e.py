@@ -10,7 +10,16 @@ Postgres or the database has not got changeSet 036.
 import unittest
 from datetime import timedelta
 
-from tests.e2e.e2e_support import E2ETestCase, reschedule, table_exists
+from tests.e2e.e2e_support import (
+    STRANGER_EMAIL,
+    E2ETestCase,
+    auth_header,
+    create_stranger_organizer,
+    delete_stranger_organizer,
+    purge_tournament,
+    reschedule,
+    table_exists,
+)
 
 HAS_DECKLIST_TABLE = table_exists("decklist")
 
@@ -184,3 +193,62 @@ class TestDecklistE2E(E2ETestCase):
 
                 self.assertEqual(refused.status_code, 422, refused.text)
         self.assertEqual(self.client.get(self._url(), headers=self.player).json()["cards"], [])
+
+    def _organizer_url(self, registration_id: int, tournament_id: int = None) -> str:
+        """Organizer route of the decklist of one registration."""
+        tournament_id = tournament_id or self.tournament_id
+        return (
+            f"/organizers/me/tournaments/{tournament_id}"
+            f"/registrations/{registration_id}/decklist"
+        )
+
+    def _listed_sent_at(self, registration_id: int):
+        """decklistSubmittedAt of one row of the organizer listing."""
+        rows = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations",
+            headers=self.organizer,
+        ).json()
+        return next(row for row in rows if row["id"] == registration_id)["decklistSubmittedAt"]
+
+    def test_the_organizer_reads_only_the_sent_list(self):
+        """A draft is the player's (404 decklist_not_sent); once sent, the
+        organizer reads it as the player does, and the listing dates it"""
+        owing = self._owing_player()
+        draft = self.client.put(self._url(), json={"cards": [CARD]}, headers=self.player)
+        self.assertEqual(draft.status_code, 200, draft.text)
+
+        hidden = self.client.get(self._organizer_url(owing["id"]), headers=self.organizer)
+        self.assertEqual(hidden.status_code, 404, hidden.text)
+        self.assertEqual(hidden.json()["resultData"]["reason"], "decklist_not_sent")
+        self.assertIsNone(self._listed_sent_at(owing["id"]))
+
+        sent = self.client.post(self._url("/submit"), headers=self.player)
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+        read = self.client.get(self._organizer_url(owing["id"]), headers=self.organizer)
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(read.json(), sent.json())
+        self.assertEqual(self._listed_sent_at(owing["id"]), sent.json()["submittedAt"])
+
+    def test_nobody_else_reads_the_list(self):
+        """Another organizer, or another tournament in the path: plain 404"""
+        owing = self._owing_player()
+        sent = self.client.post(
+            self._url("/submit"), json={"cards": [CARD]}, headers=self.player
+        )
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+        create_stranger_organizer()
+        self.addCleanup(delete_stranger_organizer)
+        stranger = self.client.get(
+            self._organizer_url(owing["id"]), headers=auth_header(STRANGER_EMAIL)
+        )
+        self.assertEqual(stranger.status_code, 404, stranger.text)
+
+        other_id = self.open_tournament(entryFee=0, requiresDecklist=True)
+        self.addCleanup(purge_tournament, other_id)
+        crossed = self.client.get(
+            self._organizer_url(owing["id"], tournament_id=other_id), headers=self.organizer
+        )
+        self.assertEqual(crossed.status_code, 404, crossed.text)
+        self.assertNotIn("reason", crossed.json()["resultData"])

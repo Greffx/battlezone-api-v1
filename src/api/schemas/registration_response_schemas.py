@@ -22,6 +22,9 @@ class RegistrationResponse(ApiModel):
 class TournamentRegistrationResponse(ApiModel):
     """Registration as the organizer reads it, with the player behind it."""
 
+    # When the player sent the decklist; null while it was not sent.
+    decklist_submitted_at: Optional[datetime] = None
+
     id: int
     player_id: int
     player_name: Optional[str] = None

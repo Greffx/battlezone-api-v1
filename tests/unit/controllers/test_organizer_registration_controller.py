@@ -9,7 +9,9 @@ from fastapi import BackgroundTasks
 
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
+from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from api.schemas.registration_request_schemas import MAX_BATCH_CHECK_IN
@@ -73,6 +75,9 @@ class TestOrganizerRegistrationController(ApiTestCase):
                 json={"status": "checked_in"},
                 headers=headers,
             ),
+            self.client.get(
+                "/organizers/me/tournaments/30/registrations/50/decklist", headers=headers
+            ),
         ]
 
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
@@ -82,7 +87,7 @@ class TestOrganizerRegistrationController(ApiTestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [401] * 2)
+        self.assertEqual([r.status_code for r in responses], [401] * 3)
         mock_service_cls.assert_not_called()
 
     @patch("api.validation.organizer_auth.OrganizersService")
@@ -97,7 +102,7 @@ class TestOrganizerRegistrationController(ApiTestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [403] * 2)
+        self.assertEqual([r.status_code for r in responses], [403] * 3)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
@@ -120,6 +125,86 @@ class TestOrganizerRegistrationController(ApiTestCase):
         mock_service.list_tournament_registrations.assert_called_once_with(
             LOGGED_ORGANIZER, tournament_id=30, status=None
         )
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_the_list_says_when_each_decklist_was_sent(self, mock_service_cls):
+        """decklistSubmittedAt on every row, null for whoever did not send one"""
+        service_mock(
+            mock_service_cls,
+            list_tournament_registrations=[
+                _registration(decklist_submitted_at=datetime(2099, 9, 2, 10)),
+                _registration(id=51),
+            ],
+        )
+
+        body = self.client.get("/organizers/me/tournaments/30/registrations").json()
+
+        self.assertEqual(
+            [row["decklistSubmittedAt"] for row in body], ["2099-09-02T10:00:00", None]
+        )
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_get_tournament_decklist_success(self, mock_service_cls):
+        """The sent list, in the shape of the player's own route"""
+        mock_service = service_mock(
+            mock_service_cls,
+            get_tournament_decklist=Decklist(
+                registration_id=50,
+                cards=[
+                    DecklistCard(
+                        api_id="89631139",
+                        name="Blue-Eyes White Dragon",
+                        image_url="https://images.ygoprodeck.com/images/cards/89631139.jpg",
+                        section=DecklistSection.MAIN,
+                        qty=3,
+                    )
+                ],
+                submitted_at=datetime(2099, 9, 2, 10),
+                updated_at=datetime(2099, 9, 2, 10),
+            ),
+        )
+
+        response = self.client.get("/organizers/me/tournaments/30/registrations/50/decklist")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "registrationId": 50,
+                "cards": [
+                    {
+                        "apiId": "89631139",
+                        "name": "Blue-Eyes White Dragon",
+                        "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
+                        "section": "main",
+                        "qty": 3,
+                    }
+                ],
+                "submittedAt": "2099-09-02T10:00:00",
+                "updatedAt": "2099-09-02T10:00:00",
+            },
+        )
+        mock_service.get_tournament_decklist.assert_called_once_with(
+            LOGGED_ORGANIZER, tournament_id=30, registration_id=50
+        )
+
+    @patch("api.controllers.organizer_registration_controller.RegistrationsService")
+    def test_get_tournament_decklist_not_sent(self, mock_service_cls):
+        """A draft answers 404 with its own reason; a stranger, a plain 404"""
+        for refusal, reason in (
+            (NotFoundException("No decklist was sent.", reason="decklist_not_sent"),
+             "decklist_not_sent"),
+            (NotFoundException("Registration not found."), None),
+        ):
+            with self.subTest(reason=reason):
+                service_mock(mock_service_cls, get_tournament_decklist=refusal)
+
+                response = self.client.get(
+                    "/organizers/me/tournaments/30/registrations/50/decklist"
+                )
+
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()["resultData"].get("reason"), reason)
 
     @patch("api.controllers.organizer_registration_controller.RegistrationsService")
     def test_get_tournament_registrations_filtered_by_status(self, mock_service_cls):

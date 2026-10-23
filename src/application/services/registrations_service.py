@@ -57,6 +57,9 @@ DECKLIST_EMPTY_REASON = "decklist_empty"
 # A draft over a list already sent would swap what the store reads as sent for
 # something never sent. Once confirmed, the list only changes by sending again.
 DECKLIST_ALREADY_SENT_REASON = "decklist_already_sent"
+# A draft belongs to the player until it is sent: the organizer reads only
+# what was sent, and is told so apart from "no such registration".
+DECKLIST_NOT_SENT_REASON = "decklist_not_sent"
 
 # Tournaments whose seats can no longer be paid for, next to what the refusal
 # says. Started or finished: the decklist refund already ran at the start.
@@ -745,6 +748,40 @@ class RegistrationsService:
             return self._check_in(registration=registration)
 
         return self._remove(registration=registration, tournament=tournament, tasks=tasks)
+
+    def get_tournament_decklist(
+        self, organizer: Organizer, tournament_id: int, registration_id: int
+    ) -> Decklist:
+        """Read the decklist a player sent, in a tournament of the logged-in organizer
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+            registration_id (int): registration id
+        Returns:
+            Decklist: the list as it was last sent
+        Raises:
+            NotFoundException: the tournament belongs to someone else, the
+                registration is not part of it, or its list was not sent
+                (reason `decklist_not_sent`)
+        """
+        tournament = self._tournaments_service.get_my_tournament(
+            organizer=organizer, tournament_id=tournament_id
+        )
+        registration = self._repo.get_by_id(registration_id=registration_id)
+
+        if not registration or registration.tournament_id != tournament.id:
+            raise NotFoundException("Registration not found.")
+
+        decklist = self._repo.get_decklist(registration_id=registration.id)
+
+        if not decklist or not decklist.is_submitted():
+            raise NotFoundException(
+                "No decklist was sent for this registration.",
+                reason=DECKLIST_NOT_SENT_REASON,
+            )
+
+        return decklist
 
     def check_in_registrations(
         self,
