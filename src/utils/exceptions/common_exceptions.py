@@ -218,3 +218,18 @@ class ExternalServiceException(BaseApiException):
         error_message: str,
     ):
         super().__init__(error_message, HTTPStatus.SERVICE_UNAVAILABLE)
+
+
+class BadGatewayException(BaseApiException):
+    """
+    BadGatewayException class, raised when a third party API the answer
+    depends on failed or answered something unusable, and there is nothing
+    stored to answer with instead.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        reason: Optional[str] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_GATEWAY, reason)

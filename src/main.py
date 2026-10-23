@@ -10,6 +10,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 from api.controllers.auth_controller import auth_controller
+from api.controllers.card_controller import card_controller
 from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
 from api.controllers.address_controller import address_controller
@@ -62,6 +63,7 @@ app.include_router(registration_controller)
 app.include_router(player_controller)
 app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)
+app.include_router(card_controller)
 app.include_router(abacate_pay_webhook)
 
 
