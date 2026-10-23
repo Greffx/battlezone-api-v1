@@ -461,9 +461,10 @@ class TestRegistrationController(ApiTestCase):
         """The address the list was answered with comes back and is accepted,
         but only our address of that very card"""
         service_mock(mock_service_cls, save_my_decklist=_decklist())
-        own = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{CARD_BODY['apiId']}/image"}
+        api_id = CARD_BODY["apiId"]
+        own = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{api_id}/image"}
         other = {**CARD_BODY, "imageUrl": "/cards/yugioh/1/image"}
-        bare = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{CARD_BODY['apiId']}"}
+        bare = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{api_id}"}
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={"cards": [own]}).status_code, 200)
         for card in (other, bare):

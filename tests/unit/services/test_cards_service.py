@@ -40,7 +40,7 @@ class TestCardsService(TestCase):
         self.stored = [_card("1")]
         self.repo.list_by_name.return_value = self.stored
 
-    def test_search_of_a_term_already_searched(self, _now):
+    def test_search_of_a_term_already_searched(self, unused_now):
         """A term searched less than 30 days ago answers from the database and
         never calls the API"""
         self.repo.get_searched_at.return_value = NOW - timedelta(days=29, hours=23)
@@ -52,7 +52,7 @@ class TestCardsService(TestCase):
         self.repo.save_search.assert_not_called()
         self.repo.list_by_name.assert_called_once_with(CardGame.LORCANA, "elsa", "en", limit=60)
 
-    def test_search_of_a_new_term(self, _now):
+    def test_search_of_a_new_term(self, unused_now):
         """A term never searched calls the API, stores the cards and the term, and
         answers what the API brought"""
         self.repo.get_searched_at.return_value = None
@@ -68,7 +68,7 @@ class TestCardsService(TestCase):
         )
         self.repo.list_by_name.assert_not_called()
 
-    def test_search_of_an_expired_term(self, _now):
+    def test_search_of_an_expired_term(self, unused_now):
         """A term searched exactly 30 days ago is searched on the API again"""
         self.repo.get_searched_at.return_value = NOW - timedelta(days=30)
         self.client.search.return_value = [_card("2")]
@@ -79,7 +79,7 @@ class TestCardsService(TestCase):
         self.client.search.assert_called_once_with("elsa")
         self.repo.save_search.assert_called_once()
 
-    def test_search_answers_at_most_60(self, _now):
+    def test_search_answers_at_most_60(self, unused_now):
         """The API can answer more; everything is stored, 60 are answered"""
         self.repo.get_searched_at.return_value = None
         fetched = [_card(str(index)) for index in range(243)]
@@ -90,7 +90,7 @@ class TestCardsService(TestCase):
         self.assertEqual(result, fetched[:60])
         self.assertEqual(len(self.repo.save_search.call_args.args[3]), 243)
 
-    def test_search_of_an_old_term_when_the_api_is_down(self, _now):
+    def test_search_of_an_old_term_when_the_api_is_down(self, unused_now):
         """An expired term answers from the database instead of failing, and
         nothing is written"""
         self.repo.get_searched_at.return_value = NOW - timedelta(days=90)
@@ -101,7 +101,7 @@ class TestCardsService(TestCase):
         self.assertEqual(result, self.stored)
         self.repo.save_search.assert_not_called()
 
-    def test_search_of_a_new_term_when_the_api_is_down(self, _now):
+    def test_search_of_a_new_term_when_the_api_is_down(self, unused_now):
         """With nothing stored for the term, the outage is a 502 card_api_unavailable
         and nothing is written"""
         self.repo.get_searched_at.return_value = None
@@ -115,7 +115,7 @@ class TestCardsService(TestCase):
         self.repo.save_search.assert_not_called()
         self.repo.list_by_name.assert_not_called()
 
-    def test_search_when_the_api_answers_a_broken_body(self, _now):
+    def test_search_when_the_api_answers_a_broken_body(self, unused_now):
         """A body of the wrong shape is a failed answer too, not a 500"""
         self.repo.get_searched_at.return_value = None
 
@@ -128,7 +128,7 @@ class TestCardsService(TestCase):
 
         self.repo.save_search.assert_not_called()
 
-    def test_search_normalizes_the_term(self, _now):
+    def test_search_normalizes_the_term(self, unused_now):
         """The term is stored and looked up trimmed and in lower case"""
         self.repo.get_searched_at.return_value = None
         self.client.search.return_value = []
@@ -139,7 +139,7 @@ class TestCardsService(TestCase):
         self.client.search.assert_called_once_with("elsa snow")
         self.assertEqual(self.repo.save_search.call_args.args[1], "elsa snow")
 
-    def test_search_of_a_term_with_no_card(self, _now):
+    def test_search_of_a_term_with_no_card(self, unused_now):
         """An empty answer is remembered too, so the API is not asked again"""
         self.repo.get_searched_at.return_value = None
         self.client.search.return_value = []
@@ -160,7 +160,7 @@ class TestCardsServiceInPortuguese(TestCase):
         self.sut = CardsService(repo=self.repo, clients={CardGame.YUGIOH: self.client})
         self.repo.get_searched_at.return_value = None
 
-    def test_portuguese_answers_first(self, _now):
+    def test_portuguese_answers_first(self, unused_now):
         """A Portuguese answer is stored under pt and English is never asked"""
         portuguese = [_card("99789342", "Cortina de Mago Negro", "pt")]
         self.client.search.return_value = portuguese
@@ -173,7 +173,7 @@ class TestCardsServiceInPortuguese(TestCase):
             CardGame.YUGIOH, "mago negro", "pt", portuguese, searched_at=NOW
         )
 
-    def test_nothing_in_portuguese_falls_back_to_english(self, _now):
+    def test_nothing_in_portuguese_falls_back_to_english(self, unused_now):
         """No Portuguese card: the term is remembered empty under pt and
         searched in English, which answers"""
         english = [_card("46986414", "Dark Magician")]
@@ -194,7 +194,7 @@ class TestCardsServiceInPortuguese(TestCase):
             ],
         )
 
-    def test_the_cache_key_carries_the_language(self, _now):
+    def test_the_cache_key_carries_the_language(self, unused_now):
         """A fresh pt term with no stored card falls back to the fresh en term,
         and neither calls the API"""
         self.repo.get_searched_at.return_value = NOW - timedelta(days=1)
@@ -220,7 +220,7 @@ class TestCardsServiceInPortuguese(TestCase):
         )
         self.client.search.assert_not_called()
 
-    def test_a_portuguese_failure_falls_back_to_english(self, _now):
+    def test_a_portuguese_failure_falls_back_to_english(self, unused_now):
         """The API failing in Portuguese still tries English, which answers"""
         english = [_card("46986414", "Dark Magician")]
         self.client.search.side_effect = [requests.HTTPError("500"), english]
@@ -236,13 +236,13 @@ class TestCardsServiceInPortuguese(TestCase):
             CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW
         )
 
-    def test_a_portuguese_failure_and_nothing_in_english(self, _now):
+    def test_a_portuguese_failure_and_nothing_in_english(self, unused_now):
         """English answering empty is an answer: no 502"""
         self.client.search.side_effect = [requests.ConnectionError("down"), []]
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
 
-    def test_both_languages_failing_is_a_502(self, _now):
+    def test_both_languages_failing_is_a_502(self, unused_now):
         """Only when English fails too is the search unavailable"""
         self.client.search.side_effect = [requests.HTTPError("500"), requests.HTTPError("500")]
 
@@ -253,21 +253,21 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual(self.client.search.call_count, 2)
         self.repo.save_search.assert_not_called()
 
-    def test_nothing_in_portuguese_and_english_failing_is_a_502(self, _now):
+    def test_nothing_in_portuguese_and_english_failing_is_a_502(self, unused_now):
         """Portuguese empty and English down is still an outage"""
         self.client.search.side_effect = [[], requests.HTTPError("500")]
 
         with self.assertRaises(BadGatewayException):
             self.sut.search(game=CardGame.YUGIOH, query="dark magician")
 
-    def test_nothing_in_either_language(self, _now):
+    def test_nothing_in_either_language(self, unused_now):
         """Both empty: an empty answer, both remembered"""
         self.client.search.return_value = []
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
         self.assertEqual(self.repo.save_search.call_count, 2)
 
-    def test_languages_per_game(self, _now):
+    def test_languages_per_game(self, unused_now):
         """Portuguese only where the game is printed in it and the API has it"""
         self.assertEqual(
             {game: LANGUAGES.get(game, ("en",)) for game in CardGame},

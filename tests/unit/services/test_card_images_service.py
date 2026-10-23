@@ -3,8 +3,9 @@
 """
 
 import hashlib
+import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -103,15 +104,15 @@ class TestCardImagesService(TestCase):
     """Test CardImagesService class"""
 
     def setUp(self):
-        self._folder = TemporaryDirectory()
-        self.addCleanup(self._folder.cleanup)
-        self.cards = Path(self._folder.name) / "cards"
+        self._folder = mkdtemp()
+        self.addCleanup(shutil.rmtree, self._folder)
+        self.cards = Path(self._folder) / "cards"
         self.cards_repo = MagicMock()
         self.cards_repo.get.return_value = _card()
         self.image_client = MagicMock()
         self.image_client.download.return_value = JPEG
         self.sut = CardImagesService(
-            media_dir=self._folder.name,
+            media_dir=self._folder,
             cards_repo=self.cards_repo,
             image_client=self.image_client,
         )
@@ -158,7 +159,7 @@ class TestCardImagesService(TestCase):
         """A card table address on another host is never fetched, with the real client"""
         self.cards_repo.get.return_value = _card(image_url="https://evil.example/a.jpg")
         sut = CardImagesService(
-            media_dir=self._folder.name,
+            media_dir=self._folder,
             cards_repo=self.cards_repo,
             image_client=CardImageClient(),
         )
@@ -236,7 +237,7 @@ class TestCardImagesService(TestCase):
         self.assertEqual(stored.parent, self.cards / "yugioh")
         self.assertEqual(stored.name, f"{hashlib.sha256(api_id.encode()).hexdigest()}.jpg")
         self.assertEqual(
-            [path for path in Path(self._folder.name).rglob("*") if path.is_file()], [stored]
+            [path for path in Path(self._folder).rglob("*") if path.is_file()], [stored]
         )
 
     def test_find(self):

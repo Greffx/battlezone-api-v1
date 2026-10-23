@@ -353,7 +353,9 @@ class TestTcgdexClient(TestCase):
     @patch("infrastructure.clients.tcgdex_client.requests.post")
     def test_search_translates_and_skips_pocket_and_no_image(self, mock_post):
         """The image gets /low.webp; Pocket cards and cards with no image are out"""
-        pocket = {**self.PIKACHU, "id": "A1-94", "image": "https://assets.tcgdex.net/en/tcgp/A1/094"}
+        pocket = {
+            **self.PIKACHU, "id": "A1-94", "image": "https://assets.tcgdex.net/en/tcgp/A1/094"
+        }
         no_image = {**self.PIKACHU, "id": "x", "image": None}
         mock_post.return_value = _response(
             200, {"data": {"cards": [pocket, self.PIKACHU, no_image]}}
@@ -439,7 +441,8 @@ class TestTcgdexClient(TestCase):
         mock_get.return_value = _response(
             200,
             [
-                {"id": "A1-94", "name": "Pikachu", "image": "https://assets.tcgdex.net/pt/tcgp/A1/094"},
+                {"id": "A1-94", "name": "Pikachu",
+                 "image": "https://assets.tcgdex.net/pt/tcgp/A1/094"},
                 {"id": 'x") { id } y: card(id: "z', "name": "Pikachu"},
             ],
         )
@@ -451,7 +454,10 @@ class TestTcgdexClient(TestCase):
         )
 
         self.assertEqual(TcgdexClient().search("pikachu", lang="pt"), [])
-        self.assertIn('card(id: "x\\") { id } y: card(id: \\"z")', mock_post.call_args.kwargs["json"]["query"])
+        self.assertIn(
+            'card(id: "x\\") { id } y: card(id: \\"z")',
+            mock_post.call_args.kwargs["json"]["query"],
+        )
 
     @patch("infrastructure.clients.tcgdex_client.requests.post")
     @patch("infrastructure.clients.tcgdex_client.requests.get")

@@ -6,9 +6,10 @@ the download after a save, the addresses swapped in the answers, and the
 address of the browser never being the one downloaded.
 """
 
+import shutil
 from datetime import datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -88,7 +89,7 @@ class TestRegistrationsCardImages(TestCase):
             card_images_service=self.card_images,
         )
 
-    def test_every_write_queues_the_download_of_its_cards(self, _now):
+    def test_every_write_queues_the_download_of_its_cards(self, unused_now):
         """Save and send queue the download by game and ids only: the address
         the browser sent goes nowhere near it"""
         for write in (self.sut.save_my_decklist, self.sut.submit_my_decklist):
@@ -104,7 +105,7 @@ class TestRegistrationsCardImages(TestCase):
 
         self.card_images.download_missing.assert_not_called()
 
-    def test_a_refused_write_queues_nothing(self, _now):
+    def test_a_refused_write_queues_nothing(self, unused_now):
         """No save, no download"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.CONFIRMED
@@ -117,7 +118,7 @@ class TestRegistrationsCardImages(TestCase):
 
         self.tasks.add_task.assert_not_called()
 
-    def test_the_write_restores_and_answers_localized(self, _now):
+    def test_the_write_restores_and_answers_localized(self, unused_now):
         """Our addresses in the body are put back before storing, and the answer
         carries ours again"""
         result = self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
@@ -126,7 +127,7 @@ class TestRegistrationsCardImages(TestCase):
         self.assertEqual(result.registration_id, -1)
         self.assertEqual(self.repo.save_decklist.call_args.args[0].registration_id, 50)
 
-    def test_every_read_answers_localized(self, _now):
+    def test_every_read_answers_localized(self, unused_now):
         """The player and the organizer both read the swapped addresses"""
         self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CONFIRMED)
         self.repo.get_decklist.return_value = Decklist(
@@ -141,11 +142,11 @@ class TestRegistrationsCardImages(TestCase):
         self.assertEqual(mine.registration_id, -1)
         self.assertEqual(theirs.registration_id, -1)
 
-    def test_a_failed_download_does_not_break_the_save(self, _now):
+    def test_a_failed_download_does_not_break_the_save(self, unused_now):
         """With the real service and a CDN that is down, the save answers and
         the queued download ends quietly"""
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
+        folder = mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
         cards_repo = MagicMock()
         cards_repo.get.return_value = Card(
             game=CardGame.YUGIOH,
@@ -165,7 +166,7 @@ class TestRegistrationsCardImages(TestCase):
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
             card_images_service=CardImagesService(
-                media_dir=folder.name, cards_repo=cards_repo, image_client=image_client
+                media_dir=folder, cards_repo=cards_repo, image_client=image_client
             ),
         )
 
@@ -177,4 +178,4 @@ class TestRegistrationsCardImages(TestCase):
 
         self.assertEqual(result.cards, [CARD])
         image_client.download.assert_called_once_with(API_URL, host="images.ygoprodeck.com")
-        self.assertFalse((Path(folder.name) / "cards").exists())
+        self.assertFalse((Path(folder) / "cards").exists())

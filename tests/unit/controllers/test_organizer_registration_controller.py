@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fastapi import BackgroundTasks
 
+from api.schemas.registration_request_schemas import MAX_BATCH_CHECK_IN
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
 from application.domain.enums.decklist_section import DecklistSection
@@ -14,7 +15,6 @@ from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
-from api.schemas.registration_request_schemas import MAX_BATCH_CHECK_IN
 from application.domain.models.registration import BatchCheckIn, Registration
 from application.domain.models.user import User
 from main import app
