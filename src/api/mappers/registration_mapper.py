@@ -8,6 +8,7 @@ from api.schemas.registration_response_schemas import (
     PlayerRegistrationListResponse,
     PlayerRegistrationResponse,
     RegistrationBatchCheckInResponse,
+    RegistrationDecklistResponse,
     RegistrationResponse,
     RegistrationTournamentResponse,
     TournamentRegistrationResponse,
@@ -95,6 +96,7 @@ def to_player_registration_response(
     """
     registration = player_registration.registration
     tournament = player_registration.tournament
+    decklist = player_registration.decklist
 
     return PlayerRegistrationResponse(
         id=registration.id,
@@ -124,6 +126,15 @@ def to_player_registration_response(
             status=tournament.effective_status().value,
             store_name=tournament.store_name,
             store_city=tournament.store_city,
+        ),
+        decklist=(
+            RegistrationDecklistResponse(
+                card_count=decklist.card_count,
+                updated_at=decklist.updated_at,
+                submitted_at=decklist.submitted_at,
+            )
+            if decklist
+            else None
         ),
     )
 

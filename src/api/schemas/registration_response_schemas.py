@@ -98,6 +98,14 @@ class RegistrationTournamentResponse(ApiModel):
     store_city: str
 
 
+class RegistrationDecklistResponse(ApiModel):
+    """Where the player left the decklist: how many cards, saved and sent when."""
+
+    card_count: int
+    updated_at: Optional[datetime] = None
+    submitted_at: Optional[datetime] = None
+
+
 class PlayerRegistrationResponse(RegistrationResponse):
     """One registration of the logged-in player, with the tournament behind it."""
 
@@ -115,6 +123,8 @@ class PlayerRegistrationResponse(RegistrationResponse):
     points_awarded: int = 0
     coins_awarded: int = 0
     tournament: RegistrationTournamentResponse
+    # Null when no list was ever saved for this registration.
+    decklist: Optional[RegistrationDecklistResponse] = None
 
 
 class PlayerRegistrationListResponse(ApiModel):

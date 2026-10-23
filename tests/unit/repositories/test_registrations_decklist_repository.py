@@ -4,6 +4,8 @@
 
 from datetime import datetime
 
+import pytest
+
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.decklist import Decklist, DecklistCard
@@ -11,7 +13,11 @@ from infrastructure.db.queries.decklist_queries import (
     GET_DECKLIST_BY_REGISTRATION,
     SAVE_DECKLIST,
 )
-from infrastructure.db.queries.registration_queries import UPDATE_REGISTRATION_STATUS
+from infrastructure.db.queries.registration_queries import (
+    LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_PLAYER,
+    UPDATE_REGISTRATION_STATUS,
+)
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -135,3 +141,61 @@ class TestRegistrationsDecklistRepository(RepositoryTestCase):
 
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
+
+
+@pytest.mark.usefixtures("player_registration_row")
+class TestMyRegistrationsDecklistSummary(RepositoryTestCase):
+    """The decklist summary the list of a player's own registrations carries"""
+
+    repository = RegistrationsRepository
+
+    def _listed(self, **decklist_columns):
+        """List one registration whose row carries these decklist columns."""
+        self._cursor_mock.fetchall.return_value = [
+            {**self.player_registration_row, **decklist_columns}
+        ]
+
+        return self.sut.list_by_player(player_id=40)[0]
+
+    def test_a_saved_list_becomes_the_summary(self):
+        """The joined columns become the summary, sent or not"""
+        result = self._listed(
+            decklist_id=7,
+            decklist_card_count=41,
+            decklist_updated_at=NOW,
+            decklist_submitted_at=None,
+        )
+
+        self.assertEqual(result.decklist.card_count, 41)
+        self.assertEqual(result.decklist.updated_at, NOW)
+        self.assertIsNone(result.decklist.submitted_at)
+
+    def test_no_list_is_none(self):
+        """The LEFT JOIN found nothing: no summary, whatever the count says"""
+        result = self._listed(
+            decklist_id=None,
+            decklist_card_count=0,
+            decklist_updated_at=None,
+            decklist_submitted_at=None,
+        )
+
+        self.assertIsNone(result.decklist)
+
+    def test_the_public_history_has_no_list(self):
+        """The played history shares the build and has no decklist column"""
+        self._cursor_mock.fetchall.return_value = [self.player_registration_row]
+
+        result = self.sut.list_played_by_player(player_id=40, limit=5)[0]
+
+        self.assertIsNone(result.decklist)
+
+    def test_only_the_own_list_joins_the_decklist(self):
+        """One LEFT JOIN in the same read, the count over the copies of every
+        section; the public history does not read the lists of anybody"""
+        self.assertIn("LEFT JOIN decklist d", LIST_REGISTRATIONS_BY_PLAYER)
+        self.assertIn("ON d.registration_id = r.id", LIST_REGISTRATIONS_BY_PLAYER)
+        self.assertIn(
+            "SUM((card ->> 'qty')::int)", LIST_REGISTRATIONS_BY_PLAYER
+        )
+        self.assertIn("jsonb_array_elements(d.cards)", LIST_REGISTRATIONS_BY_PLAYER)
+        self.assertNotIn("JOIN decklist", LIST_PLAYED_REGISTRATIONS_BY_PLAYER)

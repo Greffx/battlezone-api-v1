@@ -71,6 +71,26 @@ class TestDecklistE2E(E2ETestCase):
         self.assertIsNotNone(sent.json()["submittedAt"])
         self.assertEqual(self._status(), "confirmed")
 
+    def test_my_registrations_card_shows_the_draft(self):
+        """The list of my registrations says how many cards are saved and when"""
+        owing = self._owing_player()
+
+        def card() -> dict:
+            items = self.client.get("/players/me/registrations", headers=self.player).json()
+            return next(item for item in items["items"] if item["id"] == owing["id"])
+
+        self.assertIsNone(card()["decklist"])
+
+        draft = self.client.put(
+            self._url(), json={"cards": [CARD, SIDE_CARD]}, headers=self.player
+        )
+        self.assertEqual(draft.status_code, 200, draft.text)
+
+        self.assertEqual(
+            card()["decklist"],
+            {"cardCount": 4, "updatedAt": draft.json()["updatedAt"], "submittedAt": None},
+        )
+
     def test_editing_after_sending_keeps_the_seat_confirmed(self):
         """A confirmed player cannot save a draft over the sent list (409
         decklist_already_sent, list untouched) and changes it by sending again"""

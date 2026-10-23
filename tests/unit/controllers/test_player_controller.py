@@ -15,6 +15,7 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.achievement import Achievement
 from application.domain.models.address import Address
 from application.domain.models.company import Company
+from application.domain.models.decklist import DecklistSummary
 from application.domain.models.player import Player
 from application.domain.models.player_profile import (
     PlayerGamePosition,
@@ -362,6 +363,35 @@ class TestPlayerController(ApiTestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertIn("organizer", response.json()["resultData"]["description"])
+
+
+class TestMyRegistrationsDecklist(ApiTestCase):
+    """The decklist summary on each card of the list of my registrations"""
+
+    overrides = {get_current_user: lambda: LOGGED_USER}
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_a_saved_list_reaches_the_card(self, mock_service_cls):
+        """cardCount, updatedAt and submittedAt, under `decklist`"""
+        row = _player_registration()
+        row.decklist = DecklistSummary(card_count=41, updated_at=datetime(2099, 9, 2, 10))
+        service_mock(mock_service_cls, list_my_registrations=[row])
+
+        item = self.client.get("/players/me/registrations").json()["items"][0]
+
+        self.assertEqual(
+            item["decklist"],
+            {"cardCount": 41, "updatedAt": "2099-09-02T10:00:00", "submittedAt": None},
+        )
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_no_list_is_null(self, mock_service_cls):
+        """A registration with no list says so with a null, not an empty object"""
+        service_mock(mock_service_cls, list_my_registrations=[_player_registration()])
+
+        item = self.client.get("/players/me/registrations").json()["items"][0]
+
+        self.assertIsNone(item["decklist"])
 
 
 class TestGetRanking(ApiTestCase):

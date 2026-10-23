@@ -28,6 +28,18 @@ class DecklistCard(BaseModel):
     qty: int
 
 
+class DecklistSummary(BaseModel):
+    """What the "my registrations" card says about a list: how big, and when.
+
+    `card_count` adds the copies of every section, so it is the number of cards
+    the player has put in, not the number of distinct ones.
+    """
+
+    card_count: int
+    updated_at: Optional[datetime] = None
+    submitted_at: Optional[datetime] = None
+
+
 class Decklist(BaseModel):
     """The decklist of a registration, a draft until `submitted_at` is set."""
 

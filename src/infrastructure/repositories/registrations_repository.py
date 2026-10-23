@@ -9,7 +9,7 @@ from typing import Optional
 from psycopg2.extras import Json
 
 from application.domain.enums.registration_status import RegistrationStatus
-from application.domain.models.decklist import Decklist
+from application.domain.models.decklist import Decklist, DecklistSummary
 from application.domain.models.player import Player
 from application.domain.models.player_registration import (
     PlayedResult,
@@ -749,6 +749,17 @@ class RegistrationsRepository:
                 store_name=row["store_name"],
                 store_city=row["store_city"],
                 store_state=row["store_state"],
+            ),
+            # Only the player's own list joins the decklist; the public
+            # history has no such column and no list.
+            decklist=(
+                DecklistSummary(
+                    card_count=row["decklist_card_count"],
+                    updated_at=row["decklist_updated_at"],
+                    submitted_at=row["decklist_submitted_at"],
+                )
+                if row.get("decklist_id")
+                else None
             ),
         )
 
