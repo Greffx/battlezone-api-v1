@@ -10,6 +10,7 @@ from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.deck_rules import DECK_RULES
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
@@ -34,6 +35,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    UnprocessableException,
 )
 
 logger = logging.getLogger(__name__)
@@ -524,6 +526,7 @@ class RegistrationsService:
             NotFoundException: the registration or the tournament does not exist
             ConflictException: see _require_decklist_open; also a list already
                 sent (reason `decklist_already_sent`)
+            UnprocessableException: a card in a section the game has not
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=False)
 
@@ -546,6 +549,7 @@ class RegistrationsService:
             NotFoundException: the registration or the tournament does not exist
             ConflictException: see _require_decklist_open; also no card in the
                 main deck (reason `decklist_empty`)
+            UnprocessableException: a card in a section the game has not
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=True)
 
@@ -602,6 +606,8 @@ class RegistrationsService:
                     reason=DECKLIST_ALREADY_SENT_REASON,
                 )
 
+            self._require_game_sections(tournament, cards)
+
             if submit and not any(card.section == DecklistSection.MAIN for card in cards):
                 raise ConflictException(
                     "A decklist with no card in the main deck cannot be sent.",
@@ -630,6 +636,24 @@ class RegistrationsService:
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
+
+    @staticmethod
+    def _require_game_sections(tournament: Tournament, cards: list[DecklistCard]) -> None:
+        """Refuse a card in a section the game of the tournament does not have.
+
+        Args:
+            tournament (Tournament): tournament of the registration
+            cards (list[DecklistCard]): list being saved or sent
+        Raises:
+            UnprocessableException: a card sits in a section the game has not
+        """
+        rules = DECK_RULES[tournament.game]
+        foreign = sorted({card.section.value for card in cards if not rules.allows(card.section)})
+
+        if foreign:
+            raise UnprocessableException(
+                f"A {tournament.game.value} deck has no {', '.join(foreign)} section."
+            )
 
     @staticmethod
     def _require_decklist_tournament(tournament: Tournament) -> None:

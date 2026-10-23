@@ -212,6 +212,8 @@ def put_my_decklist(
             deadline passed or it is no longer open (reason `decklist_closed`),
             the registration does not take one, or the list was already sent
             (reason `decklist_already_sent`)
+        UnprocessableException: 422 when a card sits in a section the game
+            of the tournament does not have
     """
     service = RegistrationsService()
 
@@ -245,6 +247,8 @@ def submit_my_decklist(
             deadline passed or it is no longer open (reason `decklist_closed`),
             or the registration does not take one
             — and when the main deck is empty (reason `decklist_empty`)
+        UnprocessableException: 422 when a card sits in a section the game
+            of the tournament does not have
     """
     service = RegistrationsService()
 

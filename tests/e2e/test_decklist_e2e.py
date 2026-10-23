@@ -181,11 +181,16 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409, refused.text)
 
     def test_a_malformed_card_is_refused(self):
-        """Four copies of a card, or an image that is not https, are refused
-        before anything is stored"""
+        """A hundred copies of a card, an image that is not https, or a section
+        the game of the tournament (Magic) has not, are refused before anything
+        is stored"""
         self._owing_player()
 
-        for card in ({**CARD, "qty": 4}, {**CARD, "imageUrl": "javascript:alert(1)"}):
+        for card in (
+            {**CARD, "qty": 100},
+            {**CARD, "imageUrl": "javascript:alert(1)"},
+            {**CARD, "section": "extra"},
+        ):
             with self.subTest(card=card):
                 refused = self.client.put(
                     self._url(), json={"cards": [card]}, headers=self.player

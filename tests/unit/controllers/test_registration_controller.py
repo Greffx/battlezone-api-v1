@@ -18,6 +18,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    UnprocessableException,
 )
 
 from tests.helpers import service_mock
@@ -357,7 +358,7 @@ class TestRegistrationController(ApiTestCase):
         """Each card is checked at the boundary: 422 and the service is never built"""
         broken = {
             "qty below 1": {**CARD_BODY, "qty": 0},
-            "qty above 3": {**CARD_BODY, "qty": 4},
+            "qty above 99": {**CARD_BODY, "qty": 100},
             "unknown section": {**CARD_BODY, "section": "deck"},
             "no apiId": {k: v for k, v in CARD_BODY.items() if k != "apiId"},
             "empty name": {**CARD_BODY, "name": ""},
@@ -378,6 +379,34 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
         mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_up_to_99_copies(self, mock_service_cls):
+        """There is no limit of 3 any more: 4 and 99 copies go through"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        for qty in (4, 99):
+            with self.subTest(qty=qty):
+                response = self.client.put(
+                    DECKLIST_URL, json={"cards": [{**CARD_BODY, "qty": qty}]}
+                )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                sent = mock_service.save_my_decklist.call_args.kwargs["cards"]
+                self.assertEqual(sent[0].qty, qty)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_decklist_in_a_section_the_game_has_not(self, mock_service_cls):
+        """The refusal of the service for a foreign section answers 422, on the
+        save and on the send"""
+        refusal = UnprocessableException("A magic deck has no extra section.")
+        service_mock(mock_service_cls, save_my_decklist=refusal, submit_my_decklist=refusal)
+
+        saved = self.client.put(DECKLIST_URL, json={"cards": [CARD_BODY]})
+        sent = self.client.post(f"{DECKLIST_URL}/submit", json={"cards": [CARD_BODY]})
+
+        self.assertEqual(saved.status_code, 422)
+        self.assertEqual(sent.status_code, 422)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_takes_an_https_image(self, mock_service_cls):

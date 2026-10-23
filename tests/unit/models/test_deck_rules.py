@@ -1,0 +1,36 @@
+"""
+@module: test_deck_rules
+"""
+
+from unittest import TestCase
+
+from application.domain.enums.card_game import CardGame
+from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.deck_rules import DECK_RULES
+
+
+class TestDeckRules(TestCase):
+    """The map game -> deck rules"""
+
+    def test_every_game_has_rules(self):
+        """No game of the enum is left out, or a tournament of it could not take a list"""
+        self.assertEqual(set(DECK_RULES), set(CardGame))
+
+    def test_sections_per_game(self):
+        """The sections of item 25, and nothing else"""
+        self.assertEqual(
+            {game: set(rules.sections) for game, rules in DECK_RULES.items()},
+            {
+                CardGame.YUGIOH: {"main", "extra", "side"},
+                CardGame.MAGIC: {"main", "side"},
+                CardGame.RIFTBOUND: {"main", "side"},
+                CardGame.POKEMON: {"main"},
+                CardGame.LORCANA: {"main"},
+                CardGame.ONE_PIECE: {"main"},
+            },
+        )
+
+    def test_allows(self):
+        """allows answers by the sections of the game"""
+        self.assertTrue(DECK_RULES[CardGame.MAGIC].allows(DecklistSection.SIDE))
+        self.assertFalse(DECK_RULES[CardGame.MAGIC].allows(DecklistSection.EXTRA))

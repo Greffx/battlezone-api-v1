@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
@@ -18,7 +19,11 @@ from application.services.registrations_service import (
     DECKLIST_NOT_SENT_REASON,
     RegistrationsService,
 )
-from utils.exceptions.common_exceptions import ConflictException, NotFoundException
+from utils.exceptions.common_exceptions import (
+    ConflictException,
+    NotFoundException,
+    UnprocessableException,
+)
 
 from tests.unit.services.test_registrations_service import (
     ORGANIZER,
@@ -46,6 +51,16 @@ CARD = DecklistCard(
 SIDE_CARD = DecklistCard(
     api_id="14558127", name="Ash Blossom", image_url="", section=DecklistSection.SIDE, qty=1
 )
+
+# Item 25 of the contract, written out here so a change to DECK_RULES shows up.
+GAME_SECTIONS = {
+    CardGame.YUGIOH: ("main", "extra", "side"),
+    CardGame.MAGIC: ("main", "side"),
+    CardGame.RIFTBOUND: ("main", "side"),
+    CardGame.POKEMON: ("main",),
+    CardGame.LORCANA: ("main",),
+    CardGame.ONE_PIECE: ("main",),
+}
 
 
 @patch("application.services.registrations_service.now", return_value=EARLIER)
@@ -411,6 +426,55 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(result.submitted_at, EARLIER)
         self.repo.save_decklist.assert_called_once()
+
+
+    def _in_game(self, game: CardGame) -> None:
+        """Make the tournament of the registration be of this game."""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT, game=game
+        )
+
+    def test_every_section_of_the_game_is_saved(self, _now):
+        """A card in each section the game has goes through the draft"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in sections:
+                with self.subTest(game=game, section=section):
+                    self._in_game(game)
+                    card = CARD.model_copy(update={"section": section})
+
+                    self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[card])
+
+                    self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [card])
+
+    def test_a_section_the_game_has_not_is_refused(self, _now):
+        """A card in a section outside the game is a 422 on the save and on the
+        send, even next to a main deck: nothing written, the locks freed"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in set(DecklistSection) - set(sections):
+                for write in (self.sut.save_my_decklist, self.sut.submit_my_decklist):
+                    with self.subTest(game=game, section=section, write=write.__name__):
+                        self._in_game(game)
+                        self.repo.release.reset_mock()
+                        foreign = SIDE_CARD.model_copy(update={"section": section})
+
+                        with self.assertRaises(UnprocessableException):
+                            write(USER, tournament_id=TOURNAMENT_ID, cards=[CARD, foreign])
+
+                        self.repo.release.assert_called_once()
+
+        self.repo.save_decklist.assert_not_called()
+
+    def test_submit_of_a_stored_draft_in_a_foreign_section(self, _now):
+        """The stored draft is held to the same rule when it is sent without a body"""
+        self._in_game(CardGame.POKEMON)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD, SIDE_CARD]
+        )
+
+        with self.assertRaises(UnprocessableException):
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.save_decklist.assert_not_called()
 
 
 @patch("application.services.registrations_service.now", return_value=EARLIER)

@@ -233,3 +233,17 @@ class BadGatewayException(BaseApiException):
         reason: Optional[str] = None,
     ):
         super().__init__(error_message, HTTPStatus.BAD_GATEWAY, reason)
+
+
+class UnprocessableException(BaseApiException):
+    """
+    UnprocessableException class, raised when the body is well formed but one
+    of its values breaks a rule that depends on stored data, such as a card in
+    a section the game of the tournament does not have.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.UNPROCESSABLE_ENTITY)

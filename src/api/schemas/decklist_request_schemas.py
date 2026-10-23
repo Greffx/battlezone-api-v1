@@ -20,7 +20,9 @@ class DecklistCardRequest(ApiModel):
     name: str = Field(min_length=1, max_length=200)
     image_url: str = Field(max_length=500)
     section: DecklistSection
-    qty: int = Field(ge=1, le=3)
+    # shortcut: 99 is only a sanity ceiling at the border, not a game rule; the
+    # real copy limit per game and per card belongs to the format validation.
+    qty: int = Field(ge=1, le=99)
 
     @field_validator("image_url")
     @classmethod
