@@ -578,6 +578,45 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.max_players, 32)
         self.assertEqual(result.top_cut, 8)
 
+    def test_update_tournament_without_rounds_keeps_them(self):
+        """Omitted rounds keep the stored number"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, name="Cup do Bairro - Final")
+
+        self.assertEqual(result.rounds, 5)
+
+    def test_update_tournament_with_a_number_of_rounds(self):
+        """A number replaces the stored rounds"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, rounds=7)
+
+        self.assertEqual(result.rounds, 7)
+
+    def test_update_round_robin_past_the_ceiling_clears_the_rounds(self):
+        """With 24 players the floor (23) is above the ceiling (20), so the
+        only way out of the edit is to store the rounds blank"""
+        self.repo.get_by_id.return_value = _tournament(
+            structure=TournamentStructure.ROUND_ROBIN, top_cut=None, max_players=8, rounds=7
+        )
+
+        result = self.sut.update_tournament(ORGANIZER, 30, max_players=24, clear_rounds=True)
+
+        self.assertIsNone(result.rounds)
+        self.assertIsNone(self.repo.update.call_args.kwargs["tournament"].rounds)
+
+    def test_update_round_robin_past_the_ceiling_keeping_the_rounds_is_refused(self):
+        """Without clearing, the stored 7 rounds fall under the new floor"""
+        self.repo.get_by_id.return_value = _tournament(
+            structure=TournamentStructure.ROUND_ROBIN, top_cut=None, max_players=8, rounds=7
+        )
+
+        with self.assertRaises(TournamentException):
+            self.sut.update_tournament(ORGANIZER, 30, max_players=24)
+
+        self.repo.update.assert_not_called()
+
     def test_update_tournament_moving_to_swiss_drops_top_cut(self):
         """Leaving swiss with top cut clears the stored cut size"""
         self.repo.get_by_id.return_value = _tournament()
