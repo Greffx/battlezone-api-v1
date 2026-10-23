@@ -762,6 +762,29 @@ class TestRegistrationsService(TestCase):
 
         self.notifications_service.notify.assert_not_called()
 
+    def test_pay_in_a_cancelled_tournament(self):
+        """A tournament that will not happen takes no payment, and the seat goes"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.CANCELLED
+        )
+
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(registration=status):
+                self.repo.update_status.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=now() + timedelta(minutes=5)
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+                self.assertIn("was cancelled", str(refusal.exception.error_message))
+                self.repo.update_status.assert_called_once_with(
+                    registration_id=50, status=RegistrationStatus.CANCELLED
+                )
+
+        self.notifications_service.notify.assert_not_called()
+
     def test_pay_twice(self):
         """A registration already paid is neither held nor awaiting payment"""
         for status in (

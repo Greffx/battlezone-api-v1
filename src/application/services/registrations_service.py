@@ -46,9 +46,17 @@ MANAGEABLE_STATUSES = (RegistrationStatus.CHECKED_IN, RegistrationStatus.CANCELL
 # start, which is the flow this endpoint exists to unblock.
 NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 
-# A tournament the organizer already started, or that already ended: paying
-# for a seat in it is refused.
-STARTED_STATUSES = (TournamentStatus.IN_PROGRESS, TournamentStatus.FINISHED)
+# Tournaments whose seats can no longer be paid for, next to what the refusal
+# says. Started or finished: the decklist refund already ran at the start.
+# Cancelled: it will not happen, and a real charge would bill for nothing.
+_STARTED_REFUSAL = "This tournament has already started and the registration was cancelled."
+UNPAYABLE_TOURNAMENTS = {
+    TournamentStatus.IN_PROGRESS: _STARTED_REFUSAL,
+    TournamentStatus.FINISHED: _STARTED_REFUSAL,
+    TournamentStatus.CANCELLED: (
+        "This tournament was cancelled and the registration was cancelled too."
+    ),
+}
 
 
 class RegistrationsService:
@@ -278,8 +286,8 @@ class RegistrationsService:
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration is neither holding a seat nor
-                awaiting payment; the tournament already started, which
-                cancels it; or its deadline passed: a hold goes back to the
+                awaiting payment; the tournament already started or was
+                cancelled, which cancels it; or its deadline passed: a hold goes back to the
                 waitlist, a payment due is cancelled
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
@@ -290,16 +298,16 @@ class RegistrationsService:
                 "Only a held seat or a registration awaiting payment can be paid."
             )
 
-        # The decklist refund already ran when the tournament started, so a
-        # payment arriving after it would be a seat nobody can play or refund.
-        if tournament.status in STARTED_STATUSES:
-            logger.info("Registration %s paid after the start.", registration.id)
+        if tournament.status in UNPAYABLE_TOURNAMENTS:
+            logger.info(
+                "Registration %s paid in a %s tournament.",
+                registration.id,
+                tournament.status.value,
+            )
             self._repo.update_status(
                 registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException(
-                "This tournament has already started and the registration was cancelled."
-            )
+            raise ConflictException(UNPAYABLE_TOURNAMENTS[tournament.status])
 
         if not registration.has_valid_hold(now()):
             self._expire(registration=registration)
