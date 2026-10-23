@@ -261,6 +261,43 @@ class TestTournamentController(ApiTestCase):
         self.assertEqual(response.json()["cashback"], 1000)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournament_answers_the_service_fee(self, mock_service_cls):
+        """The detail carries the 7% on top and the total the player pays"""
+        service_mock(mock_service_cls, get_open=_tournament())
+
+        body = self.client.get("/tournaments/30").json()
+
+        self.assertEqual(body["entryFee"], 4000)
+        self.assertEqual(body["serviceFee"], 280)
+        self.assertEqual(body["totalDue"], 4280)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_get_open_tournaments_answer_the_service_fee(self, mock_service_cls):
+        """The listing carries it too, rounded half up like the detail"""
+        service_mock(
+            mock_service_cls,
+            list_open=[_tournament().model_copy(update={"entry_fee": 150})],
+        )
+
+        body = self.client.get("/tournaments").json()[0]
+
+        self.assertEqual(body["serviceFee"], 11)
+        self.assertEqual(body["totalDue"], 161)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_a_free_tournament_answers_no_service_fee(self, mock_service_cls):
+        """No entry fee, no fee on top: both read zero, never null"""
+        service_mock(
+            mock_service_cls,
+            get_open=_tournament().model_copy(update={"entry_fee": 0}),
+        )
+
+        body = self.client.get("/tournaments/30").json()
+
+        self.assertEqual(body["serviceFee"], 0)
+        self.assertEqual(body["totalDue"], 0)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_answer_the_cashback(self, mock_service_cls):
         """The listing carries it too: it is part of comparing two nights out"""
         service_mock(mock_service_cls, list_open=[_tournament(cashback=1000)])

@@ -20,6 +20,7 @@ from api.schemas.tournament_response_schemas import (
 )
 from application.domain.models.ranking_points import RankingPoints
 from application.domain.models.registration_placement import RegistrationPlacement
+from application.domain.models.service_fee import service_fee, total_due
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_prize import TournamentPrize
 
@@ -197,6 +198,8 @@ def to_public_response(tournament: Tournament) -> TournamentPublicResponse:
         occupied_seats=tournament.occupied_seats,
         waitlisted_count=tournament.waitlisted_count,
         entry_fee=tournament.entry_fee,
+        service_fee=service_fee(tournament.entry_fee),
+        total_due=total_due(tournament.entry_fee),
         cashback=tournament.cashback,
         prizes=_to_prize_responses(tournament.prizes),
         requires_decklist=tournament.requires_decklist,

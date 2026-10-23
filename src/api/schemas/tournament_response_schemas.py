@@ -105,6 +105,10 @@ class TournamentPublicResponse(ApiModel):
     # Quantos esperam na fila: quem entrar agora fica uma posicao depois.
     waitlisted_count: int = 0
     entry_fee: int
+    # Platform share on top of the entry fee, in cents, and the sum the player
+    # pays. Computed on every read, never stored: see service_fee.
+    service_fee: int
+    total_due: int
     # Store credit the organizer advertises back to the player, in cents.
     cashback: int
     # First place first, and empty when the tournament hands out nothing.
