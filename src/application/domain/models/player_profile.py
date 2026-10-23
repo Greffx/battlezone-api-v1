@@ -45,6 +45,32 @@ class PlayerPointsEntry(BaseModel):
     total: int = 0
 
 
+class PlayerMonthEntry(BaseModel):
+    """Where a player stood at the end of one month, in one slice of the ranking.
+
+    `month` is "YYYY-MM". `points` is what the month paid, `total` what the
+    player had by its end, and `position` the place the ranking of that slice
+    gave them then. A month without a tournament is an entry all the same,
+    with `points` at zero: the position can still fall, because others scored.
+    """
+
+    month: str
+    points: int = 0
+    total: int = 0
+    position: int
+
+
+class PlayerMonthlyRanking(BaseModel):
+    """The month-by-month standing of a player: overall, and per game.
+
+    `games` only has the games the player has points in, which are the same
+    slices `PlayerProfile.positions` lists. Both empty for somebody on zero.
+    """
+
+    all: list[PlayerMonthEntry] = []
+    games: dict[CardGame, list[PlayerMonthEntry]] = {}
+
+
 class PlayerProfile(BaseModel):
     """The public profile of a player: who they are and what they played.
 
@@ -89,6 +115,8 @@ class PlayerProfile(BaseModel):
     # each with the day and the running total. Empty for a player who has
     # never played, which draws no chart rather than a flat line at zero.
     points_over_time: list[PlayerPointsEntry] = []
+    # The same climb a month at a time, crossed with the place it was worth.
+    monthly_ranking: PlayerMonthlyRanking = PlayerMonthlyRanking()
     # Read from the `achievement` table, newest first. Empty today for
     # everybody, because nothing in the platform awards one yet: the list is
     # there so the screen has somewhere to draw them from, and it says nothing
