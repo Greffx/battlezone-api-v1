@@ -326,20 +326,19 @@ class TestRegistrationController(ApiTestCase):
         mock_service.get_my_decklist.assert_called_once_with(LOGGED_USER, tournament_id=30)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
-    def test_get_my_decklist_after_the_deadline(self, mock_service_cls):
-        """The deadline refusal reaches the screen as 409 with its reason"""
-        service_mock(
-            mock_service_cls,
-            get_my_decklist=ConflictException(
-                "The decklist deadline of this tournament has passed.",
-                reason="decklist_closed",
-            ),
-        )
+    def test_submit_my_decklist_refusals_carry_their_reason(self, mock_service_cls):
+        """The deadline and the empty main deck reach the screen as 409 with a reason"""
+        for reason in ("decklist_closed", "decklist_empty"):
+            with self.subTest(reason=reason):
+                service_mock(
+                    mock_service_cls,
+                    submit_my_decklist=ConflictException("Refused.", reason=reason),
+                )
 
-        response = self.client.get(DECKLIST_URL)
+                response = self.client.post(f"{DECKLIST_URL}/submit")
 
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["resultData"]["reason"], "decklist_closed")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["resultData"]["reason"], reason)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_success(self, mock_service_cls):

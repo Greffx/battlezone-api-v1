@@ -7,11 +7,13 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.services.registrations_service import (
     DECKLIST_CLOSED_REASON,
+    DECKLIST_EMPTY_REASON,
     RegistrationsService,
 )
 from utils.exceptions.common_exceptions import ConflictException, NotFoundException
@@ -51,6 +53,7 @@ class TestRegistrationsDecklist(TestCase):
         self.repo = MagicMock()
         self.tournaments_service = MagicMock()
         self.players_repo = MagicMock()
+        self.notifications_service = MagicMock()
 
         self.tournaments_service.require_tournament.return_value = _tournament(
             requires_decklist=True, starts_at=STARTS_AT
@@ -68,7 +71,7 @@ class TestRegistrationsDecklist(TestCase):
             tournaments_service=self.tournaments_service,
             players_repo=self.players_repo,
             organizers_service=MagicMock(),
-            notifications_service=MagicMock(),
+            notifications_service=self.notifications_service,
             resend_client=MagicMock(),
         )
 
@@ -80,10 +83,9 @@ class TestRegistrationsDecklist(TestCase):
         """A list the player already sent."""
         return Decklist(registration_id=50, cards=[CARD], submitted_at=EARLIER)
 
-    def _every_call(self):
-        """Run the read, the save and the send once each, collecting refusals."""
+    def _every_write(self):
+        """Run the save and the send once each, collecting refusals."""
         calls = (
-            lambda: self.sut.get_my_decklist(USER, tournament_id=TOURNAMENT_ID),
             lambda: self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD]),
             lambda: self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD]),
         )
@@ -122,23 +124,50 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.get_decklist.assert_not_called()
 
     def test_every_call_refuses_a_tournament_without_decklist(self, _now):
-        """A tournament that does not ask for a list takes none, and nothing is written"""
+        """A tournament that does not ask for a list takes none, and nothing is
+        written; the read is refused as well"""
         self.tournaments_service.require_tournament.return_value = _tournament(
             requires_decklist=False, starts_at=STARTS_AT
         )
 
-        refusals = self._every_call()
+        refusals = self._every_write()
 
-        self.assertTrue(all("does not take a decklist" in r.error_message for r in refusals))
+        with self.assertRaises(ConflictException) as read:
+            self.sut.get_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertTrue(
+            all("does not take a decklist" in r.error_message for r in [*refusals, read.exception])
+        )
         self.repo.save_decklist.assert_not_called()
 
-    def test_every_call_refuses_at_the_deadline(self, now_mock):
+    def test_get_has_no_deadline(self, now_mock):
+        """Past the deadline, in a tournament no longer open, from any status of
+        the player's own registration, the list is still read back"""
+        now_mock.return_value = DEADLINE
+        self.repo.get_decklist.return_value = self._sent()
+
+        for status in (TournamentStatus.OPEN, TournamentStatus.IN_PROGRESS):
+            for registration in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN):
+                with self.subTest(tournament=status, registration=registration):
+                    self.tournaments_service.require_tournament.return_value = _tournament(
+                        requires_decklist=True, starts_at=STARTS_AT, status=status
+                    )
+                    self._owes_a_list(registration)
+
+                    self.assertEqual(
+                        self.sut.get_my_decklist(USER, tournament_id=TOURNAMENT_ID),
+                        self._sent(),
+                    )
+
+        self.repo.lock_for_payment.assert_not_called()
+
+    def test_every_write_refuses_at_the_deadline(self, now_mock):
         """At starts_at - 10 min the list is closed: 409 with its own reason"""
         now_mock.return_value = DEADLINE
 
-        refusals = self._every_call()
+        refusals = self._every_write()
 
-        self.assertEqual([r.reason for r in refusals], [DECKLIST_CLOSED_REASON] * 3)
+        self.assertEqual([r.reason for r in refusals], [DECKLIST_CLOSED_REASON] * 2)
         self.assertTrue(all("deadline" in r.error_message for r in refusals))
         self.repo.save_decklist.assert_not_called()
         self.assertEqual(self.repo.release.call_count, 2)
@@ -151,7 +180,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(result.submitted_at, LAST_MINUTE)
 
-    def test_every_call_refuses_a_tournament_no_longer_open(self, _now):
+    def test_every_write_refuses_a_tournament_no_longer_open(self, _now):
         """Starting the tournament ends the deadline early, and a cancelled one
         confirms nobody: both read as closed"""
         for status in (
@@ -164,13 +193,13 @@ class TestRegistrationsDecklist(TestCase):
                     requires_decklist=True, starts_at=STARTS_AT, status=status
                 )
 
-                refusals = self._every_call()
+                refusals = self._every_write()
 
-                self.assertEqual([r.reason for r in refusals], [DECKLIST_CLOSED_REASON] * 3)
+                self.assertEqual([r.reason for r in refusals], [DECKLIST_CLOSED_REASON] * 2)
 
         self.repo.save_decklist.assert_not_called()
 
-    def test_every_call_refuses_a_registration_that_owes_no_list(self, _now):
+    def test_every_write_refuses_a_registration_that_owes_no_list(self, _now):
         """Waitlisted, held, awaiting payment, checked in or cancelled: no list"""
         for status in (
             RegistrationStatus.WAITLISTED,
@@ -182,7 +211,7 @@ class TestRegistrationsDecklist(TestCase):
             with self.subTest(registration=status):
                 self._owes_a_list(status)
 
-                refusals = self._every_call()
+                refusals = self._every_write()
 
                 self.assertTrue(
                     all("registration does not take" in r.error_message for r in refusals)
@@ -198,7 +227,7 @@ class TestRegistrationsDecklist(TestCase):
             with self.subTest(stored=stored):
                 self.repo.get_decklist.return_value = stored
 
-                self._every_call()
+                self._every_write()
 
         self.repo.save_decklist.assert_not_called()
 
@@ -238,12 +267,13 @@ class TestRegistrationsDecklist(TestCase):
         self._owes_a_list(RegistrationStatus.CONFIRMED)
         self.repo.get_decklist.return_value = self._sent()
 
-        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[SIDE_CARD])
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD, SIDE_CARD])
 
         written, kwargs = self.repo.save_decklist.call_args
-        self.assertEqual(written[0].cards, [SIDE_CARD])
+        self.assertEqual(written[0].cards, [CARD, SIDE_CARD])
         self.assertEqual(written[0].submitted_at, LAST_MINUTE)
         self.assertIsNone(kwargs["status"])
+        self.notifications_service.notify.assert_not_called()
 
     def test_save_after_sending_is_allowed(self, _now):
         """A confirmed player with a sent list can still save it before the deadline"""
@@ -304,3 +334,59 @@ class TestRegistrationsDecklist(TestCase):
             self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
         self.repo.release.assert_called_once()
+
+    def test_submit_without_a_main_deck_is_refused(self, _now):
+        """Nothing, or only a side deck, is no list: 409 decklist_empty, nothing
+        written, nobody confirmed or notified"""
+        for cards in ([], [SIDE_CARD]):
+            with self.subTest(cards=cards):
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
+
+                self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+
+        self.repo.save_decklist.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.assertEqual(self.repo.release.call_count, 2)
+
+    def test_submit_of_an_empty_stored_draft_is_refused(self, _now):
+        """No body and nothing saved: the list sent would be empty"""
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+        self.repo.save_decklist.assert_not_called()
+
+    def test_an_empty_draft_is_saved(self, _now):
+        """The draft has no such rule: an empty one is stored"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[])
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [])
+
+    def test_submit_that_confirms_notifies_like_the_payment(self, _now):
+        """requires_decklist to confirmed tells the player, with the notice the
+        payment sends"""
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.notifications_service.notify.assert_called_once_with(
+            user_id=PLAYER.user_id,
+            notification_type=NotificationType.REGISTRATION_CONFIRMED,
+            title="Inscrição confirmada",
+            body="Sua vaga em Cup do Bairro está confirmada.",
+            link=f"/tournaments/{TOURNAMENT_ID}",
+        )
+
+    def test_a_draft_notifies_nobody(self, _now):
+        """Saving a draft confirms nothing, so it tells nothing"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.notifications_service.notify.assert_not_called()
+
+    def test_a_failed_notice_does_not_undo_the_send(self, _now):
+        """The list and the status are stored before the bell is rung"""
+        self.notifications_service.notify.side_effect = Exception("bell down")
+
+        result = self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(result.submitted_at, EARLIER)
+        self.repo.save_decklist.assert_called_once()

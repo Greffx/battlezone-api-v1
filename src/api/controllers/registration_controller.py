@@ -180,9 +180,8 @@ def get_my_decklist(
         DecklistResponse: the list, with no cards when none was saved yet
     Raises:
         NotFoundException: 404 when the user never signed up for this tournament
-        ConflictException: 409 when the tournament takes no decklist, its
-            deadline passed (reason `decklist_closed`), or the registration
-            does not take one
+        ConflictException: 409 when the tournament takes no decklist; there
+            is no deadline here, past it the list is read-only
     """
     service = RegistrationsService()
 
@@ -209,7 +208,9 @@ def put_my_decklist(
         DecklistResponse: the list as stored
     Raises:
         NotFoundException: 404 when the user never signed up for this tournament
-        ConflictException: 409, the same refusals as the read
+        ConflictException: 409 when the tournament takes no decklist, its
+            deadline passed or it is no longer open (reason `decklist_closed`),
+            or the registration does not take one
     """
     service = RegistrationsService()
 
@@ -239,7 +240,10 @@ def submit_my_decklist(
         DecklistResponse: the list as stored, with its `submittedAt`
     Raises:
         NotFoundException: 404 when the user never signed up for this tournament
-        ConflictException: 409, the same refusals as the read
+        ConflictException: 409 when the tournament takes no decklist, its
+            deadline passed or it is no longer open (reason `decklist_closed`),
+            or the registration does not take one
+            — and when the main deck is empty (reason `decklist_empty`)
     """
     service = RegistrationsService()
 

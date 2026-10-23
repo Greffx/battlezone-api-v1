@@ -86,15 +86,18 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(saved.json()["submittedAt"], first.json()["submittedAt"])
 
         again = self.client.post(
-            self._url("/submit"), json={"cards": [SIDE_CARD]}, headers=self.player
+            self._url("/submit"), json={"cards": [SIDE_CARD, CARD]}, headers=self.player
         )
         self.assertEqual(again.status_code, 200, again.text)
-        self.assertEqual(again.json()["cards"], [SIDE_CARD])
+        self.assertEqual(again.json()["cards"], [SIDE_CARD, CARD])
         self.assertEqual(self._status(), "confirmed")
 
-    def test_every_route_refuses_after_the_deadline(self):
-        """Nine minutes before the start the list is closed: 409 decklist_closed"""
+    def test_writes_refuse_after_the_deadline_and_the_read_does_not(self):
+        """Nine minutes before the start the list is closed to saving and
+        sending (409 decklist_closed) and still read back, read-only"""
         self._owing_player()
+        saved = self.client.put(self._url(), json={"cards": [CARD]}, headers=self.player)
+        self.assertEqual(saved.status_code, 200, saved.text)
         reschedule(
             self.tournament_id,
             starts_in=timedelta(minutes=9),
@@ -103,15 +106,33 @@ class TestDecklistE2E(E2ETestCase):
         )
 
         responses = [
-            self.client.get(self._url(), headers=self.player),
             self.client.put(self._url(), json={"cards": [CARD]}, headers=self.player),
             self.client.post(self._url("/submit"), json={"cards": [CARD]}, headers=self.player),
         ]
 
-        self.assertEqual([r.status_code for r in responses], [409] * 3)
+        self.assertEqual([r.status_code for r in responses], [409] * 2)
         self.assertEqual(
-            [r.json()["resultData"]["reason"] for r in responses], ["decklist_closed"] * 3
+            [r.json()["resultData"]["reason"] for r in responses], ["decklist_closed"] * 2
         )
+        self.assertEqual(self._status(), "requires_decklist")
+
+        read = self.client.get(self._url(), headers=self.player)
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(read.json()["cards"], [CARD])
+
+    def test_sending_no_main_deck_is_refused(self):
+        """An empty list, or only a side deck, does not confirm: 409 decklist_empty"""
+        self._owing_player()
+
+        for cards in ([], [SIDE_CARD]):
+            with self.subTest(cards=cards):
+                refused = self.client.post(
+                    self._url("/submit"), json={"cards": cards}, headers=self.player
+                )
+
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertEqual(refused.json()["resultData"]["reason"], "decklist_empty")
+
         self.assertEqual(self._status(), "requires_decklist")
 
     def test_a_tournament_without_decklist_takes_none(self):

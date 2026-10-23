@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
@@ -50,6 +51,9 @@ NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 # Stable identifier of the decklist refusal the screen has to tell apart: past
 # the deadline it stops offering to save or send the list.
 DECKLIST_CLOSED_REASON = "decklist_closed"
+# A list with nothing in the main deck is no list: sending it would confirm
+# the seat on an empty body. Not a format rule, only "there is a list".
+DECKLIST_EMPTY_REASON = "decklist_empty"
 
 # Tournaments whose seats can no longer be paid for, next to what the refusal
 # says. Started or finished: the decklist refund already ran at the start.
@@ -380,9 +384,18 @@ class RegistrationsService:
         logger.info("Registration %s paid, now %s.", registration.id, status.value)
         paid = self._repo.update_status(registration_id=registration.id, status=status)
 
-        if status != RegistrationStatus.CONFIRMED:
-            return paid
+        if status == RegistrationStatus.CONFIRMED:
+            self._notify_confirmed(registration=registration, tournament=tournament)
 
+        return paid
+
+    def _notify_confirmed(self, registration: Registration, tournament: Tournament) -> None:
+        """Tell the player the seat is confirmed, by payment or by the decklist.
+
+        Args:
+            registration (Registration): registration just confirmed
+            tournament (Tournament): its tournament
+        """
         self._notify_quietly(
             user_id=registration.player.user_id,
             notification_type=NotificationType.REGISTRATION_CONFIRMED,
@@ -390,8 +403,6 @@ class RegistrationsService:
             body=f"Sua vaga em {tournament.name} está confirmada.",
             link=f"/tournaments/{tournament.id}",
         )
-
-        return paid
 
     @staticmethod
     def _payment_refusal(tournament: Tournament, reference: datetime) -> Optional[str]:
@@ -470,6 +481,8 @@ class RegistrationsService:
     def get_my_decklist(self, user: User, tournament_id: int) -> Decklist:
         """Get the decklist of the logged-in user in a tournament, draft or sent
 
+        No deadline here: past it, the screen still shows the list, read-only.
+
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
@@ -477,17 +490,15 @@ class RegistrationsService:
             Decklist: the stored list, or an empty one when none was saved yet
         Raises:
             NotFoundException: the registration or the tournament does not exist
-            ConflictException: see _require_decklist_open
+            ConflictException: the tournament takes no decklist
         """
         registration = self._require_own_registration(user=user, tournament_id=tournament_id)
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
-        decklist = self._repo.get_decklist(registration_id=registration.id) or Decklist(
+        self._require_decklist_tournament(tournament)
+
+        return self._repo.get_decklist(registration_id=registration.id) or Decklist(
             registration_id=registration.id
         )
-
-        self._require_decklist_open(tournament, registration, decklist, now())
-
-        return decklist
 
     def save_my_decklist(
         self, user: User, tournament_id: int, *, cards: list[DecklistCard]
@@ -526,7 +537,8 @@ class RegistrationsService:
             Decklist: decklist as stored, with its `submitted_at`
         Raises:
             NotFoundException: the registration or the tournament does not exist
-            ConflictException: see _require_decklist_open
+            ConflictException: see _require_decklist_open; also no card in the
+                main deck (reason `decklist_empty`)
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=True)
 
@@ -575,24 +587,48 @@ class RegistrationsService:
             )
 
             self._require_decklist_open(tournament, registration, stored, reference)
+            cards = stored.cards if cards is None else cards
+
+            if submit and not any(card.section == DecklistSection.MAIN for card in cards):
+                raise ConflictException(
+                    "A decklist with no card in the main deck cannot be sent.",
+                    reason=DECKLIST_EMPTY_REASON,
+                )
 
             confirms = submit and registration.status == RegistrationStatus.REQUIRES_DECKLIST
             logger.info(
                 "Saving the decklist of registration %s (sent: %s).", registration.id, submit
             )
 
-            return self._repo.save_decklist(
+            saved = self._repo.save_decklist(
                 Decklist(
                     registration_id=registration.id,
-                    cards=stored.cards if cards is None else cards,
+                    cards=cards,
                     submitted_at=reference if submit else None,
                     updated_at=reference,
                 ),
                 status=RegistrationStatus.CONFIRMED if confirms else None,
             )
+
+            if confirms:
+                self._notify_confirmed(registration=registration, tournament=tournament)
+
+            return saved
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
+
+    @staticmethod
+    def _require_decklist_tournament(tournament: Tournament) -> None:
+        """Refuse a tournament that asks for no decklist.
+
+        Args:
+            tournament (Tournament): tournament of the registration
+        Raises:
+            ConflictException: the tournament takes no decklist
+        """
+        if not tournament.requires_decklist:
+            raise ConflictException("This tournament does not take a decklist.")
 
     @staticmethod
     def _require_decklist_open(
@@ -601,7 +637,7 @@ class RegistrationsService:
         decklist: Decklist,
         reference: datetime,
     ) -> None:
-        """Refuse any read or write of a decklist the player cannot work on.
+        """Refuse a save or a send of a decklist the player cannot work on.
 
         Args:
             tournament (Tournament): tournament of the registration
@@ -614,8 +650,7 @@ class RegistrationsService:
                 (reason `decklist_closed`); or the registration neither owes a
                 list nor is confirmed with one already sent
         """
-        if not tournament.requires_decklist:
-            raise ConflictException("This tournament does not take a decklist.")
+        RegistrationsService._require_decklist_tournament(tournament)
 
         if tournament.status != TournamentStatus.OPEN or tournament.decklist_closed(reference):
             raise ConflictException(
