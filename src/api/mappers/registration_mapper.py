@@ -114,6 +114,7 @@ def to_player_registration_response(
             game=tournament.game.value,
             category=tournament.category.value,
             entry_fee=tournament.entry_fee,
+            requires_decklist=tournament.requires_decklist,
             starts_at=tournament.starts_at,
             ends_at=tournament.ends_at,
             # The clock decides, not the column: see effective_status.

@@ -656,6 +656,7 @@ class RegistrationsRepository:
                 game=row["tournament_game"],
                 category=row["tournament_category"],
                 entry_fee=row["tournament_entry_fee"],
+                requires_decklist=row["tournament_requires_decklist"],
                 starts_at=row["tournament_starts_at"],
                 ends_at=row["tournament_ends_at"],
                 registration_closes_at=row["tournament_registration_closes_at"],

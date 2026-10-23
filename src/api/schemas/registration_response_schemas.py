@@ -82,6 +82,7 @@ class RegistrationTournamentResponse(ApiModel):
     game: str
     category: str
     entry_fee: int
+    requires_decklist: bool
     starts_at: datetime
     ends_at: datetime
     # Derived from the clock, like the status of every other tournament the

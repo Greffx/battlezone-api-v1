@@ -206,6 +206,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(result[0].tournament.game, CardGame.YUGIOH)
         self.assertEqual(result[0].tournament.category, TournamentCategory.CUP)
         self.assertEqual(result[0].tournament.entry_fee, 4000)
+        self.assertTrue(result[0].tournament.requires_decklist)
         self.assertEqual(result[0].tournament.store_name, "Loja Ferro")
         self.assertEqual(result[0].tournament.store_city, "Porto Alegre")
 
