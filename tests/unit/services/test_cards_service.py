@@ -220,6 +220,46 @@ class TestCardsServiceInPortuguese(TestCase):
         )
         self.client.search.assert_not_called()
 
+    def test_a_portuguese_failure_falls_back_to_english(self, _now):
+        """The API failing in Portuguese still tries English, which answers"""
+        english = [_card("46986414", "Dark Magician")]
+        self.client.search.side_effect = [requests.HTTPError("500"), english]
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual(result, english)
+        self.assertEqual(
+            self.client.search.call_args_list,
+            [call("dark magician", lang="pt"), call("dark magician")],
+        )
+        self.repo.save_search.assert_called_once_with(
+            CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW
+        )
+
+    def test_a_portuguese_failure_and_nothing_in_english(self, _now):
+        """English answering empty is an answer: no 502"""
+        self.client.search.side_effect = [requests.ConnectionError("down"), []]
+
+        self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
+
+    def test_both_languages_failing_is_a_502(self, _now):
+        """Only when English fails too is the search unavailable"""
+        self.client.search.side_effect = [requests.HTTPError("500"), requests.HTTPError("500")]
+
+        with self.assertRaises(BadGatewayException) as raised:
+            self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual(raised.exception.reason, "card_api_unavailable")
+        self.assertEqual(self.client.search.call_count, 2)
+        self.repo.save_search.assert_not_called()
+
+    def test_nothing_in_portuguese_and_english_failing_is_a_502(self, _now):
+        """Portuguese empty and English down is still an outage"""
+        self.client.search.side_effect = [[], requests.HTTPError("500")]
+
+        with self.assertRaises(BadGatewayException):
+            self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
     def test_nothing_in_either_language(self, _now):
         """Both empty: an empty answer, both remembered"""
         self.client.search.return_value = []

@@ -82,7 +82,7 @@ class CardsService:
         """Search the cards of a game by name
 
         In Portuguese first where the game has it, then in English when that
-        finds nothing; each language is remembered on its own.
+        finds nothing or its API fails; each language is remembered on its own.
 
         Args:
             game (CardGame): game of the tournament
@@ -91,18 +91,25 @@ class CardsService:
             list[Card]: up to 60 cards
         Raises:
             BadGatewayException: 502 `card_api_unavailable` when the API of the
-                game failed and the term was never searched before
+                game failed, in the last language tried, for a term never
+                searched before in it
         """
         term = normalize_term(query)
-        cards = []
+        languages = LANGUAGES.get(game, ENGLISH_ONLY)
 
-        for lang in LANGUAGES.get(game, ENGLISH_ONLY):
-            cards = self._search_in(game, term, lang)
+        for lang in languages:
+            try:
+                cards = self._search_in(game, term, lang)
+            except BadGatewayException:
+                # A failure in Portuguese still leaves the English search.
+                if lang == languages[-1]:
+                    raise
+                continue
 
             if cards:
-                break
+                return cards
 
-        return cards
+        return []
 
     def _search_in(self, game: CardGame, term: str, lang: str) -> list[Card]:
         """Search one language: from the database for a fresh term, otherwise

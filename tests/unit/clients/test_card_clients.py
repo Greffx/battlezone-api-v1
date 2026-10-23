@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from application.domain.enums.card_game import CardGame
+from infrastructure.clients.card_image_client import USER_AGENT
 from infrastructure.clients.card_results import is_image_url
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
@@ -36,6 +37,83 @@ def _response(status_code: int, payload=None) -> MagicMock:
 def _fields(card) -> tuple:
     """The fields the search answers, in one comparable tuple."""
     return (card.game, card.api_id, card.name, card.image_url, card.type, card.set_name)
+
+
+class TestUserAgent(TestCase):
+    """Every call of every card client names BattleZone: Scryfall answers 400
+    generic_user_agent to the default User-Agent of requests"""
+
+    def _calls(self, module: str, search) -> list:
+        """Run a search with the HTTP of the module patched, every call answered
+        as "nothing found" (YGOPRODeck says it with 400, the others with 404)."""
+        with patch(f"infrastructure.clients.{module}.requests.get") as mock_get, patch(
+            f"infrastructure.clients.{module}.requests.post"
+        ) as mock_post:
+            mock_get.return_value = _response(400 if module == "ygoprodeck_client" else 404)
+            mock_post.return_value = _response(200, {"data": {"cards": []}})
+            search()
+
+        return mock_get.call_args_list + mock_post.call_args_list
+
+    def test_every_client_sends_the_user_agent(self):
+        """Each request, in English and in Portuguese, carries our User-Agent"""
+        tcgdex_pt_get = _response(200, [{"id": "x", "name": "Pikachu"}])
+        searches = {
+            "scryfall_client": [lambda: ScryfallClient().search("bolt"),
+                                lambda: ScryfallClient().search("raio", lang="pt")],
+            "ygoprodeck_client": [lambda: YgoprodeckClient().search("dark"),
+                                  lambda: YgoprodeckClient().search("mago", lang="pt")],
+            "tcgdex_client": [lambda: TcgdexClient().search("pikachu")],
+            "optcg_client": [lambda: OptcgClient().search("luffy")],
+        }
+
+        for module, calls in searches.items():
+            for search in calls:
+                with self.subTest(module=module):
+                    made = self._calls(module, search)
+
+                    self.assertTrue(made)
+                    for made_call in made:
+                        self.assertEqual(made_call.kwargs["headers"]["User-Agent"], USER_AGENT)
+
+        for module, client in (
+            ("lorcast_client", LorcastClient),
+            ("riftcodex_client", RiftcodexClient),
+        ):
+            with self.subTest(module=module), patch(
+                f"infrastructure.clients.{module}.requests.get"
+            ) as mock_get:
+                mock_get.return_value = _response(200, {"results": [], "items": []})
+                client().search("elsa")
+
+                self.assertEqual(mock_get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
+
+        with patch("infrastructure.clients.tcgdex_client.requests.get") as mock_get, patch(
+            "infrastructure.clients.tcgdex_client.requests.post"
+        ) as mock_post:
+            mock_get.return_value = tcgdex_pt_get
+            mock_post.return_value = _response(200, {"data": {}})
+            TcgdexClient().search("pikachu", lang="pt")
+
+            for made_call in mock_get.call_args_list + mock_post.call_args_list:
+                self.assertEqual(made_call.kwargs["headers"]["User-Agent"], USER_AGENT)
+
+    def test_the_user_agent_names_battlezone(self):
+        """Not the generic one of requests"""
+        self.assertTrue(USER_AGENT.startswith("BattleZone/"))
+        self.assertNotIn("python-requests", USER_AGENT)
+
+    @patch("infrastructure.clients.scryfall_client.requests.get")
+    def test_scryfall_keeps_the_accept_header(self, mock_get):
+        """Scryfall also asks for Accept: both go"""
+        mock_get.return_value = _response(404)
+
+        ScryfallClient().search("bolt")
+
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"],
+            {"Accept": "application/json", "User-Agent": USER_AGENT},
+        )
 
 
 class TestIsImageUrl(TestCase):

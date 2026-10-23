@@ -8,7 +8,11 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
-from infrastructure.clients.card_results import REQUEST_TIMEOUT_SECONDS, to_cards
+from infrastructure.clients.card_results import (
+    HEADERS,
+    REQUEST_TIMEOUT_SECONDS,
+    to_cards,
+)
 
 
 def thumbnail(url: str) -> str:
@@ -60,6 +64,7 @@ class RiftcodexClient:
         response = requests.get(
             self._base_url,
             params={"fuzzy": query},
+            headers=HEADERS,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
 

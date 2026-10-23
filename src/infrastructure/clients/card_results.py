@@ -11,10 +11,14 @@ from urllib.parse import urlsplit
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
+from infrastructure.clients.card_image_client import USER_AGENT
 
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 10
+# Sent on every call: Scryfall answers 400 `generic_user_agent` to the default
+# User-Agent of requests, and an API that names its callers is told who we are.
+HEADERS = {"User-Agent": USER_AGENT}
 
 
 def is_image_url(url: Any) -> bool:

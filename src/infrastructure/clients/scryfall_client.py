@@ -8,7 +8,11 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
-from infrastructure.clients.card_results import REQUEST_TIMEOUT_SECONDS, to_cards
+from infrastructure.clients.card_results import (
+    HEADERS,
+    REQUEST_TIMEOUT_SECONDS,
+    to_cards,
+)
 
 
 def _translate(card: dict) -> dict:
@@ -66,7 +70,7 @@ class ScryfallClient:
         response = requests.get(
             self._base_url,
             params=params,
-            headers={"Accept": "application/json"},
+            headers={"Accept": "application/json", **HEADERS},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
 

@@ -8,7 +8,11 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
-from infrastructure.clients.card_results import REQUEST_TIMEOUT_SECONDS, to_cards
+from infrastructure.clients.card_results import (
+    HEADERS,
+    REQUEST_TIMEOUT_SECONDS,
+    to_cards,
+)
 
 # optcgapi.com splits the catalog in three lists, and each one searches by
 # name: there is no need to download the whole catalog.
@@ -71,6 +75,7 @@ class OptcgClient:
         response = requests.get(
             f"{self._base_url}/{catalog}/filtered/",
             params={"card_name": query},
+            headers=HEADERS,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
 

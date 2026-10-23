@@ -8,7 +8,11 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
-from infrastructure.clients.card_results import REQUEST_TIMEOUT_SECONDS, to_cards
+from infrastructure.clients.card_results import (
+    HEADERS,
+    REQUEST_TIMEOUT_SECONDS,
+    to_cards,
+)
 
 # The REST search of TCGdex answers only id, name and image; the GraphQL on
 # the same host brings the type and the set in the same call.
@@ -107,6 +111,7 @@ class TcgdexClient:
         response = requests.get(
             f"{self._base_url}/{lang}/cards",
             params={"name": query},
+            headers=HEADERS,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
@@ -154,7 +159,10 @@ class TcgdexClient:
             requests.RequestException: the API is unreachable or failed
         """
         response = requests.post(
-            f"{self._base_url}/graphql", json=body, timeout=REQUEST_TIMEOUT_SECONDS
+            f"{self._base_url}/graphql",
+            json=body,
+            headers=HEADERS,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
         response.raise_for_status()
