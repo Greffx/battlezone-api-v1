@@ -73,6 +73,7 @@ class TestStoreCreditReason(TestCase):
             sorted(reason.value for reason in StoreCreditReason),
             [
                 "adjustment",
+                "decklist_refund",
                 "manual",
                 "redemption",
                 "tournament_cashback",
@@ -93,6 +94,13 @@ class TestStoreCreditReason(TestCase):
                 StoreCreditReason.REDEMPTION,
                 StoreCreditReason.ADJUSTMENT,
             },
+        )
+
+    def test_the_decklist_refund_is_written_by_the_system_alone(self):
+        """The start of a tournament writes it, so the counter cannot"""
+        self.assertNotIn(StoreCreditReason.DECKLIST_REFUND, CLIENT_REASONS)
+        self.assertLessEqual(
+            len(StoreCreditReason.DECKLIST_REFUND.value), REASON_COLUMN_WIDTH
         )
 
     def test_a_redemption_explains_itself_and_needs_no_note(self):

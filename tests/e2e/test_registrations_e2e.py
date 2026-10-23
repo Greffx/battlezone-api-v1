@@ -74,14 +74,16 @@ class TestRegistrationsE2E(TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_signing_up_takes_a_seat_and_can_be_read_back(self):
-        """The round trip the screen depends on: sign up, then reload"""
+        """The round trip the screen depends on: sign up, then reload. The
+        tournament charges an entry fee, so the seat waits for the payment"""
         created = self.client.post(
             f"/tournaments/{self.tournament_id}/registrations",
             headers=self.player,
         )
 
         self.assertEqual(created.status_code, 201, created.text)
-        self.assertEqual(created.json()["status"], "confirmed")
+        self.assertEqual(created.json()["status"], "awaiting_payment")
+        self.assertIsNotNone(created.json()["heldUntil"])
 
         read_back = self.client.get(
             f"/tournaments/{self.tournament_id}/registrations/me",
@@ -89,7 +91,7 @@ class TestRegistrationsE2E(TestCase):
         )
 
         self.assertEqual(read_back.status_code, 200)
-        self.assertEqual(read_back.json()["status"], "confirmed")
+        self.assertEqual(read_back.json()["status"], "awaiting_payment")
 
     def test_the_seat_shows_as_occupied_in_the_listing(self):
         """Occupied seats drive the screen: the counter has to move"""
@@ -223,7 +225,7 @@ class TestRegistrationsE2E(TestCase):
         )
 
         self.assertIn(again.status_code, (200, 201), again.text)
-        self.assertEqual(again.json()["status"], "confirmed")
+        self.assertEqual(again.json()["status"], "awaiting_payment")
 
     def test_an_organizer_cannot_sign_up(self):
         """The two profiles are exclusive, and the API is where that holds.

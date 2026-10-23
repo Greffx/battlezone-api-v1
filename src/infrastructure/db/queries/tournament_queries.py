@@ -2,7 +2,7 @@
 @module: tournament queries
 """
 
-from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+from infrastructure.db.queries.shared_fragments import occupies_seat
 
 # Every read joins the company and its address, so the domain tournament always
 # carries them. The column list and the source are separate constants because
@@ -59,7 +59,8 @@ _TOURNAMENT_SOURCE = f"""
     JOIN address a
         ON a.id = c.address_id
 
-    -- Mirrors COUNT_OCCUPIED_SEATS and Registration.occupies_seat. A lateral
+    -- Mirrors COUNT_OCCUPIED_SEATS and Registration.occupies_seat, through
+    -- the one fragment both counts read. A lateral
     -- instead of a subquery in the SELECT so the WHERE can filter by it too,
     -- and so a list costs one trip rather than one per row. LOCALTIMESTAMP,
     -- not NOW(), because the column has no timezone and the session already
@@ -68,10 +69,7 @@ _TOURNAMENT_SOURCE = f"""
         SELECT COUNT(*) AS occupied_seats
         FROM registration r
         WHERE r.tournament_id = t.id
-          AND (
-            r.status IN {ACTIVE_REGISTRATION_STATUSES}
-            OR (r.status = 'held' AND r.held_until > LOCALTIMESTAMP)
-          )
+          AND {occupies_seat("LOCALTIMESTAMP")}
     ) seats ON TRUE
 
     -- Quem espera na fila nao ocupa vaga, entao conta a parte. O numero
@@ -283,6 +281,60 @@ START_TOURNAMENT = """
     SET status = 'in_progress'
     WHERE id = %(id)s
       AND status = 'open'
+"""
+
+# Run by the start, on its cursor and only once START_TOURNAMENT moved the
+# row: whoever had not paid is out, and gets nothing back because nothing was
+# paid. A hold or a payment still inside its deadline goes too — the
+# tournament is being played, and a seat waiting for money is not in it.
+CANCEL_UNPAID_REGISTRATIONS = """
+    UPDATE registration
+    SET status = 'cancelled',
+        held_until = NULL
+    WHERE tournament_id = %(id)s
+      AND status IN ('held', 'awaiting_payment')
+"""
+
+# Run by the start, on its cursor and only once START_TOURNAMENT moved the
+# row: whoever still owes a decklist when the tournament starts is out, and
+# gets the entry fee back as credit at the store of the tournament.
+#
+# One statement and not a read in the service followed by writes, so the rows
+# refunded are exactly the rows cancelled here: a list sent in between a read
+# and the start could not be refunded and then cancelled anyway. The status in
+# the WHERE is the guard of the refund — a cancelled row is never picked again
+# — and the conditional start in front of it is the other: a second start
+# writes nothing and never reaches this. A free tournament cancels and pays
+# nothing, by the entry fee in the WHERE of the insert; the update still runs,
+# because Postgres executes a data-modifying WITH whether or not it is read.
+REFUND_MISSING_DECKLISTS = """
+    WITH cancelled AS (
+        UPDATE registration
+        SET status = 'cancelled',
+            held_until = NULL
+        WHERE tournament_id = %(id)s
+          AND status = 'requires_decklist'
+        RETURNING player_id
+    )
+    INSERT INTO store_credit_entry (
+        company_id,
+        player_id,
+        amount_cents,
+        reason,
+        tournament_id,
+        created_at
+    )
+    SELECT
+        t.company_id,
+        cancelled.player_id,
+        t.entry_fee,
+        %(reason)s,
+        t.id,
+        %(created_at)s
+    FROM cancelled
+    JOIN tournament t
+        ON t.id = %(id)s
+    WHERE t.entry_fee > 0
 """
 
 # Taken inside the transaction that claims a seat. Two players clicking at the

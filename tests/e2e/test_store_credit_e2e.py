@@ -264,7 +264,7 @@ class TestStoreCreditCounterE2E(E2ETestCase):
 
     def test_a_tournament_reason_cannot_be_keyed_in_at_the_counter(self):
         """The close of a tournament writes those, and it writes them once"""
-        for reason in ("tournament_cashback", "tournament_prize"):
+        for reason in ("tournament_cashback", "tournament_prize", "decklist_refund"):
             with self.subTest(reason=reason):
                 refused = self._record(
                     amountCents=1000, reason=reason, note="de onde?"

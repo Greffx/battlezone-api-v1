@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.address import Address
 from application.domain.models.company import Company
@@ -19,6 +20,7 @@ from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
+    CANCEL_UNPAID_REGISTRATIONS,
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
@@ -28,11 +30,14 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
     LIST_TOURNAMENTS_BY_ORGANIZER,
+    LOCK_TOURNAMENT,
+    REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
     UPDATE_TOURNAMENT,
     UPDATE_TOURNAMENT_STATUS,
 )
 from infrastructure.repositories.store_credits_repository import entry_params
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
@@ -287,6 +292,17 @@ class TournamentsRepository:
         The guard lives in the WHERE and not in a read before the write
         because a read would let both calls see `open` and both proceed.
 
+        The same transaction cancels whoever still owes a decklist and hands
+        the entry fee back as store credit, and cancels whoever had not paid
+        yet, with nothing to hand back. It runs only behind the guard, so a
+        start that wrote nothing refunds nothing, and starting twice pays
+        once.
+
+        The row is locked before the guarded update reads its status, the
+        same lock a payment takes: a payment in flight finishes first and its
+        seat is refunded or cancelled here, or it waits and finds the
+        tournament under way.
+
         Args:
             tournament_id (int): tournament being started
         Returns:
@@ -298,6 +314,7 @@ class TournamentsRepository:
         """
         try:
             with self._conn.cursor() as cur:
+                cur.execute(LOCK_TOURNAMENT, {"id": tournament_id})
                 cur.execute(START_TOURNAMENT, {"id": tournament_id})
 
                 if cur.rowcount == 0:
@@ -305,6 +322,21 @@ class TournamentsRepository:
                     # whoever is waiting behind this call.
                     self._conn.rollback()
                     return None
+
+                cur.execute(CANCEL_UNPAID_REGISTRATIONS, {"id": tournament_id})
+                cur.execute(
+                    REFUND_MISSING_DECKLISTS,
+                    {
+                        "id": tournament_id,
+                        "reason": StoreCreditReason.DECKLIST_REFUND.value,
+                        "created_at": datetime_utils.now(),
+                    },
+                )
+                logger.info(
+                    "Tournament %s started: %s decklist refund(s).",
+                    tournament_id,
+                    cur.rowcount,
+                )
 
                 cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
                 row = cur.fetchone()
