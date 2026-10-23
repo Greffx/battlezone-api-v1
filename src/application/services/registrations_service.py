@@ -12,6 +12,7 @@ from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import (
+    DEADLINE_STATUSES,
     HOLD_DURATION,
     BatchCheckIn,
     Registration,
@@ -80,7 +81,9 @@ class RegistrationsService:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: registration, confirmed or waitlisted
+            Registration: registration awaiting payment, or, in a free
+                tournament, requiring a decklist or confirmed; waitlisted
+                when the tournament is full
         Raises:
             ForbiddenException: the account is an organizer, and the two
                 profiles are mutually exclusive
@@ -109,6 +112,11 @@ class RegistrationsService:
 
         reference = now()
         status = self._status_for_new_registration(tournament=tournament, reference=reference)
+        held_until = (
+            reference + HOLD_DURATION
+            if status == RegistrationStatus.AWAITING_PAYMENT
+            else None
+        )
 
         logger.info(
             "Registering player %s in tournament %s as %s.",
@@ -121,7 +129,10 @@ class RegistrationsService:
             # The unique constraint on (player_id, tournament_id) leaves no
             # room for a second row, so signing up again revives this one.
             return self._repo.reactivate(
-                registration_id=existing.id, status=status, registered_at=reference
+                registration_id=existing.id,
+                status=status,
+                registered_at=reference,
+                held_until=held_until,
             )
 
         return self._repo.create(
@@ -130,6 +141,7 @@ class RegistrationsService:
                 tournament_id=tournament.id,
                 status=status,
                 registered_at=reference,
+                held_until=held_until,
             )
         )
 
@@ -195,7 +207,7 @@ class RegistrationsService:
         if registration.status == RegistrationStatus.CANCELLED:
             raise ConflictException("This registration was already cancelled.")
 
-        freed_a_seat = registration.occupies_seat(now())
+        freed_a_seat = registration.occupies_seat(now(), starts_at=tournament.starts_at)
 
         logger.info("Cancelling registration %s.", registration.id)
         self._repo.update_status(
@@ -242,38 +254,42 @@ class RegistrationsService:
         return held
 
     def confirm_own_registration(self, user: User, tournament_id: int) -> Registration:
-        """Turn the held seat of the logged-in user into a confirmed registration
+        """Pay for the seat of the logged-in user, held or awaiting payment
+
+        The payment is simulated: the screen that stands in for the payment
+        provider calls this, and the return of the real transaction will call
+        it the same way once there is one.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: confirmed registration
+            Registration: registration requiring a decklist, when the
+                tournament demands one, and confirmed otherwise
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the registration is not holding a seat, or the
-                hold expired and the player went back to the waitlist
+            ConflictException: the registration is neither holding a seat nor
+                awaiting payment, or its deadline passed: a hold goes back to
+                the waitlist, a payment due is cancelled
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         registration = self._require_own_registration(user=user, tournament_id=tournament.id)
 
-        if registration.status != RegistrationStatus.HELD:
-            raise ConflictException("Only a held seat can be confirmed.")
+        if registration.status not in DEADLINE_STATUSES:
+            raise ConflictException(
+                "Only a held seat or a registration awaiting payment can be paid."
+            )
 
         if not registration.has_valid_hold(now()):
-            logger.info("The hold of registration %s expired.", registration.id)
-            self._repo.update_status(
-                registration_id=registration.id, status=RegistrationStatus.WAITLISTED
-            )
-            raise ConflictException("The hold expired and you are back on the waitlist.")
+            self._expire(registration=registration)
 
-        # TODO: the entry fee payment plugs in right here. Confirming is only a
-        # status change today, and becomes "paid, therefore confirmed" once the
-        # charge exists. The hold is already the time the player has to pay.
-        logger.info("Confirming registration %s.", registration.id)
-        confirmed = self._repo.update_status(
-            registration_id=registration.id, status=RegistrationStatus.CONFIRMED
-        )
+        status = self._paid_status(tournament)
+
+        logger.info("Registration %s paid, now %s.", registration.id, status.value)
+        paid = self._repo.update_status(registration_id=registration.id, status=status)
+
+        if status != RegistrationStatus.CONFIRMED:
+            return paid
 
         self._notify_quietly(
             user_id=registration.player.user_id,
@@ -283,7 +299,45 @@ class RegistrationsService:
             link=f"/tournaments/{tournament.id}",
         )
 
-        return confirmed
+        return paid
+
+    @staticmethod
+    def _paid_status(tournament: Tournament) -> RegistrationStatus:
+        """Where a paid seat lands, which is also where a free one starts.
+
+        Args:
+            tournament (Tournament): tournament of the seat
+        Returns:
+            RegistrationStatus: requiring a decklist when the tournament
+                demands one, confirmed otherwise
+        """
+        if tournament.requires_decklist:
+            return RegistrationStatus.REQUIRES_DECKLIST
+
+        return RegistrationStatus.CONFIRMED
+
+    def _expire(self, registration: Registration) -> None:
+        """Undo a registration whose deadline to pay passed, and refuse the payment.
+
+        Args:
+            registration (Registration): registration held or awaiting payment
+        Raises:
+            ConflictException: always, saying where the registration went
+        """
+        if registration.status == RegistrationStatus.HELD:
+            logger.info("The hold of registration %s expired.", registration.id)
+            self._repo.update_status(
+                registration_id=registration.id, status=RegistrationStatus.WAITLISTED
+            )
+            raise ConflictException("The hold expired and you are back on the waitlist.")
+
+        logger.info("The payment deadline of registration %s passed.", registration.id)
+        self._repo.update_status(
+            registration_id=registration.id, status=RegistrationStatus.CANCELLED
+        )
+        raise ConflictException(
+            "The payment deadline is over and the registration was cancelled."
+        )
 
     def list_tournament_registrations(
         self,
@@ -525,7 +579,7 @@ class RegistrationsService:
         if registration.status == RegistrationStatus.CANCELLED:
             raise ConflictException("This registration was already cancelled.")
 
-        freed_a_seat = registration.occupies_seat(now())
+        freed_a_seat = registration.occupies_seat(now(), starts_at=tournament.starts_at)
 
         logger.info("Removing registration %s from tournament %s.", registration.id, tournament.id)
         removed = self._repo.update_status(
@@ -542,11 +596,15 @@ class RegistrationsService:
     ) -> RegistrationStatus:
         """Decide whether the player gets a seat or a place in the queue.
 
+        A seat of a paid tournament starts awaiting payment. A free one skips
+        the payment and lands where a payment would have taken it.
+
         Args:
             tournament (Tournament): tournament being signed up for
             reference (datetime): reference time of the registration
         Returns:
-            RegistrationStatus: confirmed while there are seats, waitlisted after that
+            RegistrationStatus: awaiting payment, requiring a decklist or
+                confirmed while there are seats, waitlisted after that
         Raises:
             ConflictException: the tournament is full and keeps no waitlist, or
                 the waitlist reached its own limit
@@ -556,7 +614,10 @@ class RegistrationsService:
         )
 
         if occupied < tournament.max_players:
-            return RegistrationStatus.CONFIRMED
+            if tournament.entry_fee > 0:
+                return RegistrationStatus.AWAITING_PAYMENT
+
+            return self._paid_status(tournament)
 
         if not tournament.allows_waitlist:
             raise ConflictException(

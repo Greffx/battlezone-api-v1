@@ -181,9 +181,16 @@ class TestRegistrationsService(TestCase):
         return _registration(id=registration_id, status=status, held_until=held_until)
 
     @staticmethod
-    def _stored_reactivated(registration_id, status, registered_at) -> Registration:
+    def _stored_reactivated(
+        registration_id, status, registered_at, held_until=None
+    ) -> Registration:
         """Answer what the repository would answer after reviving a row."""
-        return _registration(id=registration_id, status=status, registered_at=registered_at)
+        return _registration(
+            id=registration_id,
+            status=status,
+            registered_at=registered_at,
+            held_until=held_until,
+        )
 
     def _update(self, status: RegistrationStatus, registration_id: int = 50):
         """Have the organizer move one registration of the tournament.
@@ -203,15 +210,46 @@ class TestRegistrationsService(TestCase):
         )
 
     def test_register_with_a_free_seat(self):
-        """A tournament with room answers a confirmed registration"""
+        """A paid tournament with room keeps the seat for fifteen minutes to pay"""
         result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
-        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
+        self.assertEqual(result.held_until - result.registered_at, timedelta(minutes=15))
         self.assertEqual(result.player.id, PLAYER.id)
         self.assertEqual(result.tournament_id, TOURNAMENT_ID)
         self.players_repo.get_or_create_by_user.assert_called_once_with(user=USER)
         self.repo.create.assert_called_once()
         self.repo.count_waitlisted.assert_not_called()
+
+    def test_register_in_a_paid_tournament_that_demands_a_decklist(self):
+        """The decklist is asked after the payment, so the sign-up still pays first"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
+
+    def test_register_in_a_free_tournament_skips_the_payment(self):
+        """Nothing to pay: the seat is confirmed at once, with no deadline"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.assertIsNone(result.held_until)
+
+    def test_register_in_a_free_tournament_that_demands_a_decklist(self):
+        """Nothing to pay, so the sign-up goes straight to owing the list"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            entry_fee=0, requires_decklist=True
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.assertIsNone(result.held_until)
 
     def test_register_in_a_tournament_that_is_not_open(self):
         """A draft, closed or cancelled tournament answers 409"""
@@ -290,9 +328,14 @@ class TestRegistrationsService(TestCase):
         result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
         self.assertEqual(result.id, 50)
-        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
         self.repo.create.assert_not_called()
-        self.assertEqual(self.repo.reactivate.call_args.kwargs["registration_id"], 50)
+        revived = self.repo.reactivate.call_args.kwargs
+        self.assertEqual(revived["registration_id"], 50)
+        # The revived row gets a deadline of its own, not the NULL of the old one.
+        self.assertEqual(
+            revived["held_until"] - revived["registered_at"], timedelta(minutes=15)
+        )
 
     def test_register_twice(self):
         """A live registration answers 409 instead of a second row"""
@@ -425,6 +468,29 @@ class TestRegistrationsService(TestCase):
         """A hold inside its deadline was holding a seat, so the queue hears about it"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+        self.repo.list_waitlisted.return_value = [_waiting(41)]
+
+        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+        self.notifications_service.notify.assert_called_once()
+
+    def test_cancel_own_registration_awaiting_payment_frees_the_seat(self):
+        """A payment still due was holding a seat, so the queue hears about it"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+        self.repo.list_waitlisted.return_value = [_waiting(41)]
+
+        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+        self.notifications_service.notify.assert_called_once()
+
+    def test_cancel_own_registration_owing_a_decklist_frees_the_seat(self):
+        """The list is not due yet, so the seat was taken and is now free"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.REQUIRES_DECKLIST
         )
         self.repo.list_waitlisted.return_value = [_waiting(41)]
 
@@ -574,6 +640,89 @@ class TestRegistrationsService(TestCase):
             self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.WAITLISTED
         )
         self.notifications_service.notify.assert_not_called()
+
+    def test_confirm_a_hold_of_a_tournament_that_demands_a_decklist(self):
+        """A seat from the queue owes the list after paying, like any other"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+
+        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_inside_the_deadline(self):
+        """Paying in time confirms the seat when no decklist is asked"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+
+        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.assertIsNone(result.held_until)
+        self.assertEqual(
+            self.notifications_service.notify.call_args.kwargs["notification_type"],
+            NotificationType.REGISTRATION_CONFIRMED,
+        )
+
+    def test_pay_inside_the_deadline_of_a_tournament_that_demands_a_decklist(self):
+        """Paying in time is not confirmed yet: the decklist is still owed"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+
+        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.assertIsNone(result.held_until)
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"],
+            RegistrationStatus.REQUIRES_DECKLIST,
+        )
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_after_the_deadline(self):
+        """A late payment answers 409 and cancels the registration"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() - timedelta(seconds=1),
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertIn("payment deadline", str(refusal.exception.error_message))
+        self.repo.update_status.assert_called_once_with(
+            registration_id=50, status=RegistrationStatus.CANCELLED
+        )
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_twice(self):
+        """A registration already paid is neither held nor awaiting payment"""
+        for status in (
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.REQUIRES_DECKLIST,
+            RegistrationStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=now() + timedelta(minutes=5)
+                )
+
+                with self.assertRaises(ConflictException):
+                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.update_status.assert_not_called()
 
     def test_confirm_without_a_hold(self):
         """Only a held seat can be confirmed"""

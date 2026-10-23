@@ -8,6 +8,7 @@ from unittest import TestCase
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from application.domain.models.registration import (
+    DECKLIST_LEAD,
     WAITLIST_NOTICE_COOLDOWN,
     Registration,
 )
@@ -34,16 +35,17 @@ class TestRegistration(TestCase):
 
     def setUp(self):
         self.now = now()
+        self.starts_at = self.now + timedelta(days=1)
 
     def test_occupies_seat_when_confirmed(self):
         """A confirmed player is taking a seat"""
-        self.assertTrue(_registration().occupies_seat(self.now))
+        self.assertTrue(_registration().occupies_seat(self.now, starts_at=self.starts_at))
 
     def test_occupies_seat_when_checked_in(self):
         """A player already at the store is taking a seat"""
         registration = _registration(status=RegistrationStatus.CHECKED_IN)
 
-        self.assertTrue(registration.occupies_seat(self.now))
+        self.assertTrue(registration.occupies_seat(self.now, starts_at=self.starts_at))
 
     def test_occupies_seat_while_the_hold_stands(self):
         """A hold inside its deadline is taking a seat"""
@@ -51,7 +53,7 @@ class TestRegistration(TestCase):
             status=RegistrationStatus.HELD, held_until=self.now + timedelta(minutes=5)
         )
 
-        self.assertTrue(registration.occupies_seat(self.now))
+        self.assertTrue(registration.occupies_seat(self.now, starts_at=self.starts_at))
 
     def test_does_not_occupy_seat_with_an_expired_hold(self):
         """An expired hold takes nothing, so the seat counts as free again"""
@@ -59,26 +61,68 @@ class TestRegistration(TestCase):
             status=RegistrationStatus.HELD, held_until=self.now - timedelta(seconds=1)
         )
 
-        self.assertFalse(registration.occupies_seat(self.now))
+        self.assertFalse(registration.occupies_seat(self.now, starts_at=self.starts_at))
         self.assertFalse(registration.has_valid_hold(self.now))
 
     def test_does_not_occupy_seat_without_a_deadline(self):
         """A held row with no deadline is broken data, and holds nothing"""
         registration = _registration(status=RegistrationStatus.HELD)
 
-        self.assertFalse(registration.occupies_seat(self.now))
+        self.assertFalse(registration.occupies_seat(self.now, starts_at=self.starts_at))
 
     def test_does_not_occupy_seat_when_waitlisted(self):
         """Waiting in the queue is not having a seat"""
         registration = _registration(status=RegistrationStatus.WAITLISTED)
 
-        self.assertFalse(registration.occupies_seat(self.now))
+        self.assertFalse(registration.occupies_seat(self.now, starts_at=self.starts_at))
 
     def test_does_not_occupy_seat_when_cancelled(self):
         """A cancelled registration gave the seat back"""
         registration = _registration(status=RegistrationStatus.CANCELLED)
 
-        self.assertFalse(registration.occupies_seat(self.now))
+        self.assertFalse(registration.occupies_seat(self.now, starts_at=self.starts_at))
+
+    def test_occupies_seat_while_the_payment_is_due(self):
+        """A sign-up inside its payment deadline is taking a seat"""
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=self.now + timedelta(minutes=5),
+        )
+
+        self.assertTrue(registration.occupies_seat(self.now, starts_at=self.starts_at))
+        self.assertTrue(registration.has_valid_hold(self.now))
+
+    def test_does_not_occupy_seat_once_the_payment_deadline_passed(self):
+        """Nobody has to act: the deadline passing is what frees the seat"""
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=self.now - timedelta(seconds=1),
+        )
+
+        self.assertFalse(registration.occupies_seat(self.now, starts_at=self.starts_at))
+        self.assertFalse(registration.has_valid_hold(self.now))
+
+    def test_occupies_seat_while_the_decklist_is_not_due(self):
+        """Owing a list keeps the seat until ten minutes before the start"""
+        registration = _registration(status=RegistrationStatus.REQUIRES_DECKLIST)
+        starts_at = self.now + DECKLIST_LEAD + timedelta(seconds=1)
+
+        self.assertTrue(registration.occupies_seat(self.now, starts_at=starts_at))
+
+    def test_does_not_occupy_seat_once_the_decklist_is_due(self):
+        """Ten minutes before the start, a list still owed holds nothing"""
+        registration = _registration(status=RegistrationStatus.REQUIRES_DECKLIST)
+
+        self.assertFalse(
+            registration.occupies_seat(self.now, starts_at=self.now + DECKLIST_LEAD)
+        )
+
+    def test_owing_a_decklist_is_not_playing(self):
+        """Only confirmed or checked in is in the field the start counts"""
+        registration = _registration(status=RegistrationStatus.REQUIRES_DECKLIST)
+
+        self.assertFalse(registration.is_active())
+        self.assertFalse(registration.has_valid_hold(self.now))
 
     def test_can_be_notified_when_never_told(self):
         """Nobody told this player about a seat yet"""
@@ -106,5 +150,5 @@ class TestRegistration(TestCase):
             status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
         )
 
-        self.assertTrue(registration.occupies_seat())
+        self.assertTrue(registration.occupies_seat(starts_at=now() + timedelta(days=1)))
         self.assertTrue(registration.can_be_notified_about_seat())

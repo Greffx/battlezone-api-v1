@@ -1,0 +1,309 @@
+"""
+@module e2e.test_payment_decklist_e2e
+
+End-to-end of the two states between signing up and having a seat: paying
+for it, and owing the decklist after paying. Real app, real database, no
+mocks; skips when there is no Postgres.
+
+The deadlines are moved straight in the table, because the point is that a
+deadline passing frees the seat with nobody acting: the listing and the count
+the sign-up makes both read the clock, and nothing rewrites the row.
+"""
+
+import unittest
+from datetime import timedelta
+from typing import Optional
+
+from tests.e2e.e2e_support import (
+    E2ETestCase,
+    database_available,
+    put_under_way,
+    reschedule,
+    seed_active_registrations,
+)
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
+from utils import datetime_utils
+from utils.sql_db_utils import DbUtils
+
+HAS_DATABASE = database_available()
+
+ENTRY_FEE = 1000
+
+
+def _run(sql: str, params: dict, *, fetch: bool = False) -> Optional[list[dict]]:
+    """Run one statement on its own connection, committing it.
+
+    Args:
+        sql (str): statement
+        params (dict): named parameters
+        fetch (bool): whether to return the rows
+    Returns:
+        Optional[list[dict]]: rows, when asked for
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall() if fetch else None
+            connection.commit()
+
+            return rows
+    finally:
+        connection.close()
+
+
+def _expire_deadline(registration_id: int) -> None:
+    """Put the payment deadline of a registration one minute in the past.
+
+    Args:
+        registration_id (int): registration to expire
+    """
+    _run(
+        "UPDATE registration SET held_until = %(at)s WHERE id = %(id)s",
+        {"id": registration_id, "at": datetime_utils.now() - timedelta(minutes=1)},
+    )
+
+
+def _stored_status(registration_id: int) -> str:
+    """The status column of a registration, read straight from the table.
+
+    Args:
+        registration_id (int): registration to read
+    Returns:
+        str: stored status
+    """
+    return _run(
+        "SELECT status FROM registration WHERE id = %(id)s",
+        {"id": registration_id},
+        fetch=True,
+    )[0]["status"]
+
+
+def _refunds(tournament_id: int) -> list[dict]:
+    """The decklist refunds a tournament wrote.
+
+    Args:
+        tournament_id (int): tournament
+    Returns:
+        list[dict]: company, player and amount of each refund
+    """
+    return _run(
+        """
+        SELECT company_id, player_id, amount_cents
+        FROM store_credit_entry
+        WHERE tournament_id = %(id)s
+          AND reason = 'decklist_refund'
+        """,
+        {"id": tournament_id},
+        fetch=True,
+    )
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestPaymentE2E(E2ETestCase):
+    """Signing up for a paid tournament, then paying for the seat"""
+
+    def _sign_up(self) -> dict:
+        """Sign the seeded player up through the route the screen uses."""
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+
+        return created.json()
+
+    def _pay(self):
+        """Call the route the simulated payment screen calls."""
+        return self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/confirm",
+            headers=self.player,
+        )
+
+    def _occupied(self) -> tuple[int, int]:
+        """Seats taken according to the listing and to the sign-up count."""
+        listed = self.client.get(f"/tournaments/{self.tournament_id}").json()
+        counted = RegistrationsRepository().count_occupied_seats(
+            tournament_id=self.tournament_id, now=datetime_utils.now()
+        )
+
+        return listed["occupiedSeats"], counted
+
+    def test_paying_in_time_confirms_the_seat(self):
+        """No decklist asked: paid is confirmed"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        self.assertEqual(created["status"], "awaiting_payment")
+
+        paid = self._pay()
+
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()["status"], "confirmed")
+        self.assertIsNone(paid.json()["heldUntil"])
+
+    def test_paying_in_time_owes_the_decklist_when_the_tournament_asks(self):
+        """A tournament that asks for the list keeps the player owing it"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        self._sign_up()
+
+        paid = self._pay()
+
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()["status"], "requires_decklist")
+
+    def test_paying_late_cancels_the_registration(self):
+        """409, and the row is cancelled, so the player can sign up again"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        _expire_deadline(created["id"])
+
+        late = self._pay()
+
+        self.assertEqual(late.status_code, 409, late.text)
+        self.assertIn("payment deadline", late.text)
+        self.assertEqual(_stored_status(created["id"]), "cancelled")
+
+        again = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(again.json()["status"], "awaiting_payment")
+
+    def test_a_payment_due_takes_a_seat_until_its_deadline(self):
+        """Both counts see the seat, and both let it go when time runs out"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+
+        self.assertEqual(self._occupied(), (1, 1))
+
+        _expire_deadline(created["id"])
+
+        self.assertEqual(self._occupied(), (0, 0))
+        # Nobody touched the row: the deadline passing is the whole expiry.
+        self.assertEqual(_stored_status(created["id"]), "awaiting_payment")
+
+    def test_a_decklist_owed_takes_a_seat_until_ten_minutes_before(self):
+        """The seat of a list still owed is let go ten minutes before the start"""
+        self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
+        created = self._sign_up()
+        self.assertEqual(created["status"], "requires_decklist")
+
+        reschedule(
+            self.tournament_id,
+            starts_in=timedelta(minutes=11),
+            ends_in=timedelta(hours=6),
+            closes_in=timedelta(minutes=5),
+        )
+        self.assertEqual(self._occupied(), (1, 1))
+
+        reschedule(
+            self.tournament_id,
+            starts_in=timedelta(minutes=9),
+            ends_in=timedelta(hours=6),
+            closes_in=timedelta(minutes=5),
+        )
+        self.assertEqual(self._occupied(), (0, 0))
+
+    def test_a_free_tournament_confirms_at_once(self):
+        """Nothing to pay and no list asked: the seat is confirmed on sign-up"""
+        self.tournament_id = self.open_tournament(entryFee=0)
+
+        created = self._sign_up()
+
+        self.assertEqual(created["status"], "confirmed")
+        self.assertIsNone(created["heldUntil"])
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestDecklistRefundE2E(E2ETestCase):
+    """Starting the tournament takes out whoever still owes the list"""
+
+    def _owing_player(self) -> dict:
+        """Sign the seeded player up and leave them owing the decklist."""
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+
+        if created.json()["status"] == "awaiting_payment":
+            paid = self.client.post(
+                f"/tournaments/{self.tournament_id}/registrations/me/confirm",
+                headers=self.player,
+            )
+            self.assertEqual(paid.status_code, 200, paid.text)
+
+        registration = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()
+        self.assertEqual(registration["status"], "requires_decklist")
+
+        return registration
+
+    def _start(self):
+        """Fill the field, move to the day and press start."""
+        seed_active_registrations(self.tournament_id, 1)
+        self.move_to_the_day()
+
+        return put_under_way(self.client, self.organizer, self.tournament_id)
+
+    def test_starting_cancels_and_refunds_whoever_owes_the_list(self):
+        """The entry fee comes back as credit at the store of the tournament"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        owing = self._owing_player()
+
+        started = self._start()
+
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(_stored_status(owing["id"]), "cancelled")
+        self.assertEqual(
+            _refunds(self.tournament_id),
+            [
+                {
+                    "company_id": self.company_id,
+                    "player_id": owing["playerId"],
+                    "amount_cents": ENTRY_FEE,
+                }
+            ],
+        )
+
+    def test_starting_twice_refunds_once(self):
+        """The second start is refused and pays nothing again"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        self._owing_player()
+        self.assertEqual(self._start().status_code, 200)
+
+        again = self.client.post(
+            f"/organizers/me/tournaments/{self.tournament_id}/start",
+            headers=self.organizer,
+        )
+
+        self.assertEqual(again.status_code, 409, again.text)
+        self.assertEqual(len(_refunds(self.tournament_id)), 1)
+
+    def test_a_free_tournament_cancels_without_a_refund(self):
+        """Nobody paid, so starting takes the seat back and credits nothing"""
+        self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
+        owing = self._owing_player()
+
+        started = self._start()
+
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(_stored_status(owing["id"]), "cancelled")
+        self.assertEqual(_refunds(self.tournament_id), [])
+
+    def test_a_confirmed_player_is_not_refunded(self):
+        """Only the list still owed is refunded: the field that played keeps
+        its seat and pays nothing back"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        self.seat_player()
+
+        started = self._start()
+
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(_refunds(self.tournament_id), [])

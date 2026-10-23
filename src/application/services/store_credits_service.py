@@ -447,7 +447,7 @@ class StoreCreditsService:
             allowed = ", ".join(sorted(entry.value for entry in CLIENT_REASONS))
             raise StoreCreditException(
                 f"The reason {reason.value} is written by the system when a "
-                f"tournament is closed. Use one of {allowed}."
+                f"tournament starts or is closed. Use one of {allowed}."
             )
 
         if amount_cents == 0:

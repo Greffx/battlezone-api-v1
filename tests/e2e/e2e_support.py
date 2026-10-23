@@ -869,7 +869,9 @@ def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -
 
     Through the API and not through SQL, because this is the seat the test then
     drives: a row written straight into the table would have skipped the very
-    rules the registration is supposed to have gone through.
+    rules the registration is supposed to have gone through. A paid seat is
+    paid too, through the route the simulated payment screen calls, so the
+    seat comes back where a player who finished signing up would be.
 
     Args:
         client (TestClient): client of the suite
@@ -884,6 +886,12 @@ def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -
         f"/tournaments/{tournament_id}/registrations", headers=headers
     )
     assert registered.status_code in (200, 201), registered.text
+
+    if registered.json()["status"] == "awaiting_payment":
+        paid = client.post(
+            f"/tournaments/{tournament_id}/registrations/me/confirm", headers=headers
+        )
+        assert paid.status_code == 200, paid.text
 
     return registered.json()["id"]
 

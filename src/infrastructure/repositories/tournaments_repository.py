@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.address import Address
 from application.domain.models.company import Company
@@ -28,11 +29,13 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
     LIST_TOURNAMENTS_BY_ORGANIZER,
+    REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
     UPDATE_TOURNAMENT,
     UPDATE_TOURNAMENT_STATUS,
 )
 from infrastructure.repositories.store_credits_repository import entry_params
+from utils import datetime_utils
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
@@ -287,6 +290,11 @@ class TournamentsRepository:
         The guard lives in the WHERE and not in a read before the write
         because a read would let both calls see `open` and both proceed.
 
+        The same transaction cancels whoever still owes a decklist and hands
+        the entry fee back as store credit. It runs only behind the guard, so
+        a start that wrote nothing refunds nothing, and starting twice pays
+        once.
+
         Args:
             tournament_id (int): tournament being started
         Returns:
@@ -305,6 +313,20 @@ class TournamentsRepository:
                     # whoever is waiting behind this call.
                     self._conn.rollback()
                     return None
+
+                cur.execute(
+                    REFUND_MISSING_DECKLISTS,
+                    {
+                        "id": tournament_id,
+                        "reason": StoreCreditReason.DECKLIST_REFUND.value,
+                        "created_at": datetime_utils.now(),
+                    },
+                )
+                logger.info(
+                    "Tournament %s started: %s decklist refund(s).",
+                    tournament_id,
+                    cur.rowcount,
+                )
 
                 cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
                 row = cur.fetchone()

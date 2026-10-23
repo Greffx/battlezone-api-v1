@@ -64,6 +64,7 @@ class RegistrationsRepository:
                         "tournament_id": registration.tournament_id,
                         "status": registration.status.value,
                         "registered_at": registration.registered_at,
+                        "held_until": registration.held_until,
                     },
                 )
                 registration_id = cur.fetchone()["id"]
@@ -448,6 +449,8 @@ class RegistrationsRepository:
         registration_id: int,
         status: RegistrationStatus,
         registered_at: datetime,
+        *,
+        held_until: Optional[datetime] = None,
     ) -> Registration:
         """Bring a cancelled registration back to life
 
@@ -455,6 +458,8 @@ class RegistrationsRepository:
             registration_id (int): registration id
             status (RegistrationStatus): status the player signs up into
             registered_at (datetime): moment of the new registration
+            held_until (Optional[datetime]): payment deadline, None when the
+                player signs up into anything but awaiting payment
         Returns:
             Registration: registration as stored
         Raises:
@@ -468,6 +473,7 @@ class RegistrationsRepository:
                         "id": registration_id,
                         "status": status.value,
                         "registered_at": registered_at,
+                        "held_until": held_until,
                     },
                 )
                 cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
