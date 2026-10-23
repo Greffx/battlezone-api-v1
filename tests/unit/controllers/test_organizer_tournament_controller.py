@@ -287,6 +287,40 @@ class TestOrganizerTournamentController(ApiTestCase):
         self.assertEqual(mock_service.update_tournament.call_args.kwargs["prizes"], [])
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_without_the_rounds_keeps_them(self, mock_service_cls):
+        """Leaving the rounds out is not a request to clear them"""
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
+
+        response = self.client.put("/organizers/me/tournaments/30", json={"name": "Outro"})
+
+        self.assertEqual(response.status_code, 200)
+        kwargs = mock_service.update_tournament.call_args.kwargs
+        self.assertIsNone(kwargs["rounds"])
+        self.assertIs(kwargs["clear_rounds"], False)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_with_null_rounds_clears_them(self, mock_service_cls):
+        """An explicit null is the one way to leave the rounds blank"""
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
+
+        response = self.client.put("/organizers/me/tournaments/30", json={"rounds": None})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(mock_service.update_tournament.call_args.kwargs["clear_rounds"], True)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_with_a_number_of_rounds(self, mock_service_cls):
+        """A number is a value to store, not a request to clear"""
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
+
+        response = self.client.put("/organizers/me/tournaments/30", json={"rounds": 7})
+
+        self.assertEqual(response.status_code, 200)
+        kwargs = mock_service.update_tournament.call_args.kwargs
+        self.assertEqual(kwargs["rounds"], 7)
+        self.assertIs(kwargs["clear_rounds"], False)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_put_tournament_without_the_prizes_keeps_them(self, mock_service_cls):
         """Omitting the field sends None, so the stored prizes stay"""
         mock_service = service_mock(mock_service_cls, update_tournament=_tournament())

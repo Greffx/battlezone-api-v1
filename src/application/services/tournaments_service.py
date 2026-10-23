@@ -357,6 +357,7 @@ class TournamentsService:
         category: Optional[TournamentCategory] = None,
         structure: Optional[TournamentStructure] = None,
         rounds: Optional[int] = None,
+        clear_rounds: bool = False,
         top_cut: Optional[int] = None,
         max_players: Optional[int] = None,
         entry_fee: Optional[int] = None,
@@ -373,6 +374,11 @@ class TournamentsService:
         Omitted fields keep the stored value. The company is not editable.
         Moving away from swiss with top cut drops the stored top cut.
 
+        `clear_rounds` stores the rounds empty, which an omitted `rounds`
+        cannot say. Without it a round robin whose floor (n-1) is above the
+        schema ceiling could never be edited again: no number of rounds is
+        accepted, and leaving them out keeps the stored ones.
+
         The prize list is replaced as a whole, not merged placement by
         placement: the list that arrives is what the tournament ends up with,
         and an empty list clears the prizes. Diffing by placement would make
@@ -387,7 +393,8 @@ class TournamentsService:
             game (Optional[CardGame]): new card game
             category (Optional[TournamentCategory]): new category
             structure (Optional[TournamentStructure]): new structure
-            rounds (Optional[int]): new number of swiss rounds
+            rounds (Optional[int]): new number of rounds
+            clear_rounds (bool): store the rounds empty, ignoring `rounds`
             top_cut (Optional[int]): new top cut size
             max_players (Optional[int]): new player limit
             entry_fee (Optional[int]): new entry fee in cents
@@ -427,7 +434,8 @@ class TournamentsService:
                 "game": game or tournament.game,
                 "category": category or tournament.category,
                 "structure": structure,
-                "rounds": rounds if rounds is not None else tournament.rounds,
+                "rounds": None if clear_rounds
+                else rounds if rounds is not None else tournament.rounds,
                 "top_cut": top_cut,
                 "max_players": max_players or tournament.max_players,
                 "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
@@ -1261,16 +1269,18 @@ class TournamentsService:
 
     @staticmethod
     def _validate_round_robin(tournament: Tournament) -> None:
-        """Check that a round robin plays everyone against everyone.
+        """Check that a round robin has at least n-1 rounds.
 
-        The number of rounds is not a free choice here: with an even field each
-        player meets the other n-1, and an odd field needs one more round so
-        the bye rotates.
+        The full count (n-1 for an even field, n for an odd one, so the bye
+        rotates) is only the suggested value; the organizer may set any number
+        from n-1 up to the schema ceiling. The floor guarantees an even field
+        is covered completely and an odd field misses at most the pairs of a
+        single round, never more.
 
         Args:
             tournament (Tournament): tournament about to be stored
         Raises:
-            TournamentException: the number of rounds does not cover the field
+            TournamentException: fewer than n-1 rounds
         """
         if tournament.structure != TournamentStructure.ROUND_ROBIN:
             return
@@ -1278,14 +1288,10 @@ class TournamentsService:
         if tournament.rounds is None:
             return
 
-        expected = (
-            tournament.max_players - 1
-            if tournament.max_players % 2 == 0
-            else tournament.max_players
-        )
+        max_players = tournament.max_players
 
-        if tournament.rounds != expected:
+        if tournament.rounds < max_players - 1:
             raise TournamentException(
-                f"A round robin with {tournament.max_players} players "
-                f"needs exactly {expected} rounds."
+                f"A round robin with {max_players} players "
+                f"needs at least {max_players - 1} rounds."
             )

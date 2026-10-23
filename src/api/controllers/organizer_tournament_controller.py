@@ -134,11 +134,13 @@ def put_tournament(
 ) -> TournamentResponse:
     """Update a tournament of the logged-in organizer
 
-    An omitted field keeps the stored value, with one documented exception:
-    the prize list is replaced as a whole. The list that arrives is what the
+    An omitted field keeps the stored value, with two documented exceptions.
+    The prize list is replaced as a whole. The list that arrives is what the
     tournament ends up with, an empty list clears the prizes, and only
     leaving the field out keeps the stored ones. Merging placement by
-    placement would leave no way to remove a prize.
+    placement would leave no way to remove a prize. The rounds are told
+    apart by what the body carries: an explicit `null` clears them, and only
+    leaving the field out keeps them.
 
     Args:
         tournament_id (int): tournament id
@@ -164,6 +166,7 @@ def put_tournament(
         category=request.category,
         structure=request.structure,
         rounds=request.rounds,
+        clear_rounds="rounds" in request.model_fields_set and request.rounds is None,
         top_cut=request.top_cut,
         max_players=request.max_players,
         entry_fee=request.entry_fee,

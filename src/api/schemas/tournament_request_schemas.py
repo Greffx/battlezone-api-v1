@@ -180,6 +180,7 @@ class TournamentUpdateRequest(ApiModel):
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None
+    # An explicit null clears the rounds; omitting the field keeps them.
     rounds: Optional[int] = Field(default=None, gt=0, le=20)
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: Optional[int] = Field(default=None, ge=2, le=1024)

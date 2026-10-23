@@ -301,8 +301,8 @@ class TestTournamentsService(TestCase):
                 ORGANIZER, **_create_kwargs(structure=TournamentStructure.SWISS, top_cut=8)
             )
 
-    def test_create_round_robin_with_an_even_field(self):
-        """Everyone meets the other n-1 players"""
+    def test_create_round_robin_at_the_floor(self):
+        """n-1 rounds is the floor, and the floor itself is accepted"""
         tournament = self.sut.create_tournament(
             ORGANIZER,
             **_create_kwargs(
@@ -315,8 +315,22 @@ class TestTournamentsService(TestCase):
 
         self.assertEqual(tournament.rounds, 7)
 
+    def test_create_round_robin_above_the_floor(self):
+        """More rounds than the suggestion is the organizer's choice"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.ROUND_ROBIN,
+                top_cut=None,
+                max_players=8,
+                rounds=10,
+            ),
+        )
+
+        self.assertEqual(tournament.rounds, 10)
+
     def test_create_round_robin_with_an_odd_field(self):
-        """An odd field needs one extra round so the bye rotates"""
+        """An odd field is suggested n rounds so the bye rotates"""
         tournament = self.sut.create_tournament(
             ORGANIZER,
             **_create_kwargs(
@@ -329,18 +343,52 @@ class TestTournamentsService(TestCase):
 
         self.assertEqual(tournament.rounds, 7)
 
-    def test_create_round_robin_with_too_few_rounds(self):
-        """Stopping early means somebody never played somebody"""
-        with self.assertRaises(TournamentException):
+    def test_create_round_robin_with_an_odd_field_at_the_floor(self):
+        """An odd field still accepts n-1, one round short of the suggestion"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.ROUND_ROBIN,
+                top_cut=None,
+                max_players=7,
+                rounds=6,
+            ),
+        )
+
+        self.assertEqual(tournament.rounds, 6)
+
+    def test_create_round_robin_below_the_floor(self):
+        """One round under n-1 is refused, and the message names the floor"""
+        with self.assertRaises(TournamentException) as context:
             self.sut.create_tournament(
                 ORGANIZER,
                 **_create_kwargs(
                     structure=TournamentStructure.ROUND_ROBIN,
                     top_cut=None,
                     max_players=8,
-                    rounds=4,
+                    rounds=6,
                 ),
             )
+
+        self.assertEqual(
+            str(context.exception),
+            "A round robin with 8 players needs at least 7 rounds.",
+        )
+        self.repo.create.assert_not_called()
+
+    def test_create_swiss_ignores_the_round_robin_floor(self):
+        """The floor is a round robin rule; swiss keeps few rounds"""
+        tournament = self.sut.create_tournament(
+            ORGANIZER,
+            **_create_kwargs(
+                structure=TournamentStructure.SWISS,
+                top_cut=None,
+                max_players=8,
+                rounds=3,
+            ),
+        )
+
+        self.assertEqual(tournament.rounds, 3)
 
     def test_create_round_robin_without_rounds(self):
         """Leaving the rounds open is allowed, the organizer fills it later"""
@@ -529,6 +577,45 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.name, "Cup do Bairro - Final")
         self.assertEqual(result.max_players, 32)
         self.assertEqual(result.top_cut, 8)
+
+    def test_update_tournament_without_rounds_keeps_them(self):
+        """Omitted rounds keep the stored number"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, name="Cup do Bairro - Final")
+
+        self.assertEqual(result.rounds, 5)
+
+    def test_update_tournament_with_a_number_of_rounds(self):
+        """A number replaces the stored rounds"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, rounds=7)
+
+        self.assertEqual(result.rounds, 7)
+
+    def test_update_round_robin_past_the_ceiling_clears_the_rounds(self):
+        """With 24 players the floor (23) is above the ceiling (20), so the
+        only way out of the edit is to store the rounds blank"""
+        self.repo.get_by_id.return_value = _tournament(
+            structure=TournamentStructure.ROUND_ROBIN, top_cut=None, max_players=8, rounds=7
+        )
+
+        result = self.sut.update_tournament(ORGANIZER, 30, max_players=24, clear_rounds=True)
+
+        self.assertIsNone(result.rounds)
+        self.assertIsNone(self.repo.update.call_args.kwargs["tournament"].rounds)
+
+    def test_update_round_robin_past_the_ceiling_keeping_the_rounds_is_refused(self):
+        """Without clearing, the stored 7 rounds fall under the new floor"""
+        self.repo.get_by_id.return_value = _tournament(
+            structure=TournamentStructure.ROUND_ROBIN, top_cut=None, max_players=8, rounds=7
+        )
+
+        with self.assertRaises(TournamentException):
+            self.sut.update_tournament(ORGANIZER, 30, max_players=24)
+
+        self.repo.update.assert_not_called()
 
     def test_update_tournament_moving_to_swiss_drops_top_cut(self):
         """Leaving swiss with top cut clears the stored cut size"""
