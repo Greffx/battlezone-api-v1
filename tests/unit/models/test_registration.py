@@ -8,7 +8,6 @@ from unittest import TestCase
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from application.domain.models.registration import (
-    DECKLIST_LEAD,
     WAITLIST_NOTICE_COOLDOWN,
     Registration,
 )
@@ -105,7 +104,9 @@ class TestRegistration(TestCase):
     def test_occupies_seat_while_the_decklist_is_not_due(self):
         """Owing a list keeps the seat until ten minutes before the start"""
         registration = _registration(status=RegistrationStatus.REQUIRES_DECKLIST)
-        starts_at = self.now + DECKLIST_LEAD + timedelta(seconds=1)
+        # Written out rather than read from DECKLIST_LEAD, so a change to the
+        # lead fails here instead of travelling through the test.
+        starts_at = self.now + timedelta(minutes=10, seconds=1)
 
         self.assertTrue(registration.occupies_seat(self.now, starts_at=starts_at))
 
@@ -114,7 +115,9 @@ class TestRegistration(TestCase):
         registration = _registration(status=RegistrationStatus.REQUIRES_DECKLIST)
 
         self.assertFalse(
-            registration.occupies_seat(self.now, starts_at=self.now + DECKLIST_LEAD)
+            registration.occupies_seat(
+                self.now, starts_at=self.now + timedelta(minutes=10)
+            )
         )
 
     def test_owing_a_decklist_is_not_playing(self):
