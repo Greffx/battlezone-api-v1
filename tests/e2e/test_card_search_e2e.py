@@ -206,7 +206,10 @@ class TestCardSearchE2E(TestCase):
             ),
             0,
         )
-        mock_get.assert_called_once()
+        # Portuguese failed, so English was tried before giving up.
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["language"], "pt")
+        self.assertNotIn("language", mock_get.call_args_list[1].kwargs["params"])
 
     @patch(YGO_GET)
     def test_new_term_is_stored_once_and_then_answered_from_the_database(self, mock_get):
