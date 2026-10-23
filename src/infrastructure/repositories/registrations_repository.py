@@ -6,7 +6,10 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from psycopg2.extras import Json
+
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.decklist import Decklist
 from application.domain.models.player import Player
 from application.domain.models.player_registration import (
     PlayedResult,
@@ -14,6 +17,10 @@ from application.domain.models.player_registration import (
     TournamentSummary,
 )
 from application.domain.models.registration import Registration
+from infrastructure.db.queries.decklist_queries import (
+    GET_DECKLIST_BY_REGISTRATION,
+    SAVE_DECKLIST,
+)
 from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     COUNT_OCCUPIED_SEATS,
@@ -530,6 +537,84 @@ class RegistrationsRepository:
         A no-op once the transaction was committed.
         """
         self._conn.rollback()
+
+    def get_decklist(self, registration_id: int) -> Optional[Decklist]:
+        """Get the decklist of a registration, draft or sent
+
+        Nothing is committed, so the read can sit inside the transaction a
+        lock_for_payment left open.
+
+        Args:
+            registration_id (int): registration id
+        Returns:
+            Optional[Decklist]: decklist, or None when the player never saved one
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_DECKLIST_BY_REGISTRATION, {"registration_id": registration_id})
+                row = cur.fetchone()
+
+                return Decklist.model_validate(row) if row else None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while searching decklist: {exc}") from exc
+
+    def save_decklist(
+        self, decklist: Decklist, *, status: Optional[RegistrationStatus] = None
+    ) -> Decklist:
+        """Write the decklist of a registration and, when given, its new status
+
+        Both writes share one commit, which also ends the transaction a
+        lock_for_payment opened: a list sent and the registration it confirms
+        land together or not at all.
+
+        Args:
+            decklist (Decklist): list to store; a null `submitted_at` keeps the
+                one already stored
+            status (Optional[RegistrationStatus]): new status of the
+                registration, untouched when omitted
+        Returns:
+            Decklist: decklist as stored
+        Raises:
+            RepositoryException: when a write fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SAVE_DECKLIST,
+                    {
+                        "registration_id": decklist.registration_id,
+                        "cards": Json(
+                            [card.model_dump(by_alias=True, mode="json") for card in decklist.cards]
+                        ),
+                        "submitted_at": decklist.submitted_at,
+                        "updated_at": decklist.updated_at,
+                    },
+                )
+
+                if status:
+                    cur.execute(
+                        UPDATE_REGISTRATION_STATUS,
+                        {
+                            "id": decklist.registration_id,
+                            "status": status.value,
+                            "held_until": None,
+                        },
+                    )
+
+                cur.execute(
+                    GET_DECKLIST_BY_REGISTRATION, {"registration_id": decklist.registration_id}
+                )
+                row = cur.fetchone()
+                self._conn.commit()
+
+                return Decklist.model_validate(row)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while saving decklist: {exc}") from exc
 
     def claim_seat(
         self,

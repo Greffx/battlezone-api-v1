@@ -282,6 +282,29 @@ def store_credit_balance(company_id: int, player_id: int) -> int:
         connection.close()
 
 
+def _purge_decklists(cur, tournament_id: int) -> None:
+    """Delete the decklists of a tournament, which hold its registrations by a foreign key.
+
+    Skipped on a database without changeSet 036, where there is nothing to delete.
+
+    Args:
+        cur: open cursor of the purge
+        tournament_id (int): tournament whose decklists go away
+    """
+    if not table_exists("decklist"):
+        return
+
+    cur.execute(
+        """
+        DELETE FROM decklist
+        WHERE registration_id IN (
+            SELECT id FROM registration WHERE tournament_id = %(id)s
+        )
+        """,
+        {"id": tournament_id},
+    )
+
+
 def purge_tournament(tournament_id: int) -> None:
     """Remove a tournament and everything hanging off it.
 
@@ -301,6 +324,7 @@ def purge_tournament(tournament_id: int) -> None:
 
     try:
         with connection.cursor() as cur:
+            _purge_decklists(cur, tournament_id)
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
@@ -335,6 +359,7 @@ def purge_player_registrations(tournament_id: int) -> None:
 
     try:
         with connection.cursor() as cur:
+            _purge_decklists(cur, tournament_id)
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
                 {"id": tournament_id},

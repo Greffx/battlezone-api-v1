@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from fastapi import BackgroundTasks
 from api.validation.user_auth import get_current_user
+from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.player import Player
 from application.domain.models.registration import Registration
 from application.domain.models.user import User
@@ -43,6 +45,35 @@ def _registration(**overrides) -> Registration:
     return Registration(**data)
 
 
+CARD_BODY = {
+    "apiId": "89631139",
+    "name": "Blue-Eyes White Dragon",
+    "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
+    "section": "main",
+    "qty": 3,
+}
+CARD = DecklistCard(
+    api_id="89631139",
+    name="Blue-Eyes White Dragon",
+    image_url="https://images.ygoprodeck.com/images/cards/89631139.jpg",
+    section=DecklistSection.MAIN,
+    qty=3,
+)
+DECKLIST_URL = "/tournaments/30/registrations/me/decklist"
+
+
+def _decklist(**overrides) -> Decklist:
+    """Build the decklist the service is expected to answer with."""
+    data = {
+        "registration_id": 50,
+        "cards": [CARD],
+        "submitted_at": None,
+        "updated_at": datetime(2099, 9, 2, 10),
+    }
+    data.update(overrides)
+    return Decklist(**data)
+
+
 class TestRegistrationController(ApiTestCase):
     """Test class for the player side of registrations"""
 
@@ -56,6 +87,15 @@ class TestRegistrationController(ApiTestCase):
             self.client.delete("/tournaments/30/registrations/me", headers=headers),
             self.client.post("/tournaments/30/registrations/me/claim", headers=headers),
             self.client.post("/tournaments/30/registrations/me/confirm", headers=headers),
+            self.client.get("/tournaments/30/registrations/me/decklist", headers=headers),
+            self.client.put(
+                "/tournaments/30/registrations/me/decklist",
+                json={"cards": []},
+                headers=headers,
+            ),
+            self.client.post(
+                "/tournaments/30/registrations/me/decklist/submit", headers=headers
+            ),
         ]
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -65,7 +105,7 @@ class TestRegistrationController(ApiTestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [401] * 5)
+        self.assertEqual([r.status_code for r in responses], [401] * 8)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -75,7 +115,7 @@ class TestRegistrationController(ApiTestCase):
 
         responses = self._call_every_route(headers={"Authorization": "Bearer forged.token"})
 
-        self.assertEqual([r.status_code for r in responses], [401] * 5)
+        self.assertEqual([r.status_code for r in responses], [401] * 8)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -265,3 +305,123 @@ class TestRegistrationController(ApiTestCase):
         response = self.client.post("/tournaments/30/registrations/me/confirm")
 
         self.assertEqual(response.status_code, 409)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_get_my_decklist_success(self, mock_service_cls):
+        """GET answers the list with the camelCase names the screen reads"""
+        mock_service = service_mock(mock_service_cls, get_my_decklist=_decklist())
+
+        response = self.client.get(DECKLIST_URL)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "registrationId": 50,
+                "cards": [CARD_BODY],
+                "submittedAt": None,
+                "updatedAt": "2099-09-02T10:00:00",
+            },
+        )
+        mock_service.get_my_decklist.assert_called_once_with(LOGGED_USER, tournament_id=30)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_get_my_decklist_after_the_deadline(self, mock_service_cls):
+        """The deadline refusal reaches the screen as 409 with its reason"""
+        service_mock(
+            mock_service_cls,
+            get_my_decklist=ConflictException(
+                "The decklist deadline of this tournament has passed.",
+                reason="decklist_closed",
+            ),
+        )
+
+        response = self.client.get(DECKLIST_URL)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["resultData"]["reason"], "decklist_closed")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_success(self, mock_service_cls):
+        """PUT hands the cards to the service as domain cards"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(DECKLIST_URL, json={"cards": [CARD_BODY]})
+
+        self.assertEqual(response.status_code, 200)
+        mock_service.save_my_decklist.assert_called_once_with(
+            LOGGED_USER, tournament_id=30, cards=[CARD]
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_refuses_a_malformed_card(self, mock_service_cls):
+        """Each card is checked at the boundary: 422 and the service is never built"""
+        broken = {
+            "qty below 1": {**CARD_BODY, "qty": 0},
+            "qty above 3": {**CARD_BODY, "qty": 4},
+            "unknown section": {**CARD_BODY, "section": "deck"},
+            "no apiId": {k: v for k, v in CARD_BODY.items() if k != "apiId"},
+            "empty name": {**CARD_BODY, "name": ""},
+            "no imageUrl": {k: v for k, v in CARD_BODY.items() if k != "imageUrl"},
+        }
+
+        for case, card in broken.items():
+            with self.subTest(case=case):
+                response = self.client.put(DECKLIST_URL, json={"cards": [card]})
+
+                self.assertEqual(response.status_code, 422)
+
+        self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_caps_the_list(self, mock_service_cls):
+        """200 items go through, 201 are refused before reaching the service"""
+        service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        at_cap = self.client.put(DECKLIST_URL, json={"cards": [CARD_BODY] * 200})
+        over_cap = self.client.put(DECKLIST_URL, json={"cards": [CARD_BODY] * 201})
+
+        self.assertEqual(at_cap.status_code, 200)
+        self.assertEqual(over_cap.status_code, 422)
+        self.assertEqual(mock_service_cls.call_count, 1)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_submit_my_decklist_with_the_cards(self, mock_service_cls):
+        """POST submit sends the cards of the body and answers the sent date"""
+        mock_service = service_mock(
+            mock_service_cls,
+            submit_my_decklist=_decklist(submitted_at=datetime(2099, 9, 2, 10)),
+        )
+
+        response = self.client.post(f"{DECKLIST_URL}/submit", json={"cards": [CARD_BODY]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["submittedAt"], "2099-09-02T10:00:00")
+        mock_service.submit_my_decklist.assert_called_once_with(
+            LOGGED_USER, tournament_id=30, cards=[CARD]
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_submit_my_decklist_without_a_body(self, mock_service_cls):
+        """No body sends the stored draft"""
+        mock_service = service_mock(mock_service_cls, submit_my_decklist=_decklist())
+
+        response = self.client.post(f"{DECKLIST_URL}/submit")
+
+        self.assertEqual(response.status_code, 200)
+        mock_service.submit_my_decklist.assert_called_once_with(
+            LOGGED_USER, tournament_id=30, cards=None
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_submit_my_decklist_without_a_registration(self, mock_service_cls):
+        """A user who never signed up answers 404"""
+        service_mock(
+            mock_service_cls,
+            submit_my_decklist=NotFoundException("Registration not found."),
+        )
+
+        response = self.client.post(f"{DECKLIST_URL}/submit", json={"cards": []})
+
+        self.assertEqual(response.status_code, 404)

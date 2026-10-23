@@ -1,0 +1,138 @@
+"""
+@module e2e.test_decklist_e2e
+
+End-to-end of the decklist a player owes after signing up: saving a draft,
+sending it, which confirms the registration, and the deadline ten minutes
+before the start. Real app, real database, no mocks; skips when there is no
+Postgres or the database has not got changeSet 036.
+"""
+
+import unittest
+from datetime import timedelta
+
+from tests.e2e.e2e_support import E2ETestCase, reschedule, table_exists
+
+HAS_DECKLIST_TABLE = table_exists("decklist")
+
+CARD = {
+    "apiId": "89631139",
+    "name": "Blue-Eyes White Dragon",
+    "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
+    "section": "main",
+    "qty": 3,
+}
+SIDE_CARD = {**CARD, "apiId": "14558127", "name": "Ash Blossom", "section": "side", "qty": 1}
+
+
+@unittest.skipUnless(HAS_DECKLIST_TABLE, "needs a live database with changeSet 036 applied")
+class TestDecklistE2E(E2ETestCase):
+    """The three decklist routes of the player"""
+
+    def _url(self, suffix: str = "") -> str:
+        """Route of the decklist of the seeded player in the test tournament."""
+        return f"/tournaments/{self.tournament_id}/registrations/me/decklist{suffix}"
+
+    def _owing_player(self) -> dict:
+        """Sign the seeded player up for a free tournament that asks for a list."""
+        self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "requires_decklist")
+
+        return created.json()
+
+    def _status(self) -> str:
+        """Status of the registration, as the player reads it."""
+        return self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()["status"]
+
+    def test_draft_then_send_confirms_the_registration(self):
+        """Empty at first, a draft moves nothing, sending the draft confirms"""
+        owing = self._owing_player()
+
+        empty = self.client.get(self._url(), headers=self.player)
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(
+            empty.json(),
+            {"registrationId": owing["id"], "cards": [], "submittedAt": None, "updatedAt": None},
+        )
+
+        draft = self.client.put(self._url(), json={"cards": [CARD]}, headers=self.player)
+        self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertIsNone(draft.json()["submittedAt"])
+        self.assertEqual(self._status(), "requires_decklist")
+
+        sent = self.client.post(self._url("/submit"), headers=self.player)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["cards"], [CARD])
+        self.assertIsNotNone(sent.json()["submittedAt"])
+        self.assertEqual(self._status(), "confirmed")
+
+    def test_editing_after_sending_keeps_the_seat_confirmed(self):
+        """A confirmed player saves and sends again before the deadline"""
+        self._owing_player()
+        first = self.client.post(
+            self._url("/submit"), json={"cards": [CARD]}, headers=self.player
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+
+        saved = self.client.put(
+            self._url(), json={"cards": [CARD, SIDE_CARD]}, headers=self.player
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["submittedAt"], first.json()["submittedAt"])
+
+        again = self.client.post(
+            self._url("/submit"), json={"cards": [SIDE_CARD]}, headers=self.player
+        )
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(again.json()["cards"], [SIDE_CARD])
+        self.assertEqual(self._status(), "confirmed")
+
+    def test_every_route_refuses_after_the_deadline(self):
+        """Nine minutes before the start the list is closed: 409 decklist_closed"""
+        self._owing_player()
+        reschedule(
+            self.tournament_id,
+            starts_in=timedelta(minutes=9),
+            ends_in=timedelta(hours=6),
+            closes_in=timedelta(minutes=5),
+        )
+
+        responses = [
+            self.client.get(self._url(), headers=self.player),
+            self.client.put(self._url(), json={"cards": [CARD]}, headers=self.player),
+            self.client.post(self._url("/submit"), json={"cards": [CARD]}, headers=self.player),
+        ]
+
+        self.assertEqual([r.status_code for r in responses], [409] * 3)
+        self.assertEqual(
+            [r.json()["resultData"]["reason"] for r in responses], ["decklist_closed"] * 3
+        )
+        self.assertEqual(self._status(), "requires_decklist")
+
+    def test_a_tournament_without_decklist_takes_none(self):
+        """A confirmed player in a tournament that asks for no list gets 409"""
+        self.tournament_id = self.open_tournament(entryFee=0)
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.json()["status"], "confirmed")
+
+        refused = self.client.get(self._url(), headers=self.player)
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+
+    def test_a_malformed_card_is_refused(self):
+        """Four copies of a card are refused before anything is stored"""
+        self._owing_player()
+
+        refused = self.client.put(
+            self._url(), json={"cards": [{**CARD, "qty": 4}]}, headers=self.player
+        )
+
+        self.assertEqual(refused.status_code, 422, refused.text)
+        self.assertEqual(self.client.get(self._url(), headers=self.player).json()["cards"], [])
