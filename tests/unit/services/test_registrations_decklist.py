@@ -472,6 +472,20 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].client_saved_at, 200)
 
+    def test_a_saved_at_ahead_of_the_server_is_stored_as_the_server_clock(self, unused_now):
+        """A device with its clock ahead cannot lock out the others: the stamp
+        stored is min(savedAt, server now)"""
+        with patch("application.services.registrations_service.now_ms", return_value=1_000):
+            for saved_at, stored in ((999, 999), (1_000, 1_000), (1_001, 1_000), (2**53, 1_000)):
+                with self.subTest(saved_at=saved_at):
+                    self.sut.save_my_decklist(
+                        USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=saved_at
+                    )
+
+                    self.assertEqual(
+                        self.repo.save_decklist.call_args.args[0].client_saved_at, stored
+                    )
+
     def test_a_draft_without_saved_at_writes_as_before(self, unused_now):
         """No savedAt, no stamp: the write lands as it always did"""
         self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])

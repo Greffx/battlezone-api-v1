@@ -407,8 +407,8 @@ class TestRegistrationController(ApiTestCase):
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_refuses_a_bad_saved_at(self, mock_service_cls):
-        """A negative or non-integer savedAt is a 422"""
-        for saved_at in (-1, "ontem", 1.5):
+        """A negative, non-integer or over 2^53 savedAt is a 422"""
+        for saved_at in (-1, "ontem", 1.5, 2**53 + 1):
             with self.subTest(saved_at=saved_at):
                 response = self.client.put(
                     DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": saved_at}
@@ -416,6 +416,18 @@ class TestRegistrationController(ApiTestCase):
                 self.assertEqual(response.status_code, 422)
 
         mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_saved_at_up_to_2_53(self, mock_service_cls):
+        """2^53 itself is still a number the browser holds exactly"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(
+            DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": 2**53}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(mock_service.save_my_decklist.call_args.kwargs["saved_at"], 2**53)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_submit_ignores_saved_at(self, mock_service_cls):

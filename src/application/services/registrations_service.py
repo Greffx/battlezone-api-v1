@@ -30,7 +30,7 @@ from application.services.tournaments_service import TournamentsService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.players_repository import PlayersRepository
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
-from utils.datetime_utils import now
+from utils.datetime_utils import now, now_ms
 from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
@@ -532,7 +532,8 @@ class RegistrationsService:
             cards (list[DecklistCard]): the whole list, replacing the stored one
             saved_at (Optional[int]): browser clock of the change, in
                 milliseconds; not newer than the stored one, nothing is written
-                and the stored list is answered
+                and the stored list is answered. Stored as no later than the
+                server clock
             tasks (Optional[TaskScheduler]): queue that downloads the pictures
                 of its cards after the response
         Returns:
@@ -652,7 +653,9 @@ class RegistrationsService:
                     cards=cards,
                     submitted_at=reference if submit else None,
                     updated_at=reference,
-                    client_saved_at=saved_at,
+                    # A device with its clock ahead would otherwise lock the
+                    # list against every other save for as long as it is ahead.
+                    client_saved_at=None if saved_at is None else min(saved_at, now_ms()),
                 ),
                 status=RegistrationStatus.CONFIRMED if confirms else None,
             )

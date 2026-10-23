@@ -11,6 +11,10 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.services.card_images_service import local_url
 
+# The largest integer a browser number holds exactly: Date.now() never comes
+# near it, and anything past it is not a clock.
+MAX_SAVED_AT = 2**53
+
 # shortcut: a flat cap of 200 items so the JSONB is not a dump; no game's deck
 # comes near it (Main + Extra + Side of Yu-Gi-Oh! is 90 cards at most). Replace
 # it with the per-game limits when the format validation arrives.
@@ -50,4 +54,4 @@ class DecklistRequest(ApiModel):
     cards: list[DecklistCardRequest] = Field(max_length=MAX_DECKLIST_ITEMS)
     # Milliseconds of the browser clock when the change was made. Only the
     # draft reads it: a save older than the stored one is ignored.
-    saved_at: Optional[int] = Field(default=None, ge=0)
+    saved_at: Optional[int] = Field(default=None, ge=0, le=MAX_SAVED_AT)

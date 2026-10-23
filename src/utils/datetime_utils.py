@@ -2,6 +2,7 @@
 @module: datetime utils
 """
 
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -24,3 +25,12 @@ def now() -> datetime:
         datetime: current time in the platform timezone, naive
     """
     return datetime.now(APP_TIMEZONE).replace(tzinfo=None)
+
+
+def now_ms() -> int:
+    """Milliseconds since the epoch, the unit of the browser clock (Date.now()).
+
+    Returns:
+        int: current time of the server in milliseconds
+    """
+    return int(time.time() * 1000)
