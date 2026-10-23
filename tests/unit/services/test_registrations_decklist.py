@@ -464,6 +464,38 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [card])
 
+    def test_a_draft_carries_its_saved_at(self, _now):
+        """The browser clock of the draft goes to the write"""
+        self.sut.save_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=200
+        )
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].client_saved_at, 200)
+
+    def test_a_draft_without_saved_at_writes_as_before(self, _now):
+        """No savedAt, no stamp: the write lands as it always did"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertIsNone(self.repo.save_decklist.call_args.args[0].client_saved_at)
+
+    def test_an_older_draft_answers_the_stored_list(self, _now):
+        """When the write is skipped, the list in the database is what answers"""
+        newer = Decklist(registration_id=50, cards=[SIDE_CARD], client_saved_at=200)
+        self.repo.save_decklist.side_effect = None
+        self.repo.save_decklist.return_value = newer
+
+        result = self.sut.save_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=100
+        )
+
+        self.assertEqual(result, newer)
+
+    def test_a_send_never_carries_a_stamp(self, _now):
+        """The send does not use savedAt, so it always lands"""
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertIsNone(self.repo.save_decklist.call_args.args[0].client_saved_at)
+
     def test_an_empty_draft_is_saved(self, _now):
         """The draft has no such rule: an empty one is stored"""
         self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[])

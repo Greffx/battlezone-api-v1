@@ -48,6 +48,8 @@ class Decklist(BaseModel):
     cards: list[DecklistCard] = []
     submitted_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # Browser clock, in milliseconds, of the change the last draft carried.
+    client_saved_at: Optional[int] = None
 
     def is_submitted(self) -> bool:
         """Whether the list was ever sent, and not only saved as a draft.

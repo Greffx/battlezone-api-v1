@@ -174,6 +174,25 @@ class TestDecklistE2E(E2ETestCase):
 
         self.assertEqual(self._status(), "requires_decklist")
 
+    def test_an_older_draft_arriving_last_is_ignored(self):
+        """savedAt 200, then a late savedAt 100: the database keeps the list of
+        200, and the late save is answered with it"""
+        self._owing_player()
+        newer = [CARD, SIDE_CARD]
+
+        first = self.client.put(
+            self._url(), json={"cards": newer, "savedAt": 200}, headers=self.player
+        )
+        late = self.client.put(
+            self._url(), json={"cards": [CARD], "savedAt": 100}, headers=self.player
+        )
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(late.status_code, 200, late.text)
+        self.assertEqual(late.json(), first.json())
+        stored = self.client.get(self._url(), headers=self.player).json()
+        self.assertEqual(stored["cards"], newer)
+
     def test_a_tournament_without_decklist_takes_none(self):
         """A confirmed player in a tournament that asks for no list gets 409"""
         self.tournament_id = self.open_tournament(entryFee=0)

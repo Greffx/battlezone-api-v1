@@ -77,4 +77,18 @@
     </rollback>
   </changeSet>
 
+  <!-- The browser clock, in milliseconds, of the change the last draft
+       carried. On a slow network an older save can land after a newer one;
+       the save only writes over a row with no stamp or an older one. Null on
+       the lists saved before this, and on a send, which does not carry it. -->
+  <changeSet id="039-decklist-saved-at" author="matheus">
+    <addColumn tableName="decklist">
+      <column name="client_saved_at" type="BIGINT"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="decklist" columnName="client_saved_at"/>
+    </rollback>
+  </changeSet>
+
 </databaseChangeLog>

@@ -357,7 +357,7 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         mock_service.save_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=[CARD], tasks=ANY
+            LOGGED_USER, tournament_id=30, cards=[CARD], saved_at=None, tasks=ANY
         )
         # The queue FastAPI hands the route, so the downloads run after the response.
         self.assertIsInstance(
@@ -390,6 +390,43 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
         mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_hands_saved_at_over(self, mock_service_cls):
+        """savedAt, the browser clock of the change, reaches the service"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(
+            DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": 1761235200123}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            mock_service.save_my_decklist.call_args.kwargs["saved_at"], 1761235200123
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_refuses_a_bad_saved_at(self, mock_service_cls):
+        """A negative or non-integer savedAt is a 422"""
+        for saved_at in (-1, "ontem", 1.5):
+            with self.subTest(saved_at=saved_at):
+                response = self.client.put(
+                    DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": saved_at}
+                )
+                self.assertEqual(response.status_code, 422)
+
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_submit_ignores_saved_at(self, mock_service_cls):
+        """The send does not take savedAt"""
+        mock_service = service_mock(mock_service_cls, submit_my_decklist=_decklist())
+
+        self.client.post(
+            f"{DECKLIST_URL}/submit", json={"cards": [CARD_BODY], "savedAt": 200}
+        )
+
+        self.assertNotIn("saved_at", mock_service.submit_my_decklist.call_args.kwargs)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_takes_up_to_99_copies(self, mock_service_cls):

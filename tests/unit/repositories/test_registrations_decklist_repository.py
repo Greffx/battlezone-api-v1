@@ -104,7 +104,33 @@ class TestRegistrationsDecklistRepository(RepositoryTestCase):
         self.assertEqual(params["cards"].adapted, [ROW["cards"][0]])
         self.assertIsNone(params["submitted_at"])
         self.assertEqual(params["updated_at"], NOW)
+        self.assertIsNone(params["client_saved_at"])
         self._conn_mock.commit.assert_called_once()
+
+    def test_save_decklist_writes_the_saved_at(self):
+        """The browser clock of the draft goes to client_saved_at"""
+        self._cursor_mock.fetchone.return_value = {**ROW, "client_saved_at": 200}
+
+        result = self.sut.save_decklist(self._decklist(client_saved_at=200))
+
+        self.assertEqual(self._executed(SAVE_DECKLIST)[0]["client_saved_at"], 200)
+        self.assertEqual(result.client_saved_at, 200)
+
+    def test_save_decklist_skips_an_older_draft(self):
+        """The upsert lands only with no stamp on either side or a newer one,
+        keeps the stored stamp on an unstamped write, and the stored row is
+        read back either way (checked against Postgres on 23/10/2026)"""
+        self.assertIn(
+            "client_saved_at = COALESCE(EXCLUDED.client_saved_at, decklist.client_saved_at)",
+            SAVE_DECKLIST,
+        )
+        self.assertIn(
+            """WHERE EXCLUDED.client_saved_at IS NULL
+       OR decklist.client_saved_at IS NULL
+       OR decklist.client_saved_at < EXCLUDED.client_saved_at""",
+            SAVE_DECKLIST,
+        )
+        self.assertIn("client_saved_at", GET_DECKLIST_BY_REGISTRATION)
 
     def test_save_decklist_with_a_status_moves_the_registration_in_one_commit(self):
         """Sending writes the list and confirms the registration together"""

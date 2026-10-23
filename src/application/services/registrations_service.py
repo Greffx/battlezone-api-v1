@@ -518,6 +518,7 @@ class RegistrationsService:
         tournament_id: int,
         *,
         cards: list[DecklistCard],
+        saved_at: Optional[int] = None,
         tasks: Optional[TaskScheduler] = None,
     ) -> Decklist:
         """Save the decklist of the logged-in user as a draft
@@ -529,6 +530,9 @@ class RegistrationsService:
             user (User): logged-in user
             tournament_id (int): tournament id
             cards (list[DecklistCard]): the whole list, replacing the stored one
+            saved_at (Optional[int]): browser clock of the change, in
+                milliseconds; not newer than the stored one, nothing is written
+                and the stored list is answered
             tasks (Optional[TaskScheduler]): queue that downloads the pictures
                 of its cards after the response
         Returns:
@@ -539,7 +543,9 @@ class RegistrationsService:
                 sent (reason `decklist_already_sent`)
             UnprocessableException: a card in a section the game has not
         """
-        return self._write_decklist(user, tournament_id, cards=cards, submit=False, tasks=tasks)
+        return self._write_decklist(
+            user, tournament_id, cards=cards, submit=False, tasks=tasks, saved_at=saved_at
+        )
 
     def submit_my_decklist(
         self,
@@ -579,6 +585,7 @@ class RegistrationsService:
         cards: Optional[list[DecklistCard]],
         submit: bool,
         tasks: Optional[TaskScheduler],
+        saved_at: Optional[int] = None,
     ) -> Decklist:
         """Write the decklist under the locks of its tournament and registration.
 
@@ -592,6 +599,7 @@ class RegistrationsService:
             cards (Optional[list[DecklistCard]]): new list, None keeps the stored one
             submit (bool): whether this sends the list or only saves a draft
             tasks (Optional[TaskScheduler]): queue for the picture downloads
+            saved_at (Optional[int]): browser clock of the draft, None on a send
         Returns:
             Decklist: decklist as stored
         Raises:
@@ -644,6 +652,7 @@ class RegistrationsService:
                     cards=cards,
                     submitted_at=reference if submit else None,
                     updated_at=reference,
+                    client_saved_at=saved_at,
                 ),
                 status=RegistrationStatus.CONFIRMED if confirms else None,
             )

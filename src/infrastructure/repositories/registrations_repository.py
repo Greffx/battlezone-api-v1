@@ -572,11 +572,13 @@ class RegistrationsRepository:
 
         Args:
             decklist (Decklist): list to store; a null `submitted_at` keeps the
-                one already stored
+                one already stored, and a `client_saved_at` not newer than the
+                stored one writes nothing
             status (Optional[RegistrationStatus]): new status of the
                 registration, untouched when omitted
         Returns:
-            Decklist: decklist as stored
+            Decklist: decklist as stored, which is the older one when the
+                write was skipped
         Raises:
             RepositoryException: when a write fails
         """
@@ -591,6 +593,7 @@ class RegistrationsRepository:
                         ),
                         "submitted_at": decklist.submitted_at,
                         "updated_at": decklist.updated_at,
+                        "client_saved_at": decklist.client_saved_at,
                     },
                 )
 

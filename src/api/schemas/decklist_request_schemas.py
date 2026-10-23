@@ -2,6 +2,8 @@
 @module: decklist request schemas
 """
 
+from typing import Optional
+
 from pydantic import Field, model_validator
 
 from api.schemas.common_schemas import ApiModel
@@ -46,3 +48,6 @@ class DecklistRequest(ApiModel):
     """Body that saves or sends a decklist: the whole list, replacing the stored one."""
 
     cards: list[DecklistCardRequest] = Field(max_length=MAX_DECKLIST_ITEMS)
+    # Milliseconds of the browser clock when the change was made. Only the
+    # draft reads it: a save older than the stored one is ignored.
+    saved_at: Optional[int] = Field(default=None, ge=0)

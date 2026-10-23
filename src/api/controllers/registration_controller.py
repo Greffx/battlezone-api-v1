@@ -201,11 +201,13 @@ def put_my_decklist(
 ) -> DecklistResponse:
     """Save the decklist of the logged-in user as a draft, without sending it
 
-    The pictures of its cards are downloaded after the response.
+    The pictures of its cards are downloaded after the response. A save whose
+    `savedAt` is not newer than the stored one writes nothing and answers the
+    stored list: on a slow network an older save can arrive last.
 
     Args:
         tournament_id (int): tournament id
-        body (DecklistRequest): the whole list
+        body (DecklistRequest): the whole list, and when the change was made
         background_tasks (BackgroundTasks): queue that downloads the card pictures
         user (User): logged-in user, resolved from the bearer token
     Returns:
@@ -226,6 +228,7 @@ def put_my_decklist(
             user,
             tournament_id=tournament_id,
             cards=decklist_mapper.to_cards(body),
+            saved_at=body.saved_at,
             tasks=background_tasks,
         )
     )
