@@ -242,7 +242,7 @@ class TestCasualTournamentCoinsE2E(E2ETestCase):
 
     def setUp(self):
         super().setUp()
-        self.tournament_id = self.open_tournament(category="casual", entryFee=0)
+        self.tournament_id = self.open_tournament(category="casual")
         self.registration_id = self.seat_player()
         self.move_to_the_past()
 

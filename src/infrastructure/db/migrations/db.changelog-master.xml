@@ -27,4 +27,5 @@
   <include file="changelogs/020-tournament-cashback.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/021-store-credit.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/022-audit-entry.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/024-plan-free-tournaments.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

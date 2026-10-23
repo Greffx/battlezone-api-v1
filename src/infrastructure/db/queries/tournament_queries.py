@@ -283,58 +283,17 @@ START_TOURNAMENT = """
       AND status = 'open'
 """
 
-# Run by the start, on its cursor and only once START_TOURNAMENT moved the
-# row: whoever had not paid is out, and gets nothing back because nothing was
-# paid. A hold or a payment still inside its deadline goes too — the
-# tournament is being played, and a seat waiting for money is not in it.
-CANCEL_UNPAID_REGISTRATIONS = """
-    UPDATE registration
-    SET status = 'cancelled',
-        held_until = NULL
-    WHERE tournament_id = %(id)s
-      AND status IN ('held', 'awaiting_payment')
-"""
-
-# Run by the start, on its cursor and only once START_TOURNAMENT moved the
-# row: whoever still owes a decklist when the tournament starts is out, and
-# gets the entry fee back as credit at the store of the tournament.
-#
-# One statement and not a read in the service followed by writes, so the rows
-# refunded are exactly the rows cancelled here: a list sent in between a read
-# and the start could not be refunded and then cancelled anyway. The status in
-# the WHERE is the guard of the refund — a cancelled row is never picked again
-# — and the conditional start in front of it is the other: a second start
-# writes nothing and never reaches this. A free tournament cancels and pays
-# nothing, by the entry fee in the WHERE of the insert; the update still runs,
-# because Postgres executes a data-modifying WITH whether or not it is read.
-REFUND_MISSING_DECKLISTS = """
-    WITH cancelled AS (
-        UPDATE registration
-        SET status = 'cancelled',
-            held_until = NULL
-        WHERE tournament_id = %(id)s
-          AND status = 'requires_decklist'
-        RETURNING player_id
-    )
-    INSERT INTO store_credit_entry (
-        company_id,
-        player_id,
-        amount_cents,
-        reason,
-        tournament_id,
-        created_at
-    )
-    SELECT
-        t.company_id,
-        cancelled.player_id,
-        t.entry_fee,
-        %(reason)s,
-        t.id,
-        %(created_at)s
-    FROM cancelled
-    JOIN tournament t
-        ON t.id = %(id)s
-    WHERE t.entry_fee > 0
+# The free tournaments of a store that use up the monthly quota of its plan.
+# A draft counts and a cancelled one does not, which is what makes cancelling
+# give the slot back. The month comes from `now` of the API, the clock the
+# naive created_at was written with.
+COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH = """
+    SELECT COUNT(*) AS total
+    FROM tournament
+    WHERE company_id = %(company_id)s
+      AND entry_fee = 0
+      AND status <> 'cancelled'
+      AND date_trunc('month', created_at) = date_trunc('month', %(now)s::timestamp)
 """
 
 # Taken inside the transaction that claims a seat. Two players clicking at the

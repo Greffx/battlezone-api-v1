@@ -22,5 +22,6 @@ def to_response(plan: Plan) -> PlanResponse:
         price=float(plan.price),
         billing_period=plan.billing_period,
         company_limit=plan.company_limit,
+        free_tournament_limit=plan.free_tournament_limit,
         active=plan.active,
     )

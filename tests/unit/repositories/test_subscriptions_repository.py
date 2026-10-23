@@ -69,6 +69,7 @@ class TestSubscriptionsRepository(RepositoryTestCase):
         result = self.sut.get_by_id(1)
 
         self.assertIsNotNone(result)
+        self.assertEqual(result.plan.free_tournament_limit, 1)
 
         self._cursor_mock.execute.assert_called_once()
 

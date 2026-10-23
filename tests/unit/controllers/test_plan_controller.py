@@ -20,7 +20,7 @@ class TestPlanController(ApiTestCase):
             mock_service_cls,
             list_active=[
                 Plan(id=1, name="Normal", price=Decimal("39.00"), billing_period="monthly",
-                     company_limit=1, active=True),
+                     company_limit=1, free_tournament_limit=2, active=True),
                 Plan(id=3, name="Diamante", price=Decimal("199.00"), billing_period="monthly",
                      company_limit=None, active=True),
             ],
@@ -34,4 +34,6 @@ class TestPlanController(ApiTestCase):
         self.assertEqual(body[0]["companyLimit"], 1)
         self.assertEqual(body[0]["price"], 39.0)
         self.assertIsNone(body[1]["companyLimit"])
+        self.assertEqual(body[0]["freeTournamentLimit"], 2)
+        self.assertIsNone(body[1]["freeTournamentLimit"])
         self.assertEqual(body[1]["billingPeriod"], "monthly")
