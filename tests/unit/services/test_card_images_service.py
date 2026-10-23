@@ -27,6 +27,9 @@ from utils.exceptions.common_exceptions import NotFoundException
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
 WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"0" * 64
+# The first bytes of the Lorcast small picture fetched on 23/10/2026.
+AVIF = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00" + b"0" * 64
+AVIF_SEQUENCE = b"\x00\x00\x00\x20ftypavis\x00\x00\x00\x00" + b"0" * 64
 API_URL = "https://images.ygoprodeck.com/images/cards_small/46986414.jpg"
 
 
@@ -61,11 +64,20 @@ class TestHelpers(TestCase):
         self.assertEqual(detect_extension(JPEG), "jpg")
         self.assertEqual(detect_extension(PNG), "png")
         self.assertEqual(detect_extension(WEBP), "webp")
-        self.assertIsNone(detect_extension(b"\x00\x00\x00\x1cftypavif"))
+        self.assertEqual(detect_extension(AVIF), "avif")
+        self.assertEqual(detect_extension(AVIF_SEQUENCE), "avif")
         self.assertIsNone(detect_extension(b"GIF89a"))
         self.assertIsNone(detect_extension(b"<svg onload=alert(1)>"))
         self.assertIsNone(detect_extension(b"RIFF\x00\x00\x00\x00WAVE"))
         self.assertIsNone(detect_extension(b""))
+
+    def test_detect_extension_of_other_iso_media(self):
+        """An ftyp box of another brand (HEIC, MP4) is not AVIF, and neither is
+        the brand outside the box"""
+        self.assertIsNone(detect_extension(b"\x00\x00\x00\x18ftypheic" + b"0" * 16))
+        self.assertIsNone(detect_extension(b"\x00\x00\x00\x18ftypmp42" + b"0" * 16))
+        self.assertIsNone(detect_extension(b"\x00\x00\x00\x18moovavif" + b"0" * 16))
+        self.assertIsNone(detect_extension(b"ftypavif" + b"0" * 16))
 
     def test_file_stem_keeps_a_safe_id(self):
         """Letters, digits, _ and - are used as they are"""
@@ -169,6 +181,15 @@ class TestCardImagesService(TestCase):
                 CardGame.RIFTBOUND: "cmsassets.rgpub.io",
             },
         )
+
+    def test_download_stores_an_avif(self):
+        """The Lorcana picture, AVIF, is stored as .avif"""
+        self.image_client.download.return_value = AVIF
+
+        self.sut.download_missing(CardGame.YUGIOH, ["46986414"])
+
+        self.assertEqual((self.cards / "yugioh" / "46986414.avif").read_bytes(), AVIF)
+        self.assertEqual(self.sut.find(CardGame.YUGIOH, "46986414").suffix, ".avif")
 
     def test_download_discards_what_is_not_an_image(self):
         """A body that is not JPEG, PNG or WebP is not stored"""

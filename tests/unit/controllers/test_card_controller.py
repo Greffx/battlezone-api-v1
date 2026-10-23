@@ -130,6 +130,25 @@ class TestCardImageRoute(ApiTestCase):
         service.find.assert_called_once_with(game=CardGame.YUGIOH, api_id="46986414")
 
     @patch("api.controllers.card_controller.CardImagesService")
+    def test_get_card_image_types(self, mock_service_cls):
+        """Each stored format is served with its own type, AVIF included"""
+        for extension, media_type in (
+            ("jpg", "image/jpeg"),
+            ("png", "image/png"),
+            ("webp", "image/webp"),
+            ("avif", "image/avif"),
+        ):
+            with self.subTest(extension=extension), TemporaryDirectory() as folder:
+                path = Path(folder) / f"1.{extension}"
+                path.write_bytes(b"0")
+                service_mock(mock_service_cls, find=path)
+
+                response = self.client.get("/cards/lorcana/1/image")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["content-type"], media_type)
+
+    @patch("api.controllers.card_controller.CardImagesService")
     def test_get_card_image_not_stored(self, mock_service_cls):
         """No file answers 404"""
         service_mock(mock_service_cls, find=NotFoundException("Card image not found."))

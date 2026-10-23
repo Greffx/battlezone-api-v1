@@ -12,7 +12,7 @@ from api.schemas.card_request_schemas import CardSearchRequest
 from api.schemas.card_response_schemas import CardResponse
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_game import CardGame
-from application.services.card_images_service import CardImagesService
+from application.services.card_images_service import MEDIA_TYPES, CardImagesService
 from application.services.cards_service import CardsService
 
 # The guard sits on each route instead of the router: the search is logged-in
@@ -63,4 +63,7 @@ def get_card_image(game: CardGame, api_id: str) -> FileResponse:
     Raises:
         NotFoundException: 404 when the picture was not downloaded
     """
-    return FileResponse(CardImagesService().find(game=game, api_id=api_id))
+    path = CardImagesService().find(game=game, api_id=api_id)
+
+    # Said outright: the type table of the machine may not know AVIF.
+    return FileResponse(path, media_type=MEDIA_TYPES[path.suffix[1:]])

@@ -30,10 +30,20 @@ ALLOWED_HOSTS = {
 }
 
 # The extension comes from the first bytes, never from the address or a
-# header: optcgapi serves PNG files labelled image/jpeg.
+# header: optcgapi serves PNG files labelled image/jpeg, and Lorcast serves
+# only AVIF. Each extension is served with its own type.
 # shortcut: the small version each API serves is kept as it is; making them all
 # 300 px WebP needs Pillow, worth it if the disk gets tight.
-EXTENSIONS = ("jpg", "png", "webp")
+MEDIA_TYPES = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "avif": "image/avif",
+}
+EXTENSIONS = tuple(MEDIA_TYPES)
+# AVIF is an ISO media file: a box of type `ftyp` whose major brand says AVIF,
+# a still image (`avif`) or a sequence (`avis`).
+_AVIF_BRANDS = (b"avif", b"avis")
 
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -44,7 +54,7 @@ def detect_extension(content: bytes) -> Optional[str]:
     Args:
         content (bytes): file content
     Returns:
-        Optional[str]: jpg, png or webp; None for anything else
+        Optional[str]: jpg, png, webp or avif; None for anything else
     """
     if content.startswith(b"\xff\xd8\xff"):
         return "jpg"
@@ -54,6 +64,9 @@ def detect_extension(content: bytes) -> Optional[str]:
 
     if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return "webp"
+
+    if content[4:8] == b"ftyp" and content[8:12] in _AVIF_BRANDS:
+        return "avif"
 
     return None
 
@@ -235,7 +248,7 @@ class CardImagesService:
         extension = detect_extension(content)
 
         if not extension:
-            logger.info("Card image of %s %s is not JPEG, PNG or WebP.", game, api_id)
+            logger.info("Card image of %s %s is not JPEG, PNG, WebP or AVIF.", game, api_id)
             return
 
         folder = self._folder / game.value
