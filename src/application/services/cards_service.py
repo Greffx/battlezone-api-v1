@@ -114,7 +114,8 @@ class CardsService:
             list[Card]: up to 60 cards
         Raises:
             BadGatewayException: 502 `card_api_unavailable` when the API of the
-                game failed in every language, for a term never searched in it
+                game failed in a language, for a term never searched in it, and
+                the other languages found nothing
         """
         term = normalize_term(query)
         answers = []
@@ -126,14 +127,16 @@ class CardsService:
             except BadGatewayException as exc:
                 failure = exc
 
-        if not answers:
-            raise failure
-
         joined = {}
 
         # Portuguese comes first, so it is the one kept for a card in both.
         for card in (card for answer in answers for card in answer):
             joined.setdefault(same_card(game, card), card)
+
+        # Nothing found while a language was down is not "no card": the card
+        # may be in the language that failed.
+        if failure and not joined:
+            raise failure
 
         return list(joined.values())[:SEARCH_LIMIT]
 

@@ -285,9 +285,24 @@ class TestCardsServiceInPortuguese(TestCase):
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="mago"), portuguese)
 
-    def test_one_failure_and_nothing_in_the_other(self, unused_now):
-        """An empty answer in one language is an answer: no 502"""
-        self.client.search.side_effect = [requests.ConnectionError("down"), []]
+    def test_one_failure_and_nothing_in_the_other_is_a_502(self, unused_now):
+        """A language down and nothing in the other is an outage, not "no card",
+        whichever language failed"""
+        for answers in (
+            [requests.ConnectionError("down"), []],
+            [[], requests.HTTPError("500")],
+        ):
+            with self.subTest(answers=answers):
+                self.client.search.side_effect = answers
+
+                with self.assertRaises(BadGatewayException) as raised:
+                    self.sut.search(game=CardGame.YUGIOH, query="zzqq")
+
+                self.assertEqual(raised.exception.reason, "card_api_unavailable")
+
+    def test_nothing_in_either_language_with_both_up_is_empty(self, unused_now):
+        """With both languages answering, an empty join is an answer"""
+        self.client.search.side_effect = [[], []]
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
 
