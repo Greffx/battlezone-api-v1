@@ -497,6 +497,26 @@ class TestRegistrationsService(TestCase):
         # Nobody is promoted: the queue keeps waiting until somebody claims.
         self.repo.claim_seat.assert_not_called()
 
+    def test_cancel_own_registration_inside_the_decklist_deadline_tells_nobody(self):
+        """A seat nobody can claim is not announced to the queue"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True,
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration()
+        self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
+
+        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+        self.repo.mark_waitlist_notified.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.tasks.add_task.assert_not_called()
+
     def test_cancel_own_registration_skips_whoever_was_told_recently(self):
         """The anti-spam window keeps a run of drops from mailing the same player"""
         self.repo.get_by_player_and_tournament.return_value = _registration()
@@ -651,6 +671,26 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(claimed["max_players"], MAX_PLAYERS)
         # Fifteen minutes to finish, counted from the moment of the claim.
         self.assertEqual(claimed["held_until"] - claimed["now"], timedelta(minutes=15))
+
+    def test_claim_seat_inside_the_decklist_deadline_is_refused(self):
+        """The seat a list owed let go in the last ten minutes is not for sale,
+        and the player keeps their place in the queue"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True,
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.WAITLISTED
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertIn("decklist deadline", str(refusal.exception.error_message))
+        self.repo.claim_seat.assert_not_called()
+        self.repo.update_status.assert_not_called()
 
     def test_claim_seat_without_a_free_seat(self):
         """Losing the race answers 409 and the player stays in the queue"""

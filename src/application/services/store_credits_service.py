@@ -313,7 +313,7 @@ class StoreCreditsService:
                 the movement belongs to another pair
             ForbiddenException: the store belongs to another organizer
             ConflictException: the movement is not the newest one of the pair,
-                or it is one the close of a tournament wrote
+                or it is one the start or the close of a tournament wrote
             StoreCreditException: the opposite movement would leave the
                 balance negative
         """

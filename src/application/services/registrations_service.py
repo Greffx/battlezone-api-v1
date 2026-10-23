@@ -50,6 +50,9 @@ NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 # says. Started or finished: the decklist refund already ran at the start.
 # Cancelled: it will not happen, and a real charge would bill for nothing.
 _STARTED_REFUSAL = "This tournament has already started and the registration was cancelled."
+_DECKLIST_CLOSED_SIGNUP = (
+    "Registrations for this tournament are closed: the decklist deadline has passed."
+)
 _DECKLIST_CLOSED_REFUSAL = (
     "The decklist deadline of this tournament has passed and the registration "
     "was cancelled."
@@ -115,10 +118,7 @@ class RegistrationsService:
             raise ConflictException("This tournament is not accepting registrations.")
 
         if tournament.decklist_closed():
-            raise ConflictException(
-                "Registrations for this tournament are closed: the decklist "
-                "deadline has passed."
-            )
+            raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
 
         # Asked before get_or_create_by_user, which would hand the organizer
         # the very player profile that keeps the two roles apart.
@@ -254,8 +254,9 @@ class RegistrationsService:
             Registration: registration holding the seat, with its deadline
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the user is not on the waitlist, or somebody
-                else took the last seat first
+            ConflictException: the user is not on the waitlist, the decklist
+                deadline closed the sign-ups, or somebody else took the last
+                seat first
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         registration = self._require_own_registration(user=user, tournament_id=tournament.id)
@@ -264,6 +265,12 @@ class RegistrationsService:
             raise ConflictException("Only a waitlisted player can claim a seat.")
 
         reference = now()
+
+        # The seat a list owed let go in the last minutes is not for sale: the
+        # hold could never be paid, and the player would lose the queue too.
+        if tournament.decklist_closed(reference):
+            raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
+
         held = self._repo.claim_seat(
             registration_id=registration.id,
             tournament_id=tournament.id,
@@ -755,12 +762,18 @@ class RegistrationsService:
         Everybody hears about it instead of one player being promoted, so the
         seat goes to whoever shows up first. Players told recently are skipped:
         a run of cancellations would otherwise mail the same person ten times.
+        Nobody is told inside the decklist deadline, when the seat cannot be
+        claimed.
 
         Args:
             tournament (Tournament): tournament with the free seat
             tasks (TaskScheduler): scheduler that mails the waitlist after the response
         """
         reference = now()
+
+        if tournament.decklist_closed(reference):
+            return
+
         waiting = self._repo.list_waitlisted(tournament_id=tournament.id)
 
         for registration in waiting:
