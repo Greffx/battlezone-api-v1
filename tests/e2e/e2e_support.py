@@ -305,6 +305,24 @@ def _purge_decklists(cur, tournament_id: int) -> None:
     )
 
 
+def _purge_notifications(cur, tournament_id: int) -> None:
+    """Delete the notifications about one tournament: confirmations and open seats.
+
+    They hold no foreign key, so nothing forces them out, and every run used to
+    leave them behind pointing at a tournament already deleted. Matched by
+    equality on the exact link the service writes, never by a pattern: a
+    `LIKE` would reach the notifications of other tournaments.
+
+    Args:
+        cur: open cursor of the purge
+        tournament_id (int): tournament whose notifications go away
+    """
+    cur.execute(
+        "DELETE FROM notification WHERE link = %(link)s",
+        {"link": f"/tournaments/{tournament_id}"},
+    )
+
+
 def purge_tournament(tournament_id: int) -> None:
     """Remove a tournament and everything hanging off it.
 
@@ -325,6 +343,7 @@ def purge_tournament(tournament_id: int) -> None:
     try:
         with connection.cursor() as cur:
             _purge_decklists(cur, tournament_id)
+            _purge_notifications(cur, tournament_id)
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
@@ -360,6 +379,7 @@ def purge_player_registrations(tournament_id: int) -> None:
     try:
         with connection.cursor() as cur:
             _purge_decklists(cur, tournament_id)
+            _purge_notifications(cur, tournament_id)
             cur.execute(
                 "DELETE FROM registration WHERE tournament_id = %(id)s",
                 {"id": tournament_id},
