@@ -1186,6 +1186,17 @@ class TestFreeTournamentQuota(TestCase):
             self.repo.count_free_by_company_in_month.call_args.kwargs["company_id"], 10
         )
 
+    def test_update_paid_to_free_counts_the_month_of_its_creation(self):
+        """A paid draft of last month turned free today counts against last month"""
+        created_at = datetime_utils.now().replace(microsecond=0) - timedelta(days=40)
+        self.repo.get_by_id.return_value = _tournament(entry_fee=4000, created_at=created_at)
+
+        self.sut.update_tournament(ORGANIZER, 30, entry_fee=0)
+
+        self.assertEqual(
+            self.repo.count_free_by_company_in_month.call_args.kwargs["moment"], created_at
+        )
+
     def test_update_of_a_free_tournament_does_not_count_itself(self):
         """Editing a tournament that is already free takes no new slot"""
         self.repo.get_by_id.return_value = _tournament(entry_fee=0)

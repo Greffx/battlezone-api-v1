@@ -308,7 +308,9 @@ class TournamentsService:
         self._validate(tournament, start_must_be_future=True)
 
         if tournament.entry_fee == 0:
-            self._require_free_tournament_quota(company_id=company.id, subscription=subscription)
+            self._require_free_tournament_quota(
+                company_id=company.id, subscription=subscription, moment=now()
+            )
 
         logger.info("Creating tournament for company %s.", company.id)
         return self._repo.create(tournament=tournament)
@@ -462,13 +464,16 @@ class TournamentsService:
         self._validate(updated, start_must_be_future=starts_at is not None)
 
         # Only the move from paid to free takes a slot. The tournament itself
-        # is still paid in the table, so the count already leaves it out.
+        # is still paid in the table, so the count already leaves it out. The
+        # month checked is the one it counts in, that of its created_at: a paid
+        # draft of last month turned free today would otherwise escape both.
         if tournament.entry_fee > 0 and updated.entry_fee == 0:
             self._require_free_tournament_quota(
                 company_id=tournament.company.id,
                 subscription=self._subscriptions_service.get_subscription_by_organizer_id(
                     tournament.company.organizer_id
                 ),
+                moment=tournament.created_at or now(),
             )
 
         logger.info("Updating tournament %s.", tournament_id)
@@ -1128,7 +1133,9 @@ class TournamentsService:
 
         return subscription
 
-    def _require_free_tournament_quota(self, company_id: int, subscription: Subscription) -> None:
+    def _require_free_tournament_quota(
+        self, company_id: int, subscription: Subscription, moment: datetime
+    ) -> None:
         """Refuse one more free tournament when the store used the ones of the month.
 
         Same shape as the company limit of the plan: a None limit is unlimited.
@@ -1138,6 +1145,7 @@ class TournamentsService:
         Args:
             company_id (int): store hosting the free tournament
             subscription (Subscription): subscription of the owner of the store
+            moment (datetime): any moment of the month the tournament counts in
         Raises:
             ConflictException: the free tournaments of the month are used up
         """
@@ -1146,7 +1154,9 @@ class TournamentsService:
         if plan.free_tournament_limit is None:
             return
 
-        used = self._repo.count_free_by_company_in_month(company_id=company_id, moment=now())
+        # shortcut: two creations of the same store in the same second can both
+        # take the last free slot; lock the company row if that ever happens.
+        used = self._repo.count_free_by_company_in_month(company_id=company_id, moment=moment)
 
         if used >= plan.free_tournament_limit:
             raise ConflictException(
