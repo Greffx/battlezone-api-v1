@@ -417,9 +417,10 @@ class TournamentsService:
             Tournament: tournament as stored
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
-            ConflictException: the tournament is no longer editable, or it goes
-                from paid to free and the store already used the free
-                tournaments of the month
+            ConflictException: the tournament is no longer editable, the
+                entry fee or the decklist requirement changes after the
+                registrations opened, or it goes from paid to free and the
+                store already used the free tournaments of the month
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own

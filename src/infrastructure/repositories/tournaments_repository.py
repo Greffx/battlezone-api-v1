@@ -20,6 +20,7 @@ from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
+    CANCEL_UNPAID_REGISTRATIONS,
     COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
