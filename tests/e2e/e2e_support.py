@@ -8,6 +8,7 @@ touches the database has to skip there instead of failing. Everything in here
 exists to make that decision once and to give each test a clean slate.
 """
 
+import gc
 import os
 import unittest
 from datetime import datetime, timedelta
@@ -963,6 +964,10 @@ class E2ETestCase(TestCase):
     snapshots_players = False
 
     def setUp(self):
+        # shortcut: each request leaves its repositories' connections open until
+        # garbage collection, and a full run reached Postgres' 100 clients; drop
+        # this once the API closes its connections per request.
+        self.addCleanup(gc.collect)
         self.client = TestClient(app)
         self.organizer = auth_header(ORGANIZER_EMAIL)
         self.player = auth_header(PLAYER_EMAIL)
