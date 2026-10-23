@@ -33,7 +33,8 @@ class CardsRepository:
         self._conn = connection or DbUtils.connect()
 
     def get(self, game: CardGame, api_id: str) -> Optional[Card]:
-        """A stored card of a game by its id on the API
+        """A stored card of a game by its id on the API, the Portuguese one
+        first where both languages are stored
 
         Args:
             game (CardGame): game of the card
@@ -53,12 +54,13 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while reading card: {exc}") from exc
 
-    def get_searched_at(self, game: CardGame, term: str) -> Optional[datetime]:
-        """When a term was last searched on the API of the game
+    def get_searched_at(self, game: CardGame, term: str, lang: str) -> Optional[datetime]:
+        """When a term was last searched on the API of the game, in a language
 
         Args:
             game (CardGame): game of the search
             term (str): normalized term
+            lang (str): language of the search
         Returns:
             Optional[datetime]: moment of the last search, None if never
         Raises:
@@ -66,7 +68,9 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(GET_CARD_SEARCH, {"game": game.value, "term": term})
+                cur.execute(
+                    GET_CARD_SEARCH, {"game": game.value, "term": term, "lang": lang}
+                )
                 row = cur.fetchone()
 
                 return row["searched_at"] if row else None
@@ -74,12 +78,16 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while reading card search: {exc}") from exc
 
-    def list_by_name(self, game: CardGame, term: str, *, limit: int) -> list[Card]:
-        """Stored cards of a game whose name contains the term, any case
+    def list_by_name(
+        self, game: CardGame, term: str, lang: str, *, limit: int
+    ) -> list[Card]:
+        """Stored cards of a game and language whose name contains the term,
+        with no regard to case or accents
 
         Args:
             game (CardGame): game of the search
             term (str): normalized term
+            lang (str): language of the names
             limit (int): most cards to answer
         Returns:
             list[Card]: cards found, by name
@@ -90,7 +98,12 @@ class CardsRepository:
             with self._conn.cursor() as cur:
                 cur.execute(
                     LIST_CARDS_BY_NAME,
-                    {"game": game.value, "term": _escape_like(term), "limit": limit},
+                    {
+                        "game": game.value,
+                        "term": _escape_like(term),
+                        "lang": lang,
+                        "limit": limit,
+                    },
                 )
 
                 return [Card.model_validate(row) for row in cur.fetchall()]
@@ -99,7 +112,13 @@ class CardsRepository:
             raise RepositoryException(f"Error while listing cards by name: {exc}") from exc
 
     def save_search(
-        self, game: CardGame, term: str, cards: list[Card], *, searched_at: datetime
+        self,
+        game: CardGame,
+        term: str,
+        lang: str,
+        cards: list[Card],
+        *,
+        searched_at: datetime,
     ) -> None:
         """Store what the API answered for a term, and remember the term
 
@@ -108,7 +127,9 @@ class CardsRepository:
         Args:
             game (CardGame): game of the search
             term (str): normalized term
-            cards (list[Card]): cards the API answered, upserted by (game, api_id)
+            lang (str): language of the search
+            cards (list[Card]): cards the API answered, upserted by
+                (game, api_id, lang)
             searched_at (datetime): moment of the search, also the fetch moment
         Raises:
             RepositoryException: when a write fails
@@ -125,13 +146,19 @@ class CardsRepository:
                             "image_url": card.image_url,
                             "type": card.type,
                             "set_name": card.set_name,
+                            "lang": card.lang,
                             "fetched_at": searched_at,
                         },
                     )
 
                 cur.execute(
                     UPSERT_CARD_SEARCH,
-                    {"game": game.value, "term": term, "searched_at": searched_at},
+                    {
+                        "game": game.value,
+                        "term": term,
+                        "lang": lang,
+                        "searched_at": searched_at,
+                    },
                 )
                 self._conn.commit()
         except Exception as exc:

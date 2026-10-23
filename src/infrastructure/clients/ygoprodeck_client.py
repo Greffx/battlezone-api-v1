@@ -35,19 +35,28 @@ class YgoprodeckClient:
     def __init__(self):
         self._base_url = "https://db.ygoprodeck.com/api/v7/cardinfo.php"
 
-    def search(self, query: str) -> list[Card]:
+    def search(self, query: str, lang: str = "en") -> list[Card]:
         """Search Yu-Gi-Oh! cards whose name contains the term
+
+        In Portuguese only the name changes: the id is the same and the picture
+        stays the one of the English edition.
 
         Args:
             query (str): search term
+            lang (str): "pt" or "en"
         Returns:
             list[Card]: up to 60 cards, empty when none matches
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
+        params = {"fname": query, "num": 60, "offset": 0}
+
+        if lang != "en":
+            params["language"] = lang
+
         response = requests.get(
             self._base_url,
-            params={"fname": query, "num": 60, "offset": 0},
+            params=params,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
@@ -57,4 +66,4 @@ class YgoprodeckClient:
 
         response.raise_for_status()
 
-        return to_cards(CardGame.YUGIOH, response.json()["data"], _translate)
+        return to_cards(CardGame.YUGIOH, response.json()["data"], _translate, lang=lang)

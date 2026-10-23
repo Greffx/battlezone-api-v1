@@ -37,12 +37,16 @@ API_IDS = ["e2e-zz-1", "e2e-zz-2", "e2e-zz-3"]
 YGO_GET = "infrastructure.clients.ygoprodeck_client.requests.get"
 
 
-def _seed(term: str, *, days_ago: int) -> None:
+def _seed(term: str, *, days_ago: int, lang: str = "pt", cards: bool = True) -> None:
     """Remember a term and two cards whose names contain it.
+
+    Yu-Gi-Oh! is searched in Portuguese first, so that is the default language.
 
     Args:
         term (str): normalized term
         days_ago (int): how long ago it was searched
+        lang (str): language of the search and of the cards
+        cards (bool): whether to store the two cards, or only the term
     """
     moment = datetime_utils.now() - timedelta(days=days_ago)
     connection = DbUtils.connect()
@@ -50,18 +54,20 @@ def _seed(term: str, *, days_ago: int) -> None:
     try:
         with connection.cursor() as cur:
             cur.execute(
-                "INSERT INTO card_search (game, term, searched_at) "
-                "VALUES (%(game)s, %(term)s, %(at)s)",
-                {"game": GAME, "term": term, "at": moment},
+                "INSERT INTO card_search (game, term, lang, searched_at) "
+                "VALUES (%(game)s, %(term)s, %(lang)s, %(at)s)",
+                {"game": GAME, "term": term, "lang": lang, "at": moment},
             )
-            for api_id, name in ((API_IDS[0], f"Card {term.upper()} A"),
-                                 (API_IDS[1], f"card {term} b")):
+            seeded = ((API_IDS[0], f"Card {term.upper()} A"), (API_IDS[1], f"card {term} b"))
+            for api_id, name in seeded if cards else ():
                 cur.execute(
-                    "INSERT INTO card (game, api_id, name, image_url, type, set_name, fetched_at) "
+                    "INSERT INTO card "
+                    "(game, api_id, name, image_url, type, set_name, lang, fetched_at) "
                     "VALUES (%(game)s, %(api_id)s, %(name)s, %(image)s, 'Spell Card', 'E2E', "
-                    "%(at)s)",
+                    "%(lang)s, %(at)s)",
                     {
                         "game": GAME,
+                        "lang": lang,
                         "api_id": api_id,
                         "name": name,
                         "image": f"https://images.ygoprodeck.com/images/cards_small/{api_id}.jpg",
@@ -162,6 +168,19 @@ class TestCardSearchE2E(TestCase):
         )
         mock_get.assert_not_called()
 
+    @patch(YGO_GET, side_effect=AssertionError("the card API must not be called"))
+    def test_nothing_in_portuguese_falls_back_to_english(self, mock_get):
+        """A fresh Portuguese term with no card, and the English one with cards,
+        answers the English cards without calling the API"""
+        _seed(FRESH_TERM, days_ago=1, lang="pt", cards=False)
+        _seed(FRESH_TERM, days_ago=1, lang="en")
+
+        response = self._search(FRESH_TERM)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(sorted(card["apiId"] for card in response.json()), API_IDS[:2])
+        mock_get.assert_not_called()
+
     @patch(YGO_GET, side_effect=requests.ConnectionError("down"))
     def test_stale_term_with_the_api_down_answers_from_the_database(self, mock_get):
         """A term past 30 days tries the API, and its outage falls back to what is stored"""
@@ -191,9 +210,9 @@ class TestCardSearchE2E(TestCase):
 
     @patch(YGO_GET)
     def test_new_term_is_stored_once_and_then_answered_from_the_database(self, mock_get):
-        """The first search stores what the API answered; the second one does not
-        call the API; an expired term searched again updates the card instead of
-        duplicating it"""
+        """The first search stores what the API answered in Portuguese; the second
+        one does not call the API; an expired term searched again updates the
+        card instead of duplicating it"""
         mock_get.return_value = _api_answer((API_IDS[2], f"Card {NEW_TERM}"))
 
         first = self._search(NEW_TERM)
@@ -203,6 +222,7 @@ class TestCardSearchE2E(TestCase):
         self.assertEqual([card["apiId"] for card in first.json()], [API_IDS[2]])
         self.assertEqual(second.json(), first.json())
         mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args.kwargs["params"]["language"], "pt")
 
         connection = DbUtils.connect()
         try:
@@ -223,7 +243,8 @@ class TestCardSearchE2E(TestCase):
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual(
             _count(
-                "SELECT COUNT(*) AS total FROM card WHERE game = %(g)s AND api_id = %(a)s",
+                "SELECT COUNT(*) AS total FROM card "
+                "WHERE game = %(g)s AND api_id = %(a)s AND lang = 'pt'",
                 {"g": GAME, "a": API_IDS[2]},
             ),
             1,

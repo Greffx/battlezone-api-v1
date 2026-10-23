@@ -28,25 +28,44 @@ def _translate(card: dict) -> dict:
     }
 
 
+def _translate_printed(card: dict) -> dict:
+    """A Portuguese printing: the printed name, and the id of that printing."""
+    face = (card.get("card_faces") or [{}])[0]
+
+    return {
+        **_translate(card),
+        "name": card.get("printed_name") or face.get("printed_name") or card["name"],
+    }
+
+
 class ScryfallClient:
     """Scryfall client, the card API of Magic"""
 
     def __init__(self):
         self._base_url = "https://api.scryfall.com/cards/search"
 
-    def search(self, query: str) -> list[Card]:
+    def search(self, query: str, lang: str = "en") -> list[Card]:
         """Search Magic cards by name
+
+        In Portuguese, only the printings in Portuguese, by their printed name;
+        each printing has an id of its own, which is the one kept.
 
         Args:
             query (str): search term
+            lang (str): "pt" or "en"
         Returns:
             list[Card]: cards found, empty when none matches
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
+        params = {"q": query}
+
+        if lang != "en":
+            params = {"q": f"lang:{lang} {query}", "include_multilingual": "true"}
+
         response = requests.get(
             self._base_url,
-            params={"q": query},
+            params=params,
             headers={"Accept": "application/json"},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
@@ -57,4 +76,9 @@ class ScryfallClient:
 
         response.raise_for_status()
 
-        return to_cards(CardGame.MAGIC, response.json()["data"], _translate)
+        return to_cards(
+            CardGame.MAGIC,
+            response.json()["data"],
+            _translate if lang == "en" else _translate_printed,
+            lang=lang,
+        )

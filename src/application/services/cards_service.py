@@ -28,6 +28,16 @@ SEARCH_LIMIT = 60
 # refreshing per set if that gets in the way.
 SEARCH_FRESH_FOR = timedelta(days=30)
 
+# The games printed in Portuguese whose API has the Portuguese names, searched
+# in Portuguese first and in English when that finds nothing — whoever types
+# "Dark Magician" still finds the card. The others are searched in English.
+LANGUAGES = {
+    CardGame.POKEMON: ("pt", "en"),
+    CardGame.MAGIC: ("pt", "en"),
+    CardGame.YUGIOH: ("pt", "en"),
+}
+ENGLISH_ONLY = ("en",)
+
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 
@@ -71,6 +81,9 @@ class CardsService:
     def search(self, game: CardGame, query: str) -> list[Card]:
         """Search the cards of a game by name
 
+        In Portuguese first where the game has it, then in English when that
+        finds nothing; each language is remembered on its own.
+
         Args:
             game (CardGame): game of the tournament
             query (str): term as the player typed it
@@ -81,28 +94,54 @@ class CardsService:
                 game failed and the term was never searched before
         """
         term = normalize_term(query)
-        searched_at = self._repo.get_searched_at(game, term)
+        cards = []
+
+        for lang in LANGUAGES.get(game, ENGLISH_ONLY):
+            cards = self._search_in(game, term, lang)
+
+            if cards:
+                break
+
+        return cards
+
+    def _search_in(self, game: CardGame, term: str, lang: str) -> list[Card]:
+        """Search one language: from the database for a fresh term, otherwise
+        on the API, storing what it answers
+
+        Args:
+            game (CardGame): game of the tournament
+            term (str): normalized term
+            lang (str): language of the search
+        Returns:
+            list[Card]: up to 60 cards
+        Raises:
+            BadGatewayException: 502 `card_api_unavailable` when the API failed
+                and the term was never searched in this language
+        """
+        searched_at = self._repo.get_searched_at(game, term, lang)
         moment = datetime_utils.now()
 
         if searched_at and moment - searched_at < SEARCH_FRESH_FOR:
-            return self._repo.list_by_name(game, term, limit=SEARCH_LIMIT)
+            return self._repo.list_by_name(game, term, lang, limit=SEARCH_LIMIT)
+
+        client = self._clients[game]
 
         try:
-            cards = self._clients[game].search(term)
+            cards = client.search(term) if lang == "en" else client.search(term, lang=lang)
         except _API_ERRORS as exc:
-            logger.error("The card API of %s failed for %r: %s", game, term, exc)
+            logger.error("The card API of %s failed for %r (%s): %s", game, term, lang, exc)
 
             # An old answer beats no answer: the term was searched before, so
             # what is stored is what the API said then.
             if searched_at:
-                return self._repo.list_by_name(game, term, limit=SEARCH_LIMIT)
+                return self._repo.list_by_name(game, term, lang, limit=SEARCH_LIMIT)
 
             raise BadGatewayException(
                 "The card search of this game is unavailable. Try again later.",
                 reason="card_api_unavailable",
             ) from exc
 
-        logger.info("Storing %d %s cards for the term %r.", len(cards), game, term)
-        self._repo.save_search(game, term, cards, searched_at=moment)
+        logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, term, lang)
+        self._repo.save_search(game, term, lang, cards, searched_at=moment)
 
         return cards[:SEARCH_LIMIT]

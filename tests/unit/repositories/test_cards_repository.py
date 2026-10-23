@@ -28,14 +28,16 @@ ROW = {
     "image_url": "https://cards.scryfall.io/normal/s1.jpg",
     "type": "Instant",
     "set_name": "Alpha",
+    "lang": "en",
     "fetched_at": SEARCHED_AT,
 }
 
 
-def _card(api_id: str) -> Card:
+def _card(api_id: str, lang: str = "en") -> Card:
     """A Magic card."""
     return Card(
         game=CardGame.MAGIC,
+        lang=lang,
         api_id=api_id,
         name="Shock",
         image_url=f"https://cards.scryfall.io/normal/{api_id}.jpg",
@@ -59,6 +61,9 @@ class TestCardsRepository(RepositoryTestCase):
             self._executed(GET_CARD),
             [{"game": "magic", "api_id": "s1"}, {"game": "magic", "api_id": "s2"}],
         )
+        # The same id can be stored in both languages: the Portuguese one wins.
+        self.assertIn("ORDER BY lang = 'pt' DESC", GET_CARD)
+        self.assertIn("LIMIT 1", GET_CARD)
 
     def test_get_when_the_query_fails(self):
         """A database error becomes a RepositoryException"""
@@ -71,45 +76,58 @@ class TestCardsRepository(RepositoryTestCase):
         """The moment of the last search of the term in that game"""
         self._cursor_mock.fetchone.return_value = {"searched_at": SEARCHED_AT}
 
-        self.assertEqual(self.sut.get_searched_at(CardGame.MAGIC, "shock"), SEARCHED_AT)
-        self.assertEqual(self._executed(GET_CARD_SEARCH), [{"game": "magic", "term": "shock"}])
+        self.assertEqual(
+            self.sut.get_searched_at(CardGame.MAGIC, "shock", "pt"), SEARCHED_AT
+        )
+        self.assertEqual(
+            self._executed(GET_CARD_SEARCH), [{"game": "magic", "term": "shock", "lang": "pt"}]
+        )
+        self.assertIn("AND lang = %(lang)s", GET_CARD_SEARCH)
 
     def test_get_searched_at_of_a_new_term(self):
         """A term never searched answers None"""
         self._cursor_mock.fetchone.return_value = None
 
-        self.assertIsNone(self.sut.get_searched_at(CardGame.MAGIC, "shock"))
+        self.assertIsNone(self.sut.get_searched_at(CardGame.MAGIC, "shock", "en"))
 
     def test_get_searched_at_when_the_query_fails(self):
         """A database error becomes a RepositoryException"""
         self._cursor_mock.execute.side_effect = Exception("boom")
 
         with self.assertRaises(RepositoryException):
-            self.sut.get_searched_at(CardGame.MAGIC, "shock")
+            self.sut.get_searched_at(CardGame.MAGIC, "shock", "en")
 
     def test_list_by_name(self):
-        """Cards of the game by name, with the LIKE wildcards of the term escaped"""
+        """Cards of the game and language by name, with the LIKE wildcards of
+        the term escaped, matched with no regard to case or accents"""
         self._cursor_mock.fetchall.return_value = [ROW]
 
-        cards = self.sut.list_by_name(CardGame.MAGIC, r"100%_\x", limit=60)
+        cards = self.sut.list_by_name(CardGame.MAGIC, r"100%_\x", "pt", limit=60)
 
         self.assertEqual(cards, [Card.model_validate(ROW)])
         self.assertEqual(
             self._executed(LIST_CARDS_BY_NAME),
-            [{"game": "magic", "term": r"100\%\_\\x", "limit": 60}],
+            [{"game": "magic", "term": r"100\%\_\\x", "lang": "pt", "limit": 60}],
         )
+        self.assertIn("AND lang = %(lang)s", LIST_CARDS_BY_NAME)
+        self.assertIn("lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ", LIST_CARDS_BY_NAME)
+        self.assertIn("lower(translate(%(term)s, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
 
     def test_list_by_name_when_the_query_fails(self):
         """A database error becomes a RepositoryException"""
         self._cursor_mock.execute.side_effect = Exception("boom")
 
         with self.assertRaises(RepositoryException):
-            self.sut.list_by_name(CardGame.MAGIC, "shock", limit=60)
+            self.sut.list_by_name(CardGame.MAGIC, "shock", "en", limit=60)
 
     def test_save_search(self):
         """Each card is upserted, then the term, in one commit"""
         self.sut.save_search(
-            CardGame.MAGIC, "shock", [_card("s1"), _card("s2")], searched_at=SEARCHED_AT
+            CardGame.MAGIC,
+            "shock",
+            "pt",
+            [_card("s1", lang="pt"), _card("s2", lang="pt")],
+            searched_at=SEARCHED_AT,
         )
 
         self.assertEqual(self._queries(), [UPSERT_CARD, UPSERT_CARD, UPSERT_CARD_SEARCH])
@@ -122,20 +140,21 @@ class TestCardsRepository(RepositoryTestCase):
                 "image_url": "https://cards.scryfall.io/normal/s1.jpg",
                 "type": "Instant",
                 "set_name": "Alpha",
+                "lang": "pt",
                 "fetched_at": SEARCHED_AT,
             },
         )
         self.assertEqual(
             self._executed(UPSERT_CARD_SEARCH),
-            [{"game": "magic", "term": "shock", "searched_at": SEARCHED_AT}],
+            [{"game": "magic", "term": "shock", "lang": "pt", "searched_at": SEARCHED_AT}],
         )
         self._conn_mock.commit.assert_called_once()
         self._conn_mock.rollback.assert_not_called()
 
     def test_upsert_does_not_duplicate(self):
         """The writes update on the unique keys instead of inserting a second row"""
-        self.assertIn("ON CONFLICT (game, api_id) DO UPDATE", UPSERT_CARD)
-        self.assertIn("ON CONFLICT (game, term) DO UPDATE", UPSERT_CARD_SEARCH)
+        self.assertIn("ON CONFLICT (game, api_id, lang) DO UPDATE", UPSERT_CARD)
+        self.assertIn("ON CONFLICT (game, term, lang) DO UPDATE", UPSERT_CARD_SEARCH)
 
     def test_save_search_when_a_write_fails(self):
         """A failed write rolls back, so the term is never remembered without its cards"""
@@ -143,7 +162,11 @@ class TestCardsRepository(RepositoryTestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.save_search(
-                CardGame.MAGIC, "shock", [_card("s1"), _card("s2")], searched_at=SEARCHED_AT
+                CardGame.MAGIC,
+                "shock",
+                "en",
+                [_card("s1"), _card("s2")],
+                searched_at=SEARCHED_AT,
             )
 
         self._conn_mock.rollback.assert_called_once()

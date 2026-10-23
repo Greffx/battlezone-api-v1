@@ -4,38 +4,39 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
-from application.services.cards_service import CardsService, normalize_term
+from application.services.cards_service import LANGUAGES, CardsService, normalize_term
 from utils.exceptions.common_exceptions import BadGatewayException
 
 NOW = datetime(2026, 10, 23, 12, 0)
 
 
-def _card(api_id: str, name: str = "Dark Magician") -> Card:
-    """A Yu-Gi-Oh! card with a valid image."""
+def _card(api_id: str, name: str = "Elsa - Concerned Sister", lang: str = "en") -> Card:
+    """A card with a valid image."""
     return Card(
-        game=CardGame.YUGIOH,
+        game=CardGame.LORCANA,
         api_id=api_id,
         name=name,
-        image_url=f"https://images.ygoprodeck.com/images/cards_small/{api_id}.jpg",
-        type="Normal Monster",
-        set_name="2016 Mega-Tins",
+        image_url=f"https://cards.lorcast.io/card/digital/small/{api_id}.avif",
+        type="Character",
+        set_name="Winterspell",
+        lang=lang,
     )
 
 
 @patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
 class TestCardsService(TestCase):
-    """Test CardsService class"""
+    """The cache of one language, on a game searched in English only"""
 
     def setUp(self):
         self.repo = MagicMock()
         self.client = MagicMock()
-        self.sut = CardsService(repo=self.repo, clients={CardGame.YUGIOH: self.client})
+        self.sut = CardsService(repo=self.repo, clients={CardGame.LORCANA: self.client})
         self.stored = [_card("1")]
         self.repo.list_by_name.return_value = self.stored
 
@@ -44,26 +45,26 @@ class TestCardsService(TestCase):
         never calls the API"""
         self.repo.get_searched_at.return_value = NOW - timedelta(days=29, hours=23)
 
-        result = self.sut.search(game=CardGame.YUGIOH, query="Dark")
+        result = self.sut.search(game=CardGame.LORCANA, query="Elsa")
 
         self.assertEqual(result, self.stored)
         self.client.search.assert_not_called()
         self.repo.save_search.assert_not_called()
-        self.repo.list_by_name.assert_called_once_with(CardGame.YUGIOH, "dark", limit=60)
+        self.repo.list_by_name.assert_called_once_with(CardGame.LORCANA, "elsa", "en", limit=60)
 
     def test_search_of_a_new_term(self, _now):
         """A term never searched calls the API, stores the cards and the term, and
         answers what the API brought"""
         self.repo.get_searched_at.return_value = None
-        fetched = [_card("46986414"), _card("38033121", "Dark Magician Girl")]
+        fetched = [_card("a1"), _card("a2", "Elsa - Snow Queen")]
         self.client.search.return_value = fetched
 
-        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+        result = self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.assertEqual(result, fetched)
-        self.client.search.assert_called_once_with("dark magician")
+        self.client.search.assert_called_once_with("elsa")
         self.repo.save_search.assert_called_once_with(
-            CardGame.YUGIOH, "dark magician", fetched, searched_at=NOW
+            CardGame.LORCANA, "elsa", "en", fetched, searched_at=NOW
         )
         self.repo.list_by_name.assert_not_called()
 
@@ -72,10 +73,10 @@ class TestCardsService(TestCase):
         self.repo.get_searched_at.return_value = NOW - timedelta(days=30)
         self.client.search.return_value = [_card("2")]
 
-        result = self.sut.search(game=CardGame.YUGIOH, query="dark")
+        result = self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.assertEqual([card.api_id for card in result], ["2"])
-        self.client.search.assert_called_once_with("dark")
+        self.client.search.assert_called_once_with("elsa")
         self.repo.save_search.assert_called_once()
 
     def test_search_answers_at_most_60(self, _now):
@@ -84,10 +85,10 @@ class TestCardsService(TestCase):
         fetched = [_card(str(index)) for index in range(243)]
         self.client.search.return_value = fetched
 
-        result = self.sut.search(game=CardGame.YUGIOH, query="dark")
+        result = self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.assertEqual(result, fetched[:60])
-        self.assertEqual(len(self.repo.save_search.call_args.args[2]), 243)
+        self.assertEqual(len(self.repo.save_search.call_args.args[3]), 243)
 
     def test_search_of_an_old_term_when_the_api_is_down(self, _now):
         """An expired term answers from the database instead of failing, and
@@ -95,7 +96,7 @@ class TestCardsService(TestCase):
         self.repo.get_searched_at.return_value = NOW - timedelta(days=90)
         self.client.search.side_effect = requests.ConnectionError("down")
 
-        result = self.sut.search(game=CardGame.YUGIOH, query="dark")
+        result = self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.assertEqual(result, self.stored)
         self.repo.save_search.assert_not_called()
@@ -107,7 +108,7 @@ class TestCardsService(TestCase):
         self.client.search.side_effect = requests.HTTPError("500")
 
         with self.assertRaises(BadGatewayException) as raised:
-            self.sut.search(game=CardGame.YUGIOH, query="dark")
+            self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.assertEqual(raised.exception.status_code, 502)
         self.assertEqual(raised.exception.reason, "card_api_unavailable")
@@ -123,7 +124,7 @@ class TestCardsService(TestCase):
                 self.client.search.side_effect = error
 
                 with self.assertRaises(BadGatewayException):
-                    self.sut.search(game=CardGame.YUGIOH, query="dark")
+                    self.sut.search(game=CardGame.LORCANA, query="elsa")
 
         self.repo.save_search.assert_not_called()
 
@@ -132,20 +133,112 @@ class TestCardsService(TestCase):
         self.repo.get_searched_at.return_value = None
         self.client.search.return_value = []
 
-        self.sut.search(game=CardGame.YUGIOH, query="  Dark Magician ")
+        self.sut.search(game=CardGame.LORCANA, query="  Elsa Snow ")
 
-        self.repo.get_searched_at.assert_called_once_with(CardGame.YUGIOH, "dark magician")
-        self.client.search.assert_called_once_with("dark magician")
-        self.assertEqual(self.repo.save_search.call_args.args[1], "dark magician")
+        self.repo.get_searched_at.assert_called_once_with(CardGame.LORCANA, "elsa snow", "en")
+        self.client.search.assert_called_once_with("elsa snow")
+        self.assertEqual(self.repo.save_search.call_args.args[1], "elsa snow")
 
     def test_search_of_a_term_with_no_card(self, _now):
         """An empty answer is remembered too, so the API is not asked again"""
         self.repo.get_searched_at.return_value = None
         self.client.search.return_value = []
 
-        self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
+        self.assertEqual(self.sut.search(game=CardGame.LORCANA, query="zzqq"), [])
         self.repo.save_search.assert_called_once_with(
-            CardGame.YUGIOH, "zzqq", [], searched_at=NOW
+            CardGame.LORCANA, "zzqq", "en", [], searched_at=NOW
+        )
+
+
+@patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
+class TestCardsServiceInPortuguese(TestCase):
+    """Pokémon, Magic and Yu-Gi-Oh!: Portuguese first, English when it finds nothing"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.client = MagicMock()
+        self.sut = CardsService(repo=self.repo, clients={CardGame.YUGIOH: self.client})
+        self.repo.get_searched_at.return_value = None
+
+    def test_portuguese_answers_first(self, _now):
+        """A Portuguese answer is stored under pt and English is never asked"""
+        portuguese = [_card("99789342", "Cortina de Mago Negro", "pt")]
+        self.client.search.return_value = portuguese
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="Mago Negro")
+
+        self.assertEqual(result, portuguese)
+        self.client.search.assert_called_once_with("mago negro", lang="pt")
+        self.repo.save_search.assert_called_once_with(
+            CardGame.YUGIOH, "mago negro", "pt", portuguese, searched_at=NOW
+        )
+
+    def test_nothing_in_portuguese_falls_back_to_english(self, _now):
+        """No Portuguese card: the term is remembered empty under pt and
+        searched in English, which answers"""
+        english = [_card("46986414", "Dark Magician")]
+        self.client.search.side_effect = [[], english]
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual(result, english)
+        self.assertEqual(
+            self.client.search.call_args_list,
+            [call("dark magician", lang="pt"), call("dark magician")],
+        )
+        self.assertEqual(
+            self.repo.save_search.call_args_list,
+            [
+                call(CardGame.YUGIOH, "dark magician", "pt", [], searched_at=NOW),
+                call(CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW),
+            ],
+        )
+
+    def test_the_cache_key_carries_the_language(self, _now):
+        """A fresh pt term with no stored card falls back to the fresh en term,
+        and neither calls the API"""
+        self.repo.get_searched_at.return_value = NOW - timedelta(days=1)
+        english = [_card("46986414", "Dark Magician")]
+        self.repo.list_by_name.side_effect = [[], english]
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual(result, english)
+        self.assertEqual(
+            self.repo.get_searched_at.call_args_list,
+            [
+                call(CardGame.YUGIOH, "dark magician", "pt"),
+                call(CardGame.YUGIOH, "dark magician", "en"),
+            ],
+        )
+        self.assertEqual(
+            self.repo.list_by_name.call_args_list,
+            [
+                call(CardGame.YUGIOH, "dark magician", "pt", limit=60),
+                call(CardGame.YUGIOH, "dark magician", "en", limit=60),
+            ],
+        )
+        self.client.search.assert_not_called()
+
+    def test_nothing_in_either_language(self, _now):
+        """Both empty: an empty answer, both remembered"""
+        self.client.search.return_value = []
+
+        self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
+        self.assertEqual(self.repo.save_search.call_count, 2)
+
+    def test_languages_per_game(self, _now):
+        """Portuguese only where the game is printed in it and the API has it"""
+        self.assertEqual(
+            {game: LANGUAGES.get(game, ("en",)) for game in CardGame},
+            {
+                CardGame.POKEMON: ("pt", "en"),
+                CardGame.MAGIC: ("pt", "en"),
+                CardGame.YUGIOH: ("pt", "en"),
+                CardGame.LORCANA: ("en",),
+                CardGame.ONE_PIECE: ("en",),
+                CardGame.RIFTBOUND: ("en",),
+            },
         )
 
 

@@ -24,4 +24,7 @@ class Card(BaseModel):
     image_url: str
     type: str
     set_name: str
+    # Language of the name: "pt" where the game is printed in Portuguese and the
+    # API has it, "en" otherwise.
+    lang: str = "en"
     fetched_at: Optional[datetime] = None

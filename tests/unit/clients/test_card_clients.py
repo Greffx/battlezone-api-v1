@@ -101,6 +101,53 @@ class TestScryfallClient(TestCase):
         self.assertEqual(kwargs["timeout"], 10)
 
     @patch("infrastructure.clients.scryfall_client.requests.get")
+    def test_search_in_portuguese(self, mock_get):
+        """Only Portuguese printings, by their printed name and the id of that
+        printing; a face carries the printed name of a two-faced card"""
+        printed = {
+            "id": "416352d6-bc39-4881-9b85-cf08b98bf473",
+            "lang": "pt",
+            "name": "Barbed Lightning",
+            "printed_name": "Relâmpago Farpado",
+            "type_line": "Instant",
+            "set_name": "Darksteel",
+            "image_uris": {"normal": "https://cards.scryfall.io/normal/front/4/1/4163.jpg"},
+        }
+        faced = {
+            **self.BOLT,
+            "card_faces": [
+                {**self.BOLT["card_faces"][0], "printed_name": "Emérito do Conflito"},
+                self.BOLT["card_faces"][1],
+            ],
+        }
+        mock_get.return_value = _response(200, {"data": [printed, faced]})
+
+        cards = ScryfallClient().search("relampago", lang="pt")
+
+        self.assertEqual(
+            [(card.api_id, card.name, card.lang) for card in cards],
+            [
+                ("416352d6-bc39-4881-9b85-cf08b98bf473", "Relâmpago Farpado", "pt"),
+                (self.BOLT["id"], "Emérito do Conflito", "pt"),
+            ],
+        )
+        self.assertEqual(cards[0].image_url, "https://cards.scryfall.io/normal/front/4/1/4163.jpg")
+        self.assertEqual(
+            mock_get.call_args.kwargs["params"],
+            {"q": "lang:pt relampago", "include_multilingual": "true"},
+        )
+
+    @patch("infrastructure.clients.scryfall_client.requests.get")
+    def test_search_in_english_is_marked_en(self, mock_get):
+        """The English search keeps the plain query and marks its cards en"""
+        mock_get.return_value = _response(200, {"data": [self.SHOCK]})
+
+        cards = ScryfallClient().search("shock")
+
+        self.assertEqual([card.lang for card in cards], ["en"])
+        self.assertEqual(mock_get.call_args.kwargs["params"], {"q": "shock"})
+
+    @patch("infrastructure.clients.scryfall_client.requests.get")
     def test_search_with_no_card(self, mock_get):
         """Scryfall answers 404 when nothing matches: an empty answer, not an outage"""
         mock_get.return_value = _response(404)
@@ -161,6 +208,44 @@ class TestYgoprodeckClient(TestCase):
         self.assertEqual(kwargs["timeout"], 10)
 
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_search_in_portuguese(self, mock_get):
+        """language=pt changes only the name: same id, same English picture"""
+        curtain = {
+            **self.DARK_MAGICIAN,
+            "id": 99789342,
+            "name": "Cortina de Mago Negro",
+            "type": "Spell Card",
+            "card_images": [
+                {"image_url_small": "https://images.ygoprodeck.com/images/cards_small/99789342.jpg"}
+            ],
+        }
+        mock_get.return_value = _response(200, {"data": [curtain]})
+
+        cards = YgoprodeckClient().search("mago negro", lang="pt")
+
+        self.assertEqual(
+            [(card.api_id, card.name, card.image_url, card.lang) for card in cards],
+            [
+                ("99789342", "Cortina de Mago Negro",
+                 "https://images.ygoprodeck.com/images/cards_small/99789342.jpg", "pt"),
+            ],
+        )
+        self.assertEqual(
+            mock_get.call_args.kwargs["params"],
+            {"fname": "mago negro", "num": 60, "offset": 0, "language": "pt"},
+        )
+
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_search_in_english_sends_no_language(self, mock_get):
+        """The English search is the one it always was"""
+        mock_get.return_value = _response(200, {"data": [self.DARK_MAGICIAN]})
+
+        cards = YgoprodeckClient().search("dark magician")
+
+        self.assertEqual([card.lang for card in cards], ["en"])
+        self.assertNotIn("language", mock_get.call_args.kwargs["params"])
+
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_search_with_no_card(self, mock_get):
         """YGOPRODeck answers 400 when nothing matches: an empty answer"""
         mock_get.return_value = _response(400)
@@ -211,6 +296,100 @@ class TestTcgdexClient(TestCase):
         self.assertEqual(kwargs["json"]["variables"], {"name": "pikachu"})
         self.assertIn("cards(filters: { name: $name })", kwargs["json"]["query"])
         self.assertEqual(kwargs["timeout"], 10)
+
+    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    def test_search_in_portuguese(self, mock_get, mock_post):
+        """Name and picture from /v2/pt/cards; type and set from the English card
+        of the same id, whose picture fills in a Portuguese card with none; a
+        card with no picture in either language is skipped"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "cel25-5", "localId": "5", "name": "Pikachu",
+                 "image": "https://assets.tcgdex.net/pt/swsh/cel25/5"},
+                {"id": "swsh1-65", "localId": "65", "name": "Pikachu e Zekrom"},
+                {"id": "30th-c-014", "localId": "014", "name": "Pikachu"},
+            ],
+        )
+        mock_post.return_value = _response(
+            200,
+            {
+                "data": {
+                    "c0": {"id": "cel25-5", "image": "https://assets.tcgdex.net/en/swsh/cel25/5",
+                           "category": "Pokemon", "set": {"name": "Celebrations"}},
+                    "c1": {"id": "swsh1-65", "image": "https://assets.tcgdex.net/en/swsh/swsh1/65",
+                           "category": "Pokemon", "set": {"name": "Sword & Shield"}},
+                    "c2": {"id": "30th-c-014", "image": None,
+                           "category": "Pokemon", "set": {"name": "30th"}},
+                }
+            },
+        )
+
+        cards = TcgdexClient().search("pikachu", lang="pt")
+
+        self.assertEqual(
+            [_fields(card) + (card.lang,) for card in cards],
+            [
+                (CardGame.POKEMON, "cel25-5", "Pikachu",
+                 "https://assets.tcgdex.net/pt/swsh/cel25/5/low.webp",
+                 "Pokemon", "Celebrations", "pt"),
+                (CardGame.POKEMON, "swsh1-65", "Pikachu e Zekrom",
+                 "https://assets.tcgdex.net/en/swsh/swsh1/65/low.webp",
+                 "Pokemon", "Sword & Shield", "pt"),
+            ],
+        )
+        self.assertEqual(mock_get.call_args.args[0], "https://api.tcgdex.net/v2/pt/cards")
+        self.assertEqual(mock_get.call_args.kwargs["params"], {"name": "pikachu"})
+        query = mock_post.call_args.kwargs["json"]["query"]
+        self.assertIn('c0: card(id: "cel25-5")', query)
+        self.assertIn('c2: card(id: "30th-c-014")', query)
+
+    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    def test_search_in_portuguese_with_no_card(self, mock_get, mock_post):
+        """Nothing in Portuguese answers empty without the English lookup"""
+        mock_get.return_value = _response(200, [])
+
+        self.assertEqual(TcgdexClient().search("zzqq", lang="pt"), [])
+        mock_post.assert_not_called()
+
+    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    def test_search_in_portuguese_skips_pocket_and_escapes_the_ids(self, mock_get, mock_post):
+        """A Pocket card is out, in either language, and an id is quoted for GraphQL"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "A1-94", "name": "Pikachu", "image": "https://assets.tcgdex.net/pt/tcgp/A1/094"},
+                {"id": 'x") { id } y: card(id: "z', "name": "Pikachu"},
+            ],
+        )
+        mock_post.return_value = _response(
+            200,
+            {"data": {"c0": {"id": 'x") { id } y: card(id: "z',
+                             "image": "https://assets.tcgdex.net/en/tcgp/A1/094",
+                             "category": "Pokemon", "set": {"name": "Pocket"}}}},
+        )
+
+        self.assertEqual(TcgdexClient().search("pikachu", lang="pt"), [])
+        self.assertIn('card(id: "x\\") { id } y: card(id: \\"z")', mock_post.call_args.kwargs["json"]["query"])
+
+    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    def test_search_in_portuguese_keeps_the_first_60(self, mock_get, mock_post):
+        """shortcut: only the first 60 Portuguese cards are completed and kept"""
+        mock_get.return_value = _response(
+            200,
+            [{"id": f"s-{index}", "name": "Pikachu",
+              "image": f"https://assets.tcgdex.net/pt/swsh/s/{index}"} for index in range(100)],
+        )
+        mock_post.return_value = _response(200, {"data": {}})
+
+        cards = TcgdexClient().search("pikachu", lang="pt")
+
+        self.assertEqual(len(cards), 60)
+        self.assertNotIn("c60:", mock_post.call_args.kwargs["json"]["query"])
 
     @patch("infrastructure.clients.tcgdex_client.requests.post")
     def test_search_with_a_graphql_error(self, mock_post):

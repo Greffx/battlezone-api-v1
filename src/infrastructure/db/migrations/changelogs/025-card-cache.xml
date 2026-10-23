@@ -91,4 +91,54 @@
     </rollback>
   </changeSet>
 
+  <!-- Pokémon, Magic and Yu-Gi-Oh! are searched in Portuguese first. A term
+       is remembered per language, and so is a card: TCGdex and YGOPRODeck
+       keep the same id in both languages with a different name, so one row
+       per id would make each language overwrite the other. Every row stored
+       before this was English. -->
+  <changeSet id="040-card-lang" author="matheus">
+    <addColumn tableName="card">
+      <column name="lang" type="VARCHAR(5)" defaultValue="en">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <addColumn tableName="card_search">
+      <column name="lang" type="VARCHAR(5)" defaultValue="en">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <dropUniqueConstraint tableName="card" constraintName="uq_card_game_api_id"/>
+    <addUniqueConstraint tableName="card"
+      columnNames="game, api_id, lang"
+      constraintName="uq_card_game_api_id_lang"/>
+
+    <dropUniqueConstraint tableName="card_search" constraintName="uq_card_search_game_term"/>
+    <addUniqueConstraint tableName="card_search"
+      columnNames="game, term, lang"
+      constraintName="uq_card_search_game_term_lang"/>
+
+    <rollback>
+      <!-- The old keys hold one row per id and per term: the other
+           languages go first. -->
+      <delete tableName="card">
+        <where>lang &lt;&gt; 'en'</where>
+      </delete>
+      <delete tableName="card_search">
+        <where>lang &lt;&gt; 'en'</where>
+      </delete>
+      <dropUniqueConstraint tableName="card_search"
+        constraintName="uq_card_search_game_term_lang"/>
+      <dropUniqueConstraint tableName="card" constraintName="uq_card_game_api_id_lang"/>
+      <dropColumn tableName="card_search" columnName="lang"/>
+      <dropColumn tableName="card" columnName="lang"/>
+      <addUniqueConstraint tableName="card_search"
+        columnNames="game, term"
+        constraintName="uq_card_search_game_term"/>
+      <addUniqueConstraint tableName="card"
+        columnNames="game, api_id"
+        constraintName="uq_card_game_api_id"/>
+    </rollback>
+  </changeSet>
+
 </databaseChangeLog>

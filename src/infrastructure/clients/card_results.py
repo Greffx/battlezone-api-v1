@@ -37,7 +37,11 @@ def is_image_url(url: Any) -> bool:
 
 
 def to_cards(
-    game: CardGame, items: Iterable[Any], translate: Callable[[Any], dict]
+    game: CardGame,
+    items: Iterable[Any],
+    translate: Callable[[Any], dict],
+    *,
+    lang: str = "en",
 ) -> list[Card]:
     """Translate the items of an API one by one.
 
@@ -49,6 +53,7 @@ def to_cards(
         game (CardGame): game the API serves
         items (Iterable[Any]): cards as the API sent them
         translate (Callable[[Any], dict]): item to the fields of a Card
+        lang (str): language of the names the API answered
     Returns:
         list[Card]: the cards that translated, in the order of the API
     """
@@ -56,7 +61,7 @@ def to_cards(
 
     for item in items:
         try:
-            card = Card(game=game, **translate(item))
+            card = Card(game=game, lang=lang, **translate(item))
         except (LookupError, TypeError, AttributeError, ValueError) as exc:
             logger.info("Skipped a %s card the API sent incomplete: %s", game, exc)
             continue
