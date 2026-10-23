@@ -337,6 +337,36 @@ class TestRegistrationsService(TestCase):
             revived["held_until"] - revived["registered_at"], timedelta(minutes=15)
         )
 
+    def test_register_again_after_the_payment_deadline_passed(self):
+        """A payment that ran out of time is revived like a cancelled row"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() - timedelta(seconds=1),
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
+        self.repo.create.assert_not_called()
+        revived = self.repo.reactivate.call_args.kwargs
+        self.assertEqual(revived["registration_id"], 50)
+        self.assertEqual(
+            revived["held_until"] - revived["registered_at"], timedelta(minutes=15)
+        )
+
+    def test_register_again_while_the_payment_is_due(self):
+        """A payment still inside its deadline is a live registration"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.reactivate.assert_not_called()
+        self.repo.create.assert_not_called()
+
     def test_register_twice(self):
         """A live registration answers 409 instead of a second row"""
         self.repo.get_by_player_and_tournament.return_value = _registration()
@@ -705,6 +735,31 @@ class TestRegistrationsService(TestCase):
         self.repo.update_status.assert_called_once_with(
             registration_id=50, status=RegistrationStatus.CANCELLED
         )
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_after_the_tournament_started(self):
+        """The refund already ran, so a late payment is refused and cancelled"""
+        for tournament_status in (TournamentStatus.IN_PROGRESS, TournamentStatus.FINISHED):
+            for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+                with self.subTest(tournament=tournament_status, registration=status):
+                    self.repo.update_status.reset_mock()
+                    self.tournaments_service.require_tournament.return_value = _tournament(
+                        status=tournament_status, requires_decklist=True
+                    )
+                    self.repo.get_by_player_and_tournament.return_value = _registration(
+                        status=status, held_until=now() + timedelta(minutes=5)
+                    )
+
+                    with self.assertRaises(ConflictException) as refusal:
+                        self.sut.confirm_own_registration(
+                            USER, tournament_id=TOURNAMENT_ID
+                        )
+
+                    self.assertIn("already started", str(refusal.exception.error_message))
+                    self.repo.update_status.assert_called_once_with(
+                        registration_id=50, status=RegistrationStatus.CANCELLED
+                    )
+
         self.notifications_service.notify.assert_not_called()
 
     def test_pay_twice(self):

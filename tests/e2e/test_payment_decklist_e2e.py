@@ -171,6 +171,38 @@ class TestPaymentE2E(E2ETestCase):
         self.assertEqual(again.status_code, 201, again.text)
         self.assertEqual(again.json()["status"], "awaiting_payment")
 
+    def test_signing_up_again_after_the_deadline_revives_the_row(self):
+        """A payment that ran out of time does not lock the player out"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        _expire_deadline(created["id"])
+
+        again = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(again.json()["id"], created["id"])
+        self.assertEqual(again.json()["status"], "awaiting_payment")
+
+    def test_paying_after_the_start_is_refused_and_cancels(self):
+        """The refund already ran at the start, so the seat is not sold after it"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        created = self._sign_up()
+        seed_active_registrations(self.tournament_id, 1)
+        self.move_to_the_day()
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+        self.assertEqual(started.status_code, 200, started.text)
+
+        late = self._pay()
+
+        self.assertEqual(late.status_code, 409, late.text)
+        self.assertIn("already started", late.text)
+        self.assertEqual(_stored_status(created["id"]), "cancelled")
+        self.assertEqual(_refunds(self.tournament_id), [])
+
     def test_a_payment_due_takes_a_seat_until_its_deadline(self):
         """Both counts see the seat, and both let it go when time runs out"""
         self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)

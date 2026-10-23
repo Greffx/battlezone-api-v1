@@ -8,6 +8,7 @@ from typing import Optional
 
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
@@ -44,6 +45,10 @@ MANAGEABLE_STATUSES = (RegistrationStatus.CHECKED_IN, RegistrationStatus.CANCELL
 # cannot be matching on prose. It follows the identifiers of the tournament
 # start, which is the flow this endpoint exists to unblock.
 NOT_CONFIRMED_REASON = "registrations_not_confirmed"
+
+# A tournament the organizer already started, or that already ended: paying
+# for a seat in it is refused.
+STARTED_STATUSES = (TournamentStatus.IN_PROGRESS, TournamentStatus.FINISHED)
 
 
 class RegistrationsService:
@@ -107,10 +112,14 @@ class RegistrationsService:
             player_id=player.id, tournament_id=tournament.id
         )
 
-        if existing and existing.status != RegistrationStatus.CANCELLED:
+        reference = now()
+
+        # A payment that ran out of time gave the seat back as surely as a
+        # cancellation did, so it is revived the same way instead of
+        # answering "already registered" for good.
+        if existing and not self._gave_the_seat_back(existing, reference):
             raise ConflictException("You are already registered for this tournament.")
 
-        reference = now()
         status = self._status_for_new_registration(tournament=tournament, reference=reference)
         held_until = (
             reference + HOLD_DURATION
@@ -269,8 +278,9 @@ class RegistrationsService:
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration is neither holding a seat nor
-                awaiting payment, or its deadline passed: a hold goes back to
-                the waitlist, a payment due is cancelled
+                awaiting payment; the tournament already started, which
+                cancels it; or its deadline passed: a hold goes back to the
+                waitlist, a payment due is cancelled
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         registration = self._require_own_registration(user=user, tournament_id=tournament.id)
@@ -278,6 +288,17 @@ class RegistrationsService:
         if registration.status not in DEADLINE_STATUSES:
             raise ConflictException(
                 "Only a held seat or a registration awaiting payment can be paid."
+            )
+
+        # The decklist refund already ran when the tournament started, so a
+        # payment arriving after it would be a seat nobody can play or refund.
+        if tournament.status in STARTED_STATUSES:
+            logger.info("Registration %s paid after the start.", registration.id)
+            self._repo.update_status(
+                registration_id=registration.id, status=RegistrationStatus.CANCELLED
+            )
+            raise ConflictException(
+                "This tournament has already started and the registration was cancelled."
             )
 
         if not registration.has_valid_hold(now()):
@@ -300,6 +321,24 @@ class RegistrationsService:
         )
 
         return paid
+
+    @staticmethod
+    def _gave_the_seat_back(registration: Registration, reference: datetime) -> bool:
+        """Whether an existing registration can be revived by signing up again.
+
+        Args:
+            registration (Registration): the row the player already has
+            reference (datetime): reference time of the new sign-up
+        Returns:
+            bool: True when it was cancelled, or its payment deadline passed
+        """
+        if registration.status == RegistrationStatus.CANCELLED:
+            return True
+
+        return (
+            registration.status == RegistrationStatus.AWAITING_PAYMENT
+            and not registration.has_valid_hold(reference)
+        )
 
     @staticmethod
     def _paid_status(tournament: Tournament) -> RegistrationStatus:
