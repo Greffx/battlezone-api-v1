@@ -6,7 +6,6 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
@@ -53,9 +52,9 @@ NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 # Stable identifier of the decklist refusal the screen has to tell apart: past
 # the deadline it stops offering to save or send the list.
 DECKLIST_CLOSED_REASON = "decklist_closed"
-# A list with nothing in the main deck is no list: sending it would confirm
-# the seat on an empty body. Not a format rule, only "there is a list".
-DECKLIST_EMPTY_REASON = "decklist_empty"
+# A Main under the minimum of the game does not confirm the seat; an empty one
+# is only the far end of it. `details` carries `minimum` and `current`.
+DECKLIST_TOO_SMALL_REASON = "decklist_too_small"
 # A draft over a list already sent would swap what the store reads as sent for
 # something never sent. Once confirmed, the list only changes by sending again.
 DECKLIST_ALREADY_SENT_REASON = "decklist_already_sent"
@@ -547,8 +546,8 @@ class RegistrationsService:
             Decklist: decklist as stored, with its `submitted_at`
         Raises:
             NotFoundException: the registration or the tournament does not exist
-            ConflictException: see _require_decklist_open; also no card in the
-                main deck (reason `decklist_empty`)
+            ConflictException: see _require_decklist_open; also a Main under
+                the minimum of the game (reason `decklist_too_small`)
             UnprocessableException: a card in a section the game has not
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=True)
@@ -608,11 +607,8 @@ class RegistrationsService:
 
             self._require_game_sections(tournament, cards)
 
-            if submit and not any(card.section == DecklistSection.MAIN for card in cards):
-                raise ConflictException(
-                    "A decklist with no card in the main deck cannot be sent.",
-                    reason=DECKLIST_EMPTY_REASON,
-                )
+            if submit:
+                self._require_main_minimum(tournament, cards)
 
             confirms = submit and registration.status == RegistrationStatus.REQUIRES_DECKLIST
             logger.info(
@@ -653,6 +649,28 @@ class RegistrationsService:
         if foreign:
             raise UnprocessableException(
                 f"A {tournament.game.value} deck has no {', '.join(foreign)} section."
+            )
+
+    @staticmethod
+    def _require_main_minimum(tournament: Tournament, cards: list[DecklistCard]) -> None:
+        """Refuse to send a list whose Main is under the minimum of the game.
+
+        Args:
+            tournament (Tournament): tournament of the registration
+            cards (list[DecklistCard]): list being sent
+        Raises:
+            ConflictException: too few copies in the Main (reason
+                `decklist_too_small`, details `minimum` and `current`)
+        """
+        rules = DECK_RULES[tournament.game]
+        current = rules.main_size(cards)
+
+        if current < rules.main_minimum:
+            raise ConflictException(
+                f"The main deck has {current} cards and a {tournament.game.value} "
+                f"deck needs at least {rules.main_minimum}.",
+                reason=DECKLIST_TOO_SMALL_REASON,
+                details={"minimum": rules.main_minimum, "current": current},
             )
 
     @staticmethod

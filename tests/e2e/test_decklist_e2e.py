@@ -28,7 +28,9 @@ CARD = {
     "name": "Blue-Eyes White Dragon",
     "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
     "section": "main",
-    "qty": 3,
+    # The tournaments of this suite are Magic: 60 copies is the minimum of its
+    # Main, so a list of this card alone can be sent.
+    "qty": 60,
 }
 SIDE_CARD = {**CARD, "apiId": "14558127", "name": "Ash Blossom", "section": "side", "qty": 1}
 
@@ -97,7 +99,7 @@ class TestDecklistE2E(E2ETestCase):
 
         self.assertEqual(
             card()["decklist"],
-            {"cardCount": 4, "updatedAt": draft.json()["updatedAt"], "submittedAt": None},
+            {"cardCount": 61, "updatedAt": draft.json()["updatedAt"], "submittedAt": None},
         )
 
     def test_editing_after_sending_keeps_the_seat_confirmed(self):
@@ -153,18 +155,22 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(read.status_code, 200, read.text)
         self.assertEqual(read.json()["cards"], [CARD])
 
-    def test_sending_no_main_deck_is_refused(self):
-        """An empty list, or only a side deck, does not confirm: 409 decklist_empty"""
+    def test_sending_a_small_main_deck_is_refused(self):
+        """An empty list, only a side deck, or a Main one copy under the 60 of
+        Magic does not confirm: 409 decklist_too_small with the numbers"""
         self._owing_player()
 
-        for cards in ([], [SIDE_CARD]):
+        for cards, current in (([], 0), ([SIDE_CARD], 0), ([{**CARD, "qty": 59}, SIDE_CARD], 59)):
             with self.subTest(cards=cards):
                 refused = self.client.post(
                     self._url("/submit"), json={"cards": cards}, headers=self.player
                 )
 
                 self.assertEqual(refused.status_code, 409, refused.text)
-                self.assertEqual(refused.json()["resultData"]["reason"], "decklist_empty")
+                self.assertEqual(refused.json()["resultData"]["reason"], "decklist_too_small")
+                self.assertEqual(
+                    refused.json()["resultData"]["details"], {"minimum": 60, "current": current}
+                )
 
         self.assertEqual(self._status(), "requires_decklist")
 

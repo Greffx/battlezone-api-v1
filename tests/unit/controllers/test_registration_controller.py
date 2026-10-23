@@ -328,18 +328,25 @@ class TestRegistrationController(ApiTestCase):
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_submit_my_decklist_refusals_carry_their_reason(self, mock_service_cls):
-        """The deadline and the empty main deck reach the screen as 409 with a reason"""
-        for reason in ("decklist_closed", "decklist_empty"):
+        """The deadline and the small Main reach the screen as 409 with a reason,
+        and the small Main with the numbers the sentence needs"""
+        for reason, details in (
+            ("decklist_closed", None),
+            ("decklist_too_small", {"minimum": 60, "current": 52}),
+        ):
             with self.subTest(reason=reason):
                 service_mock(
                     mock_service_cls,
-                    submit_my_decklist=ConflictException("Refused.", reason=reason),
+                    submit_my_decklist=ConflictException(
+                        "Refused.", reason=reason, details=details
+                    ),
                 )
 
                 response = self.client.post(f"{DECKLIST_URL}/submit")
 
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["resultData"]["reason"], reason)
+                self.assertEqual(response.json()["resultData"].get("details"), details)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_success(self, mock_service_cls):

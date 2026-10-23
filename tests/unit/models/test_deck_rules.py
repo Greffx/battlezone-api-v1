@@ -34,3 +34,17 @@ class TestDeckRules(TestCase):
         """allows answers by the sections of the game"""
         self.assertTrue(DECK_RULES[CardGame.MAGIC].allows(DecklistSection.SIDE))
         self.assertFalse(DECK_RULES[CardGame.MAGIC].allows(DecklistSection.EXTRA))
+
+    def test_main_minimum_per_game(self):
+        """The minimums of item 26, in copies of the Main"""
+        self.assertEqual(
+            {game: rules.main_minimum for game, rules in DECK_RULES.items()},
+            {
+                CardGame.POKEMON: 60,
+                CardGame.YUGIOH: 40,
+                CardGame.MAGIC: 60,
+                CardGame.LORCANA: 60,
+                CardGame.ONE_PIECE: 50,
+                CardGame.RIFTBOUND: 40,
+            },
+        )

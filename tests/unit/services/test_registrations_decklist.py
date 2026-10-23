@@ -15,8 +15,8 @@ from application.domain.models.decklist import Decklist, DecklistCard
 from application.services.registrations_service import (
     DECKLIST_ALREADY_SENT_REASON,
     DECKLIST_CLOSED_REASON,
-    DECKLIST_EMPTY_REASON,
     DECKLIST_NOT_SENT_REASON,
+    DECKLIST_TOO_SMALL_REASON,
     RegistrationsService,
 )
 from utils.exceptions.common_exceptions import (
@@ -46,12 +46,22 @@ CARD = DecklistCard(
     name="Blue-Eyes White Dragon",
     image_url="https://images.ygoprodeck.com/images/cards/89631139.jpg",
     section=DecklistSection.MAIN,
-    qty=3,
+    # The Yu-Gi-Oh! minimum in one row, so sending it passes the size rule.
+    qty=40,
 )
 SIDE_CARD = DecklistCard(
     api_id="14558127", name="Ash Blossom", image_url="", section=DecklistSection.SIDE, qty=1
 )
 
+# Item 26 of the contract, copies in the Main.
+MAIN_MINIMUM = {
+    CardGame.POKEMON: 60,
+    CardGame.YUGIOH: 40,
+    CardGame.MAGIC: 60,
+    CardGame.LORCANA: 60,
+    CardGame.ONE_PIECE: 50,
+    CardGame.RIFTBOUND: 40,
+}
 # Item 25 of the contract, written out here so a change to DECK_RULES shows up.
 GAME_SECTIONS = {
     CardGame.YUGIOH: ("main", "extra", "side"),
@@ -372,14 +382,15 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.release.assert_called_once()
 
     def test_submit_without_a_main_deck_is_refused(self, _now):
-        """Nothing, or only a side deck, is no list: 409 decklist_empty, nothing
-        written, nobody confirmed or notified"""
+        """Nothing, or only a side deck, is the far end of a small Main: 409
+        decklist_too_small, nothing written, nobody confirmed or notified"""
         for cards in ([], [SIDE_CARD]):
             with self.subTest(cards=cards):
                 with self.assertRaises(ConflictException) as refusal:
                     self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
 
-                self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+                self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
+                self.assertEqual(refusal.exception.details, {"minimum": 40, "current": 0})
 
         self.repo.save_decklist.assert_not_called()
         self.notifications_service.notify.assert_not_called()
@@ -390,8 +401,68 @@ class TestRegistrationsDecklist(TestCase):
         with self.assertRaises(ConflictException) as refusal:
             self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
 
-        self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+        self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
         self.repo.save_decklist.assert_not_called()
+
+    def test_submit_one_copy_under_the_minimum_of_each_game(self, _now):
+        """A Main one copy short is refused with the minimum and the count"""
+        for game, minimum in MAIN_MINIMUM.items():
+            with self.subTest(game=game):
+                self._in_game(game)
+                cards = [
+                    CARD.model_copy(update={"qty": minimum - 2}),
+                    CARD.model_copy(update={"api_id": "2", "qty": 1}),
+                ]
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
+
+                self.assertEqual(refusal.exception.reason, "decklist_too_small")
+                self.assertEqual(
+                    refusal.exception.details, {"minimum": minimum, "current": minimum - 1}
+                )
+
+        self.repo.save_decklist.assert_not_called()
+
+    def test_submit_at_the_minimum_of_each_game(self, _now):
+        """Exactly the minimum, in one row of copies, is sent"""
+        for game, minimum in MAIN_MINIMUM.items():
+            with self.subTest(game=game):
+                self._in_game(game)
+                card = CARD.model_copy(update={"qty": minimum})
+
+                result = self.sut.submit_my_decklist(
+                    USER, tournament_id=TOURNAMENT_ID, cards=[card]
+                )
+
+                self.assertEqual(result.cards, [card])
+
+    def test_submit_counts_only_the_main(self, _now):
+        """Copies in the other sections do not make up for a short Main"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in set(sections) - {"main"}:
+                with self.subTest(game=game, section=section):
+                    self._in_game(game)
+                    minimum = MAIN_MINIMUM[game]
+                    cards = [
+                        CARD.model_copy(update={"qty": minimum - 1}),
+                        SIDE_CARD.model_copy(update={"section": section, "qty": 15}),
+                    ]
+
+                    with self.assertRaises(ConflictException) as refusal:
+                        self.sut.submit_my_decklist(
+                            USER, tournament_id=TOURNAMENT_ID, cards=cards
+                        )
+
+                    self.assertEqual(refusal.exception.details["current"], minimum - 1)
+
+    def test_a_small_draft_is_saved(self, _now):
+        """The draft takes any size: one copy is stored"""
+        card = CARD.model_copy(update={"qty": 1})
+
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[card])
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [card])
 
     def test_an_empty_draft_is_saved(self, _now):
         """The draft has no such rule: an empty one is stored"""
