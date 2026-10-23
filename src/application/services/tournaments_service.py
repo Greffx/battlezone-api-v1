@@ -27,6 +27,7 @@ from application.domain.models.registration_placement import (
     TournamentAward,
 )
 from application.domain.models.store_credit import StoreCreditEntry
+from application.domain.models.subscription import Subscription
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
@@ -263,8 +264,9 @@ class TournamentsService:
         Raises:
             ForbiddenException: the subscription is inactive
             NotFoundException: the company does not exist or belongs to someone else
-            ConflictException: the organizer has no active company, or the
-                chosen company is deactivated
+            ConflictException: the organizer has no active company, the
+                chosen company is deactivated, or the tournament is free and
+                the store already used the free tournaments of the month
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -281,7 +283,7 @@ class TournamentsService:
         if not company.active:
             raise ConflictException("This company is deactivated.")
 
-        self._require_active_subscription(organizer_id=company.organizer_id)
+        subscription = self._require_active_subscription(organizer_id=company.organizer_id)
 
         tournament = Tournament(
             company=company,
@@ -304,6 +306,9 @@ class TournamentsService:
             status=TournamentStatus.DRAFT,
         )
         self._validate(tournament, start_must_be_future=True)
+
+        if tournament.entry_fee == 0:
+            self._require_free_tournament_quota(company_id=company.id, subscription=subscription)
 
         logger.info("Creating tournament for company %s.", company.id)
         return self._repo.create(tournament=tournament)
@@ -410,7 +415,9 @@ class TournamentsService:
             Tournament: tournament as stored
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
-            ConflictException: the tournament is no longer editable
+            ConflictException: the tournament is no longer editable, or it goes
+                from paid to free and the store already used the free
+                tournaments of the month
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -453,6 +460,16 @@ class TournamentsService:
             }
         )
         self._validate(updated, start_must_be_future=starts_at is not None)
+
+        # Only the move from paid to free takes a slot. The tournament itself
+        # is still paid in the table, so the count already leaves it out.
+        if tournament.entry_fee > 0 and updated.entry_fee == 0:
+            self._require_free_tournament_quota(
+                company_id=tournament.company.id,
+                subscription=self._subscriptions_service.get_subscription_by_organizer_id(
+                    tournament.company.organizer_id
+                ),
+            )
 
         logger.info("Updating tournament %s.", tournament_id)
         return self._repo.update(tournament=updated)
@@ -1091,11 +1108,13 @@ class TournamentsService:
 
         return tournament
 
-    def _require_active_subscription(self, organizer_id: int) -> None:
+    def _require_active_subscription(self, organizer_id: int) -> Subscription:
         """Refuse when the subscription of the organizer does not allow using the platform.
 
         Args:
             organizer_id (int): organizer id
+        Returns:
+            Subscription: the subscription, which allows the platform
         Raises:
             SubscriptionException: the organizer has no subscription
             ForbiddenException: the subscription is inactive
@@ -1106,6 +1125,40 @@ class TournamentsService:
 
         if not subscription.can_use_platform():
             raise ForbiddenException("The subscription is inactive.")
+
+        return subscription
+
+    def _require_free_tournament_quota(self, company_id: int, subscription: Subscription) -> None:
+        """Refuse one more free tournament when the store used the ones of the month.
+
+        Same shape as the company limit of the plan: a None limit is unlimited.
+        The 409 carries `reason` and `details` so the screen writes its own
+        sentence instead of reading this one.
+
+        Args:
+            company_id (int): store hosting the free tournament
+            subscription (Subscription): subscription of the owner of the store
+        Raises:
+            ConflictException: the free tournaments of the month are used up
+        """
+        plan = subscription.plan
+
+        if plan.free_tournament_limit is None:
+            return
+
+        used = self._repo.count_free_by_company_in_month(company_id=company_id, moment=now())
+
+        if used >= plan.free_tournament_limit:
+            raise ConflictException(
+                f"The {plan.name} plan allows {plan.free_tournament_limit} free "
+                "tournament(s) per store each month. Cancel a free tournament, "
+                "charge an entry fee or upgrade the plan.",
+                reason="free_tournament_limit_reached",
+                details={
+                    "planName": plan.name,
+                    "freeTournamentLimit": plan.free_tournament_limit,
+                },
+            )
 
     @staticmethod
     def _validate(tournament: Tournament, start_must_be_future: bool) -> None:

@@ -1072,6 +1072,141 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.cashback, 1000)
 
 
+class TestFreeTournamentQuota(TestCase):
+    """The monthly quota of free tournaments each store gets from the plan"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.companies_service = MagicMock()
+        self.subscriptions_service = MagicMock()
+
+        self.companies_service.has_active_company.return_value = True
+        self.companies_service.require_own_company.return_value = _company()
+        self._plan(free_tournament_limit=1)
+        self.repo.count_free_by_company_in_month.return_value = 0
+        self.repo.create.side_effect = lambda tournament: tournament
+        self.repo.update.side_effect = lambda tournament: tournament
+
+        self.sut = TournamentsService(
+            repo=self.repo,
+            companies_service=self.companies_service,
+            subscriptions_service=self.subscriptions_service,
+            registrations_repo=MagicMock(),
+        )
+
+    def _plan(self, free_tournament_limit, name="Trial"):
+        """Put the organizer on a plan with this many free tournaments a month."""
+        subscription = _subscription()
+        subscription.plan = Plan(
+            id=1, name=name, price=0, billing_period="monthly",
+            free_tournament_limit=free_tournament_limit,
+        )
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            subscription
+        )
+
+    def test_create_free_tournament_with_room_in_the_month(self):
+        """Under the limit the free tournament is created, counted for its store"""
+        result = self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.assertEqual(result.entry_fee, 0)
+        self.repo.create.assert_called_once()
+        kwargs = self.repo.count_free_by_company_in_month.call_args.kwargs
+        self.assertEqual(kwargs["company_id"], 10)
+        self.assertEqual(kwargs["moment"].month, datetime_utils.now().month)
+
+    def test_create_free_tournament_with_the_quota_used_up(self):
+        """At the limit the refusal is a 409 the screen can read without the sentence"""
+        self.repo.count_free_by_company_in_month.return_value = 1
+
+        with self.assertRaises(ConflictException) as refused:
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.assertEqual(refused.exception.status_code, 409)
+        self.assertEqual(refused.exception.reason, "free_tournament_limit_reached")
+        self.assertEqual(
+            refused.exception.details, {"planName": "Trial", "freeTournamentLimit": 1}
+        )
+        self.assertIn("Trial", refused.exception.error_message)
+        self.repo.create.assert_not_called()
+
+    def test_create_free_tournament_on_normal_takes_two(self):
+        """Normal allows a second free tournament and refuses the third"""
+        self._plan(free_tournament_limit=2, name="Normal")
+
+        self.repo.count_free_by_company_in_month.return_value = 1
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.repo.count_free_by_company_in_month.return_value = 2
+        with self.assertRaises(ConflictException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.repo.create.assert_called_once()
+
+    def test_create_free_tournament_on_unlimited_plan(self):
+        """A plan with no limit never counts"""
+        self._plan(free_tournament_limit=None, name="Gold")
+
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.repo.count_free_by_company_in_month.assert_not_called()
+        self.repo.create.assert_called_once()
+
+    def test_create_paid_tournament_ignores_the_quota(self):
+        """A paid tournament is not affected by a used-up quota"""
+        self.repo.count_free_by_company_in_month.return_value = 5
+
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=4000))
+
+        self.repo.count_free_by_company_in_month.assert_not_called()
+        self.repo.create.assert_called_once()
+
+    def test_update_paid_to_free_with_the_quota_used_up(self):
+        """Turning a paid tournament free takes a slot, so a full month refuses it"""
+        self.repo.get_by_id.return_value = _tournament(entry_fee=4000)
+        self.repo.count_free_by_company_in_month.return_value = 1
+
+        with self.assertRaises(ConflictException) as refused:
+            self.sut.update_tournament(ORGANIZER, 30, entry_fee=0)
+
+        self.assertEqual(refused.exception.reason, "free_tournament_limit_reached")
+        self.subscriptions_service.get_subscription_by_organizer_id.assert_called_once_with(
+            ORGANIZER_ID
+        )
+        self.repo.update.assert_not_called()
+
+    def test_update_paid_to_free_with_room_in_the_month(self):
+        """Under the limit the tournament becomes free"""
+        self.repo.get_by_id.return_value = _tournament(entry_fee=4000)
+
+        result = self.sut.update_tournament(ORGANIZER, 30, entry_fee=0)
+
+        self.assertEqual(result.entry_fee, 0)
+        self.assertEqual(
+            self.repo.count_free_by_company_in_month.call_args.kwargs["company_id"], 10
+        )
+
+    def test_update_of_a_free_tournament_does_not_count_itself(self):
+        """Editing a tournament that is already free takes no new slot"""
+        self.repo.get_by_id.return_value = _tournament(entry_fee=0)
+        self.repo.count_free_by_company_in_month.return_value = 1
+
+        result = self.sut.update_tournament(ORGANIZER, 30, name="Cup Gratuita")
+
+        self.assertEqual(result.name, "Cup Gratuita")
+        self.repo.count_free_by_company_in_month.assert_not_called()
+
+    def test_update_free_to_paid_ignores_the_quota(self):
+        """Charging an entry fee frees a slot and is never refused by the quota"""
+        self.repo.get_by_id.return_value = _tournament(entry_fee=0)
+        self.repo.count_free_by_company_in_month.return_value = 1
+
+        result = self.sut.update_tournament(ORGANIZER, 30, entry_fee=2000)
+
+        self.assertEqual(result.entry_fee, 2000)
+        self.repo.count_free_by_company_in_month.assert_not_called()
+
+
 class _FinishTournamentTestCase(TestCase):
     """A tournament that has been played, ready to be closed.
 

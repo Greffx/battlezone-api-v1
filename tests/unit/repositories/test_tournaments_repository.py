@@ -18,6 +18,7 @@ from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
+    COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
     FINISH_TOURNAMENT,
@@ -77,6 +78,27 @@ class TestTournamentsRepository(RepositoryTestCase):
         self._cursor_mock.fetchone.return_value = None
 
         self.assertIsNone(self.sut.get_by_id(tournament_id=404))
+
+    def test_count_free_by_company_in_month(self):
+        """The store and the moment go to the count, and the total comes back as int"""
+        moment = datetime(2026, 10, 23, 15, 0)
+        self._cursor_mock.fetchone.return_value = {"total": 2}
+
+        result = self.sut.count_free_by_company_in_month(company_id=10, moment=moment)
+
+        self.assertEqual(result, 2)
+        self._cursor_mock.execute.assert_called_once_with(
+            COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH, {"company_id": 10, "now": moment}
+        )
+
+    def test_count_free_by_company_in_month_error(self):
+        """A database error surfaces as RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.count_free_by_company_in_month(
+                company_id=10, moment=datetime(2026, 10, 23)
+            )
 
     def test_create_tournament_success(self):
         """Create inserts, reloads the joined row and commits"""
@@ -492,6 +514,35 @@ class TestTournamentsRepository(RepositoryTestCase):
 
                 if rolls_back:
                     self._conn_mock.rollback.assert_called_once()
+
+class TestCountFreeTournamentsQuery(TestCase):
+    """What the count of the free quota promises, which no mocked cursor can show"""
+
+    def _conditions(self) -> list[str]:
+        """The WHERE of the count, one condition per line."""
+        where = COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH.split("WHERE", 1)[1]
+        return [line.strip() for line in where.strip().splitlines()]
+
+    def test_only_free_tournaments_of_the_store_count(self):
+        """The store and the zero fee are both required"""
+        conditions = self._conditions()
+
+        self.assertIn("company_id = %(company_id)s", conditions)
+        self.assertIn("AND entry_fee = 0", conditions)
+
+    def test_cancelling_gives_the_slot_back_and_a_draft_counts(self):
+        """Only cancelled is left out: no list of statuses that could skip draft"""
+        status_conditions = [c for c in self._conditions() if "status" in c]
+
+        self.assertEqual(status_conditions, ["AND status <> 'cancelled'"])
+
+    def test_the_month_is_the_calendar_month_of_the_api_clock(self):
+        """created_at and the moment passed in are cut to the same month"""
+        self.assertIn(
+            "AND date_trunc('month', created_at) = date_trunc('month', %(now)s::timestamp)",
+            self._conditions(),
+        )
+
 
 class TestListOpenTournamentsQuery(TestCase):
     """What the SQL itself promises, which no mocked cursor can show"""

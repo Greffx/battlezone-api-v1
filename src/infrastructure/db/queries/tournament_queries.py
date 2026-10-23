@@ -285,6 +285,19 @@ START_TOURNAMENT = """
       AND status = 'open'
 """
 
+# The free tournaments of a store that use up the monthly quota of its plan.
+# A draft counts and a cancelled one does not, which is what makes cancelling
+# give the slot back. The month comes from `now` of the API, the clock the
+# naive created_at was written with.
+COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH = """
+    SELECT COUNT(*) AS total
+    FROM tournament
+    WHERE company_id = %(company_id)s
+      AND entry_fee = 0
+      AND status <> 'cancelled'
+      AND date_trunc('month', created_at) = date_trunc('month', %(now)s::timestamp)
+"""
+
 # Taken inside the transaction that claims a seat. Two players clicking at the
 # same instant both count the seats, and without serializing them both would
 # read the same free seat and get in. Locking the tournament row makes the

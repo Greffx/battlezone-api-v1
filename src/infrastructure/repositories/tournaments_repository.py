@@ -19,6 +19,7 @@ from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
+    COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
@@ -82,6 +83,30 @@ class TournamentsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while creating tournament: {exc}") from exc
+
+    def count_free_by_company_in_month(self, company_id: int, moment: datetime) -> int:
+        """Count the free tournaments of a store created in the month of a moment
+
+        Args:
+            company_id (int): store id
+            moment (datetime): any moment of the month being counted
+        Returns:
+            int: free tournaments of the store in that month, cancelled ones left out
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
+                    {"company_id": company_id, "now": moment},
+                )
+                return int(cur.fetchone()["total"])
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while counting free tournaments: {exc}"
+            ) from exc
 
     def get_by_id(self, tournament_id: int) -> Optional[Tournament]:
         """Get a tournament with its company and its prizes
