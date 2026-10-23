@@ -141,4 +141,18 @@
     </rollback>
   </changeSet>
 
+  <!-- The English name of a card stored in Portuguese. Scryfall matches a
+       Portuguese search by the English name as well, so the second search for
+       "lightning" has to find in the database what the first one brought.
+       Null on the English cards, whose name already is the English one. -->
+  <changeSet id="041-card-name-en" author="matheus">
+    <addColumn tableName="card">
+      <column name="name_en" type="TEXT"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="card" columnName="name_en"/>
+    </rollback>
+  </changeSet>
+
 </databaseChangeLog>

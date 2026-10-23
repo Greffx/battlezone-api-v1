@@ -26,6 +26,8 @@ def _translate(card: dict) -> dict:
         "image_url": images[0].get("image_url_small") or "",
         "type": card["type"],
         "set_name": sets[0].get("set_name") or "",
+        # Only in another language: the English name rides beside the translated one.
+        "name_en": card.get("name_en"),
     }
 
 

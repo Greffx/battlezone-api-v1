@@ -29,15 +29,17 @@ ROW = {
     "type": "Instant",
     "set_name": "Alpha",
     "lang": "en",
+    "name_en": None,
     "fetched_at": SEARCHED_AT,
 }
 
 
-def _card(api_id: str, lang: str = "en") -> Card:
+def _card(api_id: str, lang: str = "en", name_en=None) -> Card:
     """A Magic card."""
     return Card(
         game=CardGame.MAGIC,
         lang=lang,
+        name_en=name_en,
         api_id=api_id,
         name="Shock",
         image_url=f"https://cards.scryfall.io/normal/{api_id}.jpg",
@@ -113,6 +115,15 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertIn("lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ", LIST_CARDS_BY_NAME)
         self.assertIn("lower(translate(%(term)s, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
 
+    def test_list_by_name_matches_the_english_name_too(self):
+        """A card stored in Portuguese is found by its English name as well:
+        "lightning" finds "Relâmpago Farpado" (checked against Postgres on 23/10/2026)"""
+        self.assertIn("OR lower(translate(name_en, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
+        self.assertEqual(LIST_CARDS_BY_NAME.count("LIKE '%%' || lower(translate(%(term)s"), 2)
+        self.assertIn("ON CONFLICT (game, api_id, lang) DO UPDATE SET", UPSERT_CARD)
+        self.assertIn("name_en = EXCLUDED.name_en", UPSERT_CARD)
+        self.assertIn("name_en", GET_CARD)
+
     def test_list_by_name_when_the_query_fails(self):
         """A database error becomes a RepositoryException"""
         self._cursor_mock.execute.side_effect = Exception("boom")
@@ -126,7 +137,7 @@ class TestCardsRepository(RepositoryTestCase):
             CardGame.MAGIC,
             "shock",
             "pt",
-            [_card("s1", lang="pt"), _card("s2", lang="pt")],
+            [_card("s1", lang="pt", name_en="Shock EN"), _card("s2", lang="pt")],
             searched_at=SEARCHED_AT,
         )
 
@@ -141,6 +152,7 @@ class TestCardsRepository(RepositoryTestCase):
                 "type": "Instant",
                 "set_name": "Alpha",
                 "lang": "pt",
+                "name_en": "Shock EN",
                 "fetched_at": SEARCHED_AT,
             },
         )

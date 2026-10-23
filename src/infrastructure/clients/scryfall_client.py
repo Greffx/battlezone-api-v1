@@ -33,12 +33,14 @@ def _translate(card: dict) -> dict:
 
 
 def _translate_printed(card: dict) -> dict:
-    """A Portuguese printing: the printed name, and the id of that printing."""
+    """A Portuguese printing: the printed name, the English one beside it, and
+    the id of that printing."""
     face = (card.get("card_faces") or [{}])[0]
 
     return {
         **_translate(card),
         "name": card.get("printed_name") or face.get("printed_name") or card["name"],
+        "name_en": card["name"],
     }
 
 

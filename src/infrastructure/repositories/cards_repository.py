@@ -147,6 +147,7 @@ class CardsRepository:
                             "type": card.type,
                             "set_name": card.set_name,
                             "lang": card.lang,
+                            "name_en": card.name_en,
                             "fetched_at": searched_at,
                         },
                     )

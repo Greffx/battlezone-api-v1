@@ -215,10 +215,11 @@ class TestScryfallClient(TestCase):
         cards = ScryfallClient().search("relampago", lang="pt")
 
         self.assertEqual(
-            [(card.api_id, card.name, card.lang) for card in cards],
+            [(card.api_id, card.name, card.name_en, card.lang) for card in cards],
             [
-                ("416352d6-bc39-4881-9b85-cf08b98bf473", "Relâmpago Farpado", "pt"),
-                (self.BOLT["id"], "Emérito do Conflito", "pt"),
+                ("416352d6-bc39-4881-9b85-cf08b98bf473", "Relâmpago Farpado",
+                 "Barbed Lightning", "pt"),
+                (self.BOLT["id"], "Emérito do Conflito", self.BOLT["name"], "pt"),
             ],
         )
         self.assertEqual(cards[0].image_url, "https://cards.scryfall.io/normal/front/4/1/4163.jpg")
@@ -234,7 +235,7 @@ class TestScryfallClient(TestCase):
 
         cards = ScryfallClient().search("shock")
 
-        self.assertEqual([card.lang for card in cards], ["en"])
+        self.assertEqual([(card.lang, card.name_en) for card in cards], [("en", None)])
         self.assertEqual(mock_get.call_args.kwargs["params"], {"q": "shock"})
 
     @patch("infrastructure.clients.scryfall_client.requests.get")
@@ -304,6 +305,7 @@ class TestYgoprodeckClient(TestCase):
             **self.DARK_MAGICIAN,
             "id": 99789342,
             "name": "Cortina de Mago Negro",
+            "name_en": "Dark Magic Curtain",
             "type": "Spell Card",
             "card_images": [
                 {"image_url_small": "https://images.ygoprodeck.com/images/cards_small/99789342.jpg"}
@@ -314,9 +316,10 @@ class TestYgoprodeckClient(TestCase):
         cards = YgoprodeckClient().search("mago negro", lang="pt")
 
         self.assertEqual(
-            [(card.api_id, card.name, card.image_url, card.lang) for card in cards],
+            [(card.api_id, card.name, card.name_en, card.image_url, card.lang)
+             for card in cards],
             [
-                ("99789342", "Cortina de Mago Negro",
+                ("99789342", "Cortina de Mago Negro", "Dark Magic Curtain",
                  "https://images.ygoprodeck.com/images/cards_small/99789342.jpg", "pt"),
             ],
         )
@@ -408,9 +411,11 @@ class TestTcgdexClient(TestCase):
             200,
             {
                 "data": {
-                    "c0": {"id": "cel25-5", "image": "https://assets.tcgdex.net/en/swsh/cel25/5",
+                    "c0": {"id": "cel25-5", "name": "Pikachu",
+                           "image": "https://assets.tcgdex.net/en/swsh/cel25/5",
                            "category": "Pokemon", "set": {"name": "Celebrations"}},
-                    "c1": {"id": "swsh1-65", "image": "https://assets.tcgdex.net/en/swsh/swsh1/65",
+                    "c1": {"id": "swsh1-65", "name": "Pikachu & Zekrom-GX",
+                           "image": "https://assets.tcgdex.net/en/swsh/swsh1/65",
                            "category": "Pokemon", "set": {"name": "Sword & Shield"}},
                     "c2": {"id": "30th-c-014", "image": None,
                            "category": "Pokemon", "set": {"name": "30th"}},
@@ -433,8 +438,11 @@ class TestTcgdexClient(TestCase):
         )
         self.assertEqual(mock_get.call_args.args[0], "https://api.tcgdex.net/v2/pt/cards")
         self.assertEqual(mock_get.call_args.kwargs["params"], {"name": "pikachu"})
+        self.assertEqual(
+            [card.name_en for card in cards], ["Pikachu", "Pikachu & Zekrom-GX"]
+        )
         query = mock_post.call_args.kwargs["json"]["query"]
-        self.assertIn('c0: card(id: "cel25-5")', query)
+        self.assertIn('c0: card(id: "cel25-5") { id name image category set { name } }', query)
         self.assertIn('c2: card(id: "30th-c-014")', query)
 
     @patch("infrastructure.clients.tcgdex_client.requests.post")

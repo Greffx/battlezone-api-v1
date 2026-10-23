@@ -27,4 +27,7 @@ class Card(BaseModel):
     # Language of the name: "pt" where the game is printed in Portuguese and the
     # API has it, "en" otherwise.
     lang: str = "en"
+    # The English name of a card stored in another language, where the API
+    # gives it: the APIs match a Portuguese search by the English name too.
+    name_en: Optional[str] = None
     fetched_at: Optional[datetime] = None

@@ -63,6 +63,7 @@ def _translate_brief(card: dict, english: dict) -> dict:
         "image_url": f"{image}/low.webp" if image and not _is_pocket(image) else "",
         "type": english.get("category") or "",
         "set_name": (english.get("set") or {}).get("name") or "",
+        "name_en": english.get("name"),
     }
 
 
@@ -145,7 +146,8 @@ class TcgdexClient:
         # json.dumps writes an ASCII string literal GraphQL reads as it is,
         # quotes and backslashes escaped.
         fields = "\n".join(
-            f"  c{index}: card(id: {json.dumps(card_id)}) {{ id image category set {{ name }} }}"
+            f"  c{index}: card(id: {json.dumps(card_id)}) "
+            "{ id name image category set { name } }"
             for index, card_id in enumerate(ids)
         )
         data = self._graphql({"query": "{\n" + fields + "\n}"})
