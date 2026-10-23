@@ -58,3 +58,27 @@ class Decklist(BaseModel):
             bool: True once the player sent it
         """
         return self.submitted_at is not None
+
+    def takes_draft(self, saved_at: Optional[int], server_now_ms: int) -> bool:
+        """Whether a draft stamped `saved_at` may replace this list.
+
+        On a slow network an older save can land after a newer one, so a draft
+        older than the stored one is dropped. A device with its clock ahead
+        would then block every other device for as long as it is ahead, so a
+        stored stamp in the future of the server loses to a stamp that is not:
+        the device ahead loses to the others, and its own saves still keep
+        their order among themselves.
+
+        Args:
+            saved_at (Optional[int]): browser clock of the draft, in ms; None
+                for a screen that does not send it
+            server_now_ms (int): server clock, in ms
+        Returns:
+            bool: True when the draft is to be written
+        """
+        stored = self.client_saved_at
+
+        if saved_at is None or stored is None or saved_at > stored:
+            return True
+
+        return stored > server_now_ms >= saved_at

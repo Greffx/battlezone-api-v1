@@ -116,20 +116,14 @@ class TestRegistrationsDecklistRepository(RepositoryTestCase):
         self.assertEqual(self._executed(SAVE_DECKLIST)[0]["client_saved_at"], 200)
         self.assertEqual(result.client_saved_at, 200)
 
-    def test_save_decklist_skips_an_older_draft(self):
-        """The upsert lands only with no stamp on either side or a newer one,
-        keeps the stored stamp on an unstamped write, and the stored row is
-        read back either way (checked against Postgres on 23/10/2026)"""
+    def test_save_decklist_keeps_the_stamp_on_an_unstamped_write(self):
+        """The service decides which draft wins; the upsert always writes and
+        only keeps the stored stamp when the write carries none"""
         self.assertIn(
             "client_saved_at = COALESCE(EXCLUDED.client_saved_at, decklist.client_saved_at)",
             SAVE_DECKLIST,
         )
-        self.assertIn(
-            """WHERE EXCLUDED.client_saved_at IS NULL
-       OR decklist.client_saved_at IS NULL
-       OR decklist.client_saved_at < EXCLUDED.client_saved_at""",
-            SAVE_DECKLIST,
-        )
+        self.assertNotIn("WHERE", SAVE_DECKLIST)
         self.assertIn("client_saved_at", GET_DECKLIST_BY_REGISTRATION)
 
     def test_save_decklist_with_a_status_moves_the_registration_in_one_commit(self):

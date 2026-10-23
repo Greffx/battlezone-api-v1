@@ -472,19 +472,80 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].client_saved_at, 200)
 
-    def test_a_saved_at_ahead_of_the_server_is_stored_as_the_server_clock(self, unused_now):
-        """A device with its clock ahead cannot lock out the others: the stamp
-        stored is min(savedAt, server now)"""
-        with patch("application.services.registrations_service.now_ms", return_value=1_000):
-            for saved_at, stored in ((999, 999), (1_000, 1_000), (1_001, 1_000), (2**53, 1_000)):
-                with self.subTest(saved_at=saved_at):
-                    self.sut.save_my_decklist(
-                        USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=saved_at
-                    )
+    def _save_in_order(self, *stamps) -> list:
+        """Save one draft per stamp, in order, over a list stored in memory;
+        each draft carries its stamp as the qty of its only card."""
+        stored = {}
+        self.repo.get_decklist.side_effect = lambda registration_id: stored.get("list")
 
-                    self.assertEqual(
-                        self.repo.save_decklist.call_args.args[0].client_saved_at, stored
-                    )
+        def save(decklist, status=None):
+            del status
+            stored["list"] = decklist
+            return decklist
+
+        self.repo.save_decklist.side_effect = save
+
+        with patch("application.services.registrations_service.now_ms", return_value=1_000):
+            answers = [
+                self.sut.save_my_decklist(
+                    USER,
+                    tournament_id=TOURNAMENT_ID,
+                    cards=[CARD.model_copy(update={"qty": index + 1})],
+                    saved_at=stamp,
+                )
+                for index, stamp in enumerate(stamps)
+            ]
+
+        return [answer.cards[0].qty for answer in answers], stored["list"]
+
+    def test_saved_at_is_stored_as_it_came(self, unused_now):
+        """No min with the server clock: a stamp ahead is kept as it was"""
+        _, stored = self._save_in_order(5_000)
+
+        self.assertEqual(stored.client_saved_at, 5_000)
+
+    def test_a_device_ahead_keeps_its_own_saves_in_order(self, unused_now):
+        """Server at 1000, a device at 5000: its B (5001) lands, then its older
+        A (5000) arrives late and is dropped; the list ends as B"""
+        answers, stored = self._save_in_order(5_001, 5_000)
+
+        self.assertEqual(answers, [1, 1])
+        self.assertEqual(stored.client_saved_at, 5_001)
+        self.assertEqual(stored.cards[0].qty, 1)
+
+    def test_a_right_device_writes_after_one_ahead(self, unused_now):
+        """A stored stamp in the future of the server loses to one that is not,
+        even an older number; then the device ahead wins again by being newer"""
+        answers, stored = self._save_in_order(5_000, 900, 6_000)
+
+        self.assertEqual(answers, [1, 2, 3])
+        self.assertEqual(stored.client_saved_at, 6_000)
+
+    def test_the_normal_case_keeps_the_newest(self, unused_now):
+        """Clocks right: an older or equal stamp is dropped, a newer one lands"""
+        answers, stored = self._save_in_order(200, 100, 200, 300)
+
+        self.assertEqual(answers, [1, 1, 1, 4])
+        self.assertEqual(stored.client_saved_at, 300)
+
+    def test_a_dropped_draft_writes_nothing_and_frees_the_locks(self, unused_now):
+        """The older draft never reaches the repository"""
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], client_saved_at=200
+        )
+
+        with patch("application.services.registrations_service.now_ms", return_value=1_000):
+            result = self.sut.save_my_decklist(
+                USER,
+                tournament_id=TOURNAMENT_ID,
+                cards=[SIDE_CARD],
+                saved_at=100,
+                tasks=MagicMock(),
+            )
+
+        self.assertEqual(result.cards, [CARD])
+        self.repo.save_decklist.assert_not_called()
+        self.repo.release.assert_called_once()
 
     def test_a_draft_without_saved_at_writes_as_before(self, unused_now):
         """No savedAt, no stamp: the write lands as it always did"""
@@ -492,17 +553,21 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertIsNone(self.repo.save_decklist.call_args.args[0].client_saved_at)
 
-    def test_an_older_draft_answers_the_stored_list(self, unused_now):
-        """When the write is skipped, the list in the database is what answers"""
-        newer = Decklist(registration_id=50, cards=[SIDE_CARD], client_saved_at=200)
-        self.repo.save_decklist.side_effect = None
-        self.repo.save_decklist.return_value = newer
 
-        result = self.sut.save_my_decklist(
-            USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=100
-        )
+    def test_a_send_lands_over_any_stamped_draft(self, unused_now):
+        """The send does not go through the savedAt rule: over a draft stamped
+        in the future, or newer than anything, it is written all the same"""
+        for stamp in (200, 5_000, 2**53):
+            with self.subTest(stamp=stamp):
+                self.repo.save_decklist.reset_mock()
+                self.repo.get_decklist.return_value = Decklist(
+                    registration_id=50, cards=[CARD], client_saved_at=stamp
+                )
 
-        self.assertEqual(result, newer)
+                with patch("application.services.registrations_service.now_ms", return_value=1_000):
+                    self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+                self.repo.save_decklist.assert_called_once()
 
     def test_a_send_never_carries_a_stamp(self, unused_now):
         """The send does not use savedAt, so it always lands"""

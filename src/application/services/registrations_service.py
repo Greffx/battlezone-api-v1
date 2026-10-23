@@ -532,8 +532,7 @@ class RegistrationsService:
             cards (list[DecklistCard]): the whole list, replacing the stored one
             saved_at (Optional[int]): browser clock of the change, in
                 milliseconds; not newer than the stored one, nothing is written
-                and the stored list is answered. Stored as no later than the
-                server clock
+                and the stored list is answered (see Decklist.takes_draft)
             tasks (Optional[TaskScheduler]): queue that downloads the pictures
                 of its cards after the response
         Returns:
@@ -642,6 +641,15 @@ class RegistrationsService:
             if submit:
                 self._require_main_minimum(tournament, cards)
 
+            if not submit and not stored.takes_draft(saved_at, now_ms()):
+                logger.info(
+                    "Dropping an older draft of registration %s (%s, stored %s).",
+                    registration.id,
+                    saved_at,
+                    stored.client_saved_at,
+                )
+                return self._card_images_service.localize(tournament.game, stored)
+
             confirms = submit and registration.status == RegistrationStatus.REQUIRES_DECKLIST
             logger.info(
                 "Saving the decklist of registration %s (sent: %s).", registration.id, submit
@@ -653,9 +661,7 @@ class RegistrationsService:
                     cards=cards,
                     submitted_at=reference if submit else None,
                     updated_at=reference,
-                    # A device with its clock ahead would otherwise lock the
-                    # list against every other save for as long as it is ahead.
-                    client_saved_at=None if saved_at is None else min(saved_at, now_ms()),
+                    client_saved_at=saved_at,
                 ),
                 status=RegistrationStatus.CONFIRMED if confirms else None,
             )

@@ -571,14 +571,12 @@ class RegistrationsRepository:
         land together or not at all.
 
         Args:
-            decklist (Decklist): list to store; a null `submitted_at` keeps the
-                one already stored, and a `client_saved_at` not newer than the
-                stored one writes nothing
+            decklist (Decklist): list to store; a null `submitted_at` or
+                `client_saved_at` keeps the one already stored
             status (Optional[RegistrationStatus]): new status of the
                 registration, untouched when omitted
         Returns:
-            Decklist: decklist as stored, which is the older one when the
-                write was skipped
+            Decklist: decklist as stored
         Raises:
             RepositoryException: when a write fails
         """
