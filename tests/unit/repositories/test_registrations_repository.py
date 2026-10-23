@@ -505,6 +505,15 @@ class TestRegistrationsRepository(RepositoryTestCase):
                 ),
                 True,
             ),
+            # The batch is all or nothing, so a statement that blows up has to
+            # leave the selection exactly as it was. This reaches the `except`
+            # of `check_in_many`, which is a different undo from the one the
+            # short row count triggers.
+            (
+                "check_in_many",
+                lambda: self.sut.check_in_many(tournament_id=30, registration_ids=[50]),
+                True,
+            ),
         ):
             with self.subTest(method=method):
                 # Each round starts from a clean slate. The calls recorded by
