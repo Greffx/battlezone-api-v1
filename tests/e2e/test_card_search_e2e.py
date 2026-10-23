@@ -154,8 +154,9 @@ class TestCardSearchE2E(TestCase):
     @patch(YGO_GET, side_effect=AssertionError("the card API must not be called"))
     def test_term_already_searched_answers_from_the_database(self, mock_get):
         """A fresh term answers the stored cards whose name contains it, any case,
-        without calling the API"""
+        without calling the API in either language"""
         _seed(FRESH_TERM, days_ago=1)
+        _seed(FRESH_TERM, days_ago=1, lang="en", cards=False)
 
         response = self._search(f"  {FRESH_TERM.upper()} ")
 
@@ -169,9 +170,9 @@ class TestCardSearchE2E(TestCase):
         mock_get.assert_not_called()
 
     @patch(YGO_GET, side_effect=AssertionError("the card API must not be called"))
-    def test_nothing_in_portuguese_falls_back_to_english(self, mock_get):
-        """A fresh Portuguese term with no card, and the English one with cards,
-        answers the English cards without calling the API"""
+    def test_nothing_in_portuguese_answers_the_english_cards(self, mock_get):
+        """A fresh Portuguese term with no card, joined with the English one with
+        cards, answers the English cards without calling the API"""
         _seed(FRESH_TERM, days_ago=1, lang="pt", cards=False)
         _seed(FRESH_TERM, days_ago=1, lang="en")
 
@@ -183,14 +184,15 @@ class TestCardSearchE2E(TestCase):
 
     @patch(YGO_GET, side_effect=requests.ConnectionError("down"))
     def test_stale_term_with_the_api_down_answers_from_the_database(self, mock_get):
-        """A term past 30 days tries the API, and its outage falls back to what is stored"""
+        """A term past 30 days tries the API, and its outage falls back to what is
+        stored; English, never stored, fails on its own without hiding it"""
         _seed(STALE_TERM, days_ago=40)
 
         response = self._search(STALE_TERM)
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(sorted(card["apiId"] for card in response.json()), API_IDS[:2])
-        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_count, 2)
 
     @patch(YGO_GET, side_effect=requests.ConnectionError("down"))
     def test_new_term_with_the_api_down_is_a_502(self, mock_get):
@@ -206,16 +208,16 @@ class TestCardSearchE2E(TestCase):
             ),
             0,
         )
-        # Portuguese failed, so English was tried before giving up.
+        # Both languages were tried before giving up.
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["language"], "pt")
         self.assertNotIn("language", mock_get.call_args_list[1].kwargs["params"])
 
     @patch(YGO_GET)
     def test_new_term_is_stored_once_and_then_answered_from_the_database(self, mock_get):
-        """The first search stores what the API answered in Portuguese; the second
-        one does not call the API; an expired term searched again updates the
-        card instead of duplicating it"""
+        """The first search asks both languages and stores both; the same card in
+        both comes once; the second search does not call the API; an expired
+        term searched again updates the card instead of duplicating it"""
         mock_get.return_value = _api_answer((API_IDS[2], f"Card {NEW_TERM}"))
 
         first = self._search(NEW_TERM)
@@ -224,8 +226,9 @@ class TestCardSearchE2E(TestCase):
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual([card["apiId"] for card in first.json()], [API_IDS[2]])
         self.assertEqual(second.json(), first.json())
-        mock_get.assert_called_once()
-        self.assertEqual(mock_get.call_args.kwargs["params"]["language"], "pt")
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["language"], "pt")
+        self.assertNotIn("language", mock_get.call_args_list[1].kwargs["params"])
 
         connection = DbUtils.connect()
         try:
@@ -243,7 +246,7 @@ class TestCardSearchE2E(TestCase):
         third = self._search(NEW_TERM)
 
         self.assertEqual(third.json()[0]["name"], f"Card {NEW_TERM} (renamed)")
-        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_get.call_count, 4)
         self.assertEqual(
             _count(
                 "SELECT COUNT(*) AS total FROM card "

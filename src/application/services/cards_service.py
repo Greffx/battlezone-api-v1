@@ -29,8 +29,9 @@ SEARCH_LIMIT = 60
 SEARCH_FRESH_FOR = timedelta(days=30)
 
 # The games printed in Portuguese whose API has the Portuguese names, searched
-# in Portuguese first and in English when that finds nothing — whoever types
-# "Dark Magician" still finds the card. The others are searched in English.
+# in both languages and joined, Portuguese first: a card with no Portuguese
+# printing ("Lightning Phoenix") still shows up for "lightning". The others are
+# searched in English.
 LANGUAGES = {
     CardGame.POKEMON: ("pt", "en"),
     CardGame.MAGIC: ("pt", "en"),
@@ -40,6 +41,27 @@ ENGLISH_ONLY = ("en",)
 
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
+
+
+def same_card(game: CardGame, card: Card) -> str:
+    """What makes two cards of different languages the same card.
+
+    TCGdex and YGOPRODeck keep the id across languages. Scryfall gives each
+    printing an id of its own, so Magic goes by the English name, which is what
+    its oracle_id stands for: one oracle card per name. The cache stores the
+    English name (`name_en`) and not the oracle_id, so this works for the
+    cards read back from the database as well.
+
+    Args:
+        game (CardGame): game of the card
+        card (Card): card of either language
+    Returns:
+        str: key equal for the same card in both languages
+    """
+    if game == CardGame.MAGIC:
+        return (card.name_en or card.name).casefold()
+
+    return card.api_id
 
 
 def normalize_term(query: str) -> str:
@@ -81,8 +103,9 @@ class CardsService:
     def search(self, game: CardGame, query: str) -> list[Card]:
         """Search the cards of a game by name
 
-        In Portuguese first where the game has it, then in English when that
-        finds nothing or its API fails; each language is remembered on its own.
+        In Portuguese and in English where the game has Portuguese, joined
+        with the Portuguese card kept where the same card is in both; each
+        language is remembered on its own, and one failing leaves the other.
 
         Args:
             game (CardGame): game of the tournament
@@ -91,25 +114,28 @@ class CardsService:
             list[Card]: up to 60 cards
         Raises:
             BadGatewayException: 502 `card_api_unavailable` when the API of the
-                game failed, in the last language tried, for a term never
-                searched before in it
+                game failed in every language, for a term never searched in it
         """
         term = normalize_term(query)
-        languages = LANGUAGES.get(game, ENGLISH_ONLY)
+        answers = []
+        failure = None
 
-        for lang in languages:
+        for lang in LANGUAGES.get(game, ENGLISH_ONLY):
             try:
-                cards = self._search_in(game, term, lang)
-            except BadGatewayException:
-                # A failure in Portuguese still leaves the English search.
-                if lang == languages[-1]:
-                    raise
-                continue
+                answers.append(self._search_in(game, term, lang))
+            except BadGatewayException as exc:
+                failure = exc
 
-            if cards:
-                return cards
+        if not answers:
+            raise failure
 
-        return []
+        joined = {}
+
+        # Portuguese comes first, so it is the one kept for a card in both.
+        for card in (card for answer in answers for card in answer):
+            joined.setdefault(same_card(game, card), card)
+
+        return list(joined.values())[:SEARCH_LIMIT]
 
     def _search_in(self, game: CardGame, term: str, lang: str) -> list[Card]:
         """Search one language: from the database for a fresh term, otherwise
