@@ -309,6 +309,9 @@ class TestPlayerController(ApiTestCase):
                 "game": "yugioh",
                 "category": "cup",
                 "entryFee": 4000,
+                # The payment screen reads these two instead of doing the sum.
+                "serviceFee": 280,
+                "totalDue": 4280,
                 "requiresDecklist": False,
                 "startsAt": "2099-10-05T14:00:00",
                 "endsAt": "2099-10-05T20:00:00",

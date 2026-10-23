@@ -82,6 +82,10 @@ class RegistrationTournamentResponse(ApiModel):
     game: str
     category: str
     entry_fee: int
+    # Platform share on top of the entry fee, in cents, and the sum the player
+    # pays. Computed on every read, never stored: see service_fee.
+    service_fee: int
+    total_due: int
     requires_decklist: bool
     starts_at: datetime
     ends_at: datetime

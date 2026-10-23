@@ -14,6 +14,7 @@ from api.schemas.registration_response_schemas import (
 )
 from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import BatchCheckIn, Registration
+from application.domain.models.service_fee import service_fee, total_due
 
 
 def to_response(registration: Registration) -> RegistrationResponse:
@@ -114,6 +115,8 @@ def to_player_registration_response(
             game=tournament.game.value,
             category=tournament.category.value,
             entry_fee=tournament.entry_fee,
+            service_fee=service_fee(tournament.entry_fee),
+            total_due=total_due(tournament.entry_fee),
             requires_decklist=tournament.requires_decklist,
             starts_at=tournament.starts_at,
             ends_at=tournament.ends_at,
