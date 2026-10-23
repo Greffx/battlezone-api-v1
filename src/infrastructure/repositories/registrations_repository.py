@@ -27,6 +27,7 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LIST_WAITLISTED_REGISTRATIONS,
+    LOCK_REGISTRATION,
     MARK_WAITLIST_NOTIFIED,
     REACTIVATE_REGISTRATION,
     SET_WAITLIST_EMAIL_ID,
@@ -370,7 +371,9 @@ class RegistrationsRepository:
             tournament_id (int): tournament id
             now (datetime): reference time, which decides whether a hold still counts
         Returns:
-            int: seats taken by confirmed, checked in and held registrations
+            int: seats taken by confirmed and checked in registrations, by
+                holds and payments inside their deadline, and by decklists
+                that are not due yet
         Raises:
             RepositoryException: when the query fails
         """
@@ -452,7 +455,7 @@ class RegistrationsRepository:
         *,
         held_until: Optional[datetime] = None,
     ) -> Registration:
-        """Bring a cancelled registration back to life
+        """Bring a cancelled registration, or a payment that ran out of time, back to life
 
         Args:
             registration_id (int): registration id
@@ -485,6 +488,48 @@ class RegistrationsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while reactivating registration: {exc}") from exc
+
+    def lock_for_payment(
+        self, *, registration_id: int, tournament_id: int
+    ) -> Optional[Registration]:
+        """Lock the tournament, then the registration, and read the registration
+
+        The transaction is left open on purpose: the locks have to last until
+        the payment is written, so the caller ends it with the write —
+        update_status commits — or with release.
+
+        The tournament comes first, in the order the start of a tournament
+        and a claim take it, so the paths never wait on each other crosswise.
+
+        Args:
+            registration_id (int): registration being paid
+            tournament_id (int): tournament the registration belongs to
+        Returns:
+            Optional[Registration]: registration as it stands under the lock,
+                None when it does not exist
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LOCK_TOURNAMENT, {"id": tournament_id})
+                cur.execute(LOCK_REGISTRATION, {"id": registration_id})
+                row = cur.fetchone()
+
+                return self._build_registration(row=row) if row else None
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while locking a registration for payment: {exc}"
+            ) from exc
+
+    def release(self) -> None:
+        """End the open transaction without writing, freeing any lock it holds
+
+        A no-op once the transaction was committed.
+        """
+        self._conn.rollback()
 
     def claim_seat(
         self,

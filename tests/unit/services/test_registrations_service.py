@@ -164,6 +164,11 @@ class TestRegistrationsService(TestCase):
         self.repo.create.side_effect = lambda registration: registration
         self.repo.update_status.side_effect = self._stored_status
         self.repo.reactivate.side_effect = self._stored_reactivated
+        # Under the lock the row reads the same as before it, unless a test
+        # says somebody wrote in between.
+        self.repo.lock_for_payment.side_effect = (
+            lambda **_: self.repo.get_by_player_and_tournament.return_value
+        )
         self.resend_client.send_waitlist_seat_email.return_value = "resend-id"
 
         self.sut = RegistrationsService(
@@ -366,6 +371,35 @@ class TestRegistrationsService(TestCase):
 
         self.repo.reactivate.assert_not_called()
         self.repo.create.assert_not_called()
+
+    def test_register_inside_the_decklist_deadline_is_refused(self):
+        """Ten minutes before the start of a tournament with a list, the seat a
+        list owed let go cannot be sold to somebody with no time to send one"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True,
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertIn("decklist deadline", str(refusal.exception.error_message))
+        self.repo.create.assert_not_called()
+        self.repo.reactivate.assert_not_called()
+
+    def test_register_close_to_the_start_without_a_decklist(self):
+        """Without a list to send, the last ten minutes are still open"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
 
     def test_register_twice(self):
         """A live registration answers 409 instead of a second row"""
@@ -784,6 +818,110 @@ class TestRegistrationsService(TestCase):
                 )
 
         self.notifications_service.notify.assert_not_called()
+
+    def test_pay_inside_the_decklist_deadline_is_refused(self):
+        """Paying with no time left to send the list cancels the registration"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True,
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(registration=status):
+                self.repo.update_status.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=reference + timedelta(minutes=5)
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+                self.assertIn("decklist deadline", str(refusal.exception.error_message))
+                self.repo.update_status.assert_called_once_with(
+                    registration_id=50, status=RegistrationStatus.CANCELLED
+                )
+
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_locks_before_reading_the_tournament(self):
+        """The status of the tournament is read only once its row is locked,
+        so the start cannot run in between the read and the write"""
+        order = MagicMock()
+        order.attach_mock(self.repo.lock_for_payment, "lock")
+        order.attach_mock(self.tournaments_service.require_tournament, "read_tournament")
+        order.attach_mock(self.repo.update_status, "write")
+        order.attach_mock(self.repo.release, "release")
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+
+        self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(
+            [call[0] for call in order.mock_calls],
+            ["lock", "read_tournament", "write", "release"],
+        )
+        self.assertEqual(
+            self.repo.lock_for_payment.call_args.kwargs,
+            {"registration_id": 50, "tournament_id": TOURNAMENT_ID},
+        )
+
+    def test_pay_when_the_tournament_started_under_the_lock(self):
+        """The start won the race: the tournament read after the lock is under
+        way, so the payment is refused, whatever the first read said"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS, requires_decklist=True
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertIn("already started", str(refusal.exception.error_message))
+        self.repo.update_status.assert_called_once_with(
+            registration_id=50, status=RegistrationStatus.CANCELLED
+        )
+        self.repo.release.assert_called_once()
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_after_the_start_cancelled_the_registration(self):
+        """The start cancels whoever had not paid; paying then names the start"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.CANCELLED
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertIn("already started", str(refusal.exception.error_message))
+        self.repo.update_status.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_pay_reads_the_registration_again_under_the_lock(self):
+        """Two payments of the same seat: the second one finds it paid"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+        )
+        self.repo.lock_for_payment.side_effect = None
+        self.repo.lock_for_payment.return_value = _registration(
+            status=RegistrationStatus.CONFIRMED
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.update_status.assert_not_called()
+        self.repo.release.assert_called_once()
 
     def test_pay_twice(self):
         """A registration already paid is neither held nor awaiting payment"""

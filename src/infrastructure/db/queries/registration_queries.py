@@ -69,6 +69,14 @@ GET_REGISTRATION_BY_ID = REGISTRATION_WITH_PLAYER + """
     WHERE r.id = %(id)s
 """
 
+# Taken by a payment after the tournament row is locked, so two payments of
+# the same seat line up and the second one reads what the first one wrote.
+# `OF r` keeps the lock off the player row, which nothing here writes.
+LOCK_REGISTRATION = REGISTRATION_WITH_PLAYER + """
+    WHERE r.id = %(id)s
+    FOR UPDATE OF r
+"""
+
 GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
     WHERE r.player_id = %(player_id)s
       AND r.tournament_id = %(tournament_id)s

@@ -207,10 +207,11 @@ class StoreCreditsService:
         """Key a movement in at the counter of a store of the logged-in organizer
 
         This is the only way credit is spent: the player asks for it at the
-        counter and the organizer records it. The two tournament reasons are
-        refused here, because the transaction that closes a tournament is what
-        writes them — accepting one from a request would let the same
-        tournament credit a player twice, with the statement saying so.
+        counter and the organizer records it. The three tournament reasons
+        are refused here, because the transactions that start and close a
+        tournament are what write them — accepting one from a request would
+        let the same tournament credit a player twice, with the statement
+        saying so.
 
         The balance after the movement is answered along with it, so the
         screen does not have to read it again to redraw the counter.
@@ -334,7 +335,7 @@ class StoreCreditsService:
 
         if not self._is_reversible(entry):
             raise ConflictException(
-                f"A {entry.reason.value} is written by the close of a tournament "
+                f"A {entry.reason.value} is written by the start or the close of a tournament "
                 f"and is part of its story, so it cannot be undone. Key an "
                 f"adjustment in instead.",
                 reason="reason_not_undoable",
@@ -400,9 +401,10 @@ class StoreCreditsService:
 
         CLIENT_REASONS and not a list of its own, and the overlap is not a
         coincidence: what the counter was allowed to write, the counter is
-        allowed to take back. The two tournament reasons are written by the
-        close of a tournament, and undoing one would leave the tournament
-        saying it paid a cashback that the balance no longer shows.
+        allowed to take back. The three tournament reasons are written by the
+        start and the close of a tournament, and undoing one would leave the
+        tournament saying it paid a cashback or a refund that the balance no
+        longer shows.
 
         The reversal itself is an `adjustment`, so it is reversible in turn:
         undoing an undo re-applies the original movement, and both of them

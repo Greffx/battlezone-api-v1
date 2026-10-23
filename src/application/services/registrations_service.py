@@ -50,6 +50,10 @@ NOT_CONFIRMED_REASON = "registrations_not_confirmed"
 # says. Started or finished: the decklist refund already ran at the start.
 # Cancelled: it will not happen, and a real charge would bill for nothing.
 _STARTED_REFUSAL = "This tournament has already started and the registration was cancelled."
+_DECKLIST_CLOSED_REFUSAL = (
+    "The decklist deadline of this tournament has passed and the registration "
+    "was cancelled."
+)
 UNPAYABLE_TOURNAMENTS = {
     TournamentStatus.IN_PROGRESS: _STARTED_REFUSAL,
     TournamentStatus.FINISHED: _STARTED_REFUSAL,
@@ -109,6 +113,12 @@ class RegistrationsService:
 
         if not tournament.accepts_registrations():
             raise ConflictException("This tournament is not accepting registrations.")
+
+        if tournament.decklist_closed():
+            raise ConflictException(
+                "Registrations for this tournament are closed: the decklist "
+                "deadline has passed."
+            )
 
         # Asked before get_or_create_by_user, which would hand the organizer
         # the very player profile that keeps the two roles apart.
@@ -277,6 +287,11 @@ class RegistrationsService:
         provider calls this, and the return of the real transaction will call
         it the same way once there is one.
 
+        The tournament row and the registration row are locked before either
+        status is read, so paying cannot race the start of the tournament —
+        a payment landing just after the decklist refund ran would owe a
+        list nobody refunds — nor a second payment of the same seat.
+
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
@@ -286,30 +301,66 @@ class RegistrationsService:
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration is neither holding a seat nor
-                awaiting payment; the tournament already started or was
-                cancelled, which cancels it; or its deadline passed: a hold goes back to the
-                waitlist, a payment due is cancelled
+                awaiting payment; the tournament already started, was
+                cancelled or is past its decklist deadline, which cancels it;
+                or its deadline passed: a hold goes back to the waitlist, a
+                payment due is cancelled
         """
-        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
-        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+        own = self._require_own_registration(user=user, tournament_id=tournament_id)
+
+        try:
+            return self._pay(own)
+        finally:
+            # A refusal that wrote nothing still holds the two locks.
+            self._repo.release()
+
+    def _pay(self, own: Registration) -> Registration:
+        """Pay for a registration under the locks of its tournament and itself.
+
+        Args:
+            own (Registration): registration of the logged-in user, as first read
+        Returns:
+            Registration: registration as stored after the payment
+        Raises:
+            NotFoundException: the registration is gone
+            ConflictException: the payment is refused, see confirm_own_registration
+        """
+        registration = self._repo.lock_for_payment(
+            registration_id=own.id, tournament_id=own.tournament_id
+        )
+
+        if not registration:
+            raise NotFoundException("Registration not found.")
+
+        # Read only now: while the lock is held nothing starts or cancels it.
+        tournament = self._tournaments_service.require_tournament(
+            tournament_id=own.tournament_id
+        )
+        reference = now()
+        refusal = self._payment_refusal(tournament, reference)
+
+        # Starting the tournament already cancelled whoever had not paid, so
+        # the answer names the start instead of the status it left behind.
+        if refusal and registration.status == RegistrationStatus.CANCELLED:
+            raise ConflictException(refusal)
 
         if registration.status not in DEADLINE_STATUSES:
             raise ConflictException(
                 "Only a held seat or a registration awaiting payment can be paid."
             )
 
-        if tournament.status in UNPAYABLE_TOURNAMENTS:
+        if refusal:
             logger.info(
-                "Registration %s paid in a %s tournament.",
+                "Registration %s paid in tournament %s, which takes no payment.",
                 registration.id,
-                tournament.status.value,
+                tournament.id,
             )
             self._repo.update_status(
                 registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException(UNPAYABLE_TOURNAMENTS[tournament.status])
+            raise ConflictException(refusal)
 
-        if not registration.has_valid_hold(now()):
+        if not registration.has_valid_hold(reference):
             self._expire(registration=registration)
 
         status = self._paid_status(tournament)
@@ -329,6 +380,24 @@ class RegistrationsService:
         )
 
         return paid
+
+    @staticmethod
+    def _payment_refusal(tournament: Tournament, reference: datetime) -> Optional[str]:
+        """Why a tournament takes no payment at all right now, if it does not.
+
+        Args:
+            tournament (Tournament): tournament of the seat being paid
+            reference (datetime): reference time of the payment
+        Returns:
+            Optional[str]: the refusal, None when the tournament takes payments
+        """
+        if tournament.status in UNPAYABLE_TOURNAMENTS:
+            return UNPAYABLE_TOURNAMENTS[tournament.status]
+
+        if tournament.decklist_closed(reference):
+            return _DECKLIST_CLOSED_REFUSAL
+
+        return None
 
     @staticmethod
     def _gave_the_seat_back(registration: Registration, reference: datetime) -> bool:

@@ -284,6 +284,18 @@ START_TOURNAMENT = """
 """
 
 # Run by the start, on its cursor and only once START_TOURNAMENT moved the
+# row: whoever had not paid is out, and gets nothing back because nothing was
+# paid. A hold or a payment still inside its deadline goes too — the
+# tournament is being played, and a seat waiting for money is not in it.
+CANCEL_UNPAID_REGISTRATIONS = """
+    UPDATE registration
+    SET status = 'cancelled',
+        held_until = NULL
+    WHERE tournament_id = %(id)s
+      AND status IN ('held', 'awaiting_payment')
+"""
+
+# Run by the start, on its cursor and only once START_TOURNAMENT moved the
 # row: whoever still owes a decklist when the tournament starts is out, and
 # gets the entry fee back as credit at the store of the tournament.
 #

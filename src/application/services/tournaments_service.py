@@ -410,7 +410,9 @@ class TournamentsService:
             Tournament: tournament as stored
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
-            ConflictException: the tournament is no longer editable
+            ConflictException: the tournament is no longer editable, or the
+                entry fee or the decklist requirement changes after the
+                registrations opened
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -421,6 +423,10 @@ class TournamentsService:
             raise ConflictException(
                 "A cancelled or finished tournament can no longer be edited."
             )
+
+        self._require_terms_unchanged(
+            tournament, entry_fee=entry_fee, requires_decklist=requires_decklist
+        )
 
         structure = structure or tournament.structure
         if top_cut is None and structure == TournamentStructure.SWISS_TOP_CUT:
@@ -844,6 +850,49 @@ class TournamentsService:
             placed[registration.id] = placement.placement
 
         return placed
+
+    @staticmethod
+    def _require_terms_unchanged(
+        tournament: Tournament,
+        *,
+        entry_fee: Optional[int],
+        requires_decklist: Optional[bool],
+    ) -> None:
+        """Refuse changing what players signed up against, once they can sign up.
+
+        The decklist refund pays the entry fee the tournament carries when it
+        starts, so a fee changed after somebody paid would refund the wrong
+        amount. Switching the decklist on or off mid-registration leaves
+        players confirmed without a list, or stuck owing one. Sending the
+        value already stored is not a change.
+
+        Args:
+            tournament (Tournament): tournament as stored
+            entry_fee (Optional[int]): entry fee asked for, None to keep it
+            requires_decklist (Optional[bool]): requirement asked for, None to keep it
+        Raises:
+            ConflictException: either one changes and the tournament is no
+                longer a draft
+        """
+        if tournament.status == TournamentStatus.DRAFT:
+            return
+
+        changed = [
+            name
+            for name, asked, stored in (
+                ("entryFee", entry_fee, tournament.entry_fee),
+                ("requiresDecklist", requires_decklist, tournament.requires_decklist),
+            )
+            if asked is not None and asked != stored
+        ]
+
+        if changed:
+            raise ConflictException(
+                "The entry fee and the decklist requirement cannot change once "
+                f"registrations opened: {", ".join(changed)}.",
+                reason="registration_terms_locked",
+                details={"fields": changed},
+            )
 
     @staticmethod
     def _require_startable(tournament: Tournament) -> None:

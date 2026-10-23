@@ -12,6 +12,7 @@ from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.models.company import Company
+from application.domain.models.registration import DECKLIST_LEAD
 from application.domain.models.ranking_points import (
     RankingPoints,
     min_players_to_score,
@@ -255,6 +256,23 @@ class Tournament(BaseModel):
             TournamentStatus.OPEN,
             TournamentStatus.IN_PROGRESS,
         )
+
+    def decklist_closed(self, now: Optional[datetime] = None) -> bool:
+        """Whether a tournament that asks for a decklist is past its deadline.
+
+        From DECKLIST_LEAD before the start, a list owed no longer holds a
+        seat. Selling that seat again, or taking a payment for one, would put
+        somebody in with no time left to send the list.
+
+        Args:
+            now (Optional[datetime]): reference time, defaults to the clock
+        Returns:
+            bool: True when the list is required and its deadline has come
+        """
+        if not self.requires_decklist:
+            return False
+
+        return (now or datetime_utils.now()) >= self.starts_at - DECKLIST_LEAD
 
     def accepts_registrations(self, now: Optional[datetime] = None) -> bool:
         """Whether players can see the tournament and sign up for it.

@@ -339,3 +339,70 @@ class TestDecklistRefundE2E(E2ETestCase):
 
         self.assertEqual(started.status_code, 200, started.text)
         self.assertEqual(_refunds(self.tournament_id), [])
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestThirdAmendmentE2E(E2ETestCase):
+    """The decklist window, the locked terms, and the start clearing the unpaid"""
+
+    def test_signing_up_inside_the_decklist_deadline_is_refused(self):
+        """Ten minutes before the start, a tournament with a list sells no seat"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        reschedule(
+            self.tournament_id,
+            starts_in=timedelta(minutes=9),
+            ends_in=timedelta(hours=6),
+            closes_in=timedelta(minutes=5),
+        )
+
+        refused = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn("decklist deadline", refused.text)
+
+    def test_the_terms_are_locked_once_registrations_opened(self):
+        """Fee and decklist refuse a change; the same value and the rest pass"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        url = f"/organizers/me/tournaments/{self.tournament_id}"
+
+        for change in ({"entryFee": ENTRY_FEE + 500}, {"requiresDecklist": True}):
+            with self.subTest(change=change):
+                refused = self.client.put(url, json=change, headers=self.organizer)
+
+                self.assertEqual(refused.status_code, 409, refused.text)
+
+        same = self.client.put(
+            url,
+            json={"entryFee": ENTRY_FEE, "requiresDecklist": False, "name": "E2E - outro nome"},
+            headers=self.organizer,
+        )
+
+        self.assertEqual(same.status_code, 200, same.text)
+        self.assertEqual(same.json()["entryFee"], ENTRY_FEE)
+
+    def test_starting_cancels_whoever_had_not_paid_with_no_credit(self):
+        """A payment still due when the tournament starts is out, and gets nothing"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.json()["status"], "awaiting_payment")
+        seed_active_registrations(self.tournament_id, 1)
+        self.move_to_the_day()
+
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(_stored_status(created.json()["id"]), "cancelled")
+        self.assertEqual(
+            _run(
+                "SELECT id FROM store_credit_entry WHERE tournament_id = %(id)s",
+                {"id": self.tournament_id},
+                fetch=True,
+            ),
+            [],
+        )

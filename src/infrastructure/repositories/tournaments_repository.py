@@ -20,6 +20,7 @@ from infrastructure.db.queries.player_queries import ADD_PLAYER_RESULT
 from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWARD
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
+    CANCEL_UNPAID_REGISTRATIONS,
     CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
@@ -29,6 +30,7 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
     LIST_TOURNAMENTS_BY_ORGANIZER,
+    LOCK_TOURNAMENT,
     REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
     UPDATE_TOURNAMENT,
@@ -291,9 +293,15 @@ class TournamentsRepository:
         because a read would let both calls see `open` and both proceed.
 
         The same transaction cancels whoever still owes a decklist and hands
-        the entry fee back as store credit. It runs only behind the guard, so
-        a start that wrote nothing refunds nothing, and starting twice pays
+        the entry fee back as store credit, and cancels whoever had not paid
+        yet, with nothing to hand back. It runs only behind the guard, so a
+        start that wrote nothing refunds nothing, and starting twice pays
         once.
+
+        The row is locked before the guarded update reads its status, the
+        same lock a payment takes: a payment in flight finishes first and its
+        seat is refunded or cancelled here, or it waits and finds the
+        tournament under way.
 
         Args:
             tournament_id (int): tournament being started
@@ -306,6 +314,7 @@ class TournamentsRepository:
         """
         try:
             with self._conn.cursor() as cur:
+                cur.execute(LOCK_TOURNAMENT, {"id": tournament_id})
                 cur.execute(START_TOURNAMENT, {"id": tournament_id})
 
                 if cur.rowcount == 0:
@@ -314,6 +323,7 @@ class TournamentsRepository:
                     self._conn.rollback()
                     return None
 
+                cur.execute(CANCEL_UNPAID_REGISTRATIONS, {"id": tournament_id})
                 cur.execute(
                     REFUND_MISSING_DECKLISTS,
                     {
