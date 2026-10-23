@@ -73,6 +73,54 @@ class TestCardImageClient(TestCase):
         mock_get.assert_not_called()
 
     @patch(GET)
+    def test_download_refuses_the_backslash_of_the_qa_proof(self, mock_get):
+        """urlsplit reads the allowed host after the backslash; requests would
+        connect to the address before it. Never fetched"""
+        for url in (
+            f"https://127.0.0.1:18931\\@{HOST}/x.jpg",
+            f"https://evil.com\\@{HOST}/x.jpg",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(CardImageRefused):
+                    self.sut.download(url, host=HOST)
+
+        mock_get.assert_not_called()
+
+    @patch(GET)
+    def test_download_refuses_an_at_sign_a_space_or_a_port(self, mock_get):
+        """User info, an @ or a space in the path, or a port, even on the right host"""
+        for url in (
+            f"https://evil.com@{HOST}/x.jpg",
+            f"https://{HOST}/x@y.jpg",
+            f"https://{HOST}/a b.jpg",
+            f"https://{HOST}:18931/x.jpg",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(CardImageRefused):
+                    self.sut.download(url, host=HOST)
+
+        mock_get.assert_not_called()
+
+    @patch(GET)
+    def test_download_refuses_a_location_that_leaves_the_host(self, mock_get):
+        """Each hop is checked like the first address: a backslash, an @ or a
+        port in the Location stops before the second request"""
+        for location in (
+            f"https://127.0.0.1:18931\\@{HOST}/x.jpg",
+            f"https://evil.com@{HOST}/x.jpg",
+            f"https://{HOST}:18931/x.jpg",
+            "//127.0.0.1:18931/x.jpg",
+        ):
+            with self.subTest(location=location):
+                mock_get.reset_mock()
+                mock_get.return_value = _response(302, headers={"location": location})
+
+                with self.assertRaises(CardImageRefused):
+                    self.sut.download(URL, host=HOST)
+
+                mock_get.assert_called_once()
+
+    @patch(GET)
     def test_download_follows_a_redirect_on_the_same_host(self, mock_get):
         """A redirect that stays on the host is followed, relative or absolute"""
         mock_get.side_effect = [

@@ -130,6 +130,18 @@ class TestIsImageUrl(TestCase):
         self.assertFalse(is_image_url(""))
         self.assertFalse(is_image_url(None))
 
+    def test_is_image_url_follows_the_download_rule(self):
+        """The search refuses what the download would: a backslash, an @, a
+        space or another port"""
+        for url in (
+            "https://evil.com\\@cards.scryfall.io/x.jpg",
+            "https://evil.com@cards.scryfall.io/x.jpg",
+            "https://cards.scryfall.io/a b.jpg",
+            "https://cards.scryfall.io:8443/a.jpg",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(is_image_url(url))
+
 
 class TestScryfallClient(TestCase):
     """Magic"""

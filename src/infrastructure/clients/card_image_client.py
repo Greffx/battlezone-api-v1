@@ -2,9 +2,11 @@
 @module: card image client
 """
 
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import requests
+
+from infrastructure.clients.safe_url import https_host
 
 # Short: the download runs after the response, but a slow CDN must not hold a
 # worker for long.
@@ -21,15 +23,17 @@ class CardImageRefused(Exception):
 
 
 def _require_host(url: str, host: str) -> None:
-    """Refuse anything but https on the default port of the expected host.
+    """Refuse anything but a safe https address of the expected host.
+
+    The host is read the way requests will connect, not the way `urlsplit`
+    reads it: the two disagree on `https://evil.com\\@cards.scryfall.io/`.
 
     Raises:
-        CardImageRefused: another scheme, host or port
+        CardImageRefused: another scheme, host or port, or a character that
+            makes the parsers disagree
     """
-    parts = urlsplit(url)
-
-    if parts.scheme != "https" or parts.hostname != host or parts.port is not None:
-        raise CardImageRefused(f"Refused to download {url}: only https://{host} is allowed.")
+    if https_host(url) != host:
+        raise CardImageRefused(f"Refused to download {url!r}: only https://{host} is allowed.")
 
 
 class CardImageClient:

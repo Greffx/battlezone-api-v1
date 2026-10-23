@@ -7,11 +7,11 @@ items of an API into the cards the deck builder shows.
 
 import logging
 from typing import Any, Callable, Iterable
-from urllib.parse import urlsplit
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_image_client import USER_AGENT
+from infrastructure.clients.safe_url import https_host
 
 logger = logging.getLogger(__name__)
 
@@ -22,22 +22,16 @@ HEADERS = {"User-Agent": USER_AGENT}
 
 
 def is_image_url(url: Any) -> bool:
-    """Whether the address is one a decklist accepts: a valid https URL.
+    """Whether the address is one a decklist accepts: a safe https URL, by the
+    same rule the download uses.
 
     Args:
         url (Any): image address as the API sent it
     Returns:
-        bool: True for an https address with a host
+        bool: True for an https address on the default port, with a host and
+            none of `\\`, `@`, a space or a control character
     """
-    if not isinstance(url, str):
-        return False
-
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return False
-
-    return parts.scheme.lower() == "https" and bool(parts.netloc)
+    return https_host(url) is not None
 
 
 def to_cards(
