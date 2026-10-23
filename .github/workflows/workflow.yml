@@ -63,14 +63,24 @@ jobs:
           EOF
           chmod 600 ~/.ssh/config
 
-      - name: Rodar migrations no banco (via EC2)
+      # O script vai pela entrada padrão. Entre chaves, o bash lê o bloco inteiro
+      # antes de executar: sem isso, um comando que lê a entrada (o pipenv lia)
+      # engole o resto do script, e o passo termina "verde" sem ter rodado tudo.
+      # O código é atualizado aqui, antes das migrations, para que elas sejam as
+      # do código que vai subir, e não as do deploy anterior.
+      - name: Atualizar código e rodar migrations (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
-          set -e
-          cd /home/ubuntu/projeto/battlezone-api
-          set -a; . ./.env; set +a
-          source venv/bin/activate
-          python src/infrastructure/db/migrations/run_migrations.py update
+          {
+            set -e
+            cd /home/ubuntu/projeto/battlezone-api
+            GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" git pull origin main < /dev/null
+            source venv/bin/activate
+            pip install pipenv < /dev/null
+            pipenv install --deploy --ignore-pipfile < /dev/null
+            set -a; . ./.env; set +a
+            python src/infrastructure/db/migrations/run_migrations.py update < /dev/null
+          }
           SCRIPT
 
   DEPLOY:
@@ -100,16 +110,26 @@ jobs:
           EOF
           chmod 600 ~/.ssh/config
 
-      - name: Conectar ao EC2 e atualizar
+      # Sempre reinicia: o código novo já está no disco desde o passo das
+      # migrations, e sem reiniciar o processo antigo continua no ar.
+      - name: Reiniciar a API (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
-          set -e
-          cd /home/ubuntu/projeto/battlezone-api
-          
-          GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" git pull origin main
-          
-          source venv/bin/activate
-          pip install pipenv
-          pipenv install --deploy --ignore-pipfile
-          sudo systemctl restart fastapi
+          {
+            set -e
+            sudo systemctl restart fastapi < /dev/null
+            sleep 5
+            systemctl is-active --quiet fastapi
+            systemctl show fastapi -p ActiveEnterTimestamp
+          }
           SCRIPT
+
+      - name: Conferir que a API respondeu depois de reiniciar
+        run: |
+          for i in $(seq 1 12); do
+            if curl -sf --max-time 10 https://battlezone.net.br/openapi.json -o /dev/null; then
+              echo "API no ar"; exit 0
+            fi
+            sleep 5
+          done
+          echo "A API não respondeu depois de reiniciar"; exit 1
