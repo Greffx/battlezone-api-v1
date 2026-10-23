@@ -13,10 +13,10 @@ GET_DECKLIST_BY_REGISTRATION = """
     WHERE registration_id = %(registration_id)s
 """
 
-# One list per registration, so saving is an upsert on that column. A draft
-# saved after the list was sent keeps `submitted_at`: the registration is
-# already confirmed on the strength of it, and clearing it would lock the
-# player out of their own list.
+# One list per registration, so saving is an upsert on that column. A save
+# with no `submitted_at` never clears the stored one: a sent list stays sent.
+# The service refuses a draft over a sent list anyway; this keeps the row
+# honest if that rule is ever bypassed.
 SAVE_DECKLIST = """
     INSERT INTO decklist (
         registration_id,

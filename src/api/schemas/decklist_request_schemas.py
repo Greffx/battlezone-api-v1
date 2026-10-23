@@ -2,7 +2,7 @@
 @module: decklist request schemas
 """
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.decklist_section import DecklistSection
@@ -21,6 +21,16 @@ class DecklistCardRequest(ApiModel):
     image_url: str = Field(max_length=500)
     section: DecklistSection
     qty: int = Field(ge=1, le=3)
+
+    @field_validator("image_url")
+    @classmethod
+    def https_only(cls, value: str) -> str:
+        """Refuse anything but an https address: the lists of other players are
+        shown on the organizer screen, and `javascript:` is an address too."""
+        if not value.lower().startswith("https://") or len(value) == len("https://"):
+            raise ValueError("The image address must start with https://.")
+
+        return value
 
 
 class DecklistRequest(ApiModel):

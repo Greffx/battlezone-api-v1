@@ -54,6 +54,9 @@ DECKLIST_CLOSED_REASON = "decklist_closed"
 # A list with nothing in the main deck is no list: sending it would confirm
 # the seat on an empty body. Not a format rule, only "there is a list".
 DECKLIST_EMPTY_REASON = "decklist_empty"
+# A draft over a list already sent would swap what the store reads as sent for
+# something never sent. Once confirmed, the list only changes by sending again.
+DECKLIST_ALREADY_SENT_REASON = "decklist_already_sent"
 
 # Tournaments whose seats can no longer be paid for, next to what the refusal
 # says. Started or finished: the decklist refund already ran at the start.
@@ -505,8 +508,8 @@ class RegistrationsService:
     ) -> Decklist:
         """Save the decklist of the logged-in user as a draft
 
-        Neither sends it nor moves the registration. A list already sent stays
-        sent, with these cards.
+        Neither sends it nor moves the registration. Only while the list is
+        owed: once sent, it changes by sending again.
 
         Args:
             user (User): logged-in user
@@ -516,7 +519,8 @@ class RegistrationsService:
             Decklist: decklist as stored
         Raises:
             NotFoundException: the registration or the tournament does not exist
-            ConflictException: see _require_decklist_open
+            ConflictException: see _require_decklist_open; also a list already
+                sent (reason `decklist_already_sent`)
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=False)
 
@@ -588,6 +592,12 @@ class RegistrationsService:
 
             self._require_decklist_open(tournament, registration, stored, reference)
             cards = stored.cards if cards is None else cards
+
+            if not submit and registration.status == RegistrationStatus.CONFIRMED:
+                raise ConflictException(
+                    "This decklist was already sent: send it again to change it.",
+                    reason=DECKLIST_ALREADY_SENT_REASON,
+                )
 
             if submit and not any(card.section == DecklistSection.MAIN for card in cards):
                 raise ConflictException(

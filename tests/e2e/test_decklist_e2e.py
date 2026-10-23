@@ -72,18 +72,22 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(self._status(), "confirmed")
 
     def test_editing_after_sending_keeps_the_seat_confirmed(self):
-        """A confirmed player saves and sends again before the deadline"""
+        """A confirmed player cannot save a draft over the sent list (409
+        decklist_already_sent, list untouched) and changes it by sending again"""
         self._owing_player()
         first = self.client.post(
             self._url("/submit"), json={"cards": [CARD]}, headers=self.player
         )
         self.assertEqual(first.status_code, 200, first.text)
 
-        saved = self.client.put(
+        refused = self.client.put(
             self._url(), json={"cards": [CARD, SIDE_CARD]}, headers=self.player
         )
-        self.assertEqual(saved.status_code, 200, saved.text)
-        self.assertEqual(saved.json()["submittedAt"], first.json()["submittedAt"])
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "decklist_already_sent")
+        self.assertEqual(
+            self.client.get(self._url(), headers=self.player).json(), first.json()
+        )
 
         again = self.client.post(
             self._url("/submit"), json={"cards": [SIDE_CARD, CARD]}, headers=self.player
@@ -148,12 +152,15 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409, refused.text)
 
     def test_a_malformed_card_is_refused(self):
-        """Four copies of a card are refused before anything is stored"""
+        """Four copies of a card, or an image that is not https, are refused
+        before anything is stored"""
         self._owing_player()
 
-        refused = self.client.put(
-            self._url(), json={"cards": [{**CARD, "qty": 4}]}, headers=self.player
-        )
+        for card in ({**CARD, "qty": 4}, {**CARD, "imageUrl": "javascript:alert(1)"}):
+            with self.subTest(card=card):
+                refused = self.client.put(
+                    self._url(), json={"cards": [card]}, headers=self.player
+                )
 
-        self.assertEqual(refused.status_code, 422, refused.text)
+                self.assertEqual(refused.status_code, 422, refused.text)
         self.assertEqual(self.client.get(self._url(), headers=self.player).json()["cards"], [])

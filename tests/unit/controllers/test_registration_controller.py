@@ -362,6 +362,12 @@ class TestRegistrationController(ApiTestCase):
             "no apiId": {k: v for k, v in CARD_BODY.items() if k != "apiId"},
             "empty name": {**CARD_BODY, "name": ""},
             "no imageUrl": {k: v for k, v in CARD_BODY.items() if k != "imageUrl"},
+            "javascript imageUrl": {**CARD_BODY, "imageUrl": "javascript:alert(1)"},
+            "http imageUrl": {**CARD_BODY, "imageUrl": "http://images.ygoprodeck.com/a.jpg"},
+            "data imageUrl": {**CARD_BODY, "imageUrl": "data:image/png;base64,AAAA"},
+            "empty imageUrl": {**CARD_BODY, "imageUrl": ""},
+            "bare scheme imageUrl": {**CARD_BODY, "imageUrl": "https://"},
+            "spaced imageUrl": {**CARD_BODY, "imageUrl": " https://images.ygoprodeck.com/a.jpg"},
         }
 
         for case, card in broken.items():
@@ -372,6 +378,19 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
         mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_an_https_image(self, mock_service_cls):
+        """An https address goes through as it was sent, whatever the case of
+        the scheme"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+        url = "HTTPS://images.ygoprodeck.com/images/cards/89631139.jpg"
+
+        response = self.client.put(DECKLIST_URL, json={"cards": [{**CARD_BODY, "imageUrl": url}]})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        sent = mock_service.save_my_decklist.call_args.kwargs["cards"]
+        self.assertEqual(sent[0].image_url, url)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_caps_the_list(self, mock_service_cls):

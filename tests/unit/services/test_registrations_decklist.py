@@ -12,6 +12,7 @@ from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.services.registrations_service import (
+    DECKLIST_ALREADY_SENT_REASON,
     DECKLIST_CLOSED_REASON,
     DECKLIST_EMPTY_REASON,
     RegistrationsService,
@@ -275,14 +276,32 @@ class TestRegistrationsDecklist(TestCase):
         self.assertIsNone(kwargs["status"])
         self.notifications_service.notify.assert_not_called()
 
-    def test_save_after_sending_is_allowed(self, _now):
-        """A confirmed player with a sent list can still save it before the deadline"""
+    def test_save_after_sending_is_refused(self, _now):
+        """Once sent, a draft cannot swap the list: 409 decklist_already_sent,
+        nothing written, the locks freed"""
         self._owes_a_list(RegistrationStatus.CONFIRMED)
         self.repo.get_decklist.return_value = self._sent()
 
-        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[SIDE_CARD])
+        for cards in ([SIDE_CARD], []):
+            with self.subTest(cards=cards):
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
 
-        self.assertIsNone(self.repo.save_decklist.call_args.kwargs["status"])
+                self.assertEqual(refusal.exception.reason, DECKLIST_ALREADY_SENT_REASON)
+
+        self.repo.save_decklist.assert_not_called()
+        self.assertEqual(self.repo.release.call_count, 2)
+
+    def test_save_after_the_deadline_names_the_deadline(self, now_mock):
+        """A confirmed player past the deadline is told the deadline, not the send"""
+        now_mock.return_value = DEADLINE
+        self._owes_a_list(RegistrationStatus.CONFIRMED)
+        self.repo.get_decklist.return_value = self._sent()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_CLOSED_REASON)
 
     def test_submit_without_cards_sends_the_stored_draft(self, _now):
         """No body sends what was saved before"""

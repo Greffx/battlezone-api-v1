@@ -210,7 +210,8 @@ def put_my_decklist(
         NotFoundException: 404 when the user never signed up for this tournament
         ConflictException: 409 when the tournament takes no decklist, its
             deadline passed or it is no longer open (reason `decklist_closed`),
-            or the registration does not take one
+            the registration does not take one, or the list was already sent
+            (reason `decklist_already_sent`)
     """
     service = RegistrationsService()
 
