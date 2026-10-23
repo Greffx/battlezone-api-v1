@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- How many free tournaments (entry_fee = 0) each store of the organizer
+       may create per calendar month. Null is unlimited, the same reading as
+       company_limit. File 024 and changeSet 037 were reserved for BP-47 while
+       other branches hold the numbers in between. -->
+  <changeSet id="037-plan-free-tournament-limit" author="matheus">
+    <preConditions onFail="HALT">
+      <!-- Null is unlimited, so an update by name that matched nothing would
+           leave Trial and Normal unlimited without a word. -->
+      <sqlCheck expectedResult="2">
+        SELECT count(*) FROM plan WHERE name IN ('Trial', 'Normal')
+      </sqlCheck>
+    </preConditions>
+
+    <addColumn tableName="plan">
+      <column name="free_tournament_limit" type="INTEGER"/>
+    </addColumn>
+
+    <update tableName="plan">
+      <column name="free_tournament_limit" valueNumeric="1"/>
+      <where>name = 'Trial'</where>
+    </update>
+
+    <update tableName="plan">
+      <column name="free_tournament_limit" valueNumeric="2"/>
+      <where>name = 'Normal'</where>
+    </update>
+
+    <!-- Gold stays null: unlimited. -->
+
+    <rollback>
+      <dropColumn tableName="plan" columnName="free_tournament_limit"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

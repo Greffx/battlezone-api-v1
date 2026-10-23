@@ -44,6 +44,7 @@ GET_SUBSCRIPTION_BY_ID = """
         p.price AS plan_price,
         p.billing_period AS plan_billing_period,
         p.company_limit AS plan_company_limit,
+        p.free_tournament_limit AS plan_free_tournament_limit,
         p.abacate_product_id,
         p.active AS plan_active
 
@@ -78,6 +79,7 @@ GET_SUBSCRIPTION_BY_ORGANIZER = """
         p.price AS plan_price,
         p.billing_period AS plan_billing_period,
         p.company_limit AS plan_company_limit,
+        p.free_tournament_limit AS plan_free_tournament_limit,
         p.abacate_product_id,
         p.active AS plan_active
 
@@ -121,6 +123,7 @@ GET_SUBSCRIPTION_BY_PAYMENT_REFERENCE = """
         p.price AS plan_price,
         p.billing_period AS plan_billing_period,
         p.company_limit AS plan_company_limit,
+        p.free_tournament_limit AS plan_free_tournament_limit,
         p.abacate_product_id,
         p.active AS plan_active
 

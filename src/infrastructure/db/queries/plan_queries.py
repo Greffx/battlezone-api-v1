@@ -9,6 +9,7 @@ LIST_ACTIVE_PLANS = """
         price,
         billing_period,
         company_limit,
+        free_tournament_limit,
         abacate_product_id,
         active
     FROM plan
@@ -23,6 +24,7 @@ GET_PLAN_BY_ID = """
         price,
         billing_period,
         company_limit,
+        free_tournament_limit,
         abacate_product_id,
         active
     FROM plan
@@ -36,6 +38,7 @@ GET_DEFAULT_PLAN = """
         price,
         billing_period,
         company_limit,
+        free_tournament_limit,
         abacate_product_id,
         active
     FROM plan

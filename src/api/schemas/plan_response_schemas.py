@@ -15,4 +15,5 @@ class PlanResponse(ApiModel):
     price: float
     billing_period: str
     company_limit: Optional[int] = None
+    free_tournament_limit: Optional[int] = None
     active: bool
