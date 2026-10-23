@@ -14,53 +14,18 @@ Every tournament it creates is deleted afterwards.
 
 import unittest
 
-from psycopg2 import errors
-
-from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from tests.e2e.e2e_support import (
-    ORGANIZER_EMAIL,
     E2ETestCase,
     database_available,
+    free_tournament_slots_left,
     purge_tournament,
+    seeded_organizer_plan,
     tournament_payload,
 )
-from utils import datetime_utils
-from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
 
 ROUTE = "/organizers/me/tournaments"
-
-
-def _plan_of_seeded_organizer() -> dict:
-    """Name and free tournament limit of the plan of the seeded organizer.
-
-    Returns:
-        dict: `name` and `free_tournament_limit`
-    Raises:
-        unittest.SkipTest: the column of changeSet 037 is not there yet
-    """
-    connection = DbUtils.connect()
-
-    try:
-        with connection.cursor() as cur:
-            cur.execute(
-                """
-                SELECT p.name, p.free_tournament_limit
-                FROM subscription s
-                JOIN plan p ON p.id = s.plan_id
-                JOIN organizer o ON o.id = s.organizer_id
-                JOIN users u ON u.id = o.user_id
-                WHERE u.email = %(email)s
-                """,
-                {"email": ORGANIZER_EMAIL},
-            )
-
-            return cur.fetchone()
-    except errors.UndefinedColumn as exc:
-        raise unittest.SkipTest("changeSet 037 was not applied") from exc
-    finally:
-        connection.close()
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
@@ -69,15 +34,11 @@ class TestFreeTournamentQuotaE2E(E2ETestCase):
 
     def setUp(self):
         super().setUp()
-        self.plan = _plan_of_seeded_organizer()
+        self.plan = seeded_organizer_plan()
+        self.left = free_tournament_slots_left(self.company_id)
 
-        if self.plan["free_tournament_limit"] is None:
+        if self.left is None:
             raise unittest.SkipTest("the seeded organizer is on an unlimited plan")
-
-        used = TournamentsRepository().count_free_by_company_in_month(
-            company_id=self.company_id, moment=datetime_utils.now()
-        )
-        self.left = self.plan["free_tournament_limit"] - used
 
         if self.left < 1:
             raise unittest.SkipTest(

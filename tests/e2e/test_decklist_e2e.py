@@ -44,15 +44,19 @@ class TestDecklistE2E(E2ETestCase):
         return f"/tournaments/{self.tournament_id}/registrations/me/decklist{suffix}"
 
     def _owing_player(self) -> dict:
-        """Sign the seeded player up for a free tournament that asks for a list."""
-        self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
-        created = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
-        )
-        self.assertEqual(created.status_code, 201, created.text)
-        self.assertEqual(created.json()["status"], "requires_decklist")
+        """Sign the seeded player up for a tournament that asks for a list, and pay.
 
-        return created.json()
+        Paid and not free: the seeded store has a monthly quota of free
+        tournaments, shared with whoever uses the development database.
+        """
+        self.tournament_id = self.open_tournament(requiresDecklist=True)
+        self.seat_player()
+        registration = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()
+        self.assertEqual(registration["status"], "requires_decklist")
+
+        return registration
 
     def _status(self) -> str:
         """Status of the registration, as the player reads it."""
@@ -195,11 +199,9 @@ class TestDecklistE2E(E2ETestCase):
 
     def test_a_tournament_without_decklist_takes_none(self):
         """A confirmed player in a tournament that asks for no list gets 409"""
-        self.tournament_id = self.open_tournament(entryFee=0)
-        created = self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
-        )
-        self.assertEqual(created.json()["status"], "confirmed")
+        self.tournament_id = self.open_tournament()
+        self.seat_player()
+        self.assertEqual(self._status(), "confirmed")
 
         refused = self.client.get(self._url(), headers=self.player)
 
@@ -275,7 +277,7 @@ class TestDecklistE2E(E2ETestCase):
         )
         self.assertEqual(stranger.status_code, 404, stranger.text)
 
-        other_id = self.open_tournament(entryFee=0, requiresDecklist=True)
+        other_id = self.open_tournament(requiresDecklist=True)
         self.addCleanup(purge_tournament, other_id)
         crossed = self.client.get(
             self._organizer_url(owing["id"], tournament_id=other_id), headers=self.organizer

@@ -17,9 +17,11 @@ from unittest import TestCase
 
 import psycopg2
 from fastapi.testclient import TestClient
+from psycopg2 import errors
 from httpx import Response
 
 from application.services.security_service import SecurityService
+from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
@@ -910,6 +912,63 @@ def open_tournament(
     return tournament_id
 
 
+def seeded_organizer_plan() -> dict:
+    """Name and free tournament limit of the plan of the seeded organizer.
+
+    Returns:
+        dict: `name` and `free_tournament_limit`, None when unlimited
+    Raises:
+        unittest.SkipTest: the column of changeSet 037 is not there yet
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.name, p.free_tournament_limit
+                FROM subscription s
+                JOIN plan p ON p.id = s.plan_id
+                JOIN organizer o ON o.id = s.organizer_id
+                JOIN users u ON u.id = o.user_id
+                WHERE u.email = %(email)s
+                """,
+                {"email": ORGANIZER_EMAIL},
+            )
+
+            return cur.fetchone()
+    except errors.UndefinedColumn as exc:
+        raise unittest.SkipTest("changeSet 037 was not applied") from exc
+    finally:
+        connection.close()
+
+
+def free_tournament_slots_left(company_id: int) -> Optional[int]:
+    """Free tournaments the store can still create this month.
+
+    The seeded store is shared with whoever uses the development database, and
+    its real free tournaments of the month count too: no suite may assume a
+    slot is left.
+
+    Args:
+        company_id (int): store of the seeded organizer
+    Returns:
+        Optional[int]: slots left, None on a plan with no limit
+    Raises:
+        unittest.SkipTest: the column of changeSet 037 is not there yet
+    """
+    limit = seeded_organizer_plan()["free_tournament_limit"]
+
+    if limit is None:
+        return None
+
+    used = TournamentsRepository().count_free_by_company_in_month(
+        company_id=company_id, moment=datetime_utils.now()
+    )
+
+    return limit - used
+
+
 def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -> int:
     """Sign a player up for a tournament, through the route the screen uses.
 
@@ -1040,6 +1099,20 @@ class E2ETestCase(TestCase):
         return open_tournament(
             self.client, self.organizer, self.company_id, **overrides
         )
+
+    def require_free_tournament_slot(self) -> None:
+        """Skip, with the reason, when the seeded store has no free tournament
+        left this month: for the tests where a free tournament is the point.
+
+        Raises:
+            unittest.SkipTest: the month is used up, or changeSet 037 is missing
+        """
+        left = free_tournament_slots_left(self.company_id)
+
+        if left is not None and left < 1:
+            raise unittest.SkipTest(
+                "the seeded store already used its free tournaments of the month"
+            )
 
     def seat_player(
         self, tournament_id: Optional[int] = None, headers: Optional[dict] = None
