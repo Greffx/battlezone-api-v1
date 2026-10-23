@@ -321,6 +321,7 @@ class TestAddStoreCreditEntry(_StoreCreditsServiceTestCase):
         for reason in (
             StoreCreditReason.TOURNAMENT_CASHBACK,
             StoreCreditReason.TOURNAMENT_PRIZE,
+            StoreCreditReason.DECKLIST_REFUND,
         ):
             with self.subTest(reason=reason):
                 with self.assertRaises(StoreCreditException):

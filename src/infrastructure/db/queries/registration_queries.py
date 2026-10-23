@@ -3,7 +3,10 @@
 """
 
 from infrastructure.db.queries.player_queries import RANKED_PLAYERS
-from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+from infrastructure.db.queries.shared_fragments import (
+    ACTIVE_REGISTRATION_STATUSES,
+    occupies_seat,
+)
 
 # Every read joins the player, so the domain registration always carries the
 # person behind it: the organizer list shows the contact data and the waitlist
@@ -49,19 +52,29 @@ CREATE_REGISTRATION = """
         player_id,
         tournament_id,
         status,
-        registered_at
+        registered_at,
+        held_until
     )
     VALUES (
         %(player_id)s,
         %(tournament_id)s,
         %(status)s,
-        %(registered_at)s
+        %(registered_at)s,
+        %(held_until)s
     )
     RETURNING id
 """
 
 GET_REGISTRATION_BY_ID = REGISTRATION_WITH_PLAYER + """
     WHERE r.id = %(id)s
+"""
+
+# Taken by a payment after the tournament row is locked, so two payments of
+# the same seat line up and the second one reads what the first one wrote.
+# `OF r` keeps the lock off the player row, which nothing here writes.
+LOCK_REGISTRATION = REGISTRATION_WITH_PLAYER + """
+    WHERE r.id = %(id)s
+    FOR UPDATE OF r
 """
 
 GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
@@ -127,6 +140,7 @@ _TOURNAMENT_SUMMARY_COLUMNS = """,
         t.game AS tournament_game,
         t.category AS tournament_category,
         t.entry_fee AS tournament_entry_fee,
+        t.requires_decklist AS tournament_requires_decklist,
         t.starts_at AS tournament_starts_at,
         t.ends_at AS tournament_ends_at,
         t.registration_closes_at AS tournament_registration_closes_at,
@@ -275,16 +289,17 @@ LIST_WAITLISTED_REGISTRATIONS = REGISTRATION_WITH_PLAYER + """
 """
 
 # Mirrors Registration.occupies_seat: whoever is confirmed or checked in holds
-# a seat, and so does a hold that has not run out yet. An expired hold holds
-# nothing, which is why this cannot be a plain status filter.
+# a seat, and so does a hold or a payment that has not run out yet, and a
+# decklist that is not due yet. An expired deadline holds nothing, which is why
+# this cannot be a plain status filter. The tournament is joined for its start,
+# which is what the decklist is due against.
 COUNT_OCCUPIED_SEATS = f"""
     SELECT COUNT(*) AS total
-    FROM registration
-    WHERE tournament_id = %(tournament_id)s
-      AND (
-        status IN {ACTIVE_REGISTRATION_STATUSES}
-        OR (status = 'held' AND held_until > %(now)s)
-      )
+    FROM registration r
+    JOIN tournament t
+        ON t.id = r.tournament_id
+    WHERE r.tournament_id = %(tournament_id)s
+      AND {occupies_seat("%(now)s")}
 """
 
 COUNT_WAITLISTED_REGISTRATIONS = """
@@ -305,13 +320,14 @@ UPDATE_REGISTRATION_STATUS = """
 # Signing up again reuses the cancelled row, because the unique constraint on
 # (player_id, tournament_id) leaves no room for a second one. The queue order
 # starts over and the old waitlist notice is dropped, so the anti-spam window
-# of a past attempt cannot silence this one.
+# of a past attempt cannot silence this one. The deadline is the new one, NULL
+# unless the player signs up into paying for the seat.
 REACTIVATE_REGISTRATION = """
     UPDATE registration
     SET
         status = %(status)s,
         registered_at = %(registered_at)s,
-        held_until = NULL,
+        held_until = %(held_until)s,
         waitlist_notified_at = NULL,
         waitlist_email_id = NULL
     WHERE id = %(id)s

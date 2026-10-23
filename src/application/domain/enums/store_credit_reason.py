@@ -21,6 +21,9 @@ class StoreCreditReason(StrEnum):
     # Also written by the close: a placement whose prize is credit at the
     # store rather than money or a product.
     TOURNAMENT_PRIZE = "tournament_prize"
+    # Written by the transaction that starts a tournament: the entry fee
+    # handed back to a player who paid and never sent the decklist.
+    DECKLIST_REFUND = "decklist_refund"
     # Credit the organizer grants at the counter, for a reason only they know,
     # which is why the note that explains it is mandatory.
     MANUAL = "manual"
@@ -32,10 +35,11 @@ class StoreCreditReason(StrEnum):
     ADJUSTMENT = "adjustment"
 
 
-# The reasons a request may carry. The two tournament ones are written by the
-# closing transaction alone: accepting them from the counter would let an
-# organizer mint cashback for a tournament that paid it already, and the
-# statement of the player would then say a tournament credited them twice.
+# The reasons a request may carry. The three tournament ones are written by the
+# start and the close of a tournament alone: accepting them from the counter
+# would let an organizer mint cashback or a refund for a tournament that paid
+# it already, and the statement of the player would then say a tournament
+# credited them twice.
 CLIENT_REASONS = frozenset(
     {
         StoreCreditReason.MANUAL,

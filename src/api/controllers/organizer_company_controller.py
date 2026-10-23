@@ -172,7 +172,8 @@ def post_company_credit_entry_undo(
 
     Only the newest movement of this player at this store can be taken back,
     and only one the counter keyed in: `canUndo` on the statement says which,
-    and the two tournament reasons are never among them.
+    and the three tournament reasons, written when a tournament starts or
+    closes, are never among them.
 
     Args:
         company_id (int): company of the organizer

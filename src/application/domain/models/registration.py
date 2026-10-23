@@ -15,6 +15,14 @@ from utils import datetime_utils
 # finish the registration: today only confirming it, tomorrow paying for it.
 HOLD_DURATION = timedelta(minutes=15)
 
+# How long before the start a decklist is due. Until then a registration that
+# still owes one keeps its seat; after it, the seat counts as free.
+DECKLIST_LEAD = timedelta(minutes=10)
+
+# The statuses whose seat lasts until `held_until`: a hold claimed from the
+# waitlist, and a fresh sign-up waiting for its payment.
+DEADLINE_STATUSES = (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT)
+
 # A seat opening tells the whole waitlist at once, and several players giving
 # their seat back in a row would mail the same person again and again. Nobody
 # hears about a seat twice inside this window.
@@ -50,25 +58,33 @@ class Registration(BaseModel):
     waitlist_notified_at: Optional[datetime] = None
     waitlist_email_id: Optional[str] = None
 
-    def occupies_seat(self, now: Optional[datetime] = None) -> bool:
+    def occupies_seat(
+        self, now: Optional[datetime] = None, *, starts_at: datetime
+    ) -> bool:
         """Whether this registration is taking one of the seats of the tournament.
 
-        A seat is taken by whoever is confirmed, already checked in, or holding
-        it while finishing the registration. An expired hold takes nothing: the
-        player ran out of time and the seat is free again.
+        A seat is taken by whoever is confirmed, already checked in, holding
+        it or paying for it inside the deadline, or owing a decklist that is
+        not due yet. An expired deadline takes nothing: the player ran out of
+        time and the seat is free again.
 
-        The same rule is written in SQL in COUNT_OCCUPIED_SEATS, because
-        counting the seats of a tournament cannot load every row to ask here.
+        The same rule is written in SQL in shared_fragments.occupies_seat,
+        because counting the seats of a tournament cannot load every row to
+        ask here.
 
         Args:
             now (Optional[datetime]): reference time, defaults to the clock
+            starts_at (datetime): start of the tournament, which sets when
+                the decklist is due
         Returns:
             bool: True when the registration holds a seat
         """
-        if self.is_active():
-            return True
+        reference = now or datetime_utils.now()
 
-        return self.has_valid_hold(now)
+        if self.status == RegistrationStatus.REQUIRES_DECKLIST:
+            return starts_at - DECKLIST_LEAD > reference
+
+        return self.is_active() or self.has_valid_hold(reference)
 
     def is_active(self) -> bool:
         """Whether the player is really in the tournament, and not waiting or out.
@@ -84,14 +100,14 @@ class Registration(BaseModel):
         return self.status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN)
 
     def has_valid_hold(self, now: Optional[datetime] = None) -> bool:
-        """Whether the player is holding a seat and still has time to confirm it.
+        """Whether the player is holding a seat and still has time to pay for it.
 
         Args:
             now (Optional[datetime]): reference time, defaults to the clock
         Returns:
-            bool: True while the hold stands
+            bool: True while the hold, or the payment deadline, stands
         """
-        if self.status != RegistrationStatus.HELD or self.held_until is None:
+        if self.status not in DEADLINE_STATUSES or self.held_until is None:
             return False
 
         return self.held_until > (now or datetime_utils.now())

@@ -22,9 +22,16 @@ from infrastructure.db.queries.registration_queries import (
     LIST_PLAYED_RESULTS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
+    LOCK_REGISTRATION,
 )
-from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
-from infrastructure.db.queries.tournament_queries import LOCK_TOURNAMENT
+from infrastructure.db.queries.shared_fragments import (
+    ACTIVE_REGISTRATION_STATUSES,
+    occupies_seat,
+)
+from infrastructure.db.queries.tournament_queries import (
+    LOCK_TOURNAMENT,
+    TOURNAMENT_WITH_COMPANY,
+)
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -82,6 +89,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(params["player_id"], 40)
         self.assertEqual(params["tournament_id"], 30)
         self.assertEqual(params["status"], "confirmed")
+        self.assertIsNone(params["held_until"])
         self._conn_mock.commit.assert_called_once()
 
     def test_list_by_tournament_with_a_status(self):
@@ -198,6 +206,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(result[0].tournament.game, CardGame.YUGIOH)
         self.assertEqual(result[0].tournament.category, TournamentCategory.CUP)
         self.assertEqual(result[0].tournament.entry_fee, 4000)
+        self.assertTrue(result[0].tournament.requires_decklist)
         self.assertEqual(result[0].tournament.store_name, "Loja Ferro")
         self.assertEqual(result[0].tournament.store_city, "Porto Alegre")
 
@@ -340,6 +349,23 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn("held_until > %(now)s", query)
         self.assertIn("'confirmed', 'checked_in'", query)
 
+    def test_both_seat_counts_read_the_same_rule(self):
+        """The listing and the sign-up count seats with one fragment.
+
+        If they drifted, the screen would show a free seat that the sign-up
+        then refuses, or the other way round.
+        """
+        self.assertIn(occupies_seat("%(now)s"), COUNT_OCCUPIED_SEATS)
+        self.assertIn(occupies_seat("LOCALTIMESTAMP"), TOURNAMENT_WITH_COMPANY)
+
+    def test_the_seat_rule_covers_every_deadline(self):
+        """A payment due holds like a hold, a decklist until ten minutes before"""
+        rule = occupies_seat("NOW")
+
+        self.assertIn("r.status IN ('held', 'awaiting_payment') AND r.held_until > NOW", rule)
+        self.assertIn("r.status = 'requires_decklist'", rule)
+        self.assertIn("t.starts_at - INTERVAL '10 minutes' > NOW", rule)
+
     def test_count_waitlisted(self):
         """The queue is counted by status"""
         self._cursor_mock.fetchone.return_value = {"total": 4}
@@ -381,9 +407,57 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         params = self._cursor_mock.execute.call_args_list[0].args[1]
         self.assertEqual(
-            params, {"id": 50, "status": "waitlisted", "registered_at": NOW}
+            params,
+            {"id": 50, "status": "waitlisted", "registered_at": NOW, "held_until": None},
         )
         self._conn_mock.commit.assert_called_once()
+
+    def test_reactivate_writes_the_payment_deadline(self):
+        """Signing up again into a paid seat stores the new deadline"""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+        held_until = NOW + timedelta(minutes=15)
+
+        self.sut.reactivate(
+            registration_id=50,
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            registered_at=NOW,
+            held_until=held_until,
+        )
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["status"], "awaiting_payment")
+        self.assertEqual(params["held_until"], held_until)
+
+    def test_lock_for_payment_locks_the_tournament_then_the_registration(self):
+        """Same order as the start and the claim, and nothing committed: the
+        locks have to last until the payment is written"""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        result = self.sut.lock_for_payment(registration_id=50, tournament_id=30)
+
+        self.assertEqual(result.id, 50)
+        calls = self._cursor_mock.execute.call_args_list
+        self.assertEqual(calls[0].args, (LOCK_TOURNAMENT, {"id": 30}))
+        self.assertEqual(calls[1].args, (LOCK_REGISTRATION, {"id": 50}))
+        self.assertIn("FOR UPDATE OF r", LOCK_REGISTRATION)
+        self._conn_mock.commit.assert_not_called()
+        self._conn_mock.rollback.assert_not_called()
+
+    def test_lock_for_payment_failure_rolls_back(self):
+        """A failure frees the locks instead of leaving them held"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.lock_for_payment(registration_id=50, tournament_id=30)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_release_ends_the_transaction(self):
+        """A refusal that wrote nothing frees the locks with a rollback"""
+        self.sut.release()
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
 
     def test_claim_seat_locks_the_tournament_before_counting(self):
         """The seat is taken inside one transaction that starts with the lock"""

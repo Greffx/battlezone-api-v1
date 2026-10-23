@@ -26,6 +26,9 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
+    LOCK_TOURNAMENT,
+    CANCEL_UNPAID_REGISTRATIONS,
+    REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
 )
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
@@ -863,6 +866,55 @@ class TestStartTournament(RepositoryTestCase):
         self.assertIsNone(result)
         self._conn_mock.commit.assert_not_called()
         self._conn_mock.rollback.assert_called_once()
+        # The start that wrote nothing refunds nothing: a second start, or
+        # the loser of the race, never pays the decklist refund again.
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+        self.assertNotIn(REFUND_MISSING_DECKLISTS, queries)
+        self.assertNotIn(CANCEL_UNPAID_REGISTRATIONS, queries)
+
+    def test_starting_refunds_the_missing_decklists_in_the_same_transaction(self):
+        """The refund runs on the cursor of the start, after the guard and
+        before the one commit, so the two cannot be stored apart"""
+        self._cursor_mock.fetchone.return_value = self.tournament_row
+
+        self.sut.start(tournament_id=30)
+
+        calls = self._cursor_mock.execute.call_args_list
+        queries = [call.args[0] for call in calls]
+        self.assertEqual(
+            queries[:4],
+            [
+                LOCK_TOURNAMENT,
+                START_TOURNAMENT,
+                CANCEL_UNPAID_REGISTRATIONS,
+                REFUND_MISSING_DECKLISTS,
+            ],
+        )
+        self.assertEqual(calls[2].args[1], {"id": 30})
+        params = calls[3].args[1]
+        self.assertEqual(params["id"], 30)
+        self.assertEqual(params["reason"], StoreCreditReason.DECKLIST_REFUND.value)
+        self.assertIsInstance(params["created_at"], datetime)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_start_cancels_whoever_had_not_paid_with_no_credit(self):
+        """A hold and a payment due go, inside their deadline or not, and
+        the statement writes nothing to the store credit"""
+        self.assertIn("SET status = 'cancelled'", CANCEL_UNPAID_REGISTRATIONS)
+        self.assertIn(
+            "AND status IN ('held', 'awaiting_payment')", CANCEL_UNPAID_REGISTRATIONS
+        )
+        self.assertNotIn("held_until >", CANCEL_UNPAID_REGISTRATIONS)
+        self.assertNotIn("store_credit_entry", CANCEL_UNPAID_REGISTRATIONS)
+
+    def test_the_refund_picks_only_who_still_owes_a_decklist(self):
+        """The status in the WHERE is what keeps a cancelled row from being
+        paid a second time, and the entry fee is what keeps a free tournament
+        from paying at all"""
+        self.assertIn("AND status = 'requires_decklist'", REFUND_MISSING_DECKLISTS)
+        self.assertIn("SET status = 'cancelled'", REFUND_MISSING_DECKLISTS)
+        self.assertIn("WHERE t.entry_fee > 0", REFUND_MISSING_DECKLISTS)
+        self.assertIn("t.company_id", REFUND_MISSING_DECKLISTS)
 
     def test_a_failure_rolls_the_transaction_back(self):
         """Nothing half-written, as everywhere else in this repository"""

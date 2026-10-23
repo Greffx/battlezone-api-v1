@@ -32,6 +32,9 @@ class TournamentSummary(BaseModel):
     game: CardGame
     category: TournamentCategory
     entry_fee: int = 0
+    # Whether the list is asked, so the row can tell when the decklist
+    # deadline closes the sign-ups and the payment of this tournament.
+    requires_decklist: bool = False
     starts_at: datetime
     ends_at: datetime
     # These two are carried to answer `effective_status`, not to be printed:

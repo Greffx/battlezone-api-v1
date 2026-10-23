@@ -2,7 +2,7 @@
 @module: tournament queries
 """
 
-from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+from infrastructure.db.queries.shared_fragments import occupies_seat
 
 # Every read joins the company and its address, so the domain tournament always
 # carries them. The column list and the source are separate constants because
@@ -59,7 +59,8 @@ _TOURNAMENT_SOURCE = f"""
     JOIN address a
         ON a.id = c.address_id
 
-    -- Mirrors COUNT_OCCUPIED_SEATS and Registration.occupies_seat. A lateral
+    -- Mirrors COUNT_OCCUPIED_SEATS and Registration.occupies_seat, through
+    -- the one fragment both counts read. A lateral
     -- instead of a subquery in the SELECT so the WHERE can filter by it too,
     -- and so a list costs one trip rather than one per row. LOCALTIMESTAMP,
     -- not NOW(), because the column has no timezone and the session already
@@ -68,10 +69,7 @@ _TOURNAMENT_SOURCE = f"""
         SELECT COUNT(*) AS occupied_seats
         FROM registration r
         WHERE r.tournament_id = t.id
-          AND (
-            r.status IN {ACTIVE_REGISTRATION_STATUSES}
-            OR (r.status = 'held' AND r.held_until > LOCALTIMESTAMP)
-          )
+          AND {occupies_seat("LOCALTIMESTAMP")}
     ) seats ON TRUE
 
     -- Quem espera na fila nao ocupa vaga, entao conta a parte. O numero

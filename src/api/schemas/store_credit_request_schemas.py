@@ -18,9 +18,9 @@ class StoreCreditEntryRequest(ApiModel):
     no reason that implies a sign, so the one number says what happens and a
     report can add the column up without knowing what five words mean.
 
-    `reason` only accepts the three reasons a person keys in. The two
-    tournament ones belong to the transaction that closes a tournament, and
-    the refusal of those comes from the service with a sentence saying so,
+    `reason` only accepts the three reasons a person keys in. The three
+    tournament ones belong to the transactions that start and close a
+    tournament, and the refusal of those comes from the service with a sentence saying so,
     rather than from a 422 that only names the enum.
     """
 

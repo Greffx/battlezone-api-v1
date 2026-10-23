@@ -139,17 +139,20 @@ def confirm_my_registration(
     tournament_id: int,
     user: User = Depends(get_current_user),
 ) -> RegistrationResponse:
-    """Turn the held seat of the logged-in user into a confirmed registration
+    """Pay for the seat of the logged-in user, held or awaiting payment
+
+    The payment is simulated for now: the screen standing in for the provider
+    calls this route.
 
     Args:
         tournament_id (int): tournament id
         user (User): logged-in user, resolved from the bearer token
     Returns:
-        RegistrationResponse: confirmed registration
+        RegistrationResponse: registration requiring a decklist, or confirmed
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
-        ConflictException: 409 when the seat is not held, or the hold expired
-            and the player went back to the waitlist
+        ConflictException: 409 when there is nothing to pay, or the deadline
+            passed: a hold goes back to the waitlist, a payment due is cancelled
     """
     service = RegistrationsService()
 

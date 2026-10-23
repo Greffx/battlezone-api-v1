@@ -137,3 +137,24 @@ class TestEffectiveStatus(TestCase):
         )
 
         self.assertFalse(tournament.accepts_registrations(NOW))
+
+
+class TestDecklistClosed(TestCase):
+    """The last ten minutes of a tournament that asks for a decklist"""
+
+    def test_closes_ten_minutes_before_the_start(self):
+        """Written out as ten minutes, so a change to the lead fails here"""
+        tournament = _tournament(
+            TournamentStatus.OPEN,
+            requires_decklist=True,
+            starts_at=NOW + timedelta(minutes=10),
+        )
+
+        self.assertTrue(tournament.decklist_closed(NOW))
+        self.assertFalse(tournament.decklist_closed(NOW - timedelta(seconds=1)))
+
+    def test_a_tournament_without_a_decklist_never_closes_for_it(self):
+        """No list to send, no deadline to miss"""
+        tournament = _tournament(TournamentStatus.OPEN, starts_at=NOW)
+
+        self.assertFalse(tournament.decklist_closed(NOW))

@@ -309,12 +309,30 @@ class TestPlayerController(ApiTestCase):
                 "game": "yugioh",
                 "category": "cup",
                 "entryFee": 4000,
+                "requiresDecklist": False,
                 "startsAt": "2099-10-05T14:00:00",
                 "endsAt": "2099-10-05T20:00:00",
                 "status": "open",
                 "storeName": "Loja Ferro",
                 "storeCity": "Porto Alegre",
             },
+        )
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_get_my_registrations_says_whether_a_decklist_is_asked(self, mock_service_cls):
+        """The card needs it to know when the decklist deadline closes the
+        sign-ups and the payment of the tournament"""
+        service_mock(
+            mock_service_cls,
+            list_my_registrations=[
+                _player_registration(tournament={"requires_decklist": True})
+            ],
+        )
+
+        response = self.client.get("/players/me/registrations")
+
+        self.assertIs(
+            response.json()["items"][0]["tournament"]["requiresDecklist"], True
         )
 
     @patch("api.controllers.player_controller.RegistrationsService")

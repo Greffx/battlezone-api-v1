@@ -676,6 +676,43 @@ class TestTournamentsService(TestCase):
 
         self.assertFalse(result.requires_decklist)
 
+    def test_update_locks_the_terms_once_registrations_opened(self):
+        """The fee and the list are what players signed up against"""
+        for status in (TournamentStatus.OPEN, TournamentStatus.IN_PROGRESS):
+            for change in ({"entry_fee": 5000}, {"requires_decklist": True}):
+                with self.subTest(status=status, change=change):
+                    self.repo.update.reset_mock()
+                    self.repo.get_by_id.return_value = _tournament(status=status)
+
+                    with self.assertRaises(ConflictException) as refusal:
+                        self.sut.update_tournament(ORGANIZER, 30, **change)
+
+                    self.assertEqual(
+                        refusal.exception.reason, "registration_terms_locked"
+                    )
+                    self.repo.update.assert_not_called()
+
+    def test_update_with_the_same_terms_is_not_a_change(self):
+        """A form sending back what is stored edits the rest normally"""
+        self.repo.get_by_id.return_value = _tournament(
+            status=TournamentStatus.OPEN, requires_decklist=True
+        )
+
+        result = self.sut.update_tournament(
+            ORGANIZER, 30, name="Novo nome", entry_fee=4000, requires_decklist=True
+        )
+
+        self.assertEqual(result.name, "Novo nome")
+        self.repo.update.assert_called_once()
+
+    def test_update_of_a_draft_can_change_the_terms(self):
+        """Nobody can sign up for a draft, so nothing is locked yet"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, entry_fee=5000)
+
+        self.assertEqual(result.entry_fee, 5000)
+
     def test_update_to_a_category_that_cannot_require_a_decklist(self):
         """Moving a tournament that asks for a list to casual is refused"""
         self.repo.get_by_id.return_value = _tournament(requires_decklist=True)
