@@ -235,6 +235,18 @@ class TestUsersController(ApiTestCase):
 
         self.assertEqual(sorted(documented["responses"]), ["204", "422"])
 
+    def test_deleting_my_account_documents_the_204_it_answers(self):
+        """The sibling of the test above, and the same blind spot
+
+        `DELETE /users/me` also answers an explicit `Response(204)` over a
+        decorator that reads 204, so the decorator is invisible from the wire
+        here too. It is pinned for the same reason: the published contract is
+        what a generated client is built from.
+        """
+        documented = app.openapi()["paths"]["/users/me"]["delete"]
+
+        self.assertEqual(sorted(documented["responses"]), ["204"])
+
     def test_resend_verification_rejects_invalid_email(self):
         """A malformed email never reaches the service"""
         response = self.client.post(
