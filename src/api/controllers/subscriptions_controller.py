@@ -43,13 +43,9 @@ def create_subscription(
         plan_id=request.plan_id,
     )
 
-    checkout = result.get("checkout")
-
     return CreateSubscriptionResponse(
         subscription=subscription_mapper.to_response(result["subscription"]),
-        checkout_url=(
-            checkout["data"]["url"] if checkout and checkout.get("data") else None
-        ),
+        checkout_url=result["checkout_url"],
     )
 
 

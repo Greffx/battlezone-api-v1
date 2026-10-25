@@ -28,7 +28,7 @@ from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.tournament_controller import tournament_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
-from api.webhooks.abacate_pay_webhooks import abacate_pay_webhook
+from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
 # from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
 
@@ -62,7 +62,7 @@ app.include_router(registration_controller)
 app.include_router(player_controller)
 app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)
-app.include_router(abacate_pay_webhook)
+app.include_router(mercado_pago_webhook)
 
 
 @app.exception_handler(Exception)

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- BP-53 moves the plan payments to Mercado Pago, which takes the title and
+       the price on each checkout instead of a product registered beforehand,
+       so the Abacate Pay product id has nothing left to point at. A plan is
+       now free when its price is zero.
+
+       The old file 014-update-plan-products (changeSet 025) was never included
+       in the master, so no database ran it, and it is removed with this one. -->
+  <changeSet id="038-drop-plan-abacate-product-id" author="greff">
+    <dropColumn tableName="plan" columnName="abacate_product_id"/>
+
+    <!-- The column comes back empty: the product ids were not the same in
+         every database, so there is no single value to restore. -->
+    <rollback>
+      <addColumn tableName="plan">
+        <column name="abacate_product_id" type="VARCHAR(255)"/>
+      </addColumn>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

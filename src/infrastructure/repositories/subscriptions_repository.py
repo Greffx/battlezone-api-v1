@@ -229,7 +229,6 @@ class SubscriptionsRepository:
                 "billing_period": row["plan_billing_period"],
                 "company_limit": row["plan_company_limit"],
                 "free_tournament_limit": row["plan_free_tournament_limit"],
-                "abacate_product_id": row["abacate_product_id"],
                 "active": row["plan_active"],
             }
         )

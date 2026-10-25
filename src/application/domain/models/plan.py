@@ -22,4 +22,3 @@ class Plan(BaseModel):
     company_limit: Optional[int] = None
     free_tournament_limit: Optional[int] = None
     active: bool = True
-    abacate_product_id: Optional[str] = None

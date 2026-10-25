@@ -20,7 +20,6 @@
     "plan_billing_period": "monthly",
     "plan_company_limit": 1,
     "plan_free_tournament_limit": 1,
-    "abacate_product_id": null,
     "plan_active": true,
     "status": "active",
     "started_at": "2026-01-01T00:00:00",

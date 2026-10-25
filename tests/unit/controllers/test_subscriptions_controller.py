@@ -66,7 +66,7 @@ class TestSubscriptionsController(ApiTestCase):
                 created_at=datetime(2026, 1, 1),
                 payment_reference=None,
             ),
-            "checkout": None,
+            "checkout_url": None,
         }
 
         response = self.client.post(

@@ -140,6 +140,44 @@ A resposta do perfil devolve o plano inteiro, aninhado em `plan`, com o
 comporta. As lojas existentes continuam ativas e funcionando. O que fica
 bloqueado é criar a próxima, até a contagem de ativas cair abaixo do limite.
 
+### 3.3 Pagamento do plano
+
+O gateway é o Mercado Pago (Checkout Pro). O fluxo, visto pelo organizador:
+
+1. `POST /subscriptions` com o `planId`. Plano de preço zero é ativado na
+   hora, sem checkout, e `checkoutUrl` vem nulo.
+2. Plano pago: a assinatura nasce **pendente** e a resposta traz `checkoutUrl`,
+   o link do checkout. O checkout oferece Pix e boleto; cartão ficou de fora
+   até ser decidido.
+3. Depois de pagar, a pessoa volta para a página `CHECKOUT_RETURN_URL`
+   (padrão: `APP_LINK` + `/planos`).
+4. O Mercado Pago avisa `POST /webhooks/mercadopago`, e a assinatura é ativada
+   por 30 dias.
+
+O webhook não confia no aviso recebido:
+
+- a chamada precisa vir assinada (`x-signature`, HMAC-SHA256 com o segredo do
+  webhook). Sem assinatura válida, ou com o segredo não configurado, a
+  resposta é 401 e nada muda;
+- o pagamento é relido na API do Mercado Pago. Só `approved` ativa, e só se o
+  valor pago for o preço do plano;
+- a assinatura é encontrada pelo `external_reference`, uma referência que a
+  API gera e guarda em `payment_reference` antes de abrir o checkout;
+- o Mercado Pago reenvia avisos, então uma assinatura já ativa fica como está.
+  Se o Mercado Pago estiver fora do ar, a resposta é 503 e ele tenta de novo.
+
+Variáveis de ambiente:
+
+| Variável | Uso |
+|---|---|
+| `MERCADO_PAGO_ACCESS_TOKEN` | token da conta (o de teste começa com `TEST-`) |
+| `MERCADO_PAGO_WEBHOOK_SECRET` | segredo da assinatura, gerado no painel ao cadastrar o webhook |
+| `MERCADO_PAGO_NOTIFICATION_URL` | opcional; URL pública do webhook. Sem ela vale a do painel |
+| `CHECKOUT_RETURN_URL` | opcional; página de volta do checkout |
+
+Ainda não existe: renovação automática ao fim dos 30 dias, reembolso e
+estorno.
+
 ---
 
 ## 4. Gerenciando as lojas
