@@ -67,6 +67,12 @@ class TestMercadoPagoSignature(TestCase):
             with self.subTest(field=field):
                 self.assertFalse(self._check(**{field: None}))
 
+    def test_unset_secret_refuses_a_signature_made_with_an_empty_key(self):
+        """An unset secret is not an empty key anyone can sign with"""
+        for secret in (None, ""):
+            with self.subTest(secret=secret):
+                self.assertFalse(self._check(secret=secret, signature=_sign(secret="")))
+
     def test_malformed_header(self):
         """A header without ts or v1 is refused"""
         for header in ("garbage", f"ts={TS}", "v1=abc"):

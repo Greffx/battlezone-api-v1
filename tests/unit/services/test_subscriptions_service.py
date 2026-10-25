@@ -2,6 +2,7 @@
 @module: test_subscriptions_service
 """
 
+from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -358,6 +359,60 @@ class TestSubscriptionsService(TestCase):
             self.sut.confirm_payment(payment_id="123")
 
         self.subscriptions_repository.update.assert_not_called()
+
+    def test_confirm_payment_not_approved_with_matching_subscription(self):
+        """Only the status stops a payment of the right amount for a pending subscription"""
+
+        for status in ("pending", "in_process", "rejected", "cancelled", "refunded"):
+            with self.subTest(status=status):
+                self.subscriptions_repository.reset_mock()
+                self.mercado_pago_client.get_payment.return_value = self._payment(
+                    status=status
+                )
+                self.subscriptions_repository.get_by_payment_reference.return_value = (
+                    self._pending_subscription()
+                )
+
+                self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
+                self.subscriptions_repository.update.assert_not_called()
+
+    def test_confirm_payment_renews_the_expiry_for_30_days(self):
+        """The activated subscription expires 30 days after the payment is confirmed"""
+
+        confirmed_at = datetime(2026, 10, 25, 12, 0)
+        pending = self._pending_subscription()
+        pending.expires_at = datetime(2026, 1, 31)
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        self.subscriptions_repository.get_by_payment_reference.return_value = pending
+        self.subscriptions_repository.update.side_effect = lambda subscription: subscription
+
+        with patch(
+            "application.services.subscriptions_service.now", return_value=confirmed_at
+        ):
+            result = self.sut.confirm_payment(payment_id="123")
+
+        self.assertEqual(result.expires_at, confirmed_at + timedelta(days=30))
+
+    def test_confirm_payment_amount_is_rounded_to_cents(self):
+        """Prices whose reais value is not exact in float still match the plan"""
+
+        for price in (1990, 2990, 4990, 19900, 29, 1):
+            with self.subTest(price=price):
+                self.subscriptions_repository.reset_mock()
+                pending = self._pending_subscription()
+                pending.plan = Plan(**{**self.plan, "price": price})
+                self.mercado_pago_client.get_payment.return_value = self._payment(
+                    transaction_amount=price / 100
+                )
+                self.subscriptions_repository.get_by_payment_reference.return_value = pending
+                self.subscriptions_repository.update.side_effect = (
+                    lambda subscription: subscription
+                )
+
+                result = self.sut.confirm_payment(payment_id="123")
+
+                self.assertIsNotNone(result)
+                self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
 
     def test_validate_subscription_true(self):
         """Test validate active subscription"""
