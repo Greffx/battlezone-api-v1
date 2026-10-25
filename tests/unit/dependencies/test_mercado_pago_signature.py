@@ -73,6 +73,10 @@ class TestMercadoPagoSignature(TestCase):
             with self.subTest(secret=secret):
                 self.assertFalse(self._check(secret=secret, signature=_sign(secret="")))
 
+    def test_non_ascii_hash_is_refused(self):
+        """A forged hash with non-ASCII characters is refused, not a crash"""
+        self.assertFalse(self._check(signature=f"ts={TS},v1=\xe9"))
+
     def test_malformed_header(self):
         """A header without ts or v1 is refused"""
         for header in ("garbage", f"ts={TS}", "v1=abc"):

@@ -53,7 +53,8 @@ def is_valid_signature(
         secret.encode(), manifest.encode(), hashlib.sha256
     ).hexdigest()
 
-    return hmac.compare_digest(expected_hash, received_hash)
+    # Bytes, because compare_digest raises on a str with non-ASCII characters.
+    return hmac.compare_digest(expected_hash.encode(), received_hash.encode())
 
 
 def verify_mercado_pago_signature(request: Request) -> None:
