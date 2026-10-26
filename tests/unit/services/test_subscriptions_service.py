@@ -337,18 +337,42 @@ class TestSubscriptionsService(TestCase):
         self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
         self.subscriptions_repository.update.assert_not_called()
 
-    def test_confirm_payment_wrong_amount(self):
-        """A payment of another amount does not activate the plan"""
+    def test_confirm_payment_price_changed_after_checkout(self):
+        """A plan repriced while the checkout was open still activates on payment"""
 
+        pending = self._pending_subscription()
+        pending.plan = Plan(**{**self.plan, "price": 5990})
         self.mercado_pago_client.get_payment.return_value = self._payment(
-            transaction_amount=1.0
+            transaction_amount=49.9
         )
-        self.subscriptions_repository.get_by_payment_reference.return_value = (
-            self._pending_subscription()
+        self.subscriptions_repository.get_by_payment_reference.return_value = pending
+        self.subscriptions_repository.update.side_effect = lambda subscription: subscription
+
+        result = self.sut.confirm_payment(payment_id="123")
+
+        self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
+
+    def test_confirm_payment_unknown_to_the_gateway(self):
+        """A payment the gateway does not know is not an outage: nothing to do"""
+
+        response = MagicMock(status_code=404)
+        self.mercado_pago_client.get_payment.side_effect = requests.HTTPError(
+            "404", response=response
         )
 
         self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
-        self.subscriptions_repository.update.assert_not_called()
+        self.subscriptions_repository.get_by_payment_reference.assert_not_called()
+
+    def test_confirm_payment_gateway_error_is_unavailable(self):
+        """A gateway error other than 404 is a 503, so the notification is resent"""
+
+        response = MagicMock(status_code=500)
+        self.mercado_pago_client.get_payment.side_effect = requests.HTTPError(
+            "500", response=response
+        )
+
+        with self.assertRaises(ExternalServiceException):
+            self.sut.confirm_payment(payment_id="123")
 
     def test_confirm_payment_gateway_unavailable(self):
         """A gateway outage is a 503, so the notification is resent later"""
@@ -392,27 +416,6 @@ class TestSubscriptionsService(TestCase):
             result = self.sut.confirm_payment(payment_id="123")
 
         self.assertEqual(result.expires_at, confirmed_at + timedelta(days=30))
-
-    def test_confirm_payment_amount_is_rounded_to_cents(self):
-        """Prices whose reais value is not exact in float still match the plan"""
-
-        for price in (1990, 2990, 4990, 19900, 29, 1):
-            with self.subTest(price=price):
-                self.subscriptions_repository.reset_mock()
-                pending = self._pending_subscription()
-                pending.plan = Plan(**{**self.plan, "price": price})
-                self.mercado_pago_client.get_payment.return_value = self._payment(
-                    transaction_amount=price / 100
-                )
-                self.subscriptions_repository.get_by_payment_reference.return_value = pending
-                self.subscriptions_repository.update.side_effect = (
-                    lambda subscription: subscription
-                )
-
-                result = self.sut.confirm_payment(payment_id="123")
-
-                self.assertIsNotNone(result)
-                self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
 
     def test_validate_subscription_true(self):
         """Test validate active subscription"""

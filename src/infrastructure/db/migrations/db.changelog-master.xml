@@ -29,5 +29,4 @@
   <include file="changelogs/022-audit-entry.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/023-decklist.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/024-plan-free-tournaments.xml" relativeToChangelogFile="true"/>
-  <include file="changelogs/025-drop-plan-abacate-product.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

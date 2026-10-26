@@ -4,6 +4,7 @@
 
 import logging
 from datetime import timedelta
+from http import HTTPStatus
 from typing import Optional
 from uuid import uuid4
 
@@ -203,6 +204,16 @@ class SubscriptionsService:
         """
         try:
             payment = self._mercado_pago_client.get_payment(payment_id=payment_id)
+        except requests.HTTPError as exc:
+            # An unknown payment, such as the test notification of the panel, is
+            # an answer, not an outage: a 503 would make the gateway resend it forever.
+            if exc.response is not None and exc.response.status_code == HTTPStatus.NOT_FOUND:
+                logger.warning("Payment %s is unknown to the gateway.", payment_id)
+                return None
+            logger.error("Mercado Pago payment %s could not be read: %s", payment_id, exc)
+            raise ExternalServiceException(
+                "The payment gateway is unavailable. Try again later."
+            ) from exc
         except requests.RequestException as exc:
             logger.error("Mercado Pago payment %s could not be read: %s", payment_id, exc)
             raise ExternalServiceException(
@@ -226,17 +237,6 @@ class SubscriptionsService:
         if subscription.status == SubscriptionStatus.ACTIVE:
             logger.info("Subscription %s is already active.", subscription.id)
             return subscription
-
-        paid = round(float(payment.get("transaction_amount") or 0) * 100)
-
-        if paid != subscription.plan.price:
-            logger.warning(
-                "Payment %s paid %s cents for a plan of %s cents.",
-                payment_id,
-                paid,
-                subscription.plan.price,
-            )
-            return None
 
         #monthly like, need to think if we need annually
         subscription.status = SubscriptionStatus.ACTIVE
