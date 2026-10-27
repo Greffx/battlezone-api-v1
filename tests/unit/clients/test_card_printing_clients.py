@@ -5,6 +5,8 @@ The calls that read one printing: a card of TCGdex by its id, the editions of
 TCGdex with their codes, and a Scryfall printing by set and number.
 """
 
+import threading
+import time
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -202,3 +204,54 @@ class TestPace(TestCase):
 
         sleep.assert_called_once()
         self.assertAlmostEqual(sleep.call_args.args[0], 0.07)
+
+    def test_two_threads_at_once_keep_the_interval(self):
+        """Two waits started together from two threads are spaced too: the
+        wait is measured and stamped under one lock"""
+        real_clock = time.monotonic
+        pace = Pace(0.1)
+        barrier = threading.Barrier(2)
+        passed = []
+
+        def slow_clock() -> float:
+            # A slow read hands the other thread the turn mid-measure, which is
+            # where two unlocked waits would both see no wait.
+            moment = real_clock()
+            time.sleep(0.02)
+            return moment
+
+        def wait():
+            barrier.wait()
+            pace.wait()
+            passed.append(real_clock())
+
+        with patch("infrastructure.clients.card_results.time.monotonic", slow_clock):
+            threads = [threading.Thread(target=wait) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+
+        first, second = sorted(passed)
+        self.assertGreaterEqual(second - first, 0.095)
+
+
+class TestScryfallPace(TestCase):
+    """The calls to Scryfall keep its 10 per second"""
+
+    @patch(SCRYFALL_GET)
+    def test_two_calls_in_a_row_are_a_tenth_of_a_second_apart(self, mock_get):
+        """The printing in English and in Portuguese, one right after the
+        other, leave Scryfall at least 0.1 s apart"""
+        sent = []
+
+        def answer(*_, **__):
+            sent.append(time.monotonic())
+            return _response(404)
+
+        mock_get.side_effect = answer
+
+        ScryfallClient().get_printing("M10", "146")
+        ScryfallClient().get_printing("M10", "146", "pt")
+
+        self.assertGreaterEqual(sent[1] - sent[0], 0.095)

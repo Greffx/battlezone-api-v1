@@ -279,9 +279,8 @@ class TestPokemonPrintings(TestCase):
         )
 
     def test_a_code_found_later_and_one_that_never_exists(self):
-        """A code in an older edition is found in a later batch; a code no
-        edition has opens every new edition once and is none, and the editions
-        with no code are not opened again in this process"""
+        """A code no edition has opens every new edition once and is none,
+        and the editions with no code are not opened again in this process"""
         self.sets_repo.get.return_value = None
         self.sets_repo.list_api_set_ids.return_value = set()
         self.tcgdex.list_set_ids.return_value = ["a", "b", "c"]
@@ -303,6 +302,41 @@ class TestPokemonPrintings(TestCase):
             [call.args[0][0].code for call in self.sets_repo.save.call_args_list if call.args[0]],
             ["OLD"],
         )
+
+    def test_a_code_of_an_older_edition_is_found_in_a_later_batch(self):
+        """The first batch stores a code that is not the one asked: the search
+        goes on, and the code of an older edition is found in the last batch"""
+        stored = {}
+        self.sets_repo.save.side_effect = lambda sets: stored.update({s.code: s for s in sets})
+        self.sets_repo.get.side_effect = lambda game, code: stored.get(code)
+        self.sets_repo.list_api_set_ids.return_value = set()
+        self.tcgdex.list_set_ids.return_value = ["a", "b", "c"]
+        codes = {"a": "OLD", "c": "NEW"}
+        self.tcgdex.get_set.side_effect = lambda set_id: TcgdexSet(
+            id=set_id, name=set_id, code=codes.get(set_id), cards=[(f"{set_id}-001", "X")]
+        )
+        self._cards_by_id({("a-001", "en"): _card("a-001", "X")})
+
+        with patch("application.services.card_printings_service.SET_WORKERS", 1):
+            card = self.sut.find(POKEMON, Printing(name="X", code="OLD", number="1"))
+
+        self.assertEqual(card.api_id, "a-001")
+        self.assertEqual(
+            [call.args[0] for call in self.tcgdex.get_set.call_args_list], ["c", "b", "a"]
+        )
+        self.assertEqual(set(stored), {"NEW", "OLD"})
+
+    def test_a_promo_code_of_tcg_live_becomes_the_one_of_tcgdex(self):
+        """PR-SV is SVP on TCGdex: Mew ex PR-SV 53 is svp-053"""
+        svp = CardSet(game=POKEMON, code="SVP", api_set_id="svp", name="SVP Black Star Promos")
+        self.sets_repo.get.side_effect = lambda game, code: svp if code == "SVP" else None
+        self._cards_by_id({("svp-053", "en"): _card("svp-053", "Mew ex")})
+
+        card = self.sut.find(POKEMON, Printing(name="Mew ex", code="PR-SV", number="53"))
+
+        self.assertEqual(card.api_id, "svp-053")
+        self.sets_repo.get.assert_called_once_with(POKEMON, "SVP")
+        self.tcgdex.list_set_ids.assert_not_called()
 
     def test_an_edition_already_stored_is_not_opened_again(self):
         """The editions the table holds are skipped, even the newest"""

@@ -34,6 +34,16 @@ NUMBER_DIGITS = 3
 # first import after a deploy is ever too slow.
 OPENED_EDITIONS: dict[str, Optional[TcgdexSet]] = {}
 
+# The codes Pokémon TCG Live exports for the promos where TCGdex has another
+# one. SWSH, HGSS, DP and Nintendo promos have no code on TCGdex at all: they
+# go by the name.
+LIVE_CODES = {
+    "PR-SV": "SVP",
+    "PR-SM": "SMP",
+    "PR-XY": "XYP",
+    "PR-BLW": "BWP",
+}
+
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 
@@ -134,7 +144,7 @@ class CardPrintingsService:
     def _pokemon(self, printing: Printing) -> Optional[Card]:
         """A Pokémon printing: the edition of the code, the card of the number,
         else the card of that name in the edition."""
-        card_set = self._pokemon_set(printing.code)
+        card_set = self._pokemon_set(LIVE_CODES.get(printing.code, printing.code))
 
         if not card_set:
             return None
