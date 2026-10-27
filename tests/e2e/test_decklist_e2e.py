@@ -7,8 +7,14 @@ before the start. Real app, real database, no mocks; skips when there is no
 Postgres or the database has not got changeSet 036.
 """
 
+import gc
 import unittest
 from datetime import timedelta
+
+from fastapi.testclient import TestClient
+
+from main import app
+from utils.sql_db_utils import DbUtils
 
 from tests.e2e.e2e_support import (
     STRANGER_EMAIL,
@@ -35,9 +41,52 @@ CARD = {
 SIDE_CARD = {**CARD, "apiId": "14558127", "name": "Ash Blossom", "section": "side", "qty": 1}
 
 
+class _ReleasingClient(TestClient):
+    """A test client that lets go of the connections of each request.
+
+    shortcut: every repository of a request opens a connection that only the
+    garbage collector closes (17 on a refused send), and a few requests in a
+    row reached the 100 clients of Postgres; the E2ETestCase collects once
+    per test, this once per request. Drop it when the API closes its
+    connections per request.
+    """
+
+    def request(self, *args, **kwargs):  # pylint: disable=arguments-differ
+        """Send the request, then collect the repositories it left behind."""
+        response = super().request(*args, **kwargs)
+        gc.collect()
+
+        return response
+
+
 @unittest.skipUnless(HAS_DECKLIST_TABLE, "needs a live database with changeSet 036 applied")
 class TestDecklistE2E(E2ETestCase):
     """The three decklist routes of the player"""
+
+    def setUp(self):
+        # Opened before any request, so the purge of the tournament never
+        # depends on a connection the requests may have used up. Closed last.
+        self.reserved = DbUtils.connect()
+        self.addCleanup(self.reserved.close)
+        super().setUp()
+        self.client = _ReleasingClient(app)
+
+    def _purge_tournament(self) -> None:
+        """Delete the tournament of this test on the reserved connection, and
+        fail the test when it is still there."""
+        if self.tournament_id:
+            self._purge(self.tournament_id)
+
+    def _purge(self, tournament_id: int) -> None:
+        """Delete a tournament on the reserved connection, loudly."""
+        gc.collect()
+        purge_tournament(tournament_id, connection=self.reserved)
+
+        with self.reserved.cursor() as cur:
+            cur.execute("SELECT 1 FROM tournament WHERE id = %(id)s", {"id": tournament_id})
+            left = cur.fetchone()
+
+        assert left is None, f"tournament {tournament_id} was not deleted"
 
     def _url(self, suffix: str = "") -> str:
         """Route of the decklist of the seeded player in the test tournament."""
@@ -278,7 +327,7 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(stranger.status_code, 404, stranger.text)
 
         other_id = self.open_tournament(requiresDecklist=True)
-        self.addCleanup(purge_tournament, other_id)
+        self.addCleanup(self._purge, other_id)
         crossed = self.client.get(
             self._organizer_url(owing["id"], tournament_id=other_id), headers=self.organizer
         )

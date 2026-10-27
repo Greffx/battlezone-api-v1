@@ -285,6 +285,22 @@ def store_credit_balance(company_id: int, player_id: int) -> int:
         connection.close()
 
 
+def _has_table(cur, table: str) -> bool:
+    """Whether a table is in the database, asked on a cursor already open.
+
+    table_exists opens connections of its own; a purge must not need them.
+
+    Args:
+        cur: open cursor
+        table (str): table name, unqualified
+    Returns:
+        bool: True when the table is there
+    """
+    cur.execute("SELECT to_regclass(%(table)s) AS found", {"table": table})
+
+    return cur.fetchone()["found"] is not None
+
+
 def _purge_decklists(cur, tournament_id: int) -> None:
     """Delete the decklists of a tournament, which hold its registrations by a foreign key.
 
@@ -294,7 +310,7 @@ def _purge_decklists(cur, tournament_id: int) -> None:
         cur: open cursor of the purge
         tournament_id (int): tournament whose decklists go away
     """
-    if not table_exists("decklist"):
+    if not _has_table(cur, "decklist"):
         return
 
     cur.execute(
@@ -326,7 +342,7 @@ def _purge_notifications(cur, tournament_id: int) -> None:
     )
 
 
-def purge_tournament(tournament_id: int) -> None:
+def purge_tournament(tournament_id: int, *, connection=None) -> None:
     """Remove a tournament and everything hanging off it.
 
     The API only cancels a tournament, which is right for the product and
@@ -334,17 +350,28 @@ def purge_tournament(tournament_id: int) -> None:
     up with cancelled leftovers. Deleting straight through SQL keeps the
     database the way the test found it.
 
+    Every delete runs on one connection, and a failure raises: a purge that
+    could not connect leaves the tournament behind, and that has to be loud.
+
     Args:
         tournament_id (int): tournament created by the test
+        connection: connection to purge on, kept open; None opens one and
+            closes it. A suite that runs out of connections hands one it
+            opened before it started.
     """
-    # The movements go first: store_credit_entry points at the tournament, so
-    # a cashback row would hold the delete below with a foreign key.
-    purge_store_credit(tournament_id=tournament_id)
-
-    connection = DbUtils.connect()
+    owned = connection is None
+    connection = connection or DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
+            # The movements go first: store_credit_entry points at the
+            # tournament, so a cashback row would hold the deletes below.
+            if _has_table(cur, "store_credit_entry"):
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE tournament_id = %(id)s",
+                    {"id": tournament_id},
+                )
+
             _purge_decklists(cur, tournament_id)
             _purge_notifications(cur, tournament_id)
             cur.execute(
@@ -363,8 +390,12 @@ def purge_tournament(tournament_id: int) -> None:
                 {"id": tournament_id},
             )
             connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
-        connection.close()
+        if owned:
+            connection.close()
 
 
 def purge_player_registrations(tournament_id: int) -> None:
