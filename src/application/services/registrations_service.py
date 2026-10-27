@@ -11,7 +11,7 @@ from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
-from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON
+from application.domain.models.deck_rules import DECK_RULES
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
@@ -95,18 +95,13 @@ def require_game_sections(game: CardGame, sections: Iterable[DecklistSection]) -
         sections (Iterable[DecklistSection]): section of each card
     Raises:
         UnprocessableException: a card sits in a section the game has not
-            (reason `section_not_in_game`, details `sections`)
     """
     rules = DECK_RULES[game]
     foreign = sorted({section.value for section in sections if not rules.allows(section)})
 
     if foreign:
         names = ", ".join(foreign)
-        raise UnprocessableException(
-            f"A {game.value} deck has no {names} section.",
-            reason=SECTION_NOT_IN_GAME_REASON,
-            details={"sections": foreign},
-        )
+        raise UnprocessableException(f"A {game.value} deck has no {names} section.")
 
 
 class RegistrationsService:
