@@ -278,7 +278,10 @@ class TestYgoprodeckClient(TestCase):
         }
         no_set = {**self.DARK_MAGICIAN, "id": 2}
         del no_set["card_sets"]
-        mock_get.return_value = _response(200, {"data": [self.DARK_MAGICIAN, http_image, no_set]})
+        mock_get.side_effect = [
+            _response(200, {"data": [self.DARK_MAGICIAN, http_image, no_set]}),
+            _response(400),
+        ]
 
         cards = YgoprodeckClient().search("dark magician")
 
@@ -293,7 +296,7 @@ class TestYgoprodeckClient(TestCase):
                  "Normal Monster", ""),
             ],
         )
-        args, kwargs = mock_get.call_args
+        args, kwargs = mock_get.call_args_list[0]
         self.assertEqual(args[0], "https://db.ygoprodeck.com/api/v7/cardinfo.php")
         self.assertEqual(kwargs["params"], {"fname": "dark magician", "num": 60, "offset": 0})
         self.assertEqual(kwargs["timeout"], 10)
@@ -330,13 +333,100 @@ class TestYgoprodeckClient(TestCase):
 
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_search_in_english_sends_no_language(self, mock_get):
-        """The English search is the one it always was"""
-        mock_get.return_value = _response(200, {"data": [self.DARK_MAGICIAN]})
+        """The English search is the one it always was, and a card with no
+        Portuguese name stays in English"""
+        mock_get.side_effect = [
+            _response(200, {"data": [self.DARK_MAGICIAN]}),
+            _response(200, {"data": []}),
+        ]
 
         cards = YgoprodeckClient().search("dark magician")
 
-        self.assertEqual([card.lang for card in cards], ["en"])
-        self.assertNotIn("language", mock_get.call_args.kwargs["params"])
+        self.assertEqual([(card.lang, card.name_en) for card in cards], [("en", None)])
+        self.assertNotIn("language", mock_get.call_args_list[0].kwargs["params"])
+
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_an_english_search_brings_the_portuguese_names(self, mock_get):
+        """One call by id, the ids of the result joined by commas, with
+        language=pt: who has a Portuguese name comes back in Portuguese with the
+        English name beside it; the others stay in English. The answer comes in
+        its own order (as on 27/10/2026), so it is matched by id"""
+        girl = {**self.DARK_MAGICIAN, "id": 38033121, "name": "Dark Magician Girl"}
+        rare = {**self.DARK_MAGICIAN, "id": 5, "name": "Dark Magician Rare"}
+        mock_get.side_effect = [
+            _response(200, {"data": [self.DARK_MAGICIAN, girl, rare]}),
+            _response(
+                200,
+                {
+                    "data": [
+                        {"id": 38033121, "name": "Pequena Maga Negra",
+                         "name_en": "Dark Magician Girl"},
+                        {"id": 46986414, "name": "Mago Negro", "name_en": "Dark Magician"},
+                    ]
+                },
+            ),
+        ]
+
+        cards = YgoprodeckClient().search("dark magician")
+
+        self.assertEqual(
+            [(card.api_id, card.name, card.name_en, card.lang) for card in cards],
+            [
+                ("46986414", "Mago Negro", "Dark Magician", "pt"),
+                ("38033121", "Pequena Maga Negra", "Dark Magician Girl", "pt"),
+                ("5", "Dark Magician Rare", None, "en"),
+            ],
+        )
+        self.assertEqual(mock_get.call_count, 2)
+        translation = mock_get.call_args_list[1]
+        self.assertEqual(translation.args[0], "https://db.ygoprodeck.com/api/v7/cardinfo.php")
+        self.assertEqual(
+            translation.kwargs["params"], {"id": "46986414,38033121,5", "language": "pt"}
+        )
+        self.assertEqual(translation.kwargs["headers"]["User-Agent"], USER_AGENT)
+        self.assertEqual(translation.kwargs["timeout"], 10)
+
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_a_failed_translation_leaves_the_english_cards(self, mock_get):
+        """The Portuguese names are a bonus: an outage, a refusal or a broken
+        body leaves the English answer as it was"""
+        for failure in (
+            requests.ConnectionError("down"),
+            _response(500),
+            # An error status is a failure even when the body looks like an answer.
+            _response(500, {"data": [{"id": 46986414, "name": "Mago Negro"}]}),
+            _response(400),
+            _response(200, {"error": "x"}),
+            _response(200, None),
+        ):
+            with self.subTest(failure=failure):
+                mock_get.reset_mock()
+                mock_get.side_effect = [_response(200, {"data": [self.DARK_MAGICIAN]}), failure]
+
+                cards = YgoprodeckClient().search("dark magician")
+
+                self.assertEqual(
+                    [(card.name, card.lang) for card in cards], [("Dark Magician", "en")]
+                )
+
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_no_translation_call_in_portuguese_or_with_no_card(self, mock_get):
+        """The Portuguese search needs none, and nothing found asks nothing more"""
+        mock_get.return_value = _response(200, {"data": [self.DARK_MAGICIAN]})
+        YgoprodeckClient().search("mago negro", lang="pt")
+        self.assertEqual(mock_get.call_count, 1)
+
+        mock_get.reset_mock()
+        mock_get.return_value = _response(400)
+        self.assertEqual(YgoprodeckClient().search("zzqq"), [])
+        self.assertEqual(mock_get.call_count, 1)
+
+        # Cards answered but all skipped (no picture): nothing to translate.
+        mock_get.reset_mock()
+        no_image = {**self.DARK_MAGICIAN, "card_images": []}
+        mock_get.return_value = _response(200, {"data": [no_image]})
+        self.assertEqual(YgoprodeckClient().search("dark magician"), [])
+        self.assertEqual(mock_get.call_count, 1)
 
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_search_with_no_card(self, mock_get):

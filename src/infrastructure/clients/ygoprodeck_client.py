@@ -2,6 +2,7 @@
 @module: ygoprodeck client
 """
 
+import logging
 from http import HTTPStatus
 
 import requests
@@ -13,6 +14,11 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     to_cards,
 )
+
+logger = logging.getLogger(__name__)
+
+# A body of the wrong shape is a failed answer as much as a 500 is.
+_ANSWER_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 
 
 def _translate(card: dict) -> dict:
@@ -50,6 +56,10 @@ class YgoprodeckClient:
         Args:
             query (str): search term
             lang (str): "pt" or "en"
+        An English search is followed by one call for the Portuguese names of
+        the cards it found: the ones that have one come back in Portuguese, with
+        the English name beside it, so "Dark Magician" shows "Mago Negro".
+
         Returns:
             list[Card]: up to 60 cards, empty when none matches
         Raises:
@@ -73,4 +83,41 @@ class YgoprodeckClient:
 
         response.raise_for_status()
 
-        return to_cards(CardGame.YUGIOH, response.json()["data"], _translate, lang=lang)
+        cards = to_cards(CardGame.YUGIOH, response.json()["data"], _translate, lang=lang)
+
+        if lang != "en" or not cards:
+            return cards
+
+        names = self._portuguese_names([card.api_id for card in cards])
+
+        return [
+            card.model_copy(update={"name": names[card.api_id], "name_en": card.name, "lang": "pt"})
+            if names.get(card.api_id)
+            else card
+            for card in cards
+        ]
+
+    def _portuguese_names(self, ids: list[str]) -> dict[str, str]:
+        """The Portuguese names of these cards, in one call.
+
+        A card with no Portuguese name is left out of the answer, and a failed
+        call leaves every card in English: the search still answers.
+
+        Args:
+            ids (list[str]): card ids, at most 60
+        Returns:
+            dict[str, str]: Portuguese name by id
+        """
+        try:
+            response = requests.get(
+                self._base_url,
+                params={"id": ",".join(ids), "language": "pt"},
+                headers=HEADERS,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+
+            return {str(card["id"]): card["name"] for card in response.json()["data"]}
+        except _ANSWER_ERRORS as exc:
+            logger.info("Portuguese names of %d cards not found: %s", len(ids), exc)
+            return {}

@@ -215,9 +215,10 @@ class TestCardSearchE2E(TestCase):
 
     @patch(YGO_GET)
     def test_new_term_is_stored_once_and_then_answered_from_the_database(self, mock_get):
-        """The first search asks both languages and stores both; the same card in
-        both comes once; the second search does not call the API; an expired
-        term searched again updates the card instead of duplicating it"""
+        """The first search asks both languages, and the Portuguese names of the
+        English result, and stores them; the same card in both comes once; the
+        second search does not call the API; an expired term searched again
+        updates the card instead of duplicating it"""
         mock_get.return_value = _api_answer((API_IDS[2], f"Card {NEW_TERM}"))
 
         first = self._search(NEW_TERM)
@@ -226,9 +227,13 @@ class TestCardSearchE2E(TestCase):
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual([card["apiId"] for card in first.json()], [API_IDS[2]])
         self.assertEqual(second.json(), first.json())
-        self.assertEqual(mock_get.call_count, 2)
+        # Portuguese, English, and the Portuguese names of the English result.
+        self.assertEqual(mock_get.call_count, 3)
         self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["language"], "pt")
         self.assertNotIn("language", mock_get.call_args_list[1].kwargs["params"])
+        self.assertEqual(
+            mock_get.call_args_list[2].kwargs["params"], {"id": API_IDS[2], "language": "pt"}
+        )
 
         connection = DbUtils.connect()
         try:
@@ -246,7 +251,7 @@ class TestCardSearchE2E(TestCase):
         third = self._search(NEW_TERM)
 
         self.assertEqual(third.json()[0]["name"], f"Card {NEW_TERM} (renamed)")
-        self.assertEqual(mock_get.call_count, 4)
+        self.assertEqual(mock_get.call_count, 6)
         self.assertEqual(
             _count(
                 "SELECT COUNT(*) AS total FROM card "

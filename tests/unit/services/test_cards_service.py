@@ -331,6 +331,27 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual(len(first), 60)
         self.assertEqual(second, first)
 
+    def test_the_second_search_answers_the_first_one_in_yugioh(self, unused_now):
+        """The English search brings Portuguese names (item 44), stored as pt
+        under the English term; the cache gives back the same cards, in the
+        same order"""
+        store = _MemoryCards()
+        sut = CardsService(repo=store, clients={CardGame.YUGIOH: self.client})
+        translated = [
+            _pt("46986414", "Mago Negro", "Dark Magician"),
+            _pt("38033121", "Pequena Maga Negra", "Dark Magician Girl"),
+        ]
+        english = [*translated, _card("5", "Dark Magician Rare")]
+        self.client.search.side_effect = [[], english]
+
+        first = sut.search(game=CardGame.YUGIOH, query="Dark Magician")
+        second = sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual([card.name for card in first],
+                         ["Mago Negro", "Pequena Maga Negra", "Dark Magician Rare"])
+        self.assertEqual(second, first)
+        self.assertEqual(self.client.search.call_count, 2)
+
     def test_the_cache_key_carries_the_language(self, unused_now):
         """Fresh terms in both languages answer from the database, joined,
         without calling the API"""
