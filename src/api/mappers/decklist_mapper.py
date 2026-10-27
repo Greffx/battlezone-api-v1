@@ -20,6 +20,23 @@ def to_cards(request: DecklistRequest) -> list[DecklistCard]:
     return [DecklistCard(**card.model_dump()) for card in request.cards]
 
 
+def to_card_response(card: DecklistCard) -> DecklistCardResponse:
+    """Map one card of a list to its DTO.
+
+    Args:
+        card (DecklistCard): card of a list
+    Returns:
+        DecklistCardResponse: card as answered
+    """
+    return DecklistCardResponse(
+        api_id=card.api_id,
+        name=card.name,
+        image_url=card.image_url,
+        section=card.section.value,
+        qty=card.qty,
+    )
+
+
 def to_response(decklist: Decklist) -> DecklistResponse:
     """Map the domain decklist to the player DTO.
 
@@ -30,16 +47,7 @@ def to_response(decklist: Decklist) -> DecklistResponse:
     """
     return DecklistResponse(
         registration_id=decklist.registration_id,
-        cards=[
-            DecklistCardResponse(
-                api_id=card.api_id,
-                name=card.name,
-                image_url=card.image_url,
-                section=card.section.value,
-                qty=card.qty,
-            )
-            for card in decklist.cards
-        ],
+        cards=[to_card_response(card) for card in decklist.cards],
         submitted_at=decklist.submitted_at,
         updated_at=decklist.updated_at,
     )

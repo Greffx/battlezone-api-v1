@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The cards the deck builder found on the API of each game, kept so the
+       same search does not call that API again. Only the image address is
+       kept, never the image. `card_search` remembers which terms were already
+       asked: the table holding "Dark Magician" does not mean it holds every
+       card named "Dark", so without the term a search would be stuck on a
+       partial answer forever. -->
+  <changeSet id="038-create-card-cache" author="matheus">
+    <createTable tableName="card">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- TEXT: the sizes are whatever the six APIs answer, and a long one
+           must not break the search of every other card. -->
+      <column name="api_id" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="name" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="image_url" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="type" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="set_name" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="fetched_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <!-- The key the search upserts on. -->
+    <addUniqueConstraint tableName="card"
+      columnNames="game, api_id"
+      constraintName="uq_card_game_api_id"/>
+
+    <!-- shortcut: a btree narrows to the game but cannot serve the "name
+         contains" match; switch to a pg_trgm index if the table grows past a
+         few hundred thousand cards. -->
+    <createIndex tableName="card" indexName="idx_card_game_name">
+      <column name="game"/>
+      <column name="name"/>
+    </createIndex>
+
+    <createTable tableName="card_search">
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Lower case, trimmed: the same search however it was typed. -->
+      <column name="term" type="VARCHAR(60)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="searched_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addUniqueConstraint tableName="card_search"
+      columnNames="game, term"
+      constraintName="uq_card_search_game_term"/>
+
+    <rollback>
+      <dropTable tableName="card_search"/>
+      <dropTable tableName="card"/>
+    </rollback>
+  </changeSet>
+
+  <!-- The browser clock, in milliseconds, of the change the last draft
+       carried. On a slow network an older save can land after a newer one;
+       the save only writes over a row with no stamp or an older one. Null on
+       the lists saved before this, and on a send, which does not carry it. -->
+  <changeSet id="039-decklist-saved-at" author="matheus">
+    <addColumn tableName="decklist">
+      <column name="client_saved_at" type="BIGINT"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="decklist" columnName="client_saved_at"/>
+    </rollback>
+  </changeSet>
+
+  <!-- Pokémon, Magic and Yu-Gi-Oh! are searched in Portuguese first. A term
+       is remembered per language, and so is a card: TCGdex and YGOPRODeck
+       keep the same id in both languages with a different name, so one row
+       per id would make each language overwrite the other. Every row stored
+       before this was English. -->
+  <changeSet id="040-card-lang" author="matheus">
+    <addColumn tableName="card">
+      <column name="lang" type="VARCHAR(5)" defaultValue="en">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <addColumn tableName="card_search">
+      <column name="lang" type="VARCHAR(5)" defaultValue="en">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <dropUniqueConstraint tableName="card" constraintName="uq_card_game_api_id"/>
+    <addUniqueConstraint tableName="card"
+      columnNames="game, api_id, lang"
+      constraintName="uq_card_game_api_id_lang"/>
+
+    <dropUniqueConstraint tableName="card_search" constraintName="uq_card_search_game_term"/>
+    <addUniqueConstraint tableName="card_search"
+      columnNames="game, term, lang"
+      constraintName="uq_card_search_game_term_lang"/>
+
+    <rollback>
+      <!-- The old keys hold one row per id and per term: the other
+           languages go first. -->
+      <delete tableName="card">
+        <where>lang &lt;&gt; 'en'</where>
+      </delete>
+      <delete tableName="card_search">
+        <where>lang &lt;&gt; 'en'</where>
+      </delete>
+      <dropUniqueConstraint tableName="card_search"
+        constraintName="uq_card_search_game_term_lang"/>
+      <dropUniqueConstraint tableName="card" constraintName="uq_card_game_api_id_lang"/>
+      <dropColumn tableName="card_search" columnName="lang"/>
+      <dropColumn tableName="card" columnName="lang"/>
+      <addUniqueConstraint tableName="card_search"
+        columnNames="game, term"
+        constraintName="uq_card_search_game_term"/>
+      <addUniqueConstraint tableName="card"
+        columnNames="game, api_id"
+        constraintName="uq_card_game_api_id"/>
+    </rollback>
+  </changeSet>
+
+  <!-- The English name of a card stored in Portuguese. Scryfall matches a
+       Portuguese search by the English name as well, so the second search for
+       "lightning" has to find in the database what the first one brought.
+       Null on the English cards, whose name already is the English one. -->
+  <changeSet id="041-card-name-en" author="matheus">
+    <addColumn tableName="card">
+      <column name="name_en" type="TEXT"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="card" columnName="name_en"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

@@ -1,0 +1,482 @@
+"""
+@module: cards service class
+"""
+
+import logging
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta
+from typing import Optional
+
+from application.domain.enums.card_game import CardGame
+from application.domain.models.card import Card, fold
+from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON
+from application.domain.models.decklist import DecklistCard
+from application.domain.models.decklist_import import (
+    BAD_QUANTITY_REASON,
+    MAX_QTY,
+    DecklistImport,
+    ImportFormatError,
+    ImportLine,
+    Printing,
+    parse_import,
+    printing_of,
+)
+from application.services.card_printings_service import CardPrintingsService
+from infrastructure.clients.card_results import API_ERRORS
+from infrastructure.clients.lorcast_client import LorcastClient
+from infrastructure.clients.optcg_client import OptcgClient
+from infrastructure.clients.riftcodex_client import RiftcodexClient
+from infrastructure.clients.scryfall_client import ScryfallClient
+from infrastructure.clients.tcgdex_client import TcgdexClient
+from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
+from infrastructure.repositories.cards_repository import CardsRepository
+from utils import datetime_utils
+from utils.exceptions.common_exceptions import BadGatewayException, UnprocessableException
+
+logger = logging.getLogger(__name__)
+
+# How many cards the search answers.
+SEARCH_LIMIT = 60
+# shortcut: new cards of a set only show up once the term expires; switch to
+# refreshing per set if that gets in the way.
+SEARCH_FRESH_FOR = timedelta(days=30)
+
+# The games printed in Portuguese whose API has the Portuguese names, searched
+# in both languages and joined, Portuguese first: a card with no Portuguese
+# printing ("Lightning Phoenix") still shows up for "lightning". The others are
+# searched in English.
+LANGUAGES = {
+    CardGame.POKEMON: ("pt", "en"),
+    CardGame.MAGIC: ("pt", "en"),
+    CardGame.YUGIOH: ("pt", "en"),
+}
+ENGLISH_ONLY = ("en",)
+
+# shortcut: sanity ceilings on one import, far above any deck: the text in
+# UTF-8 bytes, and what it may look up, one search per distinct name and
+# section; raise them if real lists come near.
+MAX_IMPORT_BYTES = 20 * 1024
+IMPORT_TEXT_TOO_LONG_REASON = "import_text_too_long"
+MAX_IMPORT_ENTRIES = 200
+IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
+# The term column of the cache holds 60 characters; a longer name is searched
+# by its first 60, which still finds it, since the search is by "contains".
+MAX_TERM_LENGTH = 60
+
+# The fewest characters a search takes, as the search route asks: an imported
+# name shorter than this is no card name, and is not searched at all.
+MIN_TERM_LENGTH = 3
+
+# The languages of a term are asked of the API at once: two at most.
+API_WORKERS = 2
+
+
+def same_card(game: CardGame, card: Card) -> str:
+    """What makes two cards of different languages the same card.
+
+    TCGdex and YGOPRODeck keep the id across languages. Scryfall gives each
+    printing an id of its own, so Magic goes by the English name, which is what
+    its oracle_id stands for: one oracle card per name. The cache stores the
+    English name (`name_en`) and not the oracle_id, so this works for the
+    cards read back from the database as well.
+
+    Args:
+        game (CardGame): game of the card
+        card (Card): card of either language
+    Returns:
+        str: key equal for the same card in both languages
+    """
+    if game == CardGame.MAGIC:
+        return (card.name_en or card.name).casefold()
+
+    return card.api_id
+
+
+def normalize_term(query: str) -> str:
+    """The same search however it was typed: lower case, no spaces at the ends.
+
+    Args:
+        query (str): term as the player typed it
+    Returns:
+        str: term as it is remembered
+    """
+    # Cut after lower(): "İ" lowers to two characters, and the column holds 60.
+    return query.strip().lower()[:MAX_TERM_LENGTH]
+
+
+class CardsService:
+    """Cards service class
+
+    The deck builder searches through here and not straight on the APIs of
+    the games: the cards it finds are kept, and the API of a game is only
+    called for a term that was not searched in the last 30 days. The term is
+    remembered and not only the cards, because holding "Dark Magician" does
+    not mean holding every card named "Dark".
+    """
+
+    def __init__(
+        self,
+        repo: Optional[CardsRepository] = None,
+        clients: Optional[dict] = None,
+        printings: Optional[CardPrintingsService] = None,
+    ):
+        self._repo = repo or CardsRepository()
+        self._printings = printings
+        self._clients = clients or {
+            CardGame.MAGIC: ScryfallClient(),
+            CardGame.YUGIOH: YgoprodeckClient(),
+            CardGame.POKEMON: TcgdexClient(),
+            CardGame.LORCANA: LorcastClient(),
+            CardGame.ONE_PIECE: OptcgClient(),
+            CardGame.RIFTBOUND: RiftcodexClient(),
+        }
+
+    def search(self, game: CardGame, query: str) -> list[Card]:
+        """Search the cards of a game by name
+
+        In Portuguese and in English where the game has Portuguese, joined
+        with the Portuguese card kept where the same card is in both; each
+        language is remembered on its own, and one failing leaves the other.
+        Whatever the source, the API or the database, the answer follows one
+        rule: only cards whose name or English name contains the term, the
+        ones that start with it first, then by English name; cut at 60 last.
+
+        Args:
+            game (CardGame): game of the tournament
+            query (str): term as the player typed it
+        Returns:
+            list[Card]: up to 60 cards
+        Raises:
+            BadGatewayException: 502 `card_api_unavailable` when the API of the
+                game failed in a language, for a term never searched in it, and
+                the other languages found nothing
+        """
+        term = normalize_term(query)
+        langs = LANGUAGES.get(game, ENGLISH_ONLY)
+        moment = datetime_utils.now()
+        searched = {lang: self._repo.get_searched_at(game, term, lang) for lang in langs}
+        fresh = {
+            lang
+            for lang, searched_at in searched.items()
+            if searched_at and moment - searched_at < SEARCH_FRESH_FOR
+        }
+        asked = self._ask_apis(game, term, [lang for lang in langs if lang not in fresh])
+        answers = []
+        failure = None
+
+        # The database is read and written here, in the thread of the caller:
+        # only the HTTP calls of the clients ran in the pool.
+        for lang in langs:
+            try:
+                if lang in fresh:
+                    answers.append(self._repo.list_by_name(game, term, lang))
+                else:
+                    answers.append(
+                        self._settle(
+                            game,
+                            term,
+                            lang,
+                            asked=asked[lang],
+                            searched_at=searched[lang],
+                            moment=moment,
+                        )
+                    )
+            except BadGatewayException as exc:
+                failure = exc
+
+        joined = {}
+
+        # Portuguese comes first, so it is the one kept for a card in both.
+        for card in (card for answer in answers for card in answer):
+            joined.setdefault(same_card(game, card), card)
+
+        # An API can match more than the name (Scryfall reads the card text):
+        # the cache could never give those back, so neither does the API.
+        folded = fold(term)
+        found = sorted(
+            (card for card in joined.values() if card.matches(folded)),
+            key=lambda card: card.rank(folded),
+        )
+
+        # Nothing found while a language was down is not "no card": the card
+        # may be in the language that failed.
+        if failure and not found:
+            raise failure
+
+        return found[:SEARCH_LIMIT]
+
+    def _ask_apis(self, game: CardGame, term: str, langs: list[str]) -> dict[str, Future]:
+        """Ask the API of the game for the term in these languages, all at once
+
+        Only the HTTP calls go to the pool, never the database: a psycopg2
+        connection is not to be shared between threads. The pace of
+        YGOPRODeck holds across the threads, under its own lock.
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            langs (list[str]): languages the stored answer is missing or old in
+        Returns:
+            dict[str, Future]: the call of each language, done; its result
+                raises what the client raised
+        """
+        client = self._clients[game]
+
+        def ask(lang: str) -> list[Card]:
+            return client.search(term) if lang == "en" else client.search(term, lang=lang)
+
+        with ThreadPoolExecutor(max_workers=API_WORKERS) as pool:
+            return {lang: pool.submit(ask, lang) for lang in langs}
+
+    def _settle(
+        self,
+        game: CardGame,
+        term: str,
+        lang: str,
+        *,
+        asked: Future,
+        searched_at: Optional[datetime],
+        moment: datetime,
+    ) -> list[Card]:
+        """The answer of one language from its API call: stored when it came,
+        the old stored answer when the API failed
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            lang (str): language of the call
+            asked (Future): the finished call to the API
+            searched_at (Optional[datetime]): when the term was last searched
+                in this language, None if never
+            moment (datetime): now, the time the answer is stored with
+        Returns:
+            list[Card]: every card of that language, cut only after the join
+        Raises:
+            BadGatewayException: 502 `card_api_unavailable` when the API failed
+                and the term was never searched in this language
+        """
+        try:
+            cards = asked.result()
+        except API_ERRORS as exc:
+            logger.error("The card API of %s failed for %r (%s): %s", game, term, lang, exc)
+
+            # An old answer beats no answer: the term was searched before, so
+            # what is stored is what the API said then.
+            if searched_at:
+                return self._repo.list_by_name(game, term, lang)
+
+            raise BadGatewayException(
+                "The card search of this game is unavailable. Try again later.",
+                reason="card_api_unavailable",
+            ) from exc
+
+        logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, term, lang)
+        self._repo.save_search(game, term, lang, cards, searched_at=moment)
+
+        return cards
+
+    def import_list(self, game: CardGame, text: str) -> DecklistImport:
+        """Turn a pasted list into the cards of a deck, without saving anything
+
+        Each distinct name is looked up once, one after the other, by the
+        search of the deck builder (the cache first, the API for a new term):
+        the API of Yu-Gi-Oh! blocks past 20 calls a second. A line takes the
+        first card of the search whose name or English name is equal to it,
+        ignoring case and accents. A name that ends in the printing of an
+        export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") takes that
+        printing, by its edition and number (see CardPrintingsService); with
+        none of that name, the name without the printing is searched, and the
+        name as written only when that finds no card of the name either. A
+        line still with none goes to `not_found`, and no look-alike is taken
+        in its place. The same card twice in a section is one card with the
+        copies added.
+
+        Args:
+            game (CardGame): game of the deck
+            text (str): the list as pasted
+        Returns:
+            DecklistImport: the cards found, in the order of the list, and the
+                lines not found
+        Raises:
+            UnprocessableException: a text past 20 KB (reason
+                `import_text_too_long`, details `limit`); a JSON that is not a
+                list of cards (reason `import_bad_format`, details `line` when
+                an item is at fault); a count out of 1-99, also once added up
+                (reason `import_bad_quantity`, details `line`); a section the
+                game has not (reason `section_not_in_game`, details `line` of
+                the first such card and `sections`); more than 200 distinct
+                entries (reason `import_too_many_cards`, details `limit`)
+            BadGatewayException: 502 `card_api_unavailable` when the API of the
+                game failed for a name never searched
+        """
+        # surrogatepass: a lone surrogate is refused by the parser, with its line.
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_IMPORT_BYTES:
+            raise UnprocessableException(
+                f"An import takes at most {MAX_IMPORT_BYTES} bytes of text.",
+                reason=IMPORT_TEXT_TOO_LONG_REASON,
+                details={"limit": MAX_IMPORT_BYTES},
+            )
+
+        try:
+            lines = parse_import(text)
+        except ImportFormatError as exc:
+            raise UnprocessableException(
+                str(exc),
+                reason=exc.reason,
+                details=None if exc.line is None else {"line": exc.line},
+            ) from exc
+
+        self._require_import_sections(game, lines)
+
+        if len({(fold(line.name), line.section) for line in lines}) > MAX_IMPORT_ENTRIES:
+            raise UnprocessableException(
+                f"An import takes at most {MAX_IMPORT_ENTRIES} distinct cards.",
+                reason=IMPORT_TOO_MANY_CARDS_REASON,
+                details={"limit": MAX_IMPORT_ENTRIES},
+            )
+
+        found: dict[str, Optional[Card]] = {}
+        result = DecklistImport()
+        positions: dict[tuple, int] = {}
+
+        printed: dict[tuple, Optional[Card]] = {}
+
+        for line in lines:
+            printing = printing_of(line.name)
+            card = self._find_printed(game, printing, printed) if printing else None
+
+            # A line that ends in a printing is an export: the name before the
+            # printing is the card nearly always, so it is looked up next, and
+            # the whole name only if it finds no card of that name.
+            if not card and printing:
+                card = self._find_named(game, printing.name, found)
+
+            if not card:
+                card = self._find_named(game, line.name, found)
+
+            if not card:
+                result.not_found.append(line)
+                continue
+
+            self._add(result.cards, positions, card, line)
+
+        return result
+
+    @staticmethod
+    def _require_import_sections(game: CardGame, lines: list[ImportLine]) -> None:
+        """Refuse an import with a line in a section the game has not.
+
+        Args:
+            game (CardGame): game of the deck
+            lines (list[ImportLine]): lines read
+        Raises:
+            UnprocessableException: reason `section_not_in_game`, details
+                `line` of the first such line and `sections` it names
+        """
+        rules = DECK_RULES[game]
+        foreign = [line for line in lines if not rules.allows(line.section)]
+
+        if foreign:
+            sections = sorted({line.section.value for line in foreign})
+            names = ", ".join(sections)
+            raise UnprocessableException(
+                f"A {game.value} deck has no {names} section "
+                f"(line {foreign[0].line}).",
+                reason=SECTION_NOT_IN_GAME_REASON,
+                details={"line": foreign[0].line, "sections": sections},
+            )
+
+    def _find_printed(
+        self, game: CardGame, printing: Printing, printed: dict[tuple, Optional[Card]]
+    ) -> Optional[Card]:
+        """The exact printing a line names by its edition and number.
+
+        Args:
+            game (CardGame): game of the deck
+            printing (Printing): name, code and number of the line
+            printed (dict[tuple, Optional[Card]]): what each printing already
+                found in this import, so a printing is looked up once
+        Returns:
+            Optional[Card]: the printing, named as the line names it
+        """
+        key = (printing.code, printing.number, fold(printing.name))
+
+        if key not in printed:
+            printed[key] = self._printings_service().find(game, printing)
+
+        return printed[key]
+
+    def _printings_service(self) -> CardPrintingsService:
+        """The printings service, opened on the first line with a printing:
+        it holds a connection of its own."""
+        if self._printings is None:
+            self._printings = CardPrintingsService(self._repo)
+
+        return self._printings
+
+    def _find_named(
+        self, game: CardGame, name: str, found: dict[str, Optional[Card]]
+    ) -> Optional[Card]:
+        """The first card of the search named exactly this, None when there is none.
+
+        Args:
+            game (CardGame): game of the deck
+            name (str): name to look up
+            found (dict[str, Optional[Card]]): what each folded name already
+                found in this import, so a name is searched once
+        Returns:
+            Optional[Card]: the card, in the order of the search
+        """
+        key = fold(name)
+
+        if len(name.strip()) < MIN_TERM_LENGTH:
+            return None
+
+        if key not in found:
+            cards = self.search(game, name)
+            found[key] = next((card for card in cards if card.is_named(name)), None)
+
+        return found[key]
+
+    @staticmethod
+    def _add(
+        cards: list[DecklistCard], positions: dict[tuple, int], card: Card, line: ImportLine
+    ) -> None:
+        """Put a found line in the deck, adding to the same card of the same section.
+
+        Args:
+            cards (list[DecklistCard]): deck being built, in the order of the list
+            positions (dict[tuple, int]): where each (card, section) already is
+            card (Card): card the line found
+            line (ImportLine): the line
+        Raises:
+            UnprocessableException: the copies added pass 99 (reason
+                `import_bad_quantity`, details `line`)
+        """
+        key = (card.api_id, line.section)
+
+        if key not in positions:
+            positions[key] = len(cards)
+            cards.append(
+                DecklistCard(
+                    api_id=card.api_id,
+                    name=card.name,
+                    image_url=card.image_url,
+                    section=line.section,
+                    qty=line.qty,
+                )
+            )
+            return
+
+        existing = cards[positions[key]]
+        total = existing.qty + line.qty
+
+        if total > MAX_QTY:
+            raise UnprocessableException(
+                f"Line {line.line} takes {card.name} to {total} copies; "
+                f"a card takes at most {MAX_QTY}.",
+                reason=BAD_QUANTITY_REASON,
+                details={"line": line.line},
+            )
+
+        cards[positions[key]] = existing.model_copy(update={"qty": total})

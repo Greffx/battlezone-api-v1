@@ -1,0 +1,191 @@
+"""
+@module: cards repositories
+"""
+
+import logging
+from datetime import datetime
+from typing import Optional
+
+from application.domain.enums.card_game import CardGame
+from application.domain.models.card import Card
+from infrastructure.db.queries.card_queries import (
+    GET_CARD,
+    GET_CARD_SEARCH,
+    LIST_CARDS_BY_NAME,
+    UPSERT_CARD,
+    UPSERT_CARD_SEARCH,
+)
+from utils.exceptions.common_exceptions import RepositoryException
+from utils.sql_db_utils import DbUtils
+
+logger = logging.getLogger(__name__)
+
+
+def _escape_like(term: str) -> str:
+    """Escape the LIKE wildcards, so the term is matched as typed."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class CardsRepository:
+    """Cards repository class: the cards the deck builder already fetched"""
+
+    def __init__(self, connection: Optional[DbUtils] = None):
+        self._conn = connection or DbUtils.connect()
+
+    def get(self, game: CardGame, api_id: str) -> Optional[Card]:
+        """A stored card of a game by its id on the API, the Portuguese one
+        first where both languages are stored
+
+        Args:
+            game (CardGame): game of the card
+            api_id (str): id of the card on the API of the game
+        Returns:
+            Optional[Card]: the card, None when it was never fetched
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_CARD, {"game": game.value, "api_id": api_id})
+                row = cur.fetchone()
+
+                return Card.model_validate(row) if row else None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card: {exc}") from exc
+
+    def get_searched_at(self, game: CardGame, term: str, lang: str) -> Optional[datetime]:
+        """When a term was last searched on the API of the game, in a language
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            lang (str): language of the search
+        Returns:
+            Optional[datetime]: moment of the last search, None if never
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    GET_CARD_SEARCH, {"game": game.value, "term": term, "lang": lang}
+                )
+                row = cur.fetchone()
+
+                return row["searched_at"] if row else None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card search: {exc}") from exc
+
+    def list_by_name(
+        self, game: CardGame, term: str, lang: str, *, limit: Optional[int] = None
+    ) -> list[Card]:
+        """Stored cards of a game and language whose name contains the term,
+        with no regard to case or accents
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            lang (str): language of the names
+            limit (Optional[int]): most cards to answer, every one when None
+        Returns:
+            list[Card]: cards found, by name
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_CARDS_BY_NAME,
+                    {
+                        "game": game.value,
+                        "term": _escape_like(term),
+                        "lang": lang,
+                        "limit": limit,
+                    },
+                )
+
+                return [Card.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing cards by name: {exc}") from exc
+
+    def save_search(
+        self,
+        game: CardGame,
+        term: str,
+        lang: str,
+        cards: list[Card],
+        *,
+        searched_at: datetime,
+    ) -> None:
+        """Store what the API answered for a term, and remember the term
+
+        One transaction: a term is never remembered without its cards.
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            lang (str): language of the search
+            cards (list[Card]): cards the API answered, upserted by
+                (game, api_id, lang)
+            searched_at (datetime): moment of the search, also the fetch moment
+        Raises:
+            RepositoryException: when a write fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                self._upsert_cards(cur, game, cards, fetched_at=searched_at)
+                cur.execute(
+                    UPSERT_CARD_SEARCH,
+                    {
+                        "game": game.value,
+                        "term": term,
+                        "lang": lang,
+                        "searched_at": searched_at,
+                    },
+                )
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while saving card search: {exc}") from exc
+
+    def save_cards(self, game: CardGame, cards: list[Card], *, fetched_at: datetime) -> None:
+        """Store cards fetched one by one, with no search term behind them
+
+        Args:
+            game (CardGame): game of the cards
+            cards (list[Card]): cards to upsert by (game, api_id, lang)
+            fetched_at (datetime): moment they were fetched
+        Raises:
+            RepositoryException: when a write fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                self._upsert_cards(cur, game, cards, fetched_at=fetched_at)
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while saving cards: {exc}") from exc
+
+    @staticmethod
+    def _upsert_cards(cur, game: CardGame, cards: list[Card], *, fetched_at: datetime) -> None:
+        """Upsert cards on an open cursor, with no commit."""
+        for card in cards:
+            cur.execute(
+                UPSERT_CARD,
+                {
+                    "game": game.value,
+                    "api_id": card.api_id,
+                    "name": card.name,
+                    "image_url": card.image_url,
+                    "type": card.type,
+                    "set_name": card.set_name,
+                    "lang": card.lang,
+                    "name_en": card.name_en,
+                    "fetched_at": fetched_at,
+                },
+            )
