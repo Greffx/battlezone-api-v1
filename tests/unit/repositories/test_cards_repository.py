@@ -115,6 +115,22 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertIn("lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ", LIST_CARDS_BY_NAME)
         self.assertIn("lower(translate(%(term)s, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
 
+    def test_list_by_name_orders_as_card_rank(self):
+        """Starts with the term first, then the English name, then the id,
+        byte by byte like Python; no limit unless one is given"""
+        order = LIST_CARDS_BY_NAME[LIST_CARDS_BY_NAME.index("ORDER BY"):]
+
+        self.assertIn("LIKE lower(translate(%(term)s", order)
+        self.assertIn("THEN 0", order)
+        self.assertIn("ELSE 1", order)
+        self.assertIn("lower(translate(COALESCE(name_en, name), 'ÁÀÂÃÄ", order)
+        self.assertLess(order.index("THEN 0"), order.index("COALESCE(name_en, name)"))
+        self.assertLess(order.index("COALESCE(name_en, name)"), order.index("api_id COLLATE"))
+        self.assertEqual(order.count('COLLATE "C"'), 2)
+
+        self.sut.list_by_name(CardGame.MAGIC, "shock", "en")
+        self.assertIsNone(self._executed(LIST_CARDS_BY_NAME)[0]["limit"])
+
     def test_list_by_name_matches_the_english_name_too(self):
         """A card stored in Portuguese is found by its English name as well:
         "lightning" finds "Relâmpago Farpado" (checked against Postgres on 23/10/2026)"""

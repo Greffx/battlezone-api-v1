@@ -9,7 +9,7 @@ from typing import Optional
 import requests
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card
+from application.domain.models.card import Card, fold
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -106,6 +106,9 @@ class CardsService:
         In Portuguese and in English where the game has Portuguese, joined
         with the Portuguese card kept where the same card is in both; each
         language is remembered on its own, and one failing leaves the other.
+        Whatever the source, the API or the database, the answer follows one
+        rule: only cards whose name or English name contains the term, the
+        ones that start with it first, then by English name; cut at 60 last.
 
         Args:
             game (CardGame): game of the tournament
@@ -133,12 +136,20 @@ class CardsService:
         for card in (card for answer in answers for card in answer):
             joined.setdefault(same_card(game, card), card)
 
+        # An API can match more than the name (Scryfall reads the card text):
+        # the cache could never give those back, so neither does the API.
+        folded = fold(term)
+        found = sorted(
+            (card for card in joined.values() if card.matches(folded)),
+            key=lambda card: card.rank(folded),
+        )
+
         # Nothing found while a language was down is not "no card": the card
         # may be in the language that failed.
-        if failure and not joined:
+        if failure and not found:
             raise failure
 
-        return list(joined.values())[:SEARCH_LIMIT]
+        return found[:SEARCH_LIMIT]
 
     def _search_in(self, game: CardGame, term: str, lang: str) -> list[Card]:
         """Search one language: from the database for a fresh term, otherwise
@@ -149,7 +160,7 @@ class CardsService:
             term (str): normalized term
             lang (str): language of the search
         Returns:
-            list[Card]: up to 60 cards
+            list[Card]: every card of that language, cut only after the join
         Raises:
             BadGatewayException: 502 `card_api_unavailable` when the API failed
                 and the term was never searched in this language
@@ -158,7 +169,7 @@ class CardsService:
         moment = datetime_utils.now()
 
         if searched_at and moment - searched_at < SEARCH_FRESH_FOR:
-            return self._repo.list_by_name(game, term, lang, limit=SEARCH_LIMIT)
+            return self._repo.list_by_name(game, term, lang)
 
         client = self._clients[game]
 
@@ -170,7 +181,7 @@ class CardsService:
             # An old answer beats no answer: the term was searched before, so
             # what is stored is what the API said then.
             if searched_at:
-                return self._repo.list_by_name(game, term, lang, limit=SEARCH_LIMIT)
+                return self._repo.list_by_name(game, term, lang)
 
             raise BadGatewayException(
                 "The card search of this game is unavailable. Try again later.",
@@ -180,4 +191,4 @@ class CardsService:
         logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, term, lang)
         self._repo.save_search(game, term, lang, cards, searched_at=moment)
 
-        return cards[:SEARCH_LIMIT]
+        return cards

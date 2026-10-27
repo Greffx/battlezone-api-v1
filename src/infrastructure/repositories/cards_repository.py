@@ -79,7 +79,7 @@ class CardsRepository:
             raise RepositoryException(f"Error while reading card search: {exc}") from exc
 
     def list_by_name(
-        self, game: CardGame, term: str, lang: str, *, limit: int
+        self, game: CardGame, term: str, lang: str, *, limit: Optional[int] = None
     ) -> list[Card]:
         """Stored cards of a game and language whose name contains the term,
         with no regard to case or accents
@@ -88,7 +88,7 @@ class CardsRepository:
             game (CardGame): game of the search
             term (str): normalized term
             lang (str): language of the names
-            limit (int): most cards to answer
+            limit (Optional[int]): most cards to answer, every one when None
         Returns:
             list[Card]: cards found, by name
         Raises:

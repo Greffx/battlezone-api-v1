@@ -2,6 +2,8 @@
 @module: card queries
 """
 
+from application.domain.models.card import ACCENTED, PLAIN
+
 GET_CARD_SEARCH = """
     SELECT
         searched_at
@@ -30,18 +32,21 @@ GET_CARD = """
     LIMIT 1
 """
 
-# Accented letters and their plain ones, so "relampago" finds "Relâmpago" as the
-# APIs do. Upper and lower case both: lower() of an accented capital depends
-# on the collation of the database.
-_ACCENTED = "ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ"
-_PLAIN = "AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn"
+# The fold of Card.matches and Card.rank, in SQL: translate the accents, then
+# lower, exactly as `fold` does.
+def _folded(column: str) -> str:
+    """SQL of a column or parameter with no accents and no capitals."""
+    return f"lower(translate({column}, '{ACCENTED}', '{PLAIN}'))"
 
-_FOLDED_TERM = f"lower(translate(%(term)s, '{_ACCENTED}', '{_PLAIN}'))"
+
+_FOLDED_TERM = _folded("%(term)s")
 
 # `term` arrives with LIKE wildcards already escaped, so a "%" typed by the
 # player is a percent sign and not "anything". The name matches however it is
 # capitalized or accented, and a card stored in Portuguese matches by its
-# English name too, as the API that brought it did.
+# English name too, as the API that brought it did. The order is the key of
+# Card.rank: name starting with the term first, then the English name, then
+# the id, compared byte by byte (COLLATE "C") as Python compares strings.
 LIST_CARDS_BY_NAME = f"""
     SELECT
         id,
@@ -58,12 +63,18 @@ LIST_CARDS_BY_NAME = f"""
     WHERE game = %(game)s
       AND lang = %(lang)s
       AND (
-          lower(translate(name, '{_ACCENTED}', '{_PLAIN}'))
-              LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
-          OR lower(translate(name_en, '{_ACCENTED}', '{_PLAIN}'))
-              LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
+          {_folded("name")} LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
+          OR {_folded("name_en")} LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
       )
-    ORDER BY name, api_id
+    ORDER BY
+        CASE
+            WHEN {_folded("name")} LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
+              OR {_folded("name_en")} LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
+            THEN 0
+            ELSE 1
+        END,
+        {_folded("COALESCE(name_en, name)")} COLLATE "C",
+        api_id COLLATE "C"
     LIMIT %(limit)s
 """
 
