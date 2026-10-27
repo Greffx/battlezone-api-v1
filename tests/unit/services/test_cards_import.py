@@ -233,16 +233,25 @@ class TestCardsImport(TestCase):
 
     def test_a_control_character_or_a_deep_json_is_a_422(self):
         """Never a 500: import_bad_format, with the line where there is one"""
-        for text, details in (
-            ("4 Kuriboh\n1 Kuri\x00boh", {"line": 2}),
-            ("[" * 5000 + "]" * 5000, None),
-        ):
-            with self.subTest(details=details):
-                with self.assertRaises(UnprocessableException) as ctx:
-                    self.sut.import_list(CardGame.YUGIOH, text)
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.YUGIOH, "4 Kuriboh\n1 Kuri\x00boh")
 
-                self.assertEqual(ctx.exception.reason, "import_bad_format")
-                self.assertEqual(ctx.exception.details, details)
+        self.assertEqual(ctx.exception.reason, "import_bad_format")
+        self.assertEqual(ctx.exception.details, {"line": 2})
+
+        # Where json.loads overflows the stack there is no line, where it does not
+        # the item has one: the machine decides, so only the reason is checked.
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.YUGIOH, "[" * 5000 + "]" * 5000)
+
+        self.assertEqual(ctx.exception.reason, "import_bad_format")
+
+        with patch("application.domain.models.decklist_import.json.loads", side_effect=RecursionError):
+            with self.assertRaises(UnprocessableException) as ctx:
+                self.sut.import_list(CardGame.YUGIOH, '["Kuriboh"]')
+
+        self.assertEqual(ctx.exception.reason, "import_bad_format")
+        self.assertIsNone(ctx.exception.details)
 
         self.search.assert_not_called()
 

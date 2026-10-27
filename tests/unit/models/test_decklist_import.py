@@ -4,6 +4,7 @@
 
 import json
 from unittest import TestCase
+from unittest.mock import patch
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
@@ -484,8 +485,18 @@ class TestImportRefusals(TestCase):
         )
 
     def test_json_nested_too_deep(self):
-        """5000 levels of lists is a bad format, not a RecursionError"""
-        self._refused("[" * 5000 + "]" * 5000)
+        """A parser that runs out of stack is a bad format with no line, not a
+        RecursionError (patched: whether json.loads overflows depends on the machine)"""
+        with patch("application.domain.models.decklist_import.json.loads", side_effect=RecursionError):
+            self._refused('["Dreepy"]')
+
+    def test_json_nested_5000_levels_is_a_bad_format(self):
+        """5000 levels of lists is refused as a bad format on any machine: where
+        the parser overflows there is no line, where it does not, the line of the item"""
+        with self.assertRaises(ImportFormatError) as ctx:
+            parse_import("[" * 5000 + "]" * 5000)
+
+        self.assertEqual(ctx.exception.reason, "import_bad_format")
 
     def test_a_control_character_names_its_line(self):
         """NUL, a vertical tab or an escape in a line are refused with the line,
