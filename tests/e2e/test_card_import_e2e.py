@@ -198,3 +198,94 @@ class TestCardImportE2E(TestCase):
         response = self.client.post("/cards/import", json={"game": GAME, "text": NAME_PT})
 
         self.assertEqual(response.status_code, 401)
+
+
+HAS_CARD_SET = HAS_CARD_TABLES and table_exists("card_set")
+PRINT_CODE = "ZZQ"
+PRINT_SET = "e2e-zz-print"
+PRINT_ID = f"{PRINT_SET}-007"
+PRINT_NAME = "E2E ZZ Print Card"
+
+
+def _seed_printing() -> None:
+    """An edition of code ZZQ and its card number 007, in the cache."""
+    _purge_printing()
+    moment = datetime_utils.now()
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "INSERT INTO card_set (game, code, api_set_id, name, updated_at) "
+                "VALUES ('pokemon', %(code)s, %(set)s, 'E2E', %(at)s)",
+                {"code": PRINT_CODE, "set": PRINT_SET, "at": moment},
+            )
+            cur.execute(
+                "INSERT INTO card "
+                "(game, api_id, name, image_url, type, set_name, lang, fetched_at) "
+                "VALUES ('pokemon', %(api_id)s, %(name)s, %(image)s, 'Pokemon', 'E2E', 'en', "
+                "%(at)s)",
+                {
+                    "api_id": PRINT_ID,
+                    "name": PRINT_NAME,
+                    "image": f"https://assets.tcgdex.net/en/zz/{PRINT_ID}/low.webp",
+                    "at": moment,
+                },
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _purge_printing() -> None:
+    """Delete the seeded edition and card, matched by equality."""
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM card_set WHERE game = 'pokemon' AND code = %(code)s",
+                {"code": PRINT_CODE},
+            )
+            cur.execute(
+                "DELETE FROM card WHERE game = 'pokemon' AND api_id = %(api_id)s",
+                {"api_id": PRINT_ID},
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+@unittest.skipUnless(HAS_CARD_SET, "needs a live database with changeSet 043 applied")
+class TestCardImportPrintingE2E(TestCase):
+    """A line with its edition and number takes that printing from the cache"""
+
+    def setUp(self):
+        self.addCleanup(gc.collect)
+        self.client = TestClient(app)
+        self.player = auth_header(PLAYER_EMAIL)
+        _seed_printing()
+        self.addCleanup(_purge_printing)
+
+        for target in (
+            "infrastructure.clients.tcgdex_client._SESSION.get",
+            "infrastructure.clients.tcgdex_client.requests.get",
+            "infrastructure.clients.tcgdex_client.requests.post",
+        ):
+            patcher = patch(target, side_effect=requests.ConnectionError("no API in the e2e"))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_printing_is_read_from_the_edition_and_the_cache(self):
+        """ZZQ 7 is e2e-zz-print-007 (number padded to three digits), with no API"""
+        response = self.client.post(
+            "/cards/import",
+            json={"game": "pokemon", "text": f"Pokémon: 2\n2 {PRINT_NAME} {PRINT_CODE} 7"},
+            headers=self.player,
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [(card["apiId"], card["qty"]) for card in response.json()["cards"]], [(PRINT_ID, 2)]
+        )
+        self.assertEqual(response.json()["notFound"], [])

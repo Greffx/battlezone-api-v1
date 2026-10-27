@@ -3,6 +3,8 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
+from urllib.parse import quote
 
 import requests
 
@@ -11,8 +13,23 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    Pace,
     to_cards,
 )
+
+API_URL = "https://api.scryfall.com"
+_ACCEPT = {"Accept": "application/json", **HEADERS}
+# Scryfall asks for at most 10 requests a second; an import asks for a
+# printing per line, in quick sequence.
+# shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
+_PACE = Pace(0.1)
+
+
+def _get(url: str, **kwargs) -> requests.Response:
+    """`requests.get` on Scryfall, spaced across the threads of the process."""
+    _PACE.wait()
+
+    return requests.get(url, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs)
 
 
 def _translate(card: dict) -> dict:
@@ -48,7 +65,7 @@ class ScryfallClient:
     """Scryfall client, the card API of Magic"""
 
     def __init__(self):
-        self._base_url = "https://api.scryfall.com/cards/search"
+        self._base_url = f"{API_URL}/cards/search"
 
     def search(self, query: str, lang: str = "en") -> list[Card]:
         """Search Magic cards by name
@@ -69,12 +86,7 @@ class ScryfallClient:
         if lang != "en":
             params = {"q": f"lang:{lang} {query}", "include_multilingual": "true"}
 
-        response = requests.get(
-            self._base_url,
-            params=params,
-            headers={"Accept": "application/json", **HEADERS},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        response = _get(self._base_url, params=params)
 
         # No card at all answers 404, which is an answer and not an outage.
         if response.status_code == HTTPStatus.NOT_FOUND:
@@ -88,3 +100,54 @@ class ScryfallClient:
             _translate if lang == "en" else _translate_printed,
             lang=lang,
         )
+
+    def get_printing(self, code: str, number: str, lang: str = "en") -> Optional[Card]:
+        """One printing of a card, by the code of its set and its number
+
+        Args:
+            code (str): code of the set, any case (Scryfall reads lower case)
+            number (str): collector number in the set
+            lang (str): "en", or "pt" for the Portuguese printing of it
+        Returns:
+            Optional[Card]: the printing, None when there is none in that language
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        path = f"{API_URL}/cards/{quote(code.lower(), safe="")}/{quote(number, safe="")}"
+        response = _get(path if lang == "en" else f"{path}/{lang}")
+
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return None
+
+        response.raise_for_status()
+        cards = to_cards(
+            CardGame.MAGIC,
+            [response.json()],
+            _translate if lang == "en" else _translate_printed,
+            lang=lang,
+        )
+
+        return cards[0] if cards else None
+
+    def search_in_set(self, code: str, name: str) -> list[Card]:
+        """The printings of a set whose English name is exactly this one
+
+        Args:
+            code (str): code of the set
+            name (str): English name of the card
+        Returns:
+            list[Card]: the printings, empty when the set has no card of that name
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        exact = name.replace('"', "")
+        response = _get(
+            self._base_url, params={"q": f'!"{exact}" e:{code.lower()}', "unique": "prints"}
+        )
+
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return []
+
+        response.raise_for_status()
+
+        return to_cards(CardGame.MAGIC, response.json()["data"], _translate)

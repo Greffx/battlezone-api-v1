@@ -217,3 +217,21 @@ class TestCardsRepository(RepositoryTestCase):
 
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
+
+    def test_save_cards_upserts_with_no_term(self):
+        """Cards fetched one by one are upserted and committed, with no search"""
+        self.sut.save_cards(CardGame.POKEMON, [_card("s1")], fetched_at=SEARCHED_AT)
+
+        self.assertEqual(self._queries(), [UPSERT_CARD])
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["fetched_at"], SEARCHED_AT)
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["api_id"], "s1")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_save_cards_when_the_write_fails(self):
+        """A failed write rolls back and raises"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.save_cards(CardGame.POKEMON, [_card("s1")], fetched_at=SEARCHED_AT)
+
+        self._conn_mock.rollback.assert_called_once()

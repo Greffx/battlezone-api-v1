@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import Card
+from application.domain.models.decklist_import import Printing
 from application.services.cards_service import CardsService
 from utils.exceptions.common_exceptions import BadGatewayException, UnprocessableException
 
@@ -43,7 +44,9 @@ class TestCardsImport(TestCase):
     """Test class for CardsService.import_list"""
 
     def setUp(self):
-        self.sut = CardsService(repo=MagicMock(), clients={})
+        self.printings = MagicMock()
+        self.printings.find.return_value = None
+        self.sut = CardsService(repo=MagicMock(), clients={}, printings=self.printings)
         patcher = patch.object(CardsService, "search")
         self.search = patcher.start()
         self.addCleanup(patcher.stop)
@@ -250,7 +253,9 @@ class TestCardsImportOfExports(TestCase):
     """Names written with the printing at the end, as the exports write them"""
 
     def setUp(self):
-        self.sut = CardsService(repo=MagicMock(), clients={})
+        self.printings = MagicMock()
+        self.printings.find.return_value = None
+        self.sut = CardsService(repo=MagicMock(), clients={}, printings=self.printings)
         patcher = patch.object(CardsService, "search")
         self.search = patcher.start()
         self.addCleanup(patcher.stop)
@@ -321,4 +326,30 @@ class TestCardsImportOfExports(TestCase):
         result = self.sut.import_list(CardGame.POKEMON, "\n".join(["Pikachu SVI 63", "2 pikachu"]))
 
         self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("sv1-63", 3)])
+        self.assertEqual(self._searched(), ["Pikachu"])
+
+    def test_the_printing_of_the_line_comes_first(self):
+        """A line with its printing takes the exact printing when there is
+        one, and no name is searched; the same printing twice is looked up once"""
+        exact = _card("sv06-128", "Dreepy", game=CardGame.POKEMON)
+        self.printings.find.return_value = exact
+
+        result = self.sut.import_list(
+            CardGame.POKEMON, "\n".join(["4 Dreepy TWM 128", "1 dreepy TWM 128", "Pikachu"])
+        )
+
+        self.assertEqual(
+            [(c.api_id, c.qty) for c in result.cards], [("sv06-128", 5), ("sv1-63", 1)]
+        )
+        self.printings.find.assert_called_once_with(
+            CardGame.POKEMON, Printing(name="Dreepy", code="TWM", number="128")
+        )
+        self.assertEqual(self._searched(), ["Pikachu"])
+
+    def test_no_printing_found_goes_by_the_name(self):
+        """No exact printing: the bare name, as before"""
+        result = self.sut.import_list(CardGame.POKEMON, "4 Pikachu SVI 63")
+
+        self.assertEqual([c.api_id for c in result.cards], ["sv1-63"])
+        self.printings.find.assert_called_once()
         self.assertEqual(self._searched(), ["Pikachu"])

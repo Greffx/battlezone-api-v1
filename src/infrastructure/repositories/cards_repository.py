@@ -136,22 +136,7 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                for card in cards:
-                    cur.execute(
-                        UPSERT_CARD,
-                        {
-                            "game": game.value,
-                            "api_id": card.api_id,
-                            "name": card.name,
-                            "image_url": card.image_url,
-                            "type": card.type,
-                            "set_name": card.set_name,
-                            "lang": card.lang,
-                            "name_en": card.name_en,
-                            "fetched_at": searched_at,
-                        },
-                    )
-
+                self._upsert_cards(cur, game, cards, fetched_at=searched_at)
                 cur.execute(
                     UPSERT_CARD_SEARCH,
                     {
@@ -166,3 +151,41 @@ class CardsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while saving card search: {exc}") from exc
+
+    def save_cards(self, game: CardGame, cards: list[Card], *, fetched_at: datetime) -> None:
+        """Store cards fetched one by one, with no search term behind them
+
+        Args:
+            game (CardGame): game of the cards
+            cards (list[Card]): cards to upsert by (game, api_id, lang)
+            fetched_at (datetime): moment they were fetched
+        Raises:
+            RepositoryException: when a write fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                self._upsert_cards(cur, game, cards, fetched_at=fetched_at)
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while saving cards: {exc}") from exc
+
+    @staticmethod
+    def _upsert_cards(cur, game: CardGame, cards: list[Card], *, fetched_at: datetime) -> None:
+        """Upsert cards on an open cursor, with no commit."""
+        for card in cards:
+            cur.execute(
+                UPSERT_CARD,
+                {
+                    "game": game.value,
+                    "api_id": card.api_id,
+                    "name": card.name,
+                    "image_url": card.image_url,
+                    "type": card.type,
+                    "set_name": card.set_name,
+                    "lang": card.lang,
+                    "name_en": card.name_en,
+                    "fetched_at": fetched_at,
+                },
+            )

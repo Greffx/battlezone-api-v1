@@ -6,6 +6,8 @@ items of an API into the cards the deck builder shows.
 """
 
 import logging
+import threading
+import time
 from typing import Any, Callable, Iterable
 
 from application.domain.enums.card_game import CardGame
@@ -68,3 +70,26 @@ def to_cards(
             cards.append(card)
 
     return cards
+
+
+class Pace:
+    """Spaces the calls to one API across every thread of the process.
+
+    Args:
+        interval (float): fewest seconds between two calls
+    """
+
+    def __init__(self, interval: float):
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._last = 0.0
+
+    def wait(self) -> None:
+        """Hold the caller until the interval since the last call has passed."""
+        with self._lock:
+            wait = self._last + self._interval - time.monotonic()
+
+            if wait > 0:
+                time.sleep(wait)
+
+            self._last = time.monotonic()

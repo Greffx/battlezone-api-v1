@@ -50,9 +50,8 @@ _CATEGORY = re.compile(r"([^\d\s][^:]*):\s*\d+")
 # The printing at the end of an exported name: set code in capitals and the
 # number (Pokémon TCG Live, "Pikachu SVI 63", "Mew PR-SV 12"), or the set in
 # brackets and the number (MTG Arena, "Lightning Bolt (M10) 146").
-_PRINTING = re.compile(
-    r"(.+?) (?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)* [A-Z]{0,4}\d+[a-z]?|\([A-Za-z0-9]+\) \S+)"
-)
+_LIVE_PRINTING = re.compile(r"(.+?) ([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*) ([A-Z]{0,4}\d+[a-z]?)")
+_ARENA_PRINTING = re.compile(r"(.+?) \(([A-Za-z0-9]+)\) (\S+)")
 
 
 class ImportFormatError(ValueError):
@@ -90,6 +89,32 @@ class DecklistImport(BaseModel):
     not_found: list[ImportLine] = []
 
 
+class Printing(BaseModel):
+    """The printing an exported line names: the card name, the official code
+    of its edition, in capitals, and its number in that edition."""
+
+    name: str
+    code: str
+    number: str
+
+
+def printing_of(name: str) -> Optional[Printing]:
+    """The printing at the end of the name of an exported line.
+
+    Args:
+        name (str): name as the line wrote it
+    Returns:
+        Optional[Printing]: name, code and number; None when the name ends
+            in no printing
+    """
+    printed = _LIVE_PRINTING.fullmatch(name) or _ARENA_PRINTING.fullmatch(name)
+
+    if not printed:
+        return None
+
+    return Printing(name=printed[1], code=printed[2].upper(), number=printed[3])
+
+
 def without_printing(name: str) -> Optional[str]:
     """The name of an exported line without the printing at its end.
 
@@ -99,9 +124,9 @@ def without_printing(name: str) -> Optional[str]:
         Optional[str]: the name before the set and number, None when the name
             ends in no printing
     """
-    printed = _PRINTING.fullmatch(name)
+    printing = printing_of(name)
 
-    return printed[1] if printed else None
+    return printing.name if printing else None
 
 
 def section_named(text: str) -> Optional[DecklistSection]:

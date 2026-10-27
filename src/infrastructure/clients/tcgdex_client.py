@@ -3,8 +3,12 @@
 """
 
 import json
+from http import HTTPStatus
+from typing import Optional
+from urllib.parse import quote
 
 import requests
+from pydantic import BaseModel
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
@@ -19,6 +23,21 @@ from infrastructure.clients.card_results import (
 QUERY = """query ($name: String!) {
   cards(filters: { name: $name }) { id name image category set { name } }
 }"""
+
+# Kept alive between calls: an import asks for one card at a time, and a new
+# TLS connection per call costs four times the call itself.
+_SESSION = requests.Session()
+
+
+class TcgdexSet(BaseModel):
+    """An edition of TCGdex: its official code, when it has one, and its cards."""
+
+    id: str
+    name: str
+    code: Optional[str] = None
+    # (id, English name) of every card, in the order of the edition.
+    cards: list[tuple[str, str]] = []
+
 
 # shortcut: a search in another language keeps its first 60 cards, so the
 # English lookup that completes them stays one request of 60 fields; page it
@@ -170,3 +189,90 @@ class TcgdexClient:
         response.raise_for_status()
 
         return response.json()["data"]
+
+    def get_card(self, card_id: str, lang: str = "en") -> Optional[Card]:
+        """One card by its id, in a language
+
+        Args:
+            card_id (str): id on TCGdex, the edition and the number (`sv06-128`)
+            lang (str): "en" or "pt"
+        Returns:
+            Optional[Card]: the card, None when TCGdex has none of that id in
+                the language; its image is empty when TCGdex has no picture
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the card came incomplete
+        """
+        response = self._get(f"{lang}/cards/{quote(card_id, safe="")}")
+
+        if response is None:
+            return None
+
+        card = response.json()
+        image = card.get("image")
+
+        if _is_pocket(image):
+            return None
+
+        return Card(
+            game=CardGame.POKEMON,
+            lang=lang,
+            api_id=card["id"],
+            name=card["name"],
+            image_url=f"{image}/low.webp" if image else "",
+            type=card.get("category") or "",
+            set_name=(card.get("set") or {}).get("name") or "",
+        )
+
+    def list_set_ids(self) -> list[str]:
+        """The ids of every edition, oldest first, as TCGdex lists them
+
+        Returns:
+            list[str]: edition ids
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        response = self._get("en/sets")
+
+        return [] if response is None else [item["id"] for item in response.json()]
+
+    def get_set(self, set_id: str) -> Optional[TcgdexSet]:
+        """One edition with its official code and its cards, in English
+
+        Args:
+            set_id (str): id of the edition on TCGdex
+        Returns:
+            Optional[TcgdexSet]: the edition, None when there is no such one
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        response = self._get(f"en/sets/{quote(set_id, safe="")}")
+
+        if response is None:
+            return None
+
+        item = response.json()
+
+        return TcgdexSet(
+            id=item["id"],
+            name=item["name"],
+            code=(item.get("abbreviation") or {}).get("official"),
+            cards=[(card["id"], card["name"]) for card in item.get("cards") or []],
+        )
+
+    def _get(self, path: str) -> Optional[requests.Response]:
+        """GET a path of the REST API, None when it answers 404.
+
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        response = _SESSION.get(
+            f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return None
+
+        response.raise_for_status()
+
+        return response

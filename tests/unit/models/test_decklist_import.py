@@ -10,7 +10,9 @@ from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import Card
 from application.domain.models.decklist_import import (
     ImportFormatError,
+    Printing,
     parse_import,
+    printing_of,
     section_named,
     without_printing,
 )
@@ -416,3 +418,20 @@ class TestPokemonTcgLiveExport(TestCase):
             _read(f"4 Lillie{right}s Determination MEG 119\n3 Boss{left}s Orders"),
             [(1, "Lillie's Determination MEG 119", 4, MAIN), (2, "Boss's Orders", 3, MAIN)],
         )
+
+
+class TestPrintingOf(TestCase):
+    """The printing at the end of an exported name"""
+
+    def test_printing_of_both_exports(self):
+        """Name, code in capitals and number; none when there is no printing"""
+        self.assertEqual(
+            printing_of("Dreepy TWM 128"), Printing(name="Dreepy", code="TWM", number="128")
+        )
+        self.assertEqual(
+            printing_of("Mew ex PR-SV 12"), Printing(name="Mew ex", code="PR-SV", number="12")
+        )
+        self.assertEqual(
+            printing_of("Opt (dom) 60"), Printing(name="Opt", code="DOM", number="60")
+        )
+        self.assertIsNone(printing_of("Dreepy"))

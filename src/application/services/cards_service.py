@@ -19,9 +19,11 @@ from application.domain.models.decklist_import import (
     DecklistImport,
     ImportFormatError,
     ImportLine,
+    Printing,
     parse_import,
-    without_printing,
+    printing_of,
 )
+from application.services.card_printings_service import CardPrintingsService
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -115,8 +117,10 @@ class CardsService:
         self,
         repo: Optional[CardsRepository] = None,
         clients: Optional[dict] = None,
+        printings: Optional[CardPrintingsService] = None,
     ):
         self._repo = repo or CardsRepository()
+        self._printings = printings
         self._clients = clients or {
             CardGame.MAGIC: ScryfallClient(),
             CardGame.YUGIOH: YgoprodeckClient(),
@@ -278,9 +282,10 @@ class CardsService:
         the API of Yu-Gi-Oh! blocks past 20 calls a second. A line takes the
         first card of the search whose name or English name is equal to it,
         ignoring case and accents. A name that ends in the printing of an
-        export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") is looked up
-        without it first, and as written only when that finds no card of the
-        name, by the same rule. A line still with none goes
+        export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") takes that
+        printing, by its edition and number (see CardPrintingsService); with
+        none of that name, the name without the printing is searched, and the
+        name as written only when that finds no card of the name either. A line still with none goes
         to `not_found`, and no look-alike is taken in its place. The same card twice in a section is
         one card with the copies added.
 
@@ -331,12 +336,17 @@ class CardsService:
         result = DecklistImport()
         positions: dict[tuple, int] = {}
 
+        printed: dict[tuple, Optional[Card]] = {}
+
         for line in lines:
-            bare = without_printing(line.name)
+            printing = printing_of(line.name)
+            card = self._find_printed(game, printing, printed) if printing else None
+
             # A line that ends in a printing is an export: the name before the
-            # printing is the card nearly always, so it is looked up first,
-            # and the whole name only if it finds no card of that name.
-            card = self._find_named(game, bare, found) if bare else None
+            # printing is the card nearly always, so it is looked up next, and
+            # the whole name only if it finds no card of that name.
+            if not card and printing:
+                card = self._find_named(game, printing.name, found)
 
             if not card:
                 card = self._find_named(game, line.name, found)
@@ -372,6 +382,34 @@ class CardsService:
                 reason=SECTION_NOT_IN_GAME_REASON,
                 details={"line": foreign[0].line, "sections": sections},
             )
+
+    def _find_printed(
+        self, game: CardGame, printing: Printing, printed: dict[tuple, Optional[Card]]
+    ) -> Optional[Card]:
+        """The exact printing a line names by its edition and number.
+
+        Args:
+            game (CardGame): game of the deck
+            printing (Printing): name, code and number of the line
+            printed (dict[tuple, Optional[Card]]): what each printing already
+                found in this import, so a printing is looked up once
+        Returns:
+            Optional[Card]: the printing, named as the line names it
+        """
+        key = (printing.code, printing.number, fold(printing.name))
+
+        if key not in printed:
+            printed[key] = self._printings_service().find(game, printing)
+
+        return printed[key]
+
+    def _printings_service(self) -> CardPrintingsService:
+        """The printings service, opened on the first line with a printing:
+        it holds a connection of its own."""
+        if self._printings is None:
+            self._printings = CardPrintingsService(self._repo)
+
+        return self._printings
 
     def _find_named(
         self, game: CardGame, name: str, found: dict[str, Optional[Card]]
