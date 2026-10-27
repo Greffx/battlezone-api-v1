@@ -2,6 +2,7 @@
 @module: test_cards_service
 """
 
+import threading
 from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, call, patch
@@ -191,6 +192,22 @@ class TestCardsService(TestCase):
         )
 
 
+def _by_lang(portuguese, english):
+    """A client search answering each language its own: the two languages are
+    asked from two threads, so an answer by the order of the calls would be
+    a race. An exception is raised instead of answered."""
+
+    def search(term, lang="en"):  # pylint: disable=unused-argument
+        answer = portuguese if lang == "pt" else english
+
+        if isinstance(answer, BaseException):
+            raise answer
+
+        return answer
+
+    return search
+
+
 @patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
 class TestCardsServiceInPortuguese(TestCase):
     """Pokémon, Magic and Yu-Gi-Oh!: Portuguese and English, joined"""
@@ -209,7 +226,7 @@ class TestCardsServiceInPortuguese(TestCase):
         each language stored under its own lang"""
         portuguese = [_pt("99789342", "Cortina de Mago Negro", "Dark Magic Curtain")]
         english = [_card("99789342", "Dark Magic Curtain"), _card("46986414", "Dark Magician")]
-        self.client.search.side_effect = [portuguese, english]
+        self.client.search.side_effect = _by_lang(portuguese, english)
 
         result = self.sut.search(game=CardGame.YUGIOH, query="Magic")
 
@@ -217,7 +234,8 @@ class TestCardsServiceInPortuguese(TestCase):
             [(card.api_id, card.name) for card in result],
             [("99789342", "Cortina de Mago Negro"), ("46986414", "Dark Magician")],
         )
-        self.assertEqual(
+        # Asked at once, from two threads: in no particular order.
+        self.assertCountEqual(
             self.client.search.call_args_list,
             [call("magic", lang="pt"), call("magic")],
         )
@@ -238,7 +256,7 @@ class TestCardsServiceInPortuguese(TestCase):
             _card("en-2", "Lightning Phoenix"),
         ]
 
-        self.client.search.side_effect = [[printed], english]
+        self.client.search.side_effect = _by_lang([printed], english)
 
         result = self.sut.search(game=CardGame.MAGIC, query="lightning")
 
@@ -273,7 +291,7 @@ class TestCardsServiceInPortuguese(TestCase):
             for index in range(55)
         ]
         english = [_card(f"e{index:02}", f"Lightning Phoenix {index:02}") for index in range(10)]
-        self.client.search.side_effect = [portuguese, english]
+        self.client.search.side_effect = _by_lang(portuguese, english)
 
         result = self.sut.search(game=CardGame.MAGIC, query="lightning")
 
@@ -286,7 +304,7 @@ class TestCardsServiceInPortuguese(TestCase):
         cache could never give it back"""
         bolt = _card("b", "Lightning Bolt")
         isshin = _card("i", "Isshin, Two Heavens as One")
-        self.client.search.side_effect = [[], [isshin, bolt]]
+        self.client.search.side_effect = _by_lang([], [isshin, bolt])
 
         result = self.sut.search(game=CardGame.MAGIC, query="lightning")
 
@@ -300,7 +318,7 @@ class TestCardsServiceInPortuguese(TestCase):
             _card("2", "RELAMPAGO"),
             _card("3", "Shock"),
         ]
-        self.client.search.side_effect = [cards, []]
+        self.client.search.side_effect = _by_lang(cards, [])
 
         result = self.sut.search(game=CardGame.MAGIC, query="relampago")
 
@@ -322,7 +340,7 @@ class TestCardsServiceInPortuguese(TestCase):
             *(_card(f"e{index:02}", f"Lightning Phoenix {index:02}") for index in range(10)),
             _card("p00-en", "Barbed Lightning 00"),
         ]
-        self.client.search.side_effect = [list(reversed(portuguese)), english]
+        self.client.search.side_effect = _by_lang(list(reversed(portuguese)), english)
 
         first = sut.search(game=CardGame.MAGIC, query="Lightning")
         second = sut.search(game=CardGame.MAGIC, query="lightning")
@@ -342,7 +360,7 @@ class TestCardsServiceInPortuguese(TestCase):
             _pt("38033121", "Pequena Maga Negra", "Dark Magician Girl"),
         ]
         english = [*translated, _card("5", "Dark Magician Rare")]
-        self.client.search.side_effect = [[], english]
+        self.client.search.side_effect = _by_lang([], english)
 
         first = sut.search(game=CardGame.YUGIOH, query="Dark Magician")
         second = sut.search(game=CardGame.YUGIOH, query="dark magician")
@@ -382,7 +400,7 @@ class TestCardsServiceInPortuguese(TestCase):
     def test_a_portuguese_failure_still_answers_english(self, unused_now):
         """The API failing in Portuguese leaves the English answer"""
         english = [_card("46986414", "Dark Magician")]
-        self.client.search.side_effect = [requests.HTTPError("500"), english]
+        self.client.search.side_effect = _by_lang(requests.HTTPError("500"), english)
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="dark"), english)
         self.repo.save_search.assert_called_once_with(
@@ -392,7 +410,7 @@ class TestCardsServiceInPortuguese(TestCase):
     def test_an_english_failure_still_answers_portuguese(self, unused_now):
         """And the other way round"""
         portuguese = [_card("99789342", "Cortina de Mago Negro", "pt")]
-        self.client.search.side_effect = [portuguese, requests.ConnectionError("down")]
+        self.client.search.side_effect = _by_lang(portuguese, requests.ConnectionError("down"))
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="mago"), portuguese)
 
@@ -404,7 +422,7 @@ class TestCardsServiceInPortuguese(TestCase):
             [[], requests.HTTPError("500")],
         ):
             with self.subTest(answers=answers):
-                self.client.search.side_effect = answers
+                self.client.search.side_effect = _by_lang(*answers)
 
                 with self.assertRaises(BadGatewayException) as raised:
                     self.sut.search(game=CardGame.YUGIOH, query="zzqq")
@@ -415,10 +433,10 @@ class TestCardsServiceInPortuguese(TestCase):
         """Portuguese down, and English brings only a card matched by its text:
         the join holds a card, but none survives the name rule, so the answer
         is an outage and not an empty answer"""
-        self.client.search.side_effect = [
+        self.client.search.side_effect = _by_lang(
             requests.ConnectionError("down"),
             [_card("isshin", "Isshin, Two Heavens as One")],
-        ]
+        )
 
         with self.assertRaises(BadGatewayException) as raised:
             self.sut.search(game=CardGame.MAGIC, query="lightning")
@@ -427,13 +445,15 @@ class TestCardsServiceInPortuguese(TestCase):
 
     def test_nothing_in_either_language_with_both_up_is_empty(self, unused_now):
         """With both languages answering, an empty join is an answer"""
-        self.client.search.side_effect = [[], []]
+        self.client.search.side_effect = _by_lang([], [])
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
 
     def test_both_languages_failing_is_a_502(self, unused_now):
         """Only when both fail is the search unavailable"""
-        self.client.search.side_effect = [requests.HTTPError("500"), requests.HTTPError("500")]
+        self.client.search.side_effect = _by_lang(
+            requests.HTTPError("500"), requests.HTTPError("500")
+        )
 
         with self.assertRaises(BadGatewayException) as raised:
             self.sut.search(game=CardGame.YUGIOH, query="dark magician")
@@ -448,6 +468,105 @@ class TestCardsServiceInPortuguese(TestCase):
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="zzqq"), [])
         self.assertEqual(self.repo.save_search.call_count, 2)
+
+    def _meet_in_the_middle(self, portuguese, english):
+        """A client whose two calls each wait for the other one to have
+        started: two calls one after the other never meet, and break the
+        barrier instead of answering."""
+        barrier = threading.Barrier(2, timeout=2)
+        answer = _by_lang(portuguese, english)
+        threads = []
+
+        def search(term, lang="en"):
+            threads.append(threading.current_thread())
+            barrier.wait()
+            return answer(term, lang=lang)
+
+        self.client.search.side_effect = search
+
+        return threads
+
+    def _on_the_caller_thread(self):
+        """Record the thread of every database call."""
+        threads = []
+
+        def record(answer):
+            def recorded(*_, **__):
+                threads.append(threading.current_thread())
+                return answer
+            return recorded
+
+        self.repo.get_searched_at.side_effect = record(None)
+        self.repo.save_search.side_effect = record(None)
+        self.repo.list_by_name.side_effect = record([])
+
+        return threads
+
+    def test_both_languages_are_asked_at_once(self, unused_now):
+        """The two calls to the API are out before either answers, each from
+        a thread of its own, and the database is used only by the caller"""
+        portuguese = [_pt("1", "Mago Negro", "Dark Magician")]
+        english = [_card("2", "Dark Magician Girl")]
+        api_threads = self._meet_in_the_middle(portuguese, english)
+        db_threads = self._on_the_caller_thread()
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual([card.api_id for card in result], ["1", "2"])
+        self.assertEqual(len(api_threads), 2)
+        self.assertNotEqual(api_threads[0], api_threads[1])
+        self.assertNotIn(threading.current_thread(), api_threads)
+        self.assertEqual(set(db_threads), {threading.current_thread()})
+        self.assertEqual(self.repo.save_search.call_count, 2)
+
+    def test_a_language_failing_at_once_keeps_the_rule_of_the_502(self, unused_now):
+        """Asked at once, one language down still answers the other, and
+        answers 502 only when the other found nothing"""
+        english = [_card("2", "Dark Magician")]
+
+        self._meet_in_the_middle(requests.ConnectionError("down"), english)
+        self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="dark"), english)
+        self.repo.save_search.assert_called_once_with(
+            CardGame.YUGIOH, "dark", "en", english, searched_at=NOW
+        )
+
+        self._meet_in_the_middle([], requests.HTTPError("500"))
+        with self.assertRaises(BadGatewayException) as raised:
+            self.sut.search(game=CardGame.YUGIOH, query="zzqq")
+
+        self.assertEqual(raised.exception.reason, "card_api_unavailable")
+
+    def test_a_language_down_with_an_old_answer_answers_it(self, unused_now):
+        """Asked at once, the language whose API failed answers what it stored
+        before; the other is stored as it came"""
+        old = [_pt("1", "Mago Negro", "Dark Magician")]
+        english = [_card("2", "Dark Magician Girl")]
+        self.repo.get_searched_at.side_effect = lambda game, term, lang: (
+            NOW - timedelta(days=40) if lang == "pt" else None
+        )
+        self.repo.list_by_name.return_value = old
+        self._meet_in_the_middle(requests.ConnectionError("down"), english)
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual([card.api_id for card in result], ["1", "2"])
+        self.repo.list_by_name.assert_called_once_with(CardGame.YUGIOH, "dark magician", "pt")
+        self.repo.save_search.assert_called_once_with(
+            CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW
+        )
+
+    def test_a_fresh_language_is_not_asked(self, unused_now):
+        """Only the language with no fresh answer goes to the API"""
+        self.repo.get_searched_at.side_effect = lambda game, term, lang: (
+            NOW if lang == "pt" else None
+        )
+        self.repo.list_by_name.return_value = [_pt("1", "Mago Negro", "Dark Magician")]
+        self.client.search.side_effect = _by_lang(AssertionError("pt asked"), [])
+
+        result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
+
+        self.assertEqual([card.api_id for card in result], ["1"])
+        self.client.search.assert_called_once_with("dark magician")
 
     def test_languages_per_game(self, unused_now):
         """Portuguese only where the game is printed in it and the API has it"""

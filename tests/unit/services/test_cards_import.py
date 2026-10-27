@@ -259,14 +259,19 @@ class TestCardsImportOfExports(TestCase):
             [] if any(char.isdigit() for char in term) else [PIKACHU_EX, PIKACHU, BOLT]
         )
 
-    def test_the_name_without_its_printing_is_tried_after_the_whole_one(self):
-        """PTCGL and MTGA lines find the card of the name before the printing,
-        after the whole name was searched first"""
+    def _searched(self) -> list[str]:
+        """The terms searched, in order."""
+        return [call.args[1] for call in self.search.call_args_list]
+
+    def test_the_name_without_its_printing_is_looked_up_first(self):
+        """PTCGL and MTGA lines search the name before the printing, and the
+        whole name is never searched when that finds the card"""
         result = self.sut.import_list(CardGame.MAGIC, "4 Lightning Bolt (M10) 146")
         self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("m10-146", 4)])
+        self.assertEqual(self._searched(), ["Lightning Bolt"])
 
         self.search.reset_mock()
-        text = "Pokémon: 5\n4 Pikachu SVI 63\n1 Pikachu ex PR-SV 12"
+        text = "\n".join(["Pokémon: 5", "4 Pikachu SVI 63", "1 Pikachu ex PR-SV 12"])
         result = self.sut.import_list(CardGame.POKEMON, text)
 
         self.assertEqual(
@@ -274,46 +279,46 @@ class TestCardsImportOfExports(TestCase):
             [("sv1-63", "Pikachu", 4), ("sv1-64", "Pikachu ex", 1)],
         )
         self.assertEqual(result.not_found, [])
-        self.assertEqual(
-            [call.args[1] for call in self.search.call_args_list],
-            ["Pikachu SVI 63", "Pikachu", "Pikachu ex PR-SV 12", "Pikachu ex"],
-        )
+        self.assertEqual(self._searched(), ["Pikachu", "Pikachu ex"])
 
-    def test_the_whole_name_wins_when_it_finds_a_card(self):
-        """No second search when the name as written is a card"""
+    def test_the_whole_name_is_tried_when_the_bare_one_finds_no_card(self):
+        """A card really named with what looks like a printing is found by the
+        whole name, searched after the bare one found no card of its name"""
         printed = _card("x-1", "Pikachu SVI 63", game=CardGame.POKEMON)
-        self.search.side_effect = lambda game, term: [printed, PIKACHU]
+        self.search.side_effect = lambda game, term: (
+            [printed] if term == "Pikachu SVI 63" else [PIKACHU_EX]
+        )
 
         result = self.sut.import_list(CardGame.POKEMON, "Pikachu SVI 63")
 
         self.assertEqual([c.api_id for c in result.cards], ["x-1"])
-        self.search.assert_called_once()
+        self.assertEqual(self._searched(), ["Pikachu", "Pikachu SVI 63"])
 
     def test_the_bare_name_must_be_equal_too(self):
         """Without the printing the name still has to be a card: "Pika" finds
-        nothing, and the line goes to notFound as it was written"""
+        nothing, nor does the whole name, and the line goes to notFound as it
+        was written"""
         result = self.sut.import_list(CardGame.POKEMON, "2 Pika SVI 63")
 
         self.assertEqual(result.cards, [])
         self.assertEqual(
             [(line.line, line.name) for line in result.not_found], [(1, "Pika SVI 63")]
         )
+        self.assertEqual(self._searched(), ["Pika", "Pika SVI 63"])
 
     def test_a_name_with_no_printing_is_searched_once(self):
-        """A name that ends in no printing is not searched again"""
+        """A name that ends in no printing is searched as written, once"""
         self.search.side_effect = lambda game, term: []
 
         result = self.sut.import_list(CardGame.POKEMON, "Pikachu svi 63")
 
         self.assertEqual(len(result.not_found), 1)
-        self.search.assert_called_once()
+        self.assertEqual(self._searched(), ["Pikachu svi 63"])
 
     def test_the_bare_name_shares_the_search_of_the_same_name(self):
         """"Pikachu SVI 63" and "Pikachu" in one list search "Pikachu" once,
         and add up as the same card"""
-        result = self.sut.import_list(CardGame.POKEMON, "Pikachu SVI 63\n2 pikachu")
+        result = self.sut.import_list(CardGame.POKEMON, "\n".join(["Pikachu SVI 63", "2 pikachu"]))
 
         self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("sv1-63", 3)])
-        self.assertEqual(
-            [call.args[1] for call in self.search.call_args_list], ["Pikachu SVI 63", "Pikachu"]
-        )
+        self.assertEqual(self._searched(), ["Pikachu"])

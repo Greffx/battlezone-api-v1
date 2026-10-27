@@ -3,7 +3,8 @@
 """
 
 import logging
-from datetime import timedelta
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta
 from typing import Optional
 
 import requests
@@ -60,6 +61,9 @@ IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
 # The term column of the cache holds 60 characters; a longer name is searched
 # by its first 60, which still finds it, since the search is by "contains".
 MAX_TERM_LENGTH = 60
+
+# The languages of a term are asked of the API at once: two at most.
+API_WORKERS = 2
 
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
@@ -143,12 +147,35 @@ class CardsService:
                 the other languages found nothing
         """
         term = normalize_term(query)
+        langs = LANGUAGES.get(game, ENGLISH_ONLY)
+        moment = datetime_utils.now()
+        searched = {lang: self._repo.get_searched_at(game, term, lang) for lang in langs}
+        fresh = {
+            lang
+            for lang, searched_at in searched.items()
+            if searched_at and moment - searched_at < SEARCH_FRESH_FOR
+        }
+        asked = self._ask_apis(game, term, [lang for lang in langs if lang not in fresh])
         answers = []
         failure = None
 
-        for lang in LANGUAGES.get(game, ENGLISH_ONLY):
+        # The database is read and written here, in the thread of the caller:
+        # only the HTTP calls of the clients ran in the pool.
+        for lang in langs:
             try:
-                answers.append(self._search_in(game, term, lang))
+                if lang in fresh:
+                    answers.append(self._repo.list_by_name(game, term, lang))
+                else:
+                    answers.append(
+                        self._settle(
+                            game,
+                            term,
+                            lang,
+                            asked=asked[lang],
+                            searched_at=searched[lang],
+                            moment=moment,
+                        )
+                    )
             except BadGatewayException as exc:
                 failure = exc
 
@@ -173,30 +200,58 @@ class CardsService:
 
         return found[:SEARCH_LIMIT]
 
-    def _search_in(self, game: CardGame, term: str, lang: str) -> list[Card]:
-        """Search one language: from the database for a fresh term, otherwise
-        on the API, storing what it answers
+    def _ask_apis(self, game: CardGame, term: str, langs: list[str]) -> dict[str, Future]:
+        """Ask the API of the game for the term in these languages, all at once
+
+        Only the HTTP calls go to the pool, never the database: a psycopg2
+        connection is not to be shared between threads. The pace of
+        YGOPRODeck holds across the threads, under its own lock.
 
         Args:
-            game (CardGame): game of the tournament
+            game (CardGame): game of the search
             term (str): normalized term
-            lang (str): language of the search
+            langs (list[str]): languages the stored answer is missing or old in
+        Returns:
+            dict[str, Future]: the call of each language, done; its result
+                raises what the client raised
+        """
+        client = self._clients[game]
+
+        def ask(lang: str) -> list[Card]:
+            return client.search(term) if lang == "en" else client.search(term, lang=lang)
+
+        with ThreadPoolExecutor(max_workers=API_WORKERS) as pool:
+            return {lang: pool.submit(ask, lang) for lang in langs}
+
+    def _settle(
+        self,
+        game: CardGame,
+        term: str,
+        lang: str,
+        *,
+        asked: Future,
+        searched_at: Optional[datetime],
+        moment: datetime,
+    ) -> list[Card]:
+        """The answer of one language from its API call: stored when it came,
+        the old stored answer when the API failed
+
+        Args:
+            game (CardGame): game of the search
+            term (str): normalized term
+            lang (str): language of the call
+            asked (Future): the finished call to the API
+            searched_at (Optional[datetime]): when the term was last searched
+                in this language, None if never
+            moment (datetime): now, the time the answer is stored with
         Returns:
             list[Card]: every card of that language, cut only after the join
         Raises:
             BadGatewayException: 502 `card_api_unavailable` when the API failed
                 and the term was never searched in this language
         """
-        searched_at = self._repo.get_searched_at(game, term, lang)
-        moment = datetime_utils.now()
-
-        if searched_at and moment - searched_at < SEARCH_FRESH_FOR:
-            return self._repo.list_by_name(game, term, lang)
-
-        client = self._clients[game]
-
         try:
-            cards = client.search(term) if lang == "en" else client.search(term, lang=lang)
+            cards = asked.result()
         except _API_ERRORS as exc:
             logger.error("The card API of %s failed for %r (%s): %s", game, term, lang, exc)
 
@@ -222,9 +277,10 @@ class CardsService:
         search of the deck builder (the cache first, the API for a new term):
         the API of Yu-Gi-Oh! blocks past 20 calls a second. A line takes the
         first card of the search whose name or English name is equal to it,
-        ignoring case and accents. A name with none that ends in the printing
-        of an export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") is
-        tried again without it, by the same rule. A line still with none goes
+        ignoring case and accents. A name that ends in the printing of an
+        export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") is looked up
+        without it first, and as written only when that finds no card of the
+        name, by the same rule. A line still with none goes
         to `not_found`, and no look-alike is taken in its place. The same card twice in a section is
         one card with the copies added.
 
@@ -276,13 +332,14 @@ class CardsService:
         positions: dict[tuple, int] = {}
 
         for line in lines:
-            card = self._find_named(game, line.name, found)
             bare = without_printing(line.name)
+            # A line that ends in a printing is an export: the name before the
+            # printing is the card nearly always, so it is looked up first,
+            # and the whole name only if it finds no card of that name.
+            card = self._find_named(game, bare, found) if bare else None
 
-            # Only a name the export wrote with its printing at the end, and
-            # only a card named exactly what comes before it.
-            if not card and bare:
-                card = self._find_named(game, bare, found)
+            if not card:
+                card = self._find_named(game, line.name, found)
 
             if not card:
                 result.not_found.append(line)
