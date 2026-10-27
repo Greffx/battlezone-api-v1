@@ -221,10 +221,13 @@ class TestScryfallPrintings(TestCase):
         """A dot, a slash, a question mark or a space is no number: no call,
         and the line goes by its name"""
         for number in ("12/a", "1.5", "..", "12?", "1 2", ""):
-            with self.subTest(number=number):
-                self.assertIsNone(ScryfallClient().get_printing("M10", number))
+            for lang in ("en", "pt"):
+                with self.subTest(number=number, lang=lang):
+                    self.assertIsNone(ScryfallClient().get_printing("M10", number, lang))
 
-        self.assertIsNone(ScryfallClient().get_printing("M10", "1", "pt") and None)
+        # A number it prints does call, so the silence above is the guard's.
+        mock_get.return_value = _response(404)
+        ScryfallClient().get_printing("M10", "1", "pt")
         self.assertEqual(
             [call.args[0] for call in mock_get.call_args_list],
             ["https://api.scryfall.com/cards/m10/1/pt"],

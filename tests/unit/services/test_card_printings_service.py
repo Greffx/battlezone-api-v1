@@ -458,14 +458,22 @@ class TestPokemonPrintings(TestCase):
         self.assertNotIn("sv06-128", card_printings_service.UNUSABLE_PRINTINGS)
 
     def test_the_memory_of_unusable_printings_has_a_ceiling(self):
-        """Past the ceiling it is emptied before the new one goes in"""
-        card_printings_service.UNUSABLE_PRINTINGS.update(f"x-{n}" for n in range(1000))
+        """The ceiling is 1000: the 1000th goes in beside the 999, the 1001st
+        empties it before going in"""
         self._cards_by_id({})
         self.tcgdex.get_set.return_value = None
+        printing = Printing(name="Dreepy", code="TWM", number="128")
 
-        self.sut.find(POKEMON, Printing(name="Dreepy", code="TWM", number="128"))
+        for before, after in ((999, 1000), (1000, 1)):
+            with self.subTest(before=before):
+                memory = card_printings_service.UNUSABLE_PRINTINGS
+                memory.clear()
+                memory.update(f"x-{n}" for n in range(before))
 
-        self.assertEqual(card_printings_service.UNUSABLE_PRINTINGS, {"sv06-128"})
+                self.sut.find(POKEMON, printing)
+
+                self.assertEqual(len(memory), after)
+                self.assertIn("sv06-128", memory)
 
     def test_a_failed_api_is_none_so_the_name_path_runs(self):
         """TCGdex down: no printing, no error"""

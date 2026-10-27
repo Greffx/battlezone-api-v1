@@ -41,8 +41,8 @@ SECTION_NAMES = {
 }
 
 _COMMENTS = ("#", "//")
-# More digits than this is no count of copies, and int() of a few thousand
-# digits raises: the line is refused as a count out of range instead.
+# More digits than this, past the zeros in front, is no count of copies, and
+# int() of a few thousand digits raises: refused as a count out of range.
 MAX_QTY_DIGITS = 3
 _APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
@@ -205,16 +205,27 @@ def _parse_lines(text: str) -> list[ImportLine]:
             continue
 
         counted = _COUNTED.fullmatch(content)
-        qty, name = (_count(counted[1]), counted[2]) if counted else (1, content)
+        qty, name = (_count(number, counted[1]), counted[2]) if counted else (1, content)
         lines.append(_line(number, name, qty, section))
 
     return lines
 
 
-def _count(digits: str) -> int:
-    """The copies a line asks for; past MAX_QTY_DIGITS digits, one over the
-    ceiling, refused as such by _line."""
-    return int(digits) if len(digits) <= MAX_QTY_DIGITS else MAX_QTY + 1
+def _count(number: int, digits: str) -> int:
+    """The copies a line asks for, by value ("0099" is 99). A value of more
+    than MAX_QTY_DIGITS digits is refused here, without the number: int() of
+    a few thousand digits raises, and any number said would be made up."""
+    value = digits.lstrip("0") or "0"
+
+    if len(value) > MAX_QTY_DIGITS:
+        raise ImportFormatError(
+            f"Line {number} asks for more than {MAX_QTY} copies; "
+            f"a card takes {MIN_QTY} to {MAX_QTY}.",
+            reason=BAD_QUANTITY_REASON,
+            line=number,
+        )
+
+    return int(value)
 
 
 def _split_lines(text: str) -> list[str]:

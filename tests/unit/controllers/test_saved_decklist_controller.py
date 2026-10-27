@@ -2,6 +2,7 @@
 @module: test_saved_decklist_controller
 """
 
+import json
 from datetime import datetime
 from unittest.mock import ANY, patch
 
@@ -256,6 +257,35 @@ class TestSavedDecklistController(ApiTestCase):
                 self.assertEqual(response.status_code, 422, response.text)
                 self.assertIn("detail", response.json())
 
+        mock_service_cls.assert_not_called()
+
+    @patch(SERVICE)
+    def test_a_surrogate_and_a_control_character_are_both_told(self, mock_service_cls):
+        """The refusal written in ASCII is the whole one of FastAPI: each
+        error with where it is, its type and its message"""
+        card = json.dumps({**CARD_BODY, "apiId": "1\u0000"})
+        body = '{"name": "\\udc00", "cards": [' + card + "]}"
+
+        response = self.client.put(
+            f"{URL}/7", content=body.encode(), headers={"content-type": "application/json"}
+        )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(
+            [(e["loc"], e["type"], e["msg"]) for e in response.json()["detail"]],
+            [
+                (
+                    ["body", "cards", 0, "apiId"],
+                    "value_error",
+                    "Value error, The text has a control character or a lone surrogate.",
+                ),
+                (
+                    ["body", "name"],
+                    "string_unicode",
+                    "Input should be a valid string, unable to parse raw data as a unicode string",
+                ),
+            ],
+        )
         mock_service_cls.assert_not_called()
 
     @patch(SERVICE)

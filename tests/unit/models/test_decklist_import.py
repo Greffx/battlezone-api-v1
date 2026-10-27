@@ -511,17 +511,29 @@ class TestImportOfEmenda7(TestCase):
                     (ctx.exception.reason, ctx.exception.line), ("import_bad_format", line)
                 )
 
-    def test_a_count_of_too_many_digits_is_out_of_range(self):
-        """5000 nines is a count out of 1-99 on its line, not a 500; 099 is 99"""
-        self.assertEqual(_read("099 Dreepy"), [(1, "Dreepy", 99, MAIN)])
+    def test_a_count_is_read_by_its_value(self):
+        """Zeros in front do not count: 099, 0099 and 5000 zeros then 99 are 99"""
+        for digits in ("099", "0099", "0" * 5000 + "99"):
+            with self.subTest(digits=len(digits)):
+                self.assertEqual(_read(f"{digits} Dreepy"), [(1, "Dreepy", 99, MAIN)])
 
-        for text in ("9" * 5000 + " Dreepy", "# x\n1000 Dreepy"):
-            with self.subTest(digits=len(text.split()[0])):
+    def test_a_count_of_too_many_digits_is_out_of_range(self):
+        """5000 nines is a count out of 1-99 on its line, not a 500, and the
+        refusal says no number the player did not write"""
+        over = "asks for more than 99 copies; a card takes 1 to 99."
+
+        for text, line, message in (
+            ("9" * 5000 + " Dreepy", 1, f"Line 1 {over}"),
+            ("1 A\n" + "9" * 5000 + " Dreepy", 2, f"Line 2 {over}"),
+            ("# x\n1000 Dreepy", 2, f"Line 2 {over}"),
+            ("0150 Dreepy", 1, "Line 1 asks for 150 copies; a card takes 1 to 99."),
+            ("0000 Dreepy", 1, "Line 1 asks for 0 copies; a card takes 1 to 99."),
+        ):
+            with self.subTest(text=text[:12], line=line):
                 with self.assertRaises(ImportFormatError) as ctx:
                     parse_import(text)
 
-                self.assertEqual(ctx.exception.reason, "import_bad_quantity")
-
-        with self.assertRaises(ImportFormatError) as ctx:
-            parse_import("1 A\n" + "9" * 5000 + " Dreepy")
-        self.assertEqual(ctx.exception.line, 2)
+                self.assertEqual(
+                    (ctx.exception.reason, ctx.exception.line, str(ctx.exception)),
+                    ("import_bad_quantity", line, message),
+                )
