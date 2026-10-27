@@ -466,7 +466,7 @@ class TestCardsImportLimits(TestCase):
             (CardGame.YUGIOH, "main", 60),
             (CardGame.YUGIOH, "extra", 15),
             (CardGame.YUGIOH, "side", 15),
-            (CardGame.ONE_PIECE, "main", 50),
+            (CardGame.ONE_PIECE, "main", 51),
             (CardGame.MAGIC, "side", 15),
             (CardGame.RIFTBOUND, "side", 8),
         ):

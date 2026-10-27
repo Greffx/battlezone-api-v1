@@ -80,5 +80,6 @@ DECK_RULES: dict[CardGame, DeckRules] = {
     CardGame.RIFTBOUND: DeckRules(sections=(MAIN, SIDE), main_minimum=40, maximums={SIDE: 8}),
     CardGame.POKEMON: DeckRules(sections=(MAIN,), main_minimum=60, maximums={MAIN: 60}),
     CardGame.LORCANA: DeckRules(sections=(MAIN,), main_minimum=60),
-    CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 50}),
+    # 51: the export of One Piece may bring the Leader in the list (Leader + 50).
+    CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 51}),
 }

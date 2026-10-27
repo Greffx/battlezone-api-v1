@@ -61,7 +61,7 @@ class TestDeckRules(TestCase):
             {
                 CardGame.POKEMON: (60, None, None),
                 CardGame.YUGIOH: (60, 15, 15),
-                CardGame.ONE_PIECE: (50, None, None),
+                CardGame.ONE_PIECE: (51, None, None),
                 CardGame.MAGIC: (None, None, 15),
                 CardGame.LORCANA: (None, None, None),
                 CardGame.RIFTBOUND: (None, None, 8),
