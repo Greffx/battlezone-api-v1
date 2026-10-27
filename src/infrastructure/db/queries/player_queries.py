@@ -123,7 +123,11 @@ ADD_PLAYER_RESULT = """
 # points and wins say who plays best, which is all a public ranking has to
 # say. The balance is read one player at a time, by its owner, off the
 # `player` row.
-_RANKING_TOTALS = f"""
+#
+# `{cutoff}` is the one hole in it: empty for the ranking of today, and a date
+# condition for the ranking as it stood at the end of a month. Both are
+# this same statement, so the chart of a profile cannot rank by another rule.
+_RANKING_TOTALS_UNTIL = f"""
         SELECT
             p.id AS player_id,
             p.name,
@@ -147,9 +151,12 @@ _RANKING_TOTALS = f"""
           AND r.status IN {ACTIVE_REGISTRATION_STATUSES}
           AND (%(game)s IS NULL OR t.game = %(game)s)
           AND (%(state)s IS NULL OR a.state = %(state)s)
+          {{cutoff}}
         GROUP BY p.id, p.name
         HAVING SUM(r.points_awarded) > 0
 """
+
+_RANKING_TOTALS = _RANKING_TOTALS_UNTIL.format(cutoff="")
 
 # The public ranking. Only players who scored: someone on zero has not placed
 # in anything yet, and padding the table with them would bury the ranking.
@@ -185,16 +192,19 @@ LIST_RANKING = """
 # the search box, and the list the organizer reads of who signed up for their
 # tournament. Each of them joins this, instead of counting places of its own,
 # so there is exactly one answer to "what place is this player in".
-RANKED_PLAYERS = """
+_RANKED_PLAYERS_UNTIL = """
         SELECT
             totals.player_id,
+            totals.score,
             ROW_NUMBER() OVER (
                 ORDER BY totals.score DESC, totals.wins DESC, totals.player_id ASC
             ) AS position
         FROM (
-""" + _RANKING_TOTALS + """
+""" + _RANKING_TOTALS_UNTIL + """
         ) totals
 """
+
+RANKED_PLAYERS = _RANKED_PLAYERS_UNTIL.format(cutoff="")
 
 # The position of one player, counted over the same ordering and the same
 # source as the listing above, so the number a player reads about themselves
@@ -205,6 +215,53 @@ GET_PLAYER_POSITION = """
 """ + RANKED_PLAYERS + """
     ) ranked
     WHERE ranked.player_id = %(player_id)s
+"""
+
+# Where a player stood at the end of every month, from the first month they
+# scored in up to the current one: the chart of the profile.
+#
+# Every month is a row, the ones without a tournament too, because the
+# position can fall in a month the player did not play — the others scored.
+# generate_series makes the months and the LATERAL ranks each of them through
+# RANKED_PLAYERS itself, cut at the first instant of the next month. One
+# statement per slice, never one per month.
+#
+# The month of a tournament is the month of `starts_at`, which is the date the
+# points curve of the profile is ordered and drawn by. `<` on the first
+# instant of the next month keeps the whole last day inside its month.
+#
+# The months start at the first tournament the player ever signed up for,
+# which is only a lower bound: the months before they scored are dropped by
+# the WHERE, because the ranking lists nobody on zero. `total` is their score
+# in that ranking, and `points` what it grew by since the month before.
+LIST_MONTHLY_RANKING = """
+    SELECT
+        to_char(months.month, 'YYYY-MM') AS month,
+        ranked.score - COALESCE(
+            LAG(ranked.score) OVER (ORDER BY months.month), 0
+        ) AS points,
+        ranked.score AS total,
+        ranked.position
+    FROM generate_series(
+        (
+            SELECT date_trunc('month', MIN(t.starts_at))
+            FROM registration r
+            JOIN tournament t
+                ON t.id = r.tournament_id
+            WHERE r.player_id = %(player_id)s
+        ),
+        date_trunc('month', LOCALTIMESTAMP),
+        INTERVAL '1 month'
+    ) AS months(month)
+
+    CROSS JOIN LATERAL (
+""" + _RANKED_PLAYERS_UNTIL.format(
+    cutoff="AND t.starts_at < months.month + INTERVAL '1 month'"
+) + """
+    ) ranked
+
+    WHERE ranked.player_id = %(player_id)s
+    ORDER BY months.month
 """
 
 # The search behind the magnifier in the navbar: enough to draw a result row

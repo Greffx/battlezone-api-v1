@@ -11,7 +11,9 @@ from infrastructure.db.queries.player_queries import (
     CREATE_PLAYER,
     GET_PLAYER_BY_ID,
     GET_PLAYER_POSITION,
+    LIST_MONTHLY_RANKING,
     LIST_RANKING,
+    RANKED_PLAYERS,
     SEARCH_PLAYERS_BY_NAME,
 )
 from infrastructure.db.queries.registration_queries import (
@@ -205,6 +207,89 @@ class TestListPositions(RepositoryTestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.list_positions(player_id=4)
+
+
+class TestListMonthlyRanking(RepositoryTestCase):
+    """The series of the chart of a profile, one statement per slice"""
+
+    repository = PlayersRepository
+
+    def setUp(self):
+        super().setUp()
+        self._cursor_mock.fetchall.return_value = [
+            {"month": "2026-09", "points": 200, "total": 200, "position": 3},
+            {"month": "2026-10", "points": 0, "total": 200, "position": 5},
+        ]
+
+    def test_the_rows_become_months_in_the_order_they_came(self):
+        """The order is the statement's; the repository only builds models."""
+        months = self.sut.list_monthly_ranking(player_id=2)
+
+        self.assertEqual(
+            [(m.month, m.points, m.total, m.position) for m in months],
+            [("2026-09", 200, 200, 3), ("2026-10", 0, 200, 5)],
+        )
+        self._cursor_mock.execute.assert_called_once()
+
+    def test_the_game_travels_as_its_value_and_the_state_is_never_set(self):
+        """The slice of a game is the filtered ranking; the chart has no state."""
+        self.sut.list_monthly_ranking(player_id=2, game=CardGame.MAGIC)
+
+        self._cursor_mock.execute.assert_called_once_with(
+            LIST_MONTHLY_RANKING, {"player_id": 2, "game": "magic", "state": None}
+        )
+
+    def test_no_game_is_the_overall_slice(self):
+        """No game sends a null, which is the unfiltered ranking."""
+        self.sut.list_monthly_ranking(player_id=2)
+
+        self.assertIsNone(self._cursor_mock.execute.call_args.args[1]["game"])
+
+    def test_list_monthly_ranking_exception(self):
+        """A failed query is a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_monthly_ranking(player_id=2)
+
+
+class TestMonthlyRankingQuery(TestCase):
+    """The monthly ranking is the ranking, cut at the end of each month"""
+
+    def test_it_ranks_by_the_same_order_as_the_ranking(self):
+        """Score, then wins, then id: the tie-break of the table, not another."""
+        self.assertIn(
+            "ORDER BY totals.score DESC, totals.wins DESC, totals.player_id ASC",
+            LIST_MONTHLY_RANKING,
+        )
+
+    def test_it_counts_the_same_registrations_as_the_ranking(self):
+        """Only finished tournaments, only who played, only who has points."""
+        self.assertIn("WHERE t.status = 'finished'", LIST_MONTHLY_RANKING)
+        self.assertIn(
+            f"AND r.status IN {ACTIVE_REGISTRATION_STATUSES}", LIST_MONTHLY_RANKING
+        )
+        self.assertIn("HAVING SUM(r.points_awarded) > 0", LIST_MONTHLY_RANKING)
+
+    def test_the_cut_keeps_the_whole_last_day_and_nothing_of_the_next_month(self):
+        """Strictly before the first instant of the next month: `<=` would put
+        a tournament at midnight of the 1st in the month before."""
+        self.assertIn(
+            "AND t.starts_at < months.month + INTERVAL '1 month'", LIST_MONTHLY_RANKING
+        )
+
+    def test_every_month_up_to_the_current_one_is_a_row(self):
+        """The months come from a series, not from the tournaments, so a month
+        nobody played is still a row of the chart."""
+        self.assertIn("FROM generate_series(", LIST_MONTHLY_RANKING)
+        self.assertIn("date_trunc('month', LOCALTIMESTAMP)", LIST_MONTHLY_RANKING)
+        self.assertIn(") AS months(month)", LIST_MONTHLY_RANKING)
+
+    def test_the_ranking_of_today_has_no_cut(self):
+        """The cut is only in the monthly statement; the table stays as it was."""
+        for statement in (LIST_RANKING, RANKED_PLAYERS, GET_PLAYER_POSITION):
+            self.assertNotIn("t.starts_at <", statement)
+            self.assertNotIn("{cutoff}", statement)
 
 
 class TestRankingQueries(TestCase):

@@ -8,6 +8,7 @@ from typing import Optional
 from application.domain.enums.card_game import CardGame
 from application.domain.models.player_profile import (
     PlayerGamePosition,
+    PlayerMonthlyRanking,
     PlayerPointsEntry,
     PlayerProfile,
     PlayerSearchResult,
@@ -211,6 +212,7 @@ class PlayersService:
             # the top three of a tournament, wherever the question is asked.
             podiums=sum(1 for result in results if result.is_podium()),
             points_over_time=_to_points_over_time(results),
+            monthly_ranking=self._monthly_ranking(player.id, positions),
             # Read from the table, which has no rows for anybody yet. An empty
             # list is the answer, and a profile that made one up would be
             # claiming something the player never did.
@@ -219,6 +221,31 @@ class PlayersService:
                 player_id=player.id, limit=PROFILE_HISTORY_SIZE
             ),
         )
+
+    def _monthly_ranking(
+        self, player_id: int, positions: list[PlayerGamePosition]
+    ) -> PlayerMonthlyRanking:
+        """Read the month-by-month standing, one statement per slice
+
+        The slices are the positions already read for the profile: the
+        overall one and every game the player has points in. A game they never
+        scored at is not asked, and is not in the answer.
+
+        Args:
+            player_id (int): player id
+            positions (list[PlayerGamePosition]): slices the player is in
+        Returns:
+            PlayerMonthlyRanking: the overall series and one per game, both
+                empty for somebody on zero
+        """
+        series = {
+            slice_.game: self._repo.list_monthly_ranking(
+                player_id=player_id, game=slice_.game
+            )
+            for slice_ in positions
+        }
+
+        return PlayerMonthlyRanking(all=series.pop(None, []), games=series)
 
     def search_by_name(self, term: str) -> list[PlayerSearchResult]:
         """Find players by a piece of their name, best scored first

@@ -7,11 +7,16 @@ from typing import Optional
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.player import Player
-from application.domain.models.player_profile import PlayerGamePosition, PlayerSearchResult
+from application.domain.models.player_profile import (
+    PlayerGamePosition,
+    PlayerMonthEntry,
+    PlayerSearchResult,
+)
 from application.domain.models.user import User
 from application.domain.models.ranking_entry import RankingEntry
 from infrastructure.db.queries.player_queries import (
     GET_PLAYER_POSITION,
+    LIST_MONTHLY_RANKING,
     LIST_RANKING,
     SEARCH_PLAYERS_BY_NAME,
     CREATE_PLAYER,
@@ -275,6 +280,44 @@ class PlayersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while reading the position: {exc}") from exc
+
+    def list_monthly_ranking(
+        self, player_id: int, *, game: Optional[CardGame] = None
+    ) -> list[PlayerMonthEntry]:
+        """Where a player stood at the end of every month, in one slice
+
+        One statement for the whole series: the ranking itself, cut at the end
+        of each month, from the first month the player scored in up to the
+        current one, the months without a tournament included.
+
+        Args:
+            player_id (int): player id
+            game (Optional[CardGame]): count only tournaments of this game
+        Returns:
+            list[PlayerMonthEntry]: oldest month first, empty when the player
+                has not scored in that slice
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_MONTHLY_RANKING,
+                    {
+                        "player_id": player_id,
+                        "game": game.value if game else None,
+                        # No state: the chart is about the player, wherever
+                        # they played.
+                        "state": None,
+                    },
+                )
+
+                return [PlayerMonthEntry.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(
+                f"Error while reading the monthly ranking: {exc}"
+            ) from exc
 
     def list_positions(self, player_id: int) -> list[PlayerGamePosition]:
         """Every slice of the ranking a player appears in, overall first
