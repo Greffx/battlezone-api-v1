@@ -6,17 +6,20 @@ import hashlib
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TypeVar
 from urllib.parse import quote
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.decklist import Decklist, DecklistCard
+from application.domain.models.decklist import DecklistCard, StampedCards
 from infrastructure.clients.card_image_client import CardImageClient
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
+
+# The decklist of a registration or a saved one: localize answers the same kind.
+Listed = TypeVar("Listed", bound=StampedCards)
 
 # The one CDN each game's API points its pictures at. Nothing else is ever
 # downloaded: not the address a browser sent, not a redirect elsewhere.
@@ -162,24 +165,33 @@ class CardImagesService:
 
         return path
 
-    def localize(self, game: CardGame, decklist: Decklist) -> Decklist:
+    def localize(self, game: CardGame, decklist: Listed) -> Listed:
         """The list as answered: our address for every card whose picture is
         stored, the address of the API for the others
 
         Args:
-            game (CardGame): game of the tournament
-            decklist (Decklist): list as stored
+            game (CardGame): game of the list
+            decklist (Listed): list as stored, of a registration or saved
         Returns:
-            Decklist: copy of the list with the addresses swapped
+            Listed: copy of the list with the addresses swapped
         """
-        cards = [
+        return decklist.model_copy(update={"cards": self.localize_cards(game, decklist.cards)})
+
+    def localize_cards(self, game: CardGame, cards: list[DecklistCard]) -> list[DecklistCard]:
+        """The cards as answered, see localize
+
+        Args:
+            game (CardGame): game of the cards
+            cards (list[DecklistCard]): cards as stored
+        Returns:
+            list[DecklistCard]: copies with our address where the picture is stored
+        """
+        return [
             card.model_copy(update={"image_url": local_url(game, card.api_id)})
             if self.stored(game, card.api_id)
             else card
-            for card in decklist.cards
+            for card in cards
         ]
-
-        return decklist.model_copy(update={"cards": cards})
 
     def restore(self, game: CardGame, cards: list[DecklistCard]) -> list[DecklistCard]:
         """Put back the address of the API where the screen sent ours

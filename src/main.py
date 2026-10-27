@@ -24,6 +24,7 @@ from api.controllers.organizer_tournament_controller import organizer_tournament
 from api.controllers.plan_controller import plan_controller
 from api.controllers.player_controller import player_controller
 from api.controllers.registration_controller import registration_controller
+from api.controllers.saved_decklist_controller import saved_decklist_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.tournament_controller import tournament_controller
@@ -60,6 +61,7 @@ app.include_router(organizer_tournament_controller)
 app.include_router(organizer_company_controller)
 app.include_router(organizer_audit_controller)
 app.include_router(registration_controller)
+app.include_router(saved_decklist_controller)
 app.include_router(player_controller)
 app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)

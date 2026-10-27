@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
@@ -81,6 +82,25 @@ UNPAYABLE_TOURNAMENTS = {
         "This tournament was cancelled and the registration was cancelled too."
     ),
 }
+
+
+def require_game_sections(game: CardGame, cards: list[DecklistCard]) -> None:
+    """Refuse a card in a section a deck of the game does not have.
+
+    Shared by the decklist of a registration and the saved decklists.
+
+    Args:
+        game (CardGame): game of the deck
+        cards (list[DecklistCard]): list being saved or sent
+    Raises:
+        UnprocessableException: a card sits in a section the game has not
+    """
+    rules = DECK_RULES[game]
+    foreign = sorted({card.section.value for card in cards if not rules.allows(card.section)})
+
+    if foreign:
+        names = ", ".join(foreign)
+        raise UnprocessableException(f"A {game.value} deck has no {names} section.")
 
 
 class RegistrationsService:
@@ -636,7 +656,7 @@ class RegistrationsService:
                     reason=DECKLIST_ALREADY_SENT_REASON,
                 )
 
-            self._require_game_sections(tournament, cards)
+            require_game_sections(tournament.game, cards)
 
             if submit:
                 self._require_main_minimum(tournament, cards)
@@ -681,25 +701,6 @@ class RegistrationsService:
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
-
-    @staticmethod
-    def _require_game_sections(tournament: Tournament, cards: list[DecklistCard]) -> None:
-        """Refuse a card in a section the game of the tournament does not have.
-
-        Args:
-            tournament (Tournament): tournament of the registration
-            cards (list[DecklistCard]): list being saved or sent
-        Raises:
-            UnprocessableException: a card sits in a section the game has not
-        """
-        rules = DECK_RULES[tournament.game]
-        foreign = sorted({card.section.value for card in cards if not rules.allows(card.section)})
-
-        if foreign:
-            names = ", ".join(foreign)
-            raise UnprocessableException(
-                f"A {tournament.game.value} deck has no {names} section."
-            )
 
     @staticmethod
     def _require_main_minimum(tournament: Tournament, cards: list[DecklistCard]) -> None:

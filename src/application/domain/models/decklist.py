@@ -40,24 +40,16 @@ class DecklistSummary(BaseModel):
     submitted_at: Optional[datetime] = None
 
 
-class Decklist(BaseModel):
-    """The decklist of a registration, a draft until `submitted_at` is set."""
+class StampedCards(BaseModel):
+    """Cards the deck builder saves, stamped with the browser clock of the change.
 
-    id: Optional[int] = None
-    registration_id: int
+    What the decklist of a registration and a saved decklist share: the same
+    cards and the same rule for which of two saves wins.
+    """
+
     cards: list[DecklistCard] = []
-    submitted_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
     # Browser clock, in milliseconds, of the change the last draft carried.
     client_saved_at: Optional[int] = None
-
-    def is_submitted(self) -> bool:
-        """Whether the list was ever sent, and not only saved as a draft.
-
-        Returns:
-            bool: True once the player sent it
-        """
-        return self.submitted_at is not None
 
     def takes_draft(self, saved_at: Optional[int], server_now_ms: int) -> bool:
         """Whether a draft stamped `saved_at` may replace this list.
@@ -82,3 +74,20 @@ class Decklist(BaseModel):
             return True
 
         return stored > server_now_ms >= saved_at
+
+
+class Decklist(StampedCards):
+    """The decklist of a registration, a draft until `submitted_at` is set."""
+
+    id: Optional[int] = None
+    registration_id: int
+    submitted_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    def is_submitted(self) -> bool:
+        """Whether the list was ever sent, and not only saved as a draft.
+
+        Returns:
+            bool: True once the player sent it
+        """
+        return self.submitted_at is not None

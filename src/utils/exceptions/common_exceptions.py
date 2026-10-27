@@ -21,6 +21,11 @@ class RepositoryException(CommonException):
     Repository Exception
     """
 
+class DuplicateRecordException(RepositoryException):
+    """
+    Duplicate Record Exception, raised when a write breaks a unique constraint
+    """
+
 class ProcessingError(CommonException):
     """Processing Error"""
 
