@@ -48,3 +48,22 @@ class TestDeckRules(TestCase):
                 CardGame.RIFTBOUND: 40,
             },
         )
+
+    def test_maximum_per_game_and_section(self):
+        """The ceilings of the emenda 10, per section; None is no ceiling"""
+        sections = (DecklistSection.MAIN, DecklistSection.EXTRA, DecklistSection.SIDE)
+
+        self.assertEqual(
+            {
+                game: tuple(rules.maximum(section) for section in sections)
+                for game, rules in DECK_RULES.items()
+            },
+            {
+                CardGame.POKEMON: (60, None, None),
+                CardGame.YUGIOH: (60, 15, 15),
+                CardGame.ONE_PIECE: (50, None, None),
+                CardGame.MAGIC: (None, None, 15),
+                CardGame.LORCANA: (None, None, None),
+                CardGame.RIFTBOUND: (None, None, 8),
+            },
+        )

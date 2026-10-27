@@ -6,6 +6,7 @@ The search itself is tested in test_cards_service; here it is replaced, and
 what is checked is which card of its answer each line takes.
 """
 
+import json
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -140,12 +141,13 @@ class TestCardsImport(TestCase):
         )
 
     def test_copies_added_past_99_name_the_line(self):
-        """Adding up to 99 is fine, past it is a 422 that names the line"""
-        cards, _ = self._import("98 Kuriboh\n1 Kuriboh")
+        """Adding up to 99 is fine, past it is a 422 that names the line (Magic,
+        whose Main has no ceiling)"""
+        cards, _ = self._import("98 Kuriboh\n1 Kuriboh", CardGame.MAGIC)
         self.assertEqual(cards, [("40640057", MAIN, 99)])
 
         with self.assertRaises(UnprocessableException) as ctx:
-            self.sut.import_list(CardGame.YUGIOH, "98 Kuriboh\n# x\n2 Kuriboh")
+            self.sut.import_list(CardGame.MAGIC, "98 Kuriboh\n# x\n2 Kuriboh")
 
         self.assertEqual(ctx.exception.reason, "import_bad_quantity")
         self.assertEqual(ctx.exception.details, {"line": 3})
@@ -398,3 +400,152 @@ class TestCardsImportOfExports(TestCase):
         self.assertEqual([c.api_id for c in result.cards], ["sv1-63"])
         self.printings.find.assert_called_once()
         self.assertEqual(self._searched(), ["Pikachu"])
+
+
+# The list of a real player (Pokémon TCG Live export): 60 cards.
+USER_POKEMON_LIST = """Pokémon: 19
+4 Dreepy TWM 128
+4 Drakloak TWM 129
+3 Dragapult ex TWM 130
+2 Munkidori TWM 95
+2 Budew ASC 16
+1 Dunsparce TEF 128
+1 Dudunsparce TEF 129
+1 Meowth ex POR 62
+1 Fezandipiti ex ASC 142
+
+Trainer: 32
+4 Lillie's Determination MEG 119
+3 Boss's Orders MEG 114
+2 Crispin SCR 133
+1 Rosa's Encouragement POR 84
+1 Judge POR 76
+4 Buddy-Buddy Poffin TEF 144
+4 Poké Pad POR 81
+4 Crushing Hammer POR 71
+3 Ultra Ball MEG 131
+3 Night Stretcher ASC 196
+1 Unfair Stamp TWM 165
+2 Risky Ruins MEG 127
+
+Energy: 9
+3 Fire Energy MEE 10
+3 Psychic Energy MEE 13
+3 Darkness Energy MEE 15
+"""
+
+
+class TestCardsImportLimits(TestCase):
+    """CardsService.import_list: a list past the most a section takes is refused whole"""
+
+    def setUp(self):
+        self.printings = MagicMock()
+        self.printings.find.return_value = None
+        self.sut = CardsService(repo=MagicMock(), clients={}, printings=self.printings)
+        patcher = patch.object(CardsService, "search")
+        self.search = patcher.start()
+        self.addCleanup(patcher.stop)
+        # Every name is a card of its own, so a list is as big as it is written.
+        self.search.side_effect = lambda game, term: [_card(term, term, game=game)]
+
+    def _refused(self, game: CardGame, text: str) -> dict:
+        """The details of the 422 the list is refused with."""
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(game, text)
+
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertEqual(ctx.exception.reason, "import_over_limit")
+
+        return ctx.exception.details
+
+    def test_each_section_takes_its_limit_and_not_one_more(self):
+        """The limit exactly passes; one copy above is refused with the
+        section, the limit and the count"""
+        for game, section, limit in (
+            (CardGame.POKEMON, "main", 60),
+            (CardGame.YUGIOH, "main", 60),
+            (CardGame.YUGIOH, "extra", 15),
+            (CardGame.YUGIOH, "side", 15),
+            (CardGame.ONE_PIECE, "main", 50),
+            (CardGame.MAGIC, "side", 15),
+            (CardGame.RIFTBOUND, "side", 8),
+        ):
+            with self.subTest(game=game.value, section=section):
+                at_limit = f"{section}\n{limit} Kuriboh"
+                self.assertEqual(self.sut.import_list(game, at_limit).cards[0].qty, limit)
+
+                details = self._refused(game, f"{section}\n{limit + 1} Kuriboh")
+
+                self.assertEqual(details, {"section": section, "limit": limit, "count": limit + 1})
+
+    def test_a_section_with_no_ceiling_takes_any_number(self):
+        """Magic, Lorcana and Riftbound have no top for the Main"""
+        text = "99 Kuriboh\n99 Mago Negro\n99 Garota Maga Negra"
+
+        for game in (CardGame.MAGIC, CardGame.LORCANA, CardGame.RIFTBOUND):
+            with self.subTest(game=game.value):
+                result = self.sut.import_list(game, text)
+
+                self.assertEqual(sum(card.qty for card in result.cards), 297)
+
+    def test_the_count_adds_the_copies_of_all_the_cards_of_the_section(self):
+        """30 and 31 copies of two cards are 61 in the Main; 30 and 30 are not"""
+        self.assertEqual(
+            self._refused(CardGame.POKEMON, "30 Pikachu\n31 Mew"),
+            {"section": "main", "limit": 60, "count": 61},
+        )
+        self.assertEqual(len(self.sut.import_list(CardGame.POKEMON, "30 Pikachu\n30 Mew").cards), 2)
+
+    def test_a_section_over_does_not_use_the_room_of_another(self):
+        """16 in the Extra is refused although the Main is empty; the first
+        section over, in the order of the game, is the one named"""
+        self.assertEqual(
+            self._refused(CardGame.YUGIOH, "Extra\n16 Mago Negro")["section"], "extra"
+        )
+        self.assertEqual(
+            self._refused(CardGame.YUGIOH, "61 Kuriboh\nExtra\n16 Mago Negro\nSide\n16 Dragao")[
+                "section"
+            ],
+            "main",
+        )
+
+    def test_a_card_not_found_does_not_count(self):
+        """60 found and 5 not found is still 60 in the Main; the 5 are in notFound"""
+        self.search.side_effect = lambda game, term: (
+            [_card("1", "Kuriboh")] if term == "Kuriboh" else []
+        )
+
+        result = self.sut.import_list(CardGame.POKEMON, "60 Kuriboh\n5 Nada")
+
+        self.assertEqual([(card.api_id, card.qty) for card in result.cards], [("1", 60)])
+        self.assertEqual([(line.line, line.qty) for line in result.not_found], [(2, 5)])
+
+    def test_a_json_list_has_the_same_limits(self):
+        """Names repeated, objects with qty and an object by section all count"""
+        self.assertEqual(
+            self._refused(CardGame.POKEMON, json.dumps(["Pikachu"] * 61)),
+            {"section": "main", "limit": 60, "count": 61},
+        )
+        self.assertEqual(
+            self._refused(
+                CardGame.YUGIOH,
+                json.dumps({"main": ["Kuriboh"], "extra": [{"name": "Mago Negro", "qty": 16}]}),
+            ),
+            {"section": "extra", "limit": 15, "count": 16},
+        )
+        result = self.sut.import_list(
+            CardGame.YUGIOH, json.dumps({"extra": [{"name": "Mago Negro", "qty": 15}]})
+        )
+        self.assertEqual(result.cards[0].qty, 15)
+
+    def test_the_list_of_a_real_player_passes_and_one_line_more_does_not(self):
+        """The 60 cards of the user's Pokémon list are taken whole; the same
+        with one more card is refused with 61"""
+        result = self.sut.import_list(CardGame.POKEMON, USER_POKEMON_LIST)
+
+        self.assertEqual(sum(card.qty for card in result.cards), 60)
+        self.assertEqual(result.not_found, [])
+        self.assertEqual(
+            self._refused(CardGame.POKEMON, USER_POKEMON_LIST + "1 Mew\n"),
+            {"section": "main", "limit": 60, "count": 61},
+        )

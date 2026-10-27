@@ -266,6 +266,27 @@ class TestCardImportRoute(ApiTestCase):
         response = self.client.post("/cards/import", json={"game": "magic", "text": "A"})
         self.assertEqual(response.status_code, 502)
 
+    @patch("api.controllers.card_controller.CardsService")
+    def test_import_cards_over_the_limit_answers_422_with_the_details(self, mock_service_cls):
+        """A list past the most of a section answers 422 `import_over_limit`
+        with the section, the limit and the count"""
+        service_mock(
+            mock_service_cls,
+            import_list=UnprocessableException(
+                "The list has 75 cards in main; a pokemon deck takes at most 60.",
+                reason="import_over_limit",
+                details={"section": "main", "limit": 60, "count": 75},
+            ),
+        )
+        response = self.client.post("/cards/import", json={"game": "pokemon", "text": "75 A"})
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["resultData"]["reason"], "import_over_limit")
+        self.assertEqual(
+            response.json()["resultData"]["details"],
+            {"section": "main", "limit": 60, "count": 75},
+        )
+
     def test_import_cards_requires_login(self):
         """Without the Authorization header the import answers 401"""
         app.dependency_overrides.clear()
