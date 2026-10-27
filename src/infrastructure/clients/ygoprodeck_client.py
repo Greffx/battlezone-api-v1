@@ -3,6 +3,8 @@
 """
 
 import logging
+import threading
+import time
 from http import HTTPStatus
 
 import requests
@@ -19,6 +21,26 @@ logger = logging.getLogger(__name__)
 
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _ANSWER_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
+
+# Half of the 20 per second that gets the server blocked for an hour: an import
+# of many new names makes three calls per name, one right after the other.
+# shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
+MIN_INTERVAL_SECONDS = 0.1
+_pace_lock = threading.Lock()
+_last_call = [0.0]
+
+
+def _get(url: str, **kwargs) -> requests.Response:
+    """`requests.get`, spaced so the whole process keeps under the YGOPRODeck limit."""
+    with _pace_lock:
+        wait = _last_call[0] + MIN_INTERVAL_SECONDS - time.monotonic()
+
+        if wait > 0:
+            time.sleep(wait)
+
+        _last_call[0] = time.monotonic()
+
+    return requests.get(url, **kwargs)
 
 
 def _translate(card: dict) -> dict:
@@ -70,7 +92,7 @@ class YgoprodeckClient:
         if lang != "en":
             params["language"] = lang
 
-        response = requests.get(
+        response = _get(
             self._base_url,
             params=params,
             headers=HEADERS,
@@ -109,7 +131,7 @@ class YgoprodeckClient:
             dict[str, str]: Portuguese name by id
         """
         try:
-            response = requests.get(
+            response = _get(
                 self._base_url,
                 params={"id": ",".join(ids), "language": "pt"},
                 headers=HEADERS,
