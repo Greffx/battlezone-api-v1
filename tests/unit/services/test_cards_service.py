@@ -411,6 +411,20 @@ class TestCardsServiceInPortuguese(TestCase):
 
                 self.assertEqual(raised.exception.reason, "card_api_unavailable")
 
+    def test_one_failure_and_only_text_matches_in_the_other_is_a_502(self, unused_now):
+        """Portuguese down, and English brings only a card matched by its text:
+        the join holds a card, but none survives the name rule, so the answer
+        is an outage and not an empty answer"""
+        self.client.search.side_effect = [
+            requests.ConnectionError("down"),
+            [_card("isshin", "Isshin, Two Heavens as One")],
+        ]
+
+        with self.assertRaises(BadGatewayException) as raised:
+            self.sut.search(game=CardGame.MAGIC, query="lightning")
+
+        self.assertEqual(raised.exception.reason, "card_api_unavailable")
+
     def test_nothing_in_either_language_with_both_up_is_empty(self, unused_now):
         """With both languages answering, an empty join is an answer"""
         self.client.search.side_effect = [[], []]

@@ -5,7 +5,7 @@
 from datetime import datetime
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card
+from application.domain.models.card import ACCENTED, PLAIN, Card
 from infrastructure.db.queries.card_queries import (
     GET_CARD,
     GET_CARD_SEARCH,
@@ -130,6 +130,24 @@ class TestCardsRepository(RepositoryTestCase):
 
         self.sut.list_by_name(CardGame.MAGIC, "shock", "en")
         self.assertIsNone(self._executed(LIST_CARDS_BY_NAME)[0]["limit"])
+
+    def test_list_by_name_ranks_the_prefix_by_either_name(self):
+        """The CASE of the prefix is the whole rule of Card.rank: the name
+        starting with the term, or the English name starting with it"""
+        def folded(column):
+            return f"lower(translate({column}, '{ACCENTED}', '{PLAIN}'))"
+
+        term, name, name_en = folded("%(term)s"), folded("name"), folded("name_en")
+        case = (
+            "        CASE\n"
+            f"            WHEN {name} LIKE {term} || '%%' ESCAPE '\\'\n"
+            f"              OR {name_en} LIKE {term} || '%%' ESCAPE '\\'\n"
+            "            THEN 0\n"
+            "            ELSE 1\n"
+            "        END,\n"
+        )
+
+        self.assertIn(case, LIST_CARDS_BY_NAME.replace("\r\n", "\n"))
 
     def test_list_by_name_matches_the_english_name_too(self):
         """A card stored in Portuguese is found by its English name as well:
