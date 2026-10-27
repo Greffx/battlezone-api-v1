@@ -31,7 +31,9 @@ API_ID = "e2e-zz-import-1"
 NAME_PT = "E2E ZZ Import Mago"
 NAME_EN = "E2E ZZ Import Magician"
 PARTIAL = "E2E ZZ Import Mag"
-TERMS = [NAME_PT.lower(), NAME_EN.lower(), PARTIAL.lower()]
+# The name as an export writes it, with the printing at the end.
+PRINTED = f"{NAME_PT} LOB 5"
+TERMS = [NAME_PT.lower(), NAME_EN.lower(), PARTIAL.lower(), PRINTED.lower()]
 
 YGO_GET = "infrastructure.clients.ygoprodeck_client.requests.get"
 
@@ -137,6 +139,22 @@ class TestCardImportE2E(TestCase):
                 "notFound": [{"line": 4, "name": PARTIAL}],
             },
         )
+        self.api.assert_not_called()
+
+    def test_an_exported_list(self):
+        """Category lines are skipped, and a name with its printing at the end
+        finds the card of the name before it"""
+        text = "\n".join(["Monsters: 3", f"3 {PRINTED}", "Spells: 0"])
+
+        response = self.client.post(
+            "/cards/import", json={"game": GAME, "text": text}, headers=self.player
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [(c["apiId"], c["qty"]) for c in response.json()["cards"]], [(API_ID, 3)]
+        )
+        self.assertEqual(response.json()["notFound"], [])
         self.api.assert_not_called()
 
     def test_json_by_section(self):

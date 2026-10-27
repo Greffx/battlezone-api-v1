@@ -9,11 +9,10 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import Card
 from application.domain.models.decklist_import import (
-    BAD_FORMAT_REASON,
-    BAD_QUANTITY_REASON,
     ImportFormatError,
     parse_import,
     section_named,
+    without_printing,
 )
 
 MAIN = DecklistSection.MAIN
@@ -109,7 +108,7 @@ class TestDecklistImportLines(TestCase):
                     parse_import(text)
 
                 self.assertEqual(
-                    (ctx.exception.reason, ctx.exception.line), (BAD_QUANTITY_REASON, line)
+                    (ctx.exception.reason, ctx.exception.line), ("import_bad_quantity", line)
                 )
 
     def test_nothing_to_read(self):
@@ -179,7 +178,7 @@ class TestDecklistImportJson(TestCase):
                     parse_import(text)
 
                 self.assertEqual(
-                    (ctx.exception.reason, ctx.exception.line), (BAD_QUANTITY_REASON, 2)
+                    (ctx.exception.reason, ctx.exception.line), ("import_bad_quantity", 2)
                 )
 
     def test_shapes_that_are_not_a_list_of_cards(self):
@@ -201,7 +200,7 @@ class TestDecklistImportJson(TestCase):
                 with self.assertRaises(ImportFormatError) as ctx:
                     parse_import(text)
 
-                self.assertEqual(ctx.exception.reason, BAD_FORMAT_REASON)
+                self.assertEqual(ctx.exception.reason, "import_bad_format")
 
     def test_json_is_only_tried_when_it_looks_like_json(self):
         """A plain line is never read as JSON, even with brackets later on"""
@@ -239,3 +238,181 @@ class TestSectionNamedAndCardNamed(TestCase):
         self.assertFalse(card.is_named("Mago"))
         self.assertFalse(card.is_named("Dark Magician Girl"))
         self.assertFalse(card.model_copy(update={"name_en": None}).is_named(""))
+
+
+class TestExportedLists(TestCase):
+    """Lists as Pokémon TCG Live and MTG Arena export them"""
+
+    def test_category_lines_are_skipped(self):
+        """"Name: N" with nothing after is neither a card nor a section"""
+        text = "\n".join(
+            [
+                "Pokémon: 6",
+                "4 Pikachu SVI 63",
+                "Pokemon: 2",
+                "Trainer: 4",
+                "4 Nest Ball SVI 181",
+                "Energy:8",
+                "8 Basic Lightning Energy SVE 4",
+                "Creatures: 20",
+                "Lands: 24",
+                "Total Cards: 60",
+            ]
+        )
+
+        self.assertEqual(
+            _read(text),
+            [
+                (2, "Pikachu SVI 63", 4, MAIN),
+                (5, "Nest Ball SVI 181", 4, MAIN),
+                (7, "Basic Lightning Energy SVE 4", 8, MAIN),
+            ],
+        )
+
+    def test_a_category_does_not_move_the_section(self):
+        """After Side, a category line keeps the lines in the Side"""
+        self.assertEqual(
+            _read("Side\nCreatures: 2\n2 Opt"), [(3, "Opt", 2, SIDE)]
+        )
+
+    def test_a_section_with_its_count_is_still_a_header(self):
+        """"Sideboard: 15" and "Main Deck: 60" move the section"""
+        self.assertEqual(
+            _read("Main Deck: 60\n4 Opt\nSideboard: 15\n2 Duress"),
+            [(2, "Opt", 4, MAIN), (4, "Duress", 2, SIDE)],
+        )
+
+    def test_a_card_name_with_a_colon_is_a_card(self):
+        """A colon followed by more than a count is part of a name, even a
+        count with something after it"""
+        self.assertEqual(
+            _read("1 Number 39: Utopia\nNumber 39: Utopia\nTrap: 2 Mirror Force"),
+            [
+                (1, "Number 39: Utopia", 1, MAIN),
+                (2, "Number 39: Utopia", 1, MAIN),
+                (3, "Trap: 2 Mirror Force", 1, MAIN),
+            ],
+        )
+
+    def test_a_name_starting_with_a_number_is_still_a_count(self):
+        """"7 Colored Fish" is seven of "Colored Fish", as the format reads it"""
+        self.assertEqual(_read("7 Colored Fish"), [(1, "Colored Fish", 7, MAIN)])
+
+    def test_without_printing_of_pokemon_tcg_live(self):
+        """Set code in capitals and the number come off the end"""
+        for name, bare in (
+            ("Pikachu SVI 63", "Pikachu"),
+            ("Mew ex PR-SV 12", "Mew ex"),
+            ("Basic Lightning Energy SVE 4", "Basic Lightning Energy"),
+            ("Iono PAL 185", "Iono"),
+            ("Charizard ex OBF 223a", "Charizard ex"),
+            ("Pikachu V SWSH TG05", "Pikachu V"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(without_printing(name), bare)
+
+    def test_without_printing_of_mtg_arena(self):
+        """The set in brackets and the number come off the end"""
+        self.assertEqual(without_printing("Lightning Bolt (M10) 146"), "Lightning Bolt")
+        self.assertEqual(without_printing("Opt (dom) 60"), "Opt")
+        self.assertEqual(without_printing("Fable of the Mirror-Breaker (NEO) 141"), (
+            "Fable of the Mirror-Breaker"
+        ))
+
+    def test_names_with_no_printing_are_left_alone(self):
+        """No capital code and number, or no brackets, is no printing"""
+        for name in (
+            "Pikachu",
+            "Blue-Eyes White Dragon",
+            "Pikachu svi 63",
+            "Pikachu SVI",
+            "SVI 63",
+            "Lightning Bolt (M10)",
+            "Number 39: Utopia",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(without_printing(name))
+
+
+# A list exported by Pokémon TCG Live, as a player pasted it (27/10/2026).
+PTCGL_EXPORT = """Pokémon: 19
+4 Dreepy TWM 128
+4 Drakloak TWM 129
+3 Dragapult ex TWM 130
+2 Munkidori TWM 95
+2 Budew ASC 16
+1 Dunsparce TEF 128
+1 Dudunsparce TEF 129
+1 Meowth ex POR 62
+1 Fezandipiti ex ASC 142
+
+Trainer: 32
+4 Lillie's Determination MEG 119
+3 Boss's Orders MEG 114
+2 Crispin SCR 133
+1 Rosa's Encouragement POR 84
+1 Judge POR 76
+4 Buddy-Buddy Poffin TEF 144
+4 Poké Pad POR 81
+4 Crushing Hammer POR 71
+3 Ultra Ball MEG 131
+3 Night Stretcher ASC 196
+1 Unfair Stamp TWM 165
+2 Risky Ruins MEG 127
+
+Energy: 9
+3 Fire Energy MEE 10
+3 Psychic Energy MEE 13
+3 Darkness Energy MEE 15"""
+
+
+class TestPokemonTcgLiveExport(TestCase):
+    """The whole list a player exported from Pokémon TCG Live"""
+
+    def test_reads_the_24_cards_of_60_copies(self):
+        """The three categories are skipped, every line goes to the Main with
+        its count, and each name loses its printing"""
+        lines = parse_import(PTCGL_EXPORT)
+
+        self.assertEqual(len(lines), 24)
+        self.assertEqual({line.section for line in lines}, {MAIN})
+        self.assertEqual(sum(line.qty for line in lines), 60)
+        self.assertEqual(
+            [(line.qty, without_printing(line.name)) for line in lines],
+            [
+                (4, "Dreepy"),
+                (4, "Drakloak"),
+                (3, "Dragapult ex"),
+                (2, "Munkidori"),
+                (2, "Budew"),
+                (1, "Dunsparce"),
+                (1, "Dudunsparce"),
+                (1, "Meowth ex"),
+                (1, "Fezandipiti ex"),
+                (4, "Lillie's Determination"),
+                (3, "Boss's Orders"),
+                (2, "Crispin"),
+                (1, "Rosa's Encouragement"),
+                (1, "Judge"),
+                (4, "Buddy-Buddy Poffin"),
+                (4, "Poké Pad"),
+                (4, "Crushing Hammer"),
+                (3, "Ultra Ball"),
+                (3, "Night Stretcher"),
+                (1, "Unfair Stamp"),
+                (2, "Risky Ruins"),
+                (3, "Fire Energy"),
+                (3, "Psychic Energy"),
+                (3, "Darkness Energy"),
+            ],
+        )
+        self.assertEqual([line.line for line in lines][:2], [2, 3])
+
+    def test_curly_apostrophes_become_straight(self):
+        """A phone types the curly apostrophe; the card APIs write the straight one"""
+        right, left = chr(0x2019), chr(0x2018)
+
+        self.assertEqual(
+            _read(f"4 Lillie{right}s Determination MEG 119\n3 Boss{left}s Orders"),
+            [(1, "Lillie's Determination MEG 119", 4, MAIN), (2, "Boss's Orders", 3, MAIN)],
+        )

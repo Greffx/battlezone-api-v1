@@ -19,6 +19,7 @@ from application.domain.models.decklist_import import (
     ImportFormatError,
     ImportLine,
     parse_import,
+    without_printing,
 )
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
@@ -221,8 +222,10 @@ class CardsService:
         search of the deck builder (the cache first, the API for a new term):
         the API of Yu-Gi-Oh! blocks past 20 calls a second. A line takes the
         first card of the search whose name or English name is equal to it,
-        ignoring case and accents; a line with none goes to `not_found`, and no
-        look-alike is taken in its place. The same card twice in a section is
+        ignoring case and accents. A name with none that ends in the printing
+        of an export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") is
+        tried again without it, by the same rule. A line still with none goes
+        to `not_found`, and no look-alike is taken in its place. The same card twice in a section is
         one card with the copies added.
 
         Args:
@@ -273,12 +276,13 @@ class CardsService:
         positions: dict[tuple, int] = {}
 
         for line in lines:
-            key = fold(line.name)
+            card = self._find_named(game, line.name, found)
+            bare = without_printing(line.name)
 
-            if key not in found:
-                found[key] = self._find_named(game, line.name)
-
-            card = found[key]
+            # Only a name the export wrote with its printing at the end, and
+            # only a card named exactly what comes before it.
+            if not card and bare:
+                card = self._find_named(game, bare, found)
 
             if not card:
                 result.not_found.append(line)
@@ -312,18 +316,26 @@ class CardsService:
                 details={"line": foreign[0].line, "sections": sections},
             )
 
-    def _find_named(self, game: CardGame, name: str) -> Optional[Card]:
+    def _find_named(
+        self, game: CardGame, name: str, found: dict[str, Optional[Card]]
+    ) -> Optional[Card]:
         """The first card of the search named exactly this, None when there is none.
 
         Args:
             game (CardGame): game of the deck
-            name (str): name as the line wrote it
+            name (str): name to look up
+            found (dict[str, Optional[Card]]): what each folded name already
+                found in this import, so a name is searched once
         Returns:
             Optional[Card]: the card, in the order of the search
         """
-        cards = self.search(game, name[:MAX_TERM_LENGTH])
+        key = fold(name)
 
-        return next((card for card in cards if card.is_named(name)), None)
+        if key not in found:
+            cards = self.search(game, name[:MAX_TERM_LENGTH])
+            found[key] = next((card for card in cards if card.is_named(name)), None)
+
+        return found[key]
 
     @staticmethod
     def _add(

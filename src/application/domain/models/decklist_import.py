@@ -41,8 +41,18 @@ SECTION_NAMES = {
 }
 
 _COMMENTS = ("#", "//")
+_APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
 _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
+# "Pokémon: 6", "Lands: 24": a category with its count and nothing after it,
+# as Pokémon TCG Live and MTG Arena export them.
+_CATEGORY = re.compile(r"([^\d\s][^:]*):\s*\d+")
+# The printing at the end of an exported name: set code in capitals and the
+# number (Pokémon TCG Live, "Pikachu SVI 63", "Mew PR-SV 12"), or the set in
+# brackets and the number (MTG Arena, "Lightning Bolt (M10) 146").
+_PRINTING = re.compile(
+    r"(.+?) (?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)* [A-Z]{0,4}\d+[a-z]?|\([A-Za-z0-9]+\) \S+)"
+)
 
 
 class ImportFormatError(ValueError):
@@ -78,6 +88,20 @@ class DecklistImport(BaseModel):
 
     cards: list[DecklistCard] = []
     not_found: list[ImportLine] = []
+
+
+def without_printing(name: str) -> Optional[str]:
+    """The name of an exported line without the printing at its end.
+
+    Args:
+        name (str): name as the line wrote it
+    Returns:
+        Optional[str]: the name before the set and number, None when the name
+            ends in no printing
+    """
+    printed = _PRINTING.fullmatch(name)
+
+    return printed[1] if printed else None
 
 
 def section_named(text: str) -> Optional[DecklistSection]:
@@ -131,10 +155,15 @@ def _parse_lines(text: str) -> list[ImportLine]:
         if not content or content.startswith(_COMMENTS):
             continue
 
-        header = section_named(content)
+        category = _CATEGORY.fullmatch(content)
+        header = section_named(category[1] if category else content)
 
         if header:
             section = header
+            continue
+
+        # A category of the export is not a section of the deck, nor a card.
+        if category:
             continue
 
         counted = _COUNTED.fullmatch(content)
@@ -221,4 +250,7 @@ def _line(number: int, name: str, qty: int, section: DecklistSection) -> ImportL
             line=number,
         )
 
-    return ImportLine(line=number, name=" ".join(name.split()), qty=qty, section=section)
+    # The card APIs write the straight apostrophe; a phone types the curly one.
+    tidy = " ".join(name.split()).translate(_APOSTROPHES)
+
+    return ImportLine(line=number, name=tidy, qty=qty, section=section)

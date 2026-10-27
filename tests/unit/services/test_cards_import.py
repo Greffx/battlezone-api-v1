@@ -12,11 +12,7 @@ from unittest.mock import MagicMock, patch
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import Card
-from application.services.cards_service import (
-    MAX_IMPORT_BYTES,
-    MAX_IMPORT_ENTRIES,
-    CardsService,
-)
+from application.services.cards_service import CardsService
 from utils.exceptions.common_exceptions import BadGatewayException, UnprocessableException
 
 MAIN = DecklistSection.MAIN
@@ -198,11 +194,11 @@ class TestCardsImport(TestCase):
     def test_more_than_200_distinct_entries_is_a_422(self):
         """200 distinct names are looked up; 201 are refused before any search"""
         self.search.return_value = []
-        names = [f"Card {n}" for n in range(MAX_IMPORT_ENTRIES)]
+        names = [f"Card {n}" for n in range(200)]
 
         _, not_found = self._import("\n".join(names + ["card 0"]))
-        self.assertEqual(len(not_found), MAX_IMPORT_ENTRIES + 1)
-        self.assertEqual(self.search.call_count, MAX_IMPORT_ENTRIES)
+        self.assertEqual(len(not_found), 201)
+        self.assertEqual(self.search.call_count, 200)
 
         self.search.reset_mock()
         with self.assertRaises(UnprocessableException) as ctx:
@@ -215,10 +211,10 @@ class TestCardsImport(TestCase):
     def test_a_text_past_20_kb_is_a_422_before_reading_it(self):
         """20 KB of UTF-8 is read; one byte more (an accent is two) is refused"""
         self.search.return_value = []
-        self.assertEqual(self._import("#" * MAX_IMPORT_BYTES), ([], []))
+        self.assertEqual(self._import("#" * 20 * 1024), ([], []))
 
         with self.assertRaises(UnprocessableException) as ctx:
-            self.sut.import_list(CardGame.YUGIOH, "#" * (MAX_IMPORT_BYTES - 1) + "é")
+            self.sut.import_list(CardGame.YUGIOH, "#" * (20 * 1024 - 1) + "é")
 
         self.assertEqual(ctx.exception.reason, "import_text_too_long")
         self.assertEqual(ctx.exception.details, {"limit": 20 * 1024})
@@ -243,3 +239,81 @@ class TestCardsImport(TestCase):
         """Only comments: nothing searched, nothing found, nothing missing"""
         self.assertEqual(self._import("# vazio\n\n"), ([], []))
         self.search.assert_not_called()
+
+
+PIKACHU = _card("sv1-63", "Pikachu", game=CardGame.POKEMON)
+PIKACHU_EX = _card("sv1-64", "Pikachu ex", game=CardGame.POKEMON)
+BOLT = _card("m10-146", "Lightning Bolt", game=CardGame.MAGIC)
+
+
+class TestCardsImportOfExports(TestCase):
+    """Names written with the printing at the end, as the exports write them"""
+
+    def setUp(self):
+        self.sut = CardsService(repo=MagicMock(), clients={})
+        patcher = patch.object(CardsService, "search")
+        self.search = patcher.start()
+        self.addCleanup(patcher.stop)
+        # Searching the whole exported name finds nothing, as the APIs answer it.
+        self.search.side_effect = lambda game, term: (
+            [] if any(char.isdigit() for char in term) else [PIKACHU_EX, PIKACHU, BOLT]
+        )
+
+    def test_the_name_without_its_printing_is_tried_after_the_whole_one(self):
+        """PTCGL and MTGA lines find the card of the name before the printing,
+        after the whole name was searched first"""
+        result = self.sut.import_list(CardGame.MAGIC, "4 Lightning Bolt (M10) 146")
+        self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("m10-146", 4)])
+
+        self.search.reset_mock()
+        text = "Pokémon: 5\n4 Pikachu SVI 63\n1 Pikachu ex PR-SV 12"
+        result = self.sut.import_list(CardGame.POKEMON, text)
+
+        self.assertEqual(
+            [(c.api_id, c.name, c.qty) for c in result.cards],
+            [("sv1-63", "Pikachu", 4), ("sv1-64", "Pikachu ex", 1)],
+        )
+        self.assertEqual(result.not_found, [])
+        self.assertEqual(
+            [call.args[1] for call in self.search.call_args_list],
+            ["Pikachu SVI 63", "Pikachu", "Pikachu ex PR-SV 12", "Pikachu ex"],
+        )
+
+    def test_the_whole_name_wins_when_it_finds_a_card(self):
+        """No second search when the name as written is a card"""
+        printed = _card("x-1", "Pikachu SVI 63", game=CardGame.POKEMON)
+        self.search.side_effect = lambda game, term: [printed, PIKACHU]
+
+        result = self.sut.import_list(CardGame.POKEMON, "Pikachu SVI 63")
+
+        self.assertEqual([c.api_id for c in result.cards], ["x-1"])
+        self.search.assert_called_once()
+
+    def test_the_bare_name_must_be_equal_too(self):
+        """Without the printing the name still has to be a card: "Pika" finds
+        nothing, and the line goes to notFound as it was written"""
+        result = self.sut.import_list(CardGame.POKEMON, "2 Pika SVI 63")
+
+        self.assertEqual(result.cards, [])
+        self.assertEqual(
+            [(line.line, line.name) for line in result.not_found], [(1, "Pika SVI 63")]
+        )
+
+    def test_a_name_with_no_printing_is_searched_once(self):
+        """A name that ends in no printing is not searched again"""
+        self.search.side_effect = lambda game, term: []
+
+        result = self.sut.import_list(CardGame.POKEMON, "Pikachu svi 63")
+
+        self.assertEqual(len(result.not_found), 1)
+        self.search.assert_called_once()
+
+    def test_the_bare_name_shares_the_search_of_the_same_name(self):
+        """"Pikachu SVI 63" and "Pikachu" in one list search "Pikachu" once,
+        and add up as the same card"""
+        result = self.sut.import_list(CardGame.POKEMON, "Pikachu SVI 63\n2 pikachu")
+
+        self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("sv1-63", 3)])
+        self.assertEqual(
+            [call.args[1] for call in self.search.call_args_list], ["Pikachu SVI 63", "Pikachu"]
+        )
