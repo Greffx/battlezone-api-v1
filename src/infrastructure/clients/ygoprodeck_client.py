@@ -40,7 +40,7 @@ def _get(url: str, **kwargs) -> requests.Response:
 
         _last_call[0] = time.monotonic()
 
-    return requests.get(url, **kwargs)
+    return requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs)
 
 
 def _translate(card: dict) -> dict:
@@ -96,7 +96,6 @@ class YgoprodeckClient:
             self._base_url,
             params=params,
             headers=HEADERS,
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
         # No card at all answers 400, which is an answer and not an outage.
@@ -135,7 +134,6 @@ class YgoprodeckClient:
                 self._base_url,
                 params={"id": ",".join(ids), "language": "pt"},
                 headers=HEADERS,
-                timeout=REQUEST_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
 
