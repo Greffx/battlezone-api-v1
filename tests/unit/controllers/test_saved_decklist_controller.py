@@ -219,7 +219,6 @@ class TestSavedDecklistController(ApiTestCase):
             ("post", URL, {"name": "Burn\u0000", "game": "magic"}),
             ("post", URL, {"name": "Bu\u001frn", "game": "magic"}),
             ("put", f"{URL}/7", {"name": "Bu\trn"}),
-
             ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "apiId": "8963\u00001139"}]}),
             ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "name": "Blue\nEyes"}]}),
             (

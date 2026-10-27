@@ -499,7 +499,6 @@ class TestCopyName(TestCase):
         self.assertEqual(copy_name(name, taken), "x" * 50 + " (cópia 2)")
         self.assertEqual(len(copy_name(name, taken)), 60)
 
-
     def test_the_cut_drops_the_space_it_ends_on(self):
         """Cut on a space, the copy has one space before the suffix, not two"""
         name = "a" * 51 + " " + "b" * 8

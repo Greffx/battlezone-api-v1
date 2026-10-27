@@ -183,6 +183,32 @@ class TestDecklistImportJson(TestCase):
                     (ctx.exception.reason, ctx.exception.line), ("import_bad_quantity", 2)
                 )
 
+    def test_a_count_of_too_many_digits_names_its_item(self):
+        """A qty of 5000 digits, either sign, is a count refused with its
+        item, not JSON that cannot be read; 999 and -999 are still read"""
+        message = "Item 2 has a count of more than 3 digits; a card takes 1 to 99."
+
+        for qty in ("9" * 5000, "-" + "9" * 5000, "1000"):
+            with self.subTest(digits=len(qty)):
+                text = '[{"name": "A"}, {"name": "B", "qty": ' + qty + "}]"
+
+                with self.assertRaises(ImportFormatError) as ctx:
+                    parse_import(text)
+
+                self.assertEqual(
+                    (ctx.exception.reason, ctx.exception.line, str(ctx.exception)),
+                    ("import_bad_quantity", 2, message),
+                )
+
+        for qty in ("999", "-999"):
+            with self.subTest(qty=qty):
+                with self.assertRaises(ImportFormatError) as ctx:
+                    parse_import('[{"name": "B", "qty": ' + qty + "}]")
+
+                self.assertEqual(
+                    str(ctx.exception), f"Line 1 asks for {qty} copies; a card takes 1 to 99."
+                )
+
     def test_shapes_that_are_not_a_list_of_cards(self):
         """Broken JSON, a bare value, an unknown key, a nameless item or an
         unknown section are refused as a bad format"""

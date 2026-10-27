@@ -44,6 +44,8 @@ _COMMENTS = ("#", "//")
 # More digits than this, past the zeros in front, is no count of copies, and
 # int() of a few thousand digits raises: refused as a count out of range.
 MAX_QTY_DIGITS = 3
+# A whole number of the JSON past MAX_QTY_DIGITS digits, read without int() of it.
+_HUGE = object()
 _APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
 _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
@@ -161,7 +163,7 @@ def parse_import(text: str) -> list[ImportLine]:
     """
     if text.lstrip().startswith(("[", "{")):
         try:
-            data = json.loads(text)
+            data = json.loads(text, parse_int=_json_int)
         # A JSON nested a thousand levels deep is no list of cards either.
         except (ValueError, RecursionError) as exc:
             raise ImportFormatError(
@@ -228,6 +230,12 @@ def _count(number: int, digits: str) -> int:
     return int(value)
 
 
+def _json_int(digits: str) -> Any:
+    """A whole number of the JSON; past MAX_QTY_DIGITS digits, the _HUGE
+    marker, so a count of thousands of digits is refused as a count."""
+    return int(digits) if len(digits.lstrip("-")) <= MAX_QTY_DIGITS else _HUGE
+
+
 def _split_lines(text: str) -> list[str]:
     """The lines of the text, broken only at the line breaks a text editor
     writes (\n, \r\n, \r): any other control character stays in its line,
@@ -276,6 +284,14 @@ def _json_item(position: int, item: Any, section: DecklistSection) -> ImportLine
         )
 
     qty = item.get("qty", 1)
+
+    if qty is _HUGE:
+        raise ImportFormatError(
+            f"Item {position} has a count of more than {MAX_QTY_DIGITS} digits; "
+            f"a card takes {MIN_QTY} to {MAX_QTY}.",
+            reason=BAD_QUANTITY_REASON,
+            line=position,
+        )
 
     # bool is an int to Python, and true is not a count.
     if isinstance(qty, bool) or not isinstance(qty, int):

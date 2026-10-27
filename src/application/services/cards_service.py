@@ -7,7 +7,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Optional
 
-
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card, fold
 from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON

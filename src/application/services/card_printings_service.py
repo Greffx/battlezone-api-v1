@@ -98,9 +98,11 @@ class CardPrintingsService:
     """Card printings service class
 
     The exact printing a line of an export names by the code of its edition
-    and its number. The cards found go to the card cache, which is read before
-    any API: a printing already there calls nothing. The database is used only
-    from the thread of the caller; the pools run HTTP calls alone.
+    and its number. The cards found go to the card cache. On Pokémon the
+    cache is read before any API: a printing already there calls nothing.
+    Magic asks Scryfall on every line (the cache is not read by set and
+    number). The database is used only from the thread of the caller; the
+    pools run HTTP calls alone.
     """
 
     def __init__(
