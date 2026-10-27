@@ -14,9 +14,6 @@ from application.domain.models.player import Player
 from application.domain.models.saved_decklist import SavedDecklist
 from application.domain.models.user import User
 from application.services.saved_decklists_service import (
-    DECKLIST_LIMIT_REACHED_REASON,
-    DECKLIST_NAME_TAKEN_REASON,
-    MAX_SAVED_DECKLISTS,
     SavedDecklistsService,
 )
 from utils.exceptions.common_exceptions import (
@@ -209,22 +206,21 @@ class TestSavedDecklistsService(TestCase):
         with self.assertRaises(ConflictException) as ctx:
             self.sut.create_my_decklist(USER, name="Dragões", game=CardGame.YUGIOH)
 
-        self.assertEqual(ctx.exception.reason, DECKLIST_NAME_TAKEN_REASON)
+        self.assertEqual(ctx.exception.reason, "decklist_name_taken")
         self.assertEqual(ctx.exception.status_code, 409)
 
     def test_create_stops_at_the_ceiling(self):
         """The 50th list is created, the 51st is 409 decklist_limit_reached"""
         self.repo.create.return_value = _decklist()
 
-        self.repo.count_by_player.return_value = MAX_SAVED_DECKLISTS - 1
+        self.repo.count_by_player.return_value = 49
         self.sut.create_my_decklist(USER, name="A", game=CardGame.MAGIC)
 
-        self.repo.count_by_player.return_value = MAX_SAVED_DECKLISTS
+        self.repo.count_by_player.return_value = 50
         with self.assertRaises(ConflictException) as ctx:
             self.sut.create_my_decklist(USER, name="B", game=CardGame.MAGIC)
 
-        self.assertEqual(MAX_SAVED_DECKLISTS, 50)
-        self.assertEqual(ctx.exception.reason, DECKLIST_LIMIT_REACHED_REASON)
+        self.assertEqual(ctx.exception.reason, "decklist_limit_reached")
         self.repo.count_by_player.assert_called_with(PLAYER.id)
         self.assertEqual(self.repo.create.call_count, 1)
 
@@ -274,16 +270,16 @@ class TestSavedDecklistsService(TestCase):
         """The copy obeys the ceiling and the unique name too"""
         self.repo.get.return_value = _decklist()
 
-        self.repo.count_by_player.return_value = MAX_SAVED_DECKLISTS
+        self.repo.count_by_player.return_value = 50
         with self.assertRaises(ConflictException) as ctx:
             self.sut.duplicate_my_decklist(USER, decklist_id=7)
-        self.assertEqual(ctx.exception.reason, DECKLIST_LIMIT_REACHED_REASON)
+        self.assertEqual(ctx.exception.reason, "decklist_limit_reached")
 
         self.repo.count_by_player.return_value = 3
         self.repo.create.side_effect = DuplicateRecordException("taken")
         with self.assertRaises(ConflictException) as ctx:
             self.sut.duplicate_my_decklist(USER, decklist_id=7)
-        self.assertEqual(ctx.exception.reason, DECKLIST_NAME_TAKEN_REASON)
+        self.assertEqual(ctx.exception.reason, "decklist_name_taken")
 
     # --- save ---------------------------------------------------------------
 
@@ -378,6 +374,33 @@ class TestSavedDecklistsService(TestCase):
         self.assertEqual(self.repo.update.call_count, 2)
         self.assertIsNone(self.repo.update.call_args.args[0].client_saved_at)
 
+    def test_a_rename_between_two_saves_keeps_the_older_one_refused(self):
+        """Cards at savedAt 2000, then only a name, then cards at 1999: the
+        rename writes no stamp (the stored 2000 stays), and the 1999 save is
+        dropped with the cards of 2000 kept"""
+        first = [_card("1", qty=3)]
+        self.repo.get.return_value = _decklist(cards=[], client_saved_at=None)
+        self.repo.update.side_effect = lambda decklist: decklist
+
+        self.sut.save_my_decklist(USER, decklist_id=7, cards=first, saved_at=2000)
+        self.assertEqual(self.repo.update.call_args.args[0].client_saved_at, 2000)
+
+        # What the database holds after the first save.
+        self.repo.get.return_value = _decklist(cards=first, client_saved_at=2000)
+        self.sut.save_my_decklist(USER, decklist_id=7, name="Renomeada")
+        self.assertIsNone(self.repo.update.call_args.args[0].client_saved_at)
+
+        # The update keeps the stored stamp when it gets none.
+        self.repo.get.return_value = _decklist(
+            cards=first, name="Renomeada", client_saved_at=2000
+        )
+        result = self.sut.save_my_decklist(
+            USER, decklist_id=7, cards=[_card("2")], saved_at=1999
+        )
+
+        self.assertEqual(self.repo.update.call_count, 2)
+        self.assertEqual((result.cards, result.name), (first, "Renomeada"))
+
     def test_save_refuses_a_section_the_game_has_not(self):
         """Pokémon has only a Main: a side card is a 422 and nothing is written;
         Yu-Gi-Oh! takes its Extra"""
@@ -415,7 +438,7 @@ class TestSavedDecklistsService(TestCase):
         with self.assertRaises(ConflictException) as ctx:
             self.sut.save_my_decklist(USER, decklist_id=7, name="Outra")
 
-        self.assertEqual(ctx.exception.reason, DECKLIST_NAME_TAKEN_REASON)
+        self.assertEqual(ctx.exception.reason, "decklist_name_taken")
         self.repo.release.assert_called_once()
 
     # --- delete -------------------------------------------------------------

@@ -187,6 +187,47 @@ class TestSavedDecklistE2E(E2ETestCase):
             self.client.get(path, headers=self.player).status_code, 404
         )
 
+    def test_a_rename_keeps_the_stamp_of_the_last_save(self):
+        """Cards at savedAt 2000, a rename with no savedAt, then cards at 1999:
+        the last one is refused and the cards of 2000 stay"""
+        created = self._create("Carimbo")
+        path = f"{URL}/{created["id"]}"
+        first = [_card("1", qty=3)]
+
+        saved = self.client.put(
+            path, json={"cards": first, "savedAt": 2000}, headers=self.player
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+
+        renamed = self.client.put(
+            path, json={"name": NAME_PREFIX + "Carimbo novo"}, headers=self.player
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+
+        older = self.client.put(
+            path, json={"cards": [_card("2")], "savedAt": 1999}, headers=self.player
+        )
+        self.assertEqual(older.status_code, 200, older.text)
+        self.assertEqual(older.json()["cards"], first)
+        self.assertEqual(
+            self.client.get(path, headers=self.player).json()["cards"], first
+        )
+
+    def test_the_game_filter_lists_only_that_game(self):
+        """Two lists of two games: ?game= brings only the one of the game"""
+        magic = self._create("Filtro", "magic", headers=self.stranger)
+        lorcana = self._create("Filtro", "lorcana", headers=self.stranger)
+
+        def ids(query: str) -> list:
+            response = self.client.get(f"{URL}{query}", headers=self.stranger)
+            self.assertEqual(response.status_code, 200, response.text)
+            return [item["id"] for item in response.json()]
+
+        self.assertEqual(ids("?game=magic"), [magic["id"]])
+        self.assertEqual(ids("?game=lorcana"), [lorcana["id"]])
+        self.assertEqual(ids("?game=pokemon"), [])
+        self.assertEqual(sorted(ids("")), sorted([magic["id"], lorcana["id"]]))
+
     def test_name_taken_in_the_game_and_free_in_another(self):
         """The same name twice in a game is 409; in another game it is fine"""
         self._create("Repetido", "magic")

@@ -244,3 +244,23 @@ class TestSavedDecklistsRepository(RepositoryTestCase):
 
         self.assertIn("WHERE player_id = %(player_id)s", LIST_SAVED_DECKLISTS_BY_PLAYER)
         self.assertIn("WHERE player_id = %(player_id)s", COUNT_SAVED_DECKLISTS_BY_PLAYER)
+
+    def test_update_without_a_stamp_keeps_the_stored_one(self):
+        """A rename carries no savedAt: the update keeps the stamp already
+        stored, so an older save of cards after it is still refused"""
+        self._cursor_mock.fetchone.return_value = ROW
+
+        self.sut.update(_decklist(name="Só o nome", client_saved_at=None))
+
+        [params] = self._executed(UPDATE_SAVED_DECKLIST)
+        self.assertIsNone(params["client_saved_at"])
+        self.assertIn(
+            "client_saved_at = COALESCE(%(client_saved_at)s, client_saved_at)",
+            UPDATE_SAVED_DECKLIST,
+        )
+
+    def test_the_list_filters_by_game_in_the_query(self):
+        """The game reaches the WHERE of the list, and null lists every game"""
+        self.assertIn(
+            "AND (%(game)s::VARCHAR IS NULL OR game = %(game)s)", LIST_SAVED_DECKLISTS_BY_PLAYER
+        )

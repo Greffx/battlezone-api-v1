@@ -6,6 +6,8 @@ what each API answered on 23/10/2026, plus one bad card each that has to be
 skipped without taking the others down.
 """
 
+import threading
+import time
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +21,7 @@ from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient, thumbnail
 from infrastructure.clients.scryfall_client import ScryfallClient
 from infrastructure.clients.tcgdex_client import TcgdexClient
-from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
+from infrastructure.clients.ygoprodeck_client import MIN_INTERVAL_SECONDS, YgoprodeckClient
 
 
 def _response(status_code: int, payload=None) -> MagicMock:
@@ -762,7 +764,8 @@ class TestYgoprodeckPace(TestCase):
     @patch("infrastructure.clients.ygoprodeck_client.time.monotonic")
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_back_to_back_calls_wait_out_the_interval(self, mock_get, mock_clock, mock_sleep):
-        """A call 0.03 s after the last one sleeps the 0.07 s left; one after the interval does not sleep"""
+        """A call 0.03 s after the last one sleeps the 0.07 s left; one after
+        the interval does not sleep"""
         mock_get.return_value = _response(400)
         # Each call reads the clock twice: to measure the wait, then to stamp itself.
         mock_clock.side_effect = [1000.0, 1000.0, 1000.03, 1000.1, 1000.5, 1000.5]
@@ -773,3 +776,45 @@ class TestYgoprodeckPace(TestCase):
         self.assertEqual(mock_get.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 1)
         self.assertAlmostEqual(mock_sleep.call_args.args[0], 0.07)
+
+    @patch("infrastructure.clients.ygoprodeck_client._last_call", [0.0])
+    @patch("infrastructure.clients.ygoprodeck_client.requests.get")
+    def test_two_threads_at_once_keep_the_interval(self, mock_get):
+        """Two searches started together from two threads are spaced too: the
+        wait is measured and stamped under one lock"""
+        real_clock = time.monotonic
+        started = []
+
+        def slow_clock() -> float:
+            # A slow clock read hands the other thread the turn mid-measure,
+            # which is where two unlocked calls would both see no wait.
+            moment = real_clock()
+            time.sleep(0.02)
+            return moment
+
+        def answer(*_, **__):
+            started.append(real_clock())
+            return _response(400)
+
+        mock_get.side_effect = answer
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def search():
+            try:
+                barrier.wait()
+                YgoprodeckClient().search("dark")
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                errors.append(exc)
+
+        with patch("infrastructure.clients.ygoprodeck_client.time.monotonic", slow_clock):
+            threads = [threading.Thread(target=search) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(started), 2)
+        first, second = sorted(started)
+        self.assertGreaterEqual(second - first, MIN_INTERVAL_SECONDS - 0.005)
