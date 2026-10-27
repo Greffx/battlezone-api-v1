@@ -327,16 +327,27 @@ class TestPokemonPrintings(TestCase):
         self.assertEqual(set(stored), {"NEW", "OLD"})
 
     def test_a_promo_code_of_tcg_live_becomes_the_one_of_tcgdex(self):
-        """PR-SV is SVP on TCGdex: Mew ex PR-SV 53 is svp-053"""
-        svp = CardSet(game=POKEMON, code="SVP", api_set_id="svp", name="SVP Black Star Promos")
-        self.sets_repo.get.side_effect = lambda game, code: svp if code == "SVP" else None
-        self._cards_by_id({("svp-053", "en"): _card("svp-053", "Mew ex")})
+        """Each promo code of TCG Live is the one of TCGdex: Mew ex PR-SV 53 is
+        svp-053, and so on for SM, XY and BW"""
+        for live, tcgdex, set_id in (
+            ("PR-SV", "SVP", "svp"),
+            ("PR-SM", "SMP", "smp"),
+            ("PR-XY", "XYP", "xyp"),
+            ("PR-BLW", "BWP", "bwp"),
+        ):
+            with self.subTest(live=live):
+                self.sets_repo.reset_mock()
+                promos = CardSet(game=POKEMON, code=tcgdex, api_set_id=set_id, name=tcgdex)
+                self.sets_repo.get.side_effect = (
+                    lambda game, code, promos=promos: promos if code == promos.code else None
+                )
+                self._cards_by_id({(f"{set_id}-053", "en"): _card(f"{set_id}-053", "Mew ex")})
 
-        card = self.sut.find(POKEMON, Printing(name="Mew ex", code="PR-SV", number="53"))
+                card = self.sut.find(POKEMON, Printing(name="Mew ex", code=live, number="53"))
 
-        self.assertEqual(card.api_id, "svp-053")
-        self.sets_repo.get.assert_called_once_with(POKEMON, "SVP")
-        self.tcgdex.list_set_ids.assert_not_called()
+                self.assertEqual(card.api_id, f"{set_id}-053")
+                self.sets_repo.get.assert_called_once_with(POKEMON, tcgdex)
+                self.tcgdex.list_set_ids.assert_not_called()
 
     def test_an_edition_already_stored_is_not_opened_again(self):
         """The editions the table holds are skipped, even the newest"""
