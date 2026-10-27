@@ -10,6 +10,7 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
+    API_ERRORS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
@@ -17,9 +18,6 @@ from infrastructure.clients.card_results import (
 )
 
 logger = logging.getLogger(__name__)
-
-# A body of the wrong shape is a failed answer as much as a 500 is.
-_ANSWER_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 
 # Half of the 20 per second that gets the server blocked for an hour: an import
 # of many new names makes three calls per name, one right after the other.
@@ -130,6 +128,6 @@ class YgoprodeckClient:
             response.raise_for_status()
 
             return {str(card["id"]): card["name"] for card in response.json()["data"]}
-        except _ANSWER_ERRORS as exc:
+        except API_ERRORS as exc:
             logger.info("Portuguese names of %d cards not found: %s", len(ids), exc)
             return {}

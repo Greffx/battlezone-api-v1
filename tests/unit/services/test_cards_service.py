@@ -586,6 +586,11 @@ class TestCardsServiceInPortuguese(TestCase):
 class TestNormalizeTerm(TestCase):
     """Test normalize_term"""
 
+    def test_normalize_term_cuts_after_lowering(self):
+        """"İ" lowers to two characters: 60 of them are still 60 at most"""
+        self.assertEqual(len(normalize_term("\u0130" * 60)), 60)
+        self.assertEqual(normalize_term("  " + "A" * 70 + "  "), "a" * 60)
+
     def test_normalize_term(self):
         """Lower case and no spaces at the ends; the inner spaces stay"""
         self.assertEqual(normalize_term("  Dark  Magician\t"), "dark  magician")

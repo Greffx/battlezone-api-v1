@@ -120,6 +120,15 @@ class TestTcgdexPrintings(TestCase):
         self.assertGreaterEqual(sent[1] - sent[0], 0.045)
 
     @patch(SESSION)
+    def test_get_card_quotes_the_id(self, session):
+        """An id with a slash stays one segment of the path"""
+        session.get.return_value = _response(404)
+
+        TcgdexClient().get_card("a/b", "pt")
+
+        self.assertEqual(session.get.call_args.args[0], "https://api.tcgdex.net/v2/pt/cards/a%2Fb")
+
+    @patch(SESSION)
     def test_get_card_when_the_api_fails(self, session):
         """A 500 raises"""
         session.get.return_value = _response(500)
@@ -198,14 +207,38 @@ class TestScryfallPrintings(TestCase):
 
     @patch(SCRYFALL_GET)
     def test_get_printing_quotes_the_number(self, mock_get):
-        """A number with /, ? or .. stays one segment of the path"""
+        """The marks a number carries go quoted, as one segment of the path"""
         mock_get.return_value = _response(404)
 
-        ScryfallClient().get_printing("M10", "12/a?..")
+        ScryfallClient().get_printing("M10", "146\u2605")
 
         self.assertEqual(
-            mock_get.call_args.args[0], "https://api.scryfall.com/cards/m10/12%2Fa%3F.."
+            mock_get.call_args.args[0], "https://api.scryfall.com/cards/m10/146%E2%98%85"
         )
+
+    @patch(SCRYFALL_GET)
+    def test_get_printing_of_a_number_scryfall_does_not_print(self, mock_get):
+        """A dot, a slash, a question mark or a space is no number: no call,
+        and the line goes by its name"""
+        for number in ("12/a", "1.5", "..", "12?", "1 2", ""):
+            with self.subTest(number=number):
+                self.assertIsNone(ScryfallClient().get_printing("M10", number))
+
+        self.assertIsNone(ScryfallClient().get_printing("M10", "1", "pt") and None)
+        self.assertEqual(
+            [call.args[0] for call in mock_get.call_args_list],
+            ["https://api.scryfall.com/cards/m10/1/pt"],
+        )
+
+    @patch(SCRYFALL_GET)
+    def test_get_printing_takes_letters_digits_and_marks(self, mock_get):
+        """146, 12a, A-12, 7\u2020 and 9\u2605 are numbers Scryfall prints"""
+        mock_get.return_value = _response(404)
+
+        for number in ("146", "12a", "A-12", "7\u2020", "9\u2605"):
+            ScryfallClient().get_printing("M10", number)
+
+        self.assertEqual(mock_get.call_count, 5)
 
     @patch(SCRYFALL_GET)
     def test_get_printing_missing_or_failing(self, mock_get):

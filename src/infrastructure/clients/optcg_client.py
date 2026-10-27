@@ -11,8 +11,15 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    Pace,
     to_cards,
 )
+
+# OPTCG publishes no limit; 10 calls a second is a polite pace, and an
+# import asks one name after the other.
+# shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
+MIN_INTERVAL_SECONDS = 0.1
+_PACE = Pace(MIN_INTERVAL_SECONDS)
 
 # optcgapi.com splits the catalog in three lists, and each one searches by
 # name: there is no need to download the whole catalog.
@@ -72,6 +79,7 @@ class OptcgClient:
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
+        _PACE.wait()
         response = requests.get(
             f"{self._base_url}/{catalog}/filtered/",
             params={"card_name": query},

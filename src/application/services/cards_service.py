@@ -64,9 +64,12 @@ IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
 # by its first 60, which still finds it, since the search is by "contains".
 MAX_TERM_LENGTH = 60
 
+# The fewest characters a search takes, as the search route asks: an imported
+# name shorter than this is no card name, and is not searched at all.
+MIN_TERM_LENGTH = 3
+
 # The languages of a term are asked of the API at once: two at most.
 API_WORKERS = 2
-
 
 
 def same_card(game: CardGame, card: Card) -> str:
@@ -98,7 +101,8 @@ def normalize_term(query: str) -> str:
     Returns:
         str: term as it is remembered
     """
-    return query.strip().lower()
+    # Cut after lower(): "İ" lowers to two characters, and the column holds 60.
+    return query.strip().lower()[:MAX_TERM_LENGTH]
 
 
 class CardsService:
@@ -306,7 +310,8 @@ class CardsService:
             BadGatewayException: 502 `card_api_unavailable` when the API of the
                 game failed for a name never searched
         """
-        if len(text.encode("utf-8")) > MAX_IMPORT_BYTES:
+        # surrogatepass: a lone surrogate is refused by the parser, with its line.
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_IMPORT_BYTES:
             raise UnprocessableException(
                 f"An import takes at most {MAX_IMPORT_BYTES} bytes of text.",
                 reason=IMPORT_TEXT_TOO_LONG_REASON,
@@ -425,8 +430,11 @@ class CardsService:
         """
         key = fold(name)
 
+        if len(name.strip()) < MIN_TERM_LENGTH:
+            return None
+
         if key not in found:
-            cards = self.search(game, name[:MAX_TERM_LENGTH])
+            cards = self.search(game, name)
             found[key] = next((card for card in cards if card.is_named(name)), None)
 
         return found[key]

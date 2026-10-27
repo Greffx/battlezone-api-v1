@@ -480,3 +480,48 @@ class TestImportRefusals(TestCase):
             _read("4\tDreepy\r\n3 x\tDrakloak\r2 Dragapult ex"),
             [(1, "Dreepy", 4, MAIN), (2, "Drakloak", 3, MAIN), (3, "Dragapult ex", 2, MAIN)],
         )
+
+
+class TestImportOfEmenda7(TestCase):
+    """Tabs inside names, lone surrogates and counts of a thousand digits"""
+
+    def test_a_tab_anywhere_is_a_space(self):
+        """Between count and name, inside the name, before the printing"""
+        self.assertEqual(
+            _read("1 Dragapult\tex\n4\tDreepy\tTWM\t128\n3 Dark\tMagician"),
+            [
+                (1, "Dragapult ex", 1, MAIN),
+                (2, "Dreepy TWM 128", 4, MAIN),
+                (3, "Dark Magician", 3, MAIN),
+            ],
+        )
+        self.assertEqual(_read('["Dark\\tMagician"]'), [(1, "Dark Magician", 1, MAIN)])
+
+    def test_a_lone_surrogate_is_refused_with_its_line(self):
+        """In the text or in a JSON name, a lone surrogate is a bad format"""
+        for text, line in (
+            ("4 Dreepy\n4 Drak\ud800loak", 2),
+            ('["Dreepy", "Drak\\udc00loak"]', 2),
+        ):
+            with self.subTest(line=line):
+                with self.assertRaises(ImportFormatError) as ctx:
+                    parse_import(text)
+
+                self.assertEqual(
+                    (ctx.exception.reason, ctx.exception.line), ("import_bad_format", line)
+                )
+
+    def test_a_count_of_too_many_digits_is_out_of_range(self):
+        """5000 nines is a count out of 1-99 on its line, not a 500; 099 is 99"""
+        self.assertEqual(_read("099 Dreepy"), [(1, "Dreepy", 99, MAIN)])
+
+        for text in ("9" * 5000 + " Dreepy", "# x\n1000 Dreepy"):
+            with self.subTest(digits=len(text.split()[0])):
+                with self.assertRaises(ImportFormatError) as ctx:
+                    parse_import(text)
+
+                self.assertEqual(ctx.exception.reason, "import_bad_quantity")
+
+        with self.assertRaises(ImportFormatError) as ctx:
+            parse_import("1 A\n" + "9" * 5000 + " Dreepy")
+        self.assertEqual(ctx.exception.line, 2)

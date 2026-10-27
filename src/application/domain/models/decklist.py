@@ -2,6 +2,7 @@
 @module: decklist domain
 """
 
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -9,6 +10,13 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from application.domain.enums.decklist_section import DecklistSection
+
+
+# What no name, id or address of a card holds: the C0 control characters,
+# which a NUL among them breaks the database with, and the lone surrogates,
+# which cannot be written as UTF-8 at all. The one rule of the border and of
+# the import.
+FORBIDDEN_CHARACTERS = re.compile("[\x00-\x1f\ud800-\udfff]")
 
 
 class DecklistCard(BaseModel):

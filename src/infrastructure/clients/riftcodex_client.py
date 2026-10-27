@@ -11,8 +11,15 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    Pace,
     to_cards,
 )
+
+# Riftcodex publishes no limit; 10 calls a second is a polite pace, and an
+# import asks one name after the other.
+# shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
+MIN_INTERVAL_SECONDS = 0.1
+_PACE = Pace(MIN_INTERVAL_SECONDS)
 
 
 def thumbnail(url: str) -> str:
@@ -61,6 +68,7 @@ class RiftcodexClient:
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
+        _PACE.wait()
         response = requests.get(
             self._base_url,
             params={"fuzzy": query},

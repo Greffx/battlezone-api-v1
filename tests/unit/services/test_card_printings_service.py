@@ -203,6 +203,10 @@ class TestPokemonPrintings(TestCase):
 
         self.assertEqual(card.api_id, "mee-002")
         self.tcgdex.get_set.assert_called_once_with("mee")
+        # The padded number held another card: the number as printed is not asked.
+        self.assertEqual(
+            {call.args[0] for call in self.tcgdex.get_card.call_args_list}, {"mee-010", "mee-002"}
+        )
 
     def test_an_opened_edition_skips_the_numbers_it_has_not(self):
         """With the edition already opened, a number it has not is not asked"""
@@ -419,6 +423,49 @@ class TestPokemonPrintings(TestCase):
         self.assertEqual(self.tcgdex.get_card.call_count, 2)
         self.assertIn("mee-002", card_printings_service.UNUSABLE_PRINTINGS)
         self.cards_repo.save_cards.assert_not_called()
+
+    def test_a_code_in_lower_case_is_stored_in_capitals(self):
+        """TCGdex writing "mee" still finds MEE"""
+        stored = {}
+        self.sets_repo.save.side_effect = lambda sets: stored.update({s.code: s for s in sets})
+        self.sets_repo.get.side_effect = lambda game, code: stored.get(code)
+        self.sets_repo.list_api_set_ids.return_value = set()
+        self.tcgdex.list_set_ids.return_value = ["mee"]
+        self.tcgdex.get_set.return_value = TcgdexSet(id="mee", name="MEE", code="mee", cards=FIRE)
+        self._cards_by_id({("mee-002", "en"): _card("mee-002", "Fire Energy")})
+
+        card = self.sut.find(POKEMON, Printing(name="Fire Energy", code="MEE", number="2"))
+
+        self.assertEqual(card.api_id, "mee-002")
+        self.assertEqual(set(stored), {"MEE"})
+
+    def test_the_cache_comes_before_the_memory_of_unusable_printings(self):
+        """A printing stored since it was found unusable is answered from the cache"""
+        stored = _card("sv06-128", "Dreepy")
+        card_printings_service.UNUSABLE_PRINTINGS.add("sv06-128")
+        self.cards_repo.get.return_value = stored
+
+        self.assertEqual(
+            self.sut.find(POKEMON, Printing(name="Dreepy", code="TWM", number="128")), stored
+        )
+
+    def test_a_good_printing_is_not_remembered_as_unusable(self):
+        """Only a printing with no use goes to the memory"""
+        self._cards_by_id({("sv06-128", "en"): _card("sv06-128", "Dreepy")})
+
+        self.sut.find(POKEMON, Printing(name="Dreepy", code="TWM", number="128"))
+
+        self.assertNotIn("sv06-128", card_printings_service.UNUSABLE_PRINTINGS)
+
+    def test_the_memory_of_unusable_printings_has_a_ceiling(self):
+        """Past the ceiling it is emptied before the new one goes in"""
+        card_printings_service.UNUSABLE_PRINTINGS.update(f"x-{n}" for n in range(1000))
+        self._cards_by_id({})
+        self.tcgdex.get_set.return_value = None
+
+        self.sut.find(POKEMON, Printing(name="Dreepy", code="TWM", number="128"))
+
+        self.assertEqual(card_printings_service.UNUSABLE_PRINTINGS, {"sv06-128"})
 
     def test_a_failed_api_is_none_so_the_name_path_runs(self):
         """TCGdex down: no printing, no error"""

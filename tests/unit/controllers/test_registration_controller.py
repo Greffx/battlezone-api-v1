@@ -391,6 +391,16 @@ class TestRegistrationController(ApiTestCase):
                 self.assertEqual(response.status_code, 422)
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
+        # A lone surrogate, as a client escapes it in the JSON.
+        surrogate = self.client.put(
+            DECKLIST_URL,
+            content=(
+                b'{"cards": [{"apiId": "1", "name": "Blue\\ud800Eyes", '
+                b'"imageUrl": "https://a.com/a.jpg", "section": "main", "qty": 1}]}'
+            ),
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(surrogate.status_code, 422, surrogate.text)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")

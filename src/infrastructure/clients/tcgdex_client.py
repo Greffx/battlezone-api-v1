@@ -31,7 +31,8 @@ _SESSION = requests.Session()
 # TCGdex publishes no limit; 20 calls a second keeps an import of a whole
 # list from hammering it, with English and Portuguese asked at once.
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
-_PACE = Pace(0.05)
+MIN_INTERVAL_SECONDS = 0.05
+_PACE = Pace(MIN_INTERVAL_SECONDS)
 
 
 def _send(method: str, url: str, **kwargs) -> requests.Response:

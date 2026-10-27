@@ -2,12 +2,16 @@
 @module: entrypoint
 """
 
+import json
 import logging
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from api.controllers.auth_controller import auth_controller
 from api.controllers.card_controller import card_controller
@@ -79,6 +83,26 @@ def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
             HTTPStatus.INTERNAL_SERVER_ERROR, "Internal error"
         ).model_dump(by_alias=True),
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> Response:
+    """The 422 of FastAPI, written in ASCII when it cannot be written in UTF-8
+
+    The refusal echoes the value refused, and a lone surrogate (`\\ud800`) in a
+    body cannot be encoded as UTF-8: the answer would turn into a 500.
+    Escaped, it is the same JSON.
+    """
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        return Response(
+            json.dumps({"detail": jsonable_encoder(exc.errors())}),
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            media_type="application/json",
+        )
 
 
 @app.exception_handler(BaseApiException)

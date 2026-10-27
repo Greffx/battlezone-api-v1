@@ -2,6 +2,7 @@
 @module: scryfall client
 """
 
+import re
 from http import HTTPStatus
 from typing import Optional
 from urllib.parse import quote
@@ -23,6 +24,9 @@ _ACCEPT = {"Accept": "application/json", **HEADERS}
 # printing per line, in quick sequence.
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 _PACE = Pace(0.1)
+# A collector number of Scryfall: letters, digits, and the ★, † and - some
+# carry. A dot or a slash would turn into another path once normalized.
+_NUMBER = re.compile("[A-Za-z0-9\u2605\u2020-]+")
 
 
 def _get(url: str, **kwargs) -> requests.Response:
@@ -109,10 +113,14 @@ class ScryfallClient:
             number (str): collector number in the set
             lang (str): "en", or "pt" for the Portuguese printing of it
         Returns:
-            Optional[Card]: the printing, None when there is none in that language
+            Optional[Card]: the printing, None when there is none in that
+                language or the number is not one Scryfall prints
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
+        if not _NUMBER.fullmatch(number):
+            return None
+
         path = f"{API_URL}/cards/{quote(code.lower(), safe="")}/{quote(number, safe="")}"
         response = _get(path if lang == "en" else f"{path}/{lang}")
 

@@ -218,6 +218,7 @@ class TestSavedDecklistController(ApiTestCase):
             ("post", URL, {"name": "Burn\u0000", "game": "magic"}),
             ("post", URL, {"name": "Bu\u001frn", "game": "magic"}),
             ("put", f"{URL}/7", {"name": "Bu\trn"}),
+
             ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "apiId": "8963\u00001139"}]}),
             ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "name": "Blue\nEyes"}]}),
             (
@@ -230,6 +231,30 @@ class TestSavedDecklistController(ApiTestCase):
                 response = getattr(self.client, method)(path, json=body)
 
                 self.assertEqual(response.status_code, 422, response.text)
+
+        mock_service_cls.assert_not_called()
+
+    @patch(SERVICE)
+    def test_lone_surrogates_are_a_422_not_a_500(self, mock_service_cls):
+        """A lone surrogate, escaped in the JSON the way a client sends it, is
+        refused in the name and in a card, and the refusal itself is written"""
+        card = (
+            '{"apiId": "1", "name": "Blue\\udfffEyes", "imageUrl": "https://a.com/a.jpg", '
+            '"section": "main", "qty": 1}'
+        )
+
+        for method, path, body in (
+            ("post", URL, '{"name": "Burn\\ud800", "game": "magic"}'),
+            ("put", f"{URL}/7", '{"name": "\\udc00"}'),
+            ("put", f"{URL}/7", '{"cards": [' + card + "]}"),
+        ):
+            with self.subTest(body=body):
+                response = getattr(self.client, method)(
+                    path, content=body.encode(), headers={"content-type": "application/json"}
+                )
+
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn("detail", response.json())
 
         mock_service_cls.assert_not_called()
 

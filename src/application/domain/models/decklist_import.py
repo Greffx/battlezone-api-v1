@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import fold
-from application.domain.models.decklist import DecklistCard
+from application.domain.models.decklist import FORBIDDEN_CHARACTERS, DecklistCard
 
 MAIN = DecklistSection.MAIN
 EXTRA = DecklistSection.EXTRA
@@ -41,9 +41,9 @@ SECTION_NAMES = {
 }
 
 _COMMENTS = ("#", "//")
-# The C0 control characters: no card name holds one, and a NUL breaks the
-# database. In the text, the tab is spacing and the line breaks split it.
-_CONTROL = re.compile(r"[\x00-\x1f]")
+# More digits than this is no count of copies, and int() of a few thousand
+# digits raises: the line is refused as a count out of range instead.
+MAX_QTY_DIGITS = 3
 _APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
 _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
@@ -179,12 +179,16 @@ def _parse_lines(text: str) -> list[ImportLine]:
     section = MAIN
 
     for number, raw in enumerate(_split_lines(text), start=1):
-        if _CONTROL.search(raw.replace("\t", " ")):
+        # In the text the tab is spacing, between the count and the name or
+        # inside the name; every other forbidden character is refused.
+        content = raw.replace("\t", " ")
+
+        if FORBIDDEN_CHARACTERS.search(content):
             raise ImportFormatError(
                 f"Line {number} has a control character.", reason=BAD_FORMAT_REASON, line=number
             )
 
-        content = raw.strip()
+        content = content.strip()
 
         if not content or content.startswith(_COMMENTS):
             continue
@@ -201,10 +205,16 @@ def _parse_lines(text: str) -> list[ImportLine]:
             continue
 
         counted = _COUNTED.fullmatch(content)
-        qty, name = (int(counted[1]), counted[2]) if counted else (1, content)
+        qty, name = (_count(counted[1]), counted[2]) if counted else (1, content)
         lines.append(_line(number, name, qty, section))
 
     return lines
+
+
+def _count(digits: str) -> int:
+    """The copies a line asks for; past MAX_QTY_DIGITS digits, one over the
+    ceiling, refused as such by _line."""
+    return int(digits) if len(digits) <= MAX_QTY_DIGITS else MAX_QTY + 1
 
 
 def _split_lines(text: str) -> list[str]:
@@ -284,7 +294,7 @@ def _line(number: int, name: str, qty: int, section: DecklistSection) -> ImportL
             f"Item {number} has no card name.", reason=BAD_FORMAT_REASON, line=number
         )
 
-    if _CONTROL.search(name):
+    if FORBIDDEN_CHARACTERS.search(name.replace("\t", " ")):
         raise ImportFormatError(
             f"Item {number} has a control character.", reason=BAD_FORMAT_REASON, line=number
         )

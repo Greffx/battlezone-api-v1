@@ -46,6 +46,9 @@ LIVE_CODES = {
 # language, or no picture in either (the energies of MEE). Not asked again in
 # this process. shortcut: kept in memory like the editions, lost on a restart.
 UNUSABLE_PRINTINGS: set[str] = set()
+# shortcut: emptied whole past this, so made-up numbers cannot grow it without
+# end; an LRU if the energies of MEE ever get asked again too often.
+MAX_UNUSABLE_PRINTINGS = 1000
 
 
 def tcgdex_numbers(number: str) -> list[str]:
@@ -232,6 +235,9 @@ class CardPrintingsService:
         card = joined(english.result(), portuguese.result())
 
         if not card:
+            if len(UNUSABLE_PRINTINGS) >= MAX_UNUSABLE_PRINTINGS:
+                UNUSABLE_PRINTINGS.clear()
+
             UNUSABLE_PRINTINGS.add(card_id)
 
         return self._store(CardGame.POKEMON, card)

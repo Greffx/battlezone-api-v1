@@ -2,7 +2,6 @@
 @module: decklist request schemas
 """
 
-import re
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, Field, model_validator
@@ -10,6 +9,7 @@ from pydantic import AfterValidator, Field, model_validator
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.decklist import FORBIDDEN_CHARACTERS
 from application.services.card_images_service import local_url
 
 # The largest integer a browser number holds exactly: Date.now() never comes
@@ -21,12 +21,9 @@ MAX_SAVED_AT = 2**53
 # it with the per-game limits when the format validation arrives.
 MAX_DECKLIST_ITEMS = 200
 
-_CONTROL = re.compile(r"[\x00-\x1f]")
-
-
 def refuse_control(value: str) -> str:
-    """Refuse a text holding a C0 control character, the tab included: no
-    name or address has one, and a NUL breaks the database.
+    """Refuse a text holding a C0 control character, the tab included, or a
+    lone surrogate (see FORBIDDEN_CHARACTERS).
 
     Args:
         value (str): text as it came
@@ -35,8 +32,8 @@ def refuse_control(value: str) -> str:
     Raises:
         ValueError: it holds a control character
     """
-    if _CONTROL.search(value):
-        raise ValueError("The text has a control character.")
+    if FORBIDDEN_CHARACTERS.search(value):
+        raise ValueError("The text has a control character or a lone surrogate.")
 
     return value
 

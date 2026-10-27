@@ -122,7 +122,7 @@ class TestCardsImport(TestCase):
             [call.args for call in self.search.call_args_list],
             [
                 (CardGame.YUGIOH, "Kuriboh"),
-                (CardGame.YUGIOH, "A" * 60),
+                (CardGame.YUGIOH, "A" * 70),
                 (CardGame.YUGIOH, "Mago Negro"),
             ],
         )
@@ -245,6 +245,27 @@ class TestCardsImport(TestCase):
                 self.assertEqual(ctx.exception.details, details)
 
         self.search.assert_not_called()
+
+    def test_a_name_shorter_than_three_letters_is_not_searched(self):
+        """"Io" and "x" go to notFound with no search; "Mew" is searched"""
+        self.search.return_value = []
+
+        _, not_found = self._import("Io\n2 x\nMew")
+
+        self.assertEqual(not_found, [(1, "Io"), (2, "x"), (3, "Mew")])
+        self.assertEqual([call.args[1] for call in self.search.call_args_list], ["Mew"])
+
+    def test_a_lone_surrogate_or_a_huge_count_is_a_422(self):
+        """Never a 500: the size check counts a lone surrogate, the parser refuses it"""
+        for text, reason in (
+            ("4 Kuriboh\n1 Kuri\ud800boh", "import_bad_format"),
+            ("9" * 5000 + " Kuriboh", "import_bad_quantity"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(UnprocessableException) as ctx:
+                    self.sut.import_list(CardGame.YUGIOH, text)
+
+                self.assertEqual(ctx.exception.reason, reason)
 
     def test_the_api_down_is_not_a_card_not_found(self):
         """The 502 of the search reaches the caller; no line is called not found"""

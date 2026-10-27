@@ -821,3 +821,53 @@ class TestYgoprodeckPace(TestCase):
         self.assertEqual(len(started), 2)
         first, second = sorted(started)
         self.assertGreaterEqual(second - first, MIN_INTERVAL_SECONDS - 0.005)
+
+
+class TestRealPaces(TestCase):
+    """The pace of each client as it ships, not one swapped in by the test:
+    two calls in a row leave the API at least the interval apart"""
+
+    def _gap(self, target: str, call, answer) -> float:
+        """Seconds between two calls in a row, as the HTTP mock saw them."""
+        sent = []
+
+        def record(*_, **__):
+            sent.append(time.monotonic())
+            return answer
+
+        with patch(target, side_effect=record):
+            call()
+            call()
+
+        return sent[1] - sent[0]
+
+    def test_every_client_keeps_its_interval(self):
+        """YGOPRODeck 0.1 s, Lorcast 0.1 s, OPTCG 0.1 s, Riftcodex 0.1 s"""
+        for name, target, call, answer in (
+            (
+                "ygoprodeck",
+                "infrastructure.clients.ygoprodeck_client.requests.get",
+                lambda: YgoprodeckClient().search("dark"),
+                _response(400),
+            ),
+            (
+                "lorcast",
+                "infrastructure.clients.lorcast_client.requests.get",
+                lambda: LorcastClient().search("elsa"),
+                _response(200, {"results": []}),
+            ),
+            (
+                "optcg",
+                "infrastructure.clients.optcg_client.requests.get",
+                lambda: OptcgClient().search("luffy"),
+                _response(404),
+            ),
+            (
+                "riftcodex",
+                "infrastructure.clients.riftcodex_client.requests.get",
+                lambda: RiftcodexClient().search("jinx"),
+                _response(200, {"items": []}),
+            ),
+        ):
+            with self.subTest(client=name):
+                self.assertGreaterEqual(self._gap(target, call, answer), 0.095)
