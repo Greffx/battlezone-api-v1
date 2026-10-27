@@ -561,3 +561,13 @@ class TestCardsImportLimits(TestCase):
             self._refused(CardGame.POKEMON, "61 Kuriboh\n5 Nada"),
             {"section": "main", "limit": 60, "count": 61},
         )
+
+    def test_the_message_names_the_count_the_section_and_the_limit(self):
+        """The English sentence of the 422, whole: count, section, game and
+        limit each in their place (different numbers, so a swap shows)"""
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.YUGIOH, "Extra\n17 Mago Negro")
+
+        self.assertEqual(
+            str(ctx.exception), "The list has 17 cards in extra; a yugioh deck takes at most 15."
+        )
