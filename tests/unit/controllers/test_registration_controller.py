@@ -380,6 +380,8 @@ class TestRegistrationController(ApiTestCase):
             "empty imageUrl": {**CARD_BODY, "imageUrl": ""},
             "bare scheme imageUrl": {**CARD_BODY, "imageUrl": "https://"},
             "spaced imageUrl": {**CARD_BODY, "imageUrl": " https://images.ygoprodeck.com/a.jpg"},
+            "NUL in the name": {**CARD_BODY, "name": "Blue\u0000Eyes"},
+            "control in the apiId": {**CARD_BODY, "apiId": "8963\u001b1139"},
         }
 
         for case, card in broken.items():

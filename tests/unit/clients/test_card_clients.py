@@ -15,7 +15,7 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from infrastructure.clients.card_image_client import USER_AGENT
-from infrastructure.clients.card_results import is_image_url
+from infrastructure.clients.card_results import Pace, is_image_url
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient, thumbnail
@@ -48,8 +48,11 @@ class TestUserAgent(TestCase):
     def _calls(self, module: str, search) -> list:
         """Run a search with the HTTP of the module patched, every call answered
         as "nothing found" (YGOPRODeck says it with 400, the others with 404)."""
-        with patch(f"infrastructure.clients.{module}.requests.get") as mock_get, patch(
-            f"infrastructure.clients.{module}.requests.post"
+        # TCGdex calls through the session it keeps alive, the others through requests.
+        http = "_SESSION" if module == "tcgdex_client" else "requests"
+
+        with patch(f"infrastructure.clients.{module}.{http}.get") as mock_get, patch(
+            f"infrastructure.clients.{module}.{http}.post"
         ) as mock_post:
             mock_get.return_value = _response(400 if module == "ygoprodeck_client" else 404)
             mock_post.return_value = _response(200, {"data": {"cards": []}})
@@ -90,8 +93,8 @@ class TestUserAgent(TestCase):
 
                 self.assertEqual(mock_get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
-        with patch("infrastructure.clients.tcgdex_client.requests.get") as mock_get, patch(
-            "infrastructure.clients.tcgdex_client.requests.post"
+        with patch("infrastructure.clients.tcgdex_client._SESSION.get") as mock_get, patch(
+            "infrastructure.clients.tcgdex_client._SESSION.post"
         ) as mock_post:
             mock_get.return_value = tcgdex_pt_get
             mock_post.return_value = _response(200, {"data": {}})
@@ -457,7 +460,7 @@ class TestTcgdexClient(TestCase):
         "set": {"name": "Pokémon Futsal 2020"},
     }
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
     def test_search_translates_and_skips_pocket_and_no_image(self, mock_post):
         """The image gets /low.webp; Pocket cards and cards with no image are out"""
         pocket = {
@@ -484,8 +487,8 @@ class TestTcgdexClient(TestCase):
         self.assertIn("cards(filters: { name: $name })", kwargs["json"]["query"])
         self.assertEqual(kwargs["timeout"], 10)
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
-    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.get")
     def test_search_in_portuguese(self, mock_get, mock_post):
         """Name and picture from /v2/pt/cards; type and set from the English card
         of the same id, whose picture fills in a Portuguese card with none; a
@@ -537,8 +540,8 @@ class TestTcgdexClient(TestCase):
         self.assertIn('c0: card(id: "cel25-5") { id name image category set { name } }', query)
         self.assertIn('c2: card(id: "30th-c-014")', query)
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
-    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.get")
     def test_search_in_portuguese_with_no_card(self, mock_get, mock_post):
         """Nothing in Portuguese answers empty without the English lookup"""
         mock_get.return_value = _response(200, [])
@@ -546,8 +549,8 @@ class TestTcgdexClient(TestCase):
         self.assertEqual(TcgdexClient().search("zzqq", lang="pt"), [])
         mock_post.assert_not_called()
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
-    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.get")
     def test_search_in_portuguese_skips_pocket_and_escapes_the_ids(self, mock_get, mock_post):
         """A Pocket card is out, in either language, and an id is quoted for GraphQL"""
         mock_get.return_value = _response(
@@ -571,8 +574,8 @@ class TestTcgdexClient(TestCase):
             mock_post.call_args.kwargs["json"]["query"],
         )
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
-    @patch("infrastructure.clients.tcgdex_client.requests.get")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.get")
     def test_search_in_portuguese_keeps_the_first_60(self, mock_get, mock_post):
         """shortcut: only the first 60 Portuguese cards are completed and kept"""
         mock_get.return_value = _response(
@@ -587,7 +590,7 @@ class TestTcgdexClient(TestCase):
         self.assertEqual(len(cards), 60)
         self.assertNotIn("c60:", mock_post.call_args.kwargs["json"]["query"])
 
-    @patch("infrastructure.clients.tcgdex_client.requests.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
     def test_search_with_a_graphql_error(self, mock_post):
         """A GraphQL error answers 200 with no data: the caller sees a failure"""
         mock_post.return_value = _response(200, {"data": None, "errors": [{"message": "x"}]})
@@ -759,9 +762,9 @@ class TestRiftcodexClient(TestCase):
 class TestYgoprodeckPace(TestCase):
     """Calls to YGOPRODeck are spaced, the server blocks past 20 per second"""
 
-    @patch("infrastructure.clients.ygoprodeck_client._last_call", [0.0])
-    @patch("infrastructure.clients.ygoprodeck_client.time.sleep")
-    @patch("infrastructure.clients.ygoprodeck_client.time.monotonic")
+    @patch("infrastructure.clients.ygoprodeck_client._PACE", Pace(0.1))
+    @patch("infrastructure.clients.card_results.time.sleep")
+    @patch("infrastructure.clients.card_results.time.monotonic")
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_back_to_back_calls_wait_out_the_interval(self, mock_get, mock_clock, mock_sleep):
         """A call 0.03 s after the last one sleeps the 0.07 s left; one after
@@ -777,7 +780,7 @@ class TestYgoprodeckPace(TestCase):
         self.assertEqual(mock_sleep.call_count, 1)
         self.assertAlmostEqual(mock_sleep.call_args.args[0], 0.07)
 
-    @patch("infrastructure.clients.ygoprodeck_client._last_call", [0.0])
+    @patch("infrastructure.clients.ygoprodeck_client._PACE", Pace(0.1))
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
     def test_two_threads_at_once_keep_the_interval(self, mock_get):
         """Two searches started together from two threads are spaced too: the
@@ -807,7 +810,7 @@ class TestYgoprodeckPace(TestCase):
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 errors.append(exc)
 
-        with patch("infrastructure.clients.ygoprodeck_client.time.monotonic", slow_clock):
+        with patch("infrastructure.clients.card_results.time.monotonic", slow_clock):
             threads = [threading.Thread(target=search) for _ in range(2)]
             for thread in threads:
                 thread.start()

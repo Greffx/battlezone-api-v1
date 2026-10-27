@@ -211,6 +211,29 @@ class TestSavedDecklistController(ApiTestCase):
         mock_service_cls.assert_not_called()
 
     @patch(SERVICE)
+    def test_control_characters_are_refused(self, mock_service_cls):
+        """A NUL or another control character in the name of the list or in
+        a card is a 422, never reaching the service"""
+        for method, path, body in (
+            ("post", URL, {"name": "Burn\u0000", "game": "magic"}),
+            ("post", URL, {"name": "Bu\u001frn", "game": "magic"}),
+            ("put", f"{URL}/7", {"name": "Bu\trn"}),
+            ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "apiId": "8963\u00001139"}]}),
+            ("put", f"{URL}/7", {"cards": [{**CARD_BODY, "name": "Blue\nEyes"}]}),
+            (
+                "put",
+                f"{URL}/7",
+                {"cards": [{**CARD_BODY, "imageUrl": "https://a.com/\u0000.jpg"}]},
+            ),
+        ):
+            with self.subTest(body=body):
+                response = getattr(self.client, method)(path, json=body)
+
+                self.assertEqual(response.status_code, 422, response.text)
+
+        mock_service_cls.assert_not_called()
+
+    @patch(SERVICE)
     def test_create_my_decklist_takes_sixty_characters(self, mock_service_cls):
         """Sixty characters after the trim is still a name"""
         mock_service = service_mock(mock_service_cls, create_my_decklist=_decklist())

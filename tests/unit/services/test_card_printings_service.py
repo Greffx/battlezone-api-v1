@@ -101,6 +101,7 @@ class TestPokemonPrintings(TestCase):
 
         for patcher in (
             patch.dict(card_printings_service.OPENED_EDITIONS, clear=True),
+            patch.object(card_printings_service, "UNUSABLE_PRINTINGS", set()),
             patch(
                 "application.services.card_printings_service.datetime_utils.now",
                 return_value=NOW,
@@ -375,6 +376,49 @@ class TestPokemonPrintings(TestCase):
         self.assertIsNone(
             self.sut.find(POKEMON, Printing(name="Fire Energy", code="MEE", number="10"))
         )
+
+    def test_a_broken_body_is_none_so_the_name_path_runs(self):
+        """A body of the wrong shape (ValueError, KeyError) is no printing, not a 500"""
+        for error in (ValueError("not json"), KeyError("name")):
+            with self.subTest(error=type(error).__name__):
+                self.tcgdex.get_card.side_effect = error
+
+                self.assertIsNone(
+                    self.sut.find(POKEMON, Printing(name="Dreepy", code="TWM", number="128"))
+                )
+
+    def test_the_name_in_the_edition_is_equal_not_contained(self):
+        """Looking for "Pikachu", the "Pikachu ex" listed before it does not do"""
+        self.tcgdex.get_set.return_value = TcgdexSet(
+            id="sv06", name="TWM", cards=[("sv06-001", "Pikachu ex"), ("sv06-002", "Pikachu")]
+        )
+        self._cards_by_id(
+            {
+                ("sv06-001", "en"): _card("sv06-001", "Pikachu ex"),
+                ("sv06-002", "en"): _card("sv06-002", "Pikachu"),
+            }
+        )
+
+        card = self.sut.find(POKEMON, Printing(name="Pikachu", code="TWM", number="999"))
+
+        self.assertEqual(card.api_id, "sv06-002")
+
+    def test_a_printing_with_no_picture_is_not_asked_again(self):
+        """mee-002 has no picture in either language: none, and the next line
+        or import of the process asks TCGdex nothing about it"""
+        card_printings_service.OPENED_EDITIONS["mee"] = TcgdexSet(
+            id="mee", name="MEE", cards=[("mee-002", "Fire Energy")]
+        )
+        self._cards_by_id({("mee-002", "en"): _card("mee-002", "Fire Energy", image="")})
+
+        for _ in range(2):
+            self.assertIsNone(
+                self.sut.find(POKEMON, Printing(name="Fire Energy", code="MEE", number="10"))
+            )
+
+        self.assertEqual(self.tcgdex.get_card.call_count, 2)
+        self.assertIn("mee-002", card_printings_service.UNUSABLE_PRINTINGS)
+        self.cards_repo.save_cards.assert_not_called()
 
     def test_a_failed_api_is_none_so_the_name_path_runs(self):
         """TCGdex down: no printing, no error"""

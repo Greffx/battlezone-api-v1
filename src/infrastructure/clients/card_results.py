@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
+import requests
+
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_image_client import USER_AGENT
@@ -18,6 +20,10 @@ from infrastructure.clients.safe_url import https_host
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 10
+# A body of the wrong shape is a failed answer as much as a 500 is: what a
+# caller of a card API catches to treat the API as down.
+API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
+
 # Sent on every call: Scryfall answers 400 `generic_user_agent` to the default
 # User-Agent of requests, and an API that names its callers is told who we are.
 HEADERS = {"User-Agent": USER_AGENT}
@@ -84,8 +90,12 @@ class Pace:
         self._lock = threading.Lock()
         self._last = 0.0
 
-    def wait(self) -> None:
-        """Hold the caller until the interval since the last call has passed."""
+    def wait(self) -> float:
+        """Hold the caller until the interval since the last call has passed.
+
+        Returns:
+            float: the moment stamped for this call, on the monotonic clock
+        """
         with self._lock:
             wait = self._last + self._interval - time.monotonic()
 
@@ -93,3 +103,5 @@ class Pace:
                 time.sleep(wait)
 
             self._last = time.monotonic()
+
+            return self._last

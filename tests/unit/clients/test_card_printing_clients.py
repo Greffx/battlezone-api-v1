@@ -85,6 +85,41 @@ class TestTcgdexPrintings(TestCase):
         self.assertIsNone(TcgdexClient().get_card("A1-1"))
 
     @patch(SESSION)
+    def test_every_call_goes_through_the_pace_and_the_session(self, session):
+        """The search, its GraphQL, a card, the editions and one edition: each
+        call waits for the pace of TCGdex and goes out on the kept session"""
+        session.get.return_value = _response(200, [])
+        session.post.return_value = _response(200, {"data": {"cards": []}})
+
+        with patch("infrastructure.clients.tcgdex_client._PACE") as pace:
+            client = TcgdexClient()
+            client.search("pikachu")
+            client.search("pikachu", lang="pt")
+            client.list_set_ids()
+            session.get.return_value = _response(404)
+            client.get_card("sv06-128")
+            client.get_set("sv06")
+
+        self.assertEqual(pace.wait.call_count, 5)
+        self.assertEqual(session.get.call_count + session.post.call_count, 5)
+
+    @patch(SESSION)
+    def test_two_calls_in_a_row_keep_the_pace(self, session):
+        """Two cards in a row leave TCGdex at least 0.05 s apart"""
+        sent = []
+
+        def answer(*_, **__):
+            sent.append(time.monotonic())
+            return _response(404)
+
+        session.get.side_effect = answer
+
+        TcgdexClient().get_card("sv06-128")
+        TcgdexClient().get_card("sv06-128", "pt")
+
+        self.assertGreaterEqual(sent[1] - sent[0], 0.045)
+
+    @patch(SESSION)
     def test_get_card_when_the_api_fails(self, session):
         """A 500 raises"""
         session.get.return_value = _response(500)
@@ -162,6 +197,17 @@ class TestScryfallPrintings(TestCase):
         self.assertEqual(mock_get.call_args.args[0], "https://api.scryfall.com/cards/m10/146/pt")
 
     @patch(SCRYFALL_GET)
+    def test_get_printing_quotes_the_number(self, mock_get):
+        """A number with /, ? or .. stays one segment of the path"""
+        mock_get.return_value = _response(404)
+
+        ScryfallClient().get_printing("M10", "12/a?..")
+
+        self.assertEqual(
+            mock_get.call_args.args[0], "https://api.scryfall.com/cards/m10/12%2Fa%3F.."
+        )
+
+    @patch(SCRYFALL_GET)
     def test_get_printing_missing_or_failing(self, mock_get):
         """404 is none, a 500 raises"""
         mock_get.return_value = _response(404)
@@ -222,8 +268,9 @@ class TestPace(TestCase):
 
         def wait():
             barrier.wait()
-            pace.wait()
-            passed.append(real_clock())
+            # The stamp the Pace wrote, not the clock once out of the lock:
+            # the thread that goes first can be scheduled out after it.
+            passed.append(pace.wait())
 
         with patch("infrastructure.clients.card_results.time.monotonic", slow_clock):
             threads = [threading.Thread(target=wait) for _ in range(2)]
@@ -233,7 +280,7 @@ class TestPace(TestCase):
                 thread.join(timeout=5)
 
         first, second = sorted(passed)
-        self.assertGreaterEqual(second - first, 0.095)
+        self.assertGreaterEqual(second - first, 0.1)
 
 
 class TestScryfallPace(TestCase):

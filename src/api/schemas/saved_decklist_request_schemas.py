@@ -4,18 +4,23 @@
 
 from typing import Annotated, Optional
 
-from pydantic import Field, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints
 
 from api.schemas.common_schemas import ApiModel
 from api.schemas.decklist_request_schemas import (
     MAX_DECKLIST_ITEMS,
     MAX_SAVED_AT,
     DecklistCardRequest,
+    refuse_control,
 )
 from application.domain.enums.card_game import CardGame
 
 # Trimmed first, then measured: "  " is not a name.
-DecklistName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+DecklistName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=60),
+    AfterValidator(refuse_control),
+]
 
 
 class SavedDecklistCreateRequest(ApiModel):

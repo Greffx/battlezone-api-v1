@@ -7,7 +7,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Optional
 
-import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card, fold
@@ -24,6 +23,7 @@ from application.domain.models.decklist_import import (
     printing_of,
 )
 from application.services.card_printings_service import CardPrintingsService
+from infrastructure.clients.card_results import API_ERRORS
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -67,8 +67,6 @@ MAX_TERM_LENGTH = 60
 # The languages of a term are asked of the API at once: two at most.
 API_WORKERS = 2
 
-# A body of the wrong shape is a failed answer as much as a 500 is.
-_API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 
 
 def same_card(game: CardGame, card: Card) -> str:
@@ -256,7 +254,7 @@ class CardsService:
         """
         try:
             cards = asked.result()
-        except _API_ERRORS as exc:
+        except API_ERRORS as exc:
             logger.error("The card API of %s failed for %r (%s): %s", game, term, lang, exc)
 
             # An old answer beats no answer: the term was searched before, so
@@ -285,9 +283,10 @@ class CardsService:
         export (Pokémon TCG Live "SVI 63", MTG Arena "(M10) 146") takes that
         printing, by its edition and number (see CardPrintingsService); with
         none of that name, the name without the printing is searched, and the
-        name as written only when that finds no card of the name either. A line still with none goes
-        to `not_found`, and no look-alike is taken in its place. The same card twice in a section is
-        one card with the copies added.
+        name as written only when that finds no card of the name either. A
+        line still with none goes to `not_found`, and no look-alike is taken
+        in its place. The same card twice in a section is one card with the
+        copies added.
 
         Args:
             game (CardGame): game of the deck

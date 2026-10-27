@@ -435,3 +435,48 @@ class TestPrintingOf(TestCase):
             printing_of("Opt (dom) 60"), Printing(name="Opt", code="DOM", number="60")
         )
         self.assertIsNone(printing_of("Dreepy"))
+
+
+class TestImportRefusals(TestCase):
+    """What the import refuses, and what it reads as a card"""
+
+    def _refused(self, text: str, line=None) -> None:
+        """The text is refused as a bad format, on that line."""
+        with self.assertRaises(ImportFormatError) as ctx:
+            parse_import(text)
+
+        self.assertEqual((ctx.exception.reason, ctx.exception.line), ("import_bad_format", line))
+
+    def test_a_section_that_is_not_a_list(self):
+        """{"main": "Dreepy"} is a bad format, not one card per letter"""
+        self._refused('{"main": "Dreepy"}')
+
+    def test_a_category_needs_its_number(self):
+        """"Pokémon:" with no count is no category: it is read as a card line"""
+        self.assertEqual(
+            _read("Pokémon:\n4 Pikachu"), [(1, "Pokémon:", 1, MAIN), (2, "Pikachu", 4, MAIN)]
+        )
+
+    def test_json_nested_too_deep(self):
+        """5000 levels of lists is a bad format, not a RecursionError"""
+        self._refused("[" * 5000 + "]" * 5000)
+
+    def test_a_control_character_names_its_line(self):
+        """NUL, a vertical tab or an escape in a line are refused with the line,
+        a JSON name with an escaped NUL with its item"""
+        for text, line in (
+            ("4 Dreepy\n4 Drak\x00loak", 2),
+            ("# ok\n\x0b\n4 Dreepy", 2),
+            ("4 Dreepy\x1b[0m", 1),
+        ):
+            with self.subTest(line=line, text=text):
+                self._refused(text, line)
+
+        self._refused('["Dreepy", "Drak\\u0000loak"]', 2)
+
+    def test_tabs_and_every_line_break_are_fine(self):
+        """A tab is spacing; \\n, \\r\\n and \\r break lines"""
+        self.assertEqual(
+            _read("4\tDreepy\r\n3 x\tDrakloak\r2 Dragapult ex"),
+            [(1, "Dreepy", 4, MAIN), (2, "Drakloak", 3, MAIN), (3, "Dragapult ex", 2, MAIN)],
+        )

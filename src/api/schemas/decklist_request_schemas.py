@@ -2,9 +2,10 @@
 @module: decklist request schemas
 """
 
-from typing import Optional
+import re
+from typing import Annotated, Optional
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
@@ -20,13 +21,36 @@ MAX_SAVED_AT = 2**53
 # it with the per-game limits when the format validation arrives.
 MAX_DECKLIST_ITEMS = 200
 
+_CONTROL = re.compile(r"[\x00-\x1f]")
+
+
+def refuse_control(value: str) -> str:
+    """Refuse a text holding a C0 control character, the tab included: no
+    name or address has one, and a NUL breaks the database.
+
+    Args:
+        value (str): text as it came
+    Returns:
+        str: the same text
+    Raises:
+        ValueError: it holds a control character
+    """
+    if _CONTROL.search(value):
+        raise ValueError("The text has a control character.")
+
+    return value
+
+
+# A text with no control character.
+PlainText = Annotated[str, AfterValidator(refuse_control)]
+
 
 class DecklistCardRequest(ApiModel):
     """One card of the list as the screen sends it, read off the game's API."""
 
-    api_id: str = Field(min_length=1, max_length=100)
-    name: str = Field(min_length=1, max_length=200)
-    image_url: str = Field(max_length=500)
+    api_id: PlainText = Field(min_length=1, max_length=100)
+    name: PlainText = Field(min_length=1, max_length=200)
+    image_url: PlainText = Field(max_length=500)
     section: DecklistSection
     # shortcut: 99 is only a sanity ceiling at the border, not a game rule; the
     # real copy limit per game and per card belongs to the format validation.

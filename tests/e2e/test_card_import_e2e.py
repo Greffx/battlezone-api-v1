@@ -269,8 +269,7 @@ class TestCardImportPrintingE2E(TestCase):
 
         for target in (
             "infrastructure.clients.tcgdex_client._SESSION.get",
-            "infrastructure.clients.tcgdex_client.requests.get",
-            "infrastructure.clients.tcgdex_client.requests.post",
+            "infrastructure.clients.tcgdex_client._SESSION.post",
         ):
             patcher = patch(target, side_effect=requests.ConnectionError("no API in the e2e"))
             patcher.start()

@@ -3,8 +3,6 @@
 """
 
 import logging
-import threading
-import time
 from http import HTTPStatus
 
 import requests
@@ -14,6 +12,7 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    Pace,
     to_cards,
 )
 
@@ -26,19 +25,12 @@ _ANSWER_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 # of many new names makes three calls per name, one right after the other.
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 MIN_INTERVAL_SECONDS = 0.1
-_pace_lock = threading.Lock()
-_last_call = [0.0]
+_PACE = Pace(MIN_INTERVAL_SECONDS)
 
 
 def _get(url: str, **kwargs) -> requests.Response:
     """`requests.get`, spaced so the whole process keeps under the YGOPRODeck limit."""
-    with _pace_lock:
-        wait = _last_call[0] + MIN_INTERVAL_SECONDS - time.monotonic()
-
-        if wait > 0:
-            time.sleep(wait)
-
-        _last_call[0] = time.monotonic()
+    _PACE.wait()
 
     return requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs)
 

@@ -37,6 +37,8 @@ class TestCardSetsRepository(RepositoryTestCase):
 
         self.assertEqual(self.sut.get(CardGame.POKEMON, "TWM"), TWM)
         self.assertEqual(self._executed(GET_CARD_SET), [{"game": "pokemon", "code": "TWM"}])
+        # TWM of Pokémon is not a set of any other game with the same code.
+        self.assertIn("WHERE game = %(game)s\n      AND code = %(code)s", GET_CARD_SET)
 
         self._cursor_mock.fetchone.return_value = None
         self.assertIsNone(self.sut.get(CardGame.POKEMON, "ZZZ"))

@@ -15,6 +15,7 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    Pace,
     to_cards,
 )
 
@@ -27,6 +28,25 @@ QUERY = """query ($name: String!) {
 # Kept alive between calls: an import asks for one card at a time, and a new
 # TLS connection per call costs four times the call itself.
 _SESSION = requests.Session()
+# TCGdex publishes no limit; 20 calls a second keeps an import of a whole
+# list from hammering it, with English and Portuguese asked at once.
+# shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
+_PACE = Pace(0.05)
+
+
+def _send(method: str, url: str, **kwargs) -> requests.Response:
+    """Every call to TCGdex: spaced, on the session kept alive.
+
+    Args:
+        method (str): "get" or "post"
+        url (str): address
+        **kwargs: arguments of the requests call
+    Returns:
+        requests.Response: the answer
+    """
+    _PACE.wait()
+
+    return getattr(_SESSION, method)(url, **kwargs)
 
 
 class TcgdexSet(BaseModel):
@@ -128,7 +148,8 @@ class TcgdexClient:
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
-        response = requests.get(
+        response = _send(
+            "get",
             f"{self._base_url}/{lang}/cards",
             params={"name": query},
             headers=HEADERS,
@@ -179,7 +200,8 @@ class TcgdexClient:
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
-        response = requests.post(
+        response = _send(
+            "post",
             f"{self._base_url}/graphql",
             json=body,
             headers=HEADERS,
@@ -266,8 +288,8 @@ class TcgdexClient:
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
-        response = _SESSION.get(
-            f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
+        response = _send(
+            "get", f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
         )
 
         if response.status_code == HTTPStatus.NOT_FOUND:

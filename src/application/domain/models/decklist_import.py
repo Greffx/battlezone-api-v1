@@ -41,6 +41,9 @@ SECTION_NAMES = {
 }
 
 _COMMENTS = ("#", "//")
+# The C0 control characters: no card name holds one, and a NUL breaks the
+# database. In the text, the tab is spacing and the line breaks split it.
+_CONTROL = re.compile(r"[\x00-\x1f]")
 _APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
 _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
@@ -159,7 +162,8 @@ def parse_import(text: str) -> list[ImportLine]:
     if text.lstrip().startswith(("[", "{")):
         try:
             data = json.loads(text)
-        except ValueError as exc:
+        # A JSON nested a thousand levels deep is no list of cards either.
+        except (ValueError, RecursionError) as exc:
             raise ImportFormatError(
                 "The list looks like JSON but is not valid JSON.", reason=BAD_FORMAT_REASON
             ) from exc
@@ -174,7 +178,12 @@ def _parse_lines(text: str) -> list[ImportLine]:
     lines = []
     section = MAIN
 
-    for number, raw in enumerate(text.splitlines(), start=1):
+    for number, raw in enumerate(_split_lines(text), start=1):
+        if _CONTROL.search(raw.replace("\t", " ")):
+            raise ImportFormatError(
+                f"Line {number} has a control character.", reason=BAD_FORMAT_REASON, line=number
+            )
+
         content = raw.strip()
 
         if not content or content.startswith(_COMMENTS):
@@ -196,6 +205,13 @@ def _parse_lines(text: str) -> list[ImportLine]:
         lines.append(_line(number, name, qty, section))
 
     return lines
+
+
+def _split_lines(text: str) -> list[str]:
+    """The lines of the text, broken only at the line breaks a text editor
+    writes (\n, \r\n, \r): any other control character stays in its line,
+    where it is refused."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def _parse_json(data: Any) -> list[ImportLine]:
@@ -266,6 +282,11 @@ def _line(number: int, name: str, qty: int, section: DecklistSection) -> ImportL
     if not name.split():
         raise ImportFormatError(
             f"Item {number} has no card name.", reason=BAD_FORMAT_REASON, line=number
+        )
+
+    if _CONTROL.search(name):
+        raise ImportFormatError(
+            f"Item {number} has a control character.", reason=BAD_FORMAT_REASON, line=number
         )
 
     if not MIN_QTY <= qty <= MAX_QTY:

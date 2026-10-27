@@ -15,6 +15,7 @@ from application.domain.models.saved_decklist import SavedDecklist
 from application.domain.models.user import User
 from application.services.saved_decklists_service import (
     SavedDecklistsService,
+    copy_name,
 )
 from utils.exceptions.common_exceptions import (
     ConflictException,
@@ -266,6 +267,33 @@ class TestSavedDecklistsService(TestCase):
         self.assertEqual(name, "x" * 52 + " (cópia)")
         self.assertEqual(len(name), 60)
 
+    def test_duplicate_answers_the_copy_localized(self):
+        """The copy is answered with our picture addresses, like a read"""
+        self.repo.get.return_value = _decklist()
+        copy = _decklist(id=8)
+        self.repo.create.return_value = copy
+        self.card_images.localize.side_effect = None
+        self.card_images.localize.return_value = "localized"
+
+        self.assertEqual(self.sut.duplicate_my_decklist(USER, decklist_id=7), "localized")
+        self.card_images.localize.assert_called_once_with(CardGame.YUGIOH, copy)
+
+    def test_duplicating_again_numbers_the_copy(self):
+        """With "(cópia)" taken the copy is "(cópia 2)", then "(cópia 3)",
+        reading the names of the lists of that game"""
+        self.repo.get.return_value = _decklist()
+        self.repo.create.side_effect = lambda decklist: decklist
+        self.repo.list_by_player.return_value = [
+            _decklist(name="Dragões"),
+            _decklist(name="Dragões (cópia)"),
+            _decklist(name="Dragões (cópia 2)"),
+        ]
+
+        copy = self.sut.duplicate_my_decklist(USER, decklist_id=7)
+
+        self.assertEqual(copy.name, "Dragões (cópia 3)")
+        self.repo.list_by_player.assert_called_once_with(40, game=CardGame.YUGIOH)
+
     def test_duplicate_refusals(self):
         """The copy obeys the ceiling and the unique name too"""
         self.repo.get.return_value = _decklist()
@@ -449,3 +477,24 @@ class TestSavedDecklistsService(TestCase):
 
         self.assertIsNone(self.sut.delete_my_decklist(USER, decklist_id=7))
         self.repo.delete.assert_called_once_with(7, PLAYER.id)
+
+
+class TestCopyName(TestCase):
+    """The name of a copy"""
+
+    def test_the_first_free_one(self):
+        """(cópia) first, then (cópia 2), (cópia 3), skipping the taken"""
+        self.assertEqual(copy_name("Burn", set()), "Burn (cópia)")
+        self.assertEqual(copy_name("Burn", {"Burn (cópia)"}), "Burn (cópia 2)")
+        self.assertEqual(
+            copy_name("Burn", {"Burn (cópia)", "Burn (cópia 2)", "Burn (cópia 4)"}),
+            "Burn (cópia 3)",
+        )
+
+    def test_a_long_name_is_cut_to_fit_every_suffix(self):
+        """60 characters at most, whatever the number"""
+        name = "x" * 60
+        taken = {"x" * 52 + " (cópia)"}
+
+        self.assertEqual(copy_name(name, taken), "x" * 50 + " (cópia 2)")
+        self.assertEqual(len(copy_name(name, taken)), 60)

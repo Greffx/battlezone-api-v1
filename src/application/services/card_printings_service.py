@@ -6,13 +6,11 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-import requests
-
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card, fold
 from application.domain.models.card_set import CardSet
 from application.domain.models.decklist_import import Printing
-from infrastructure.clients.card_results import is_image_url
+from infrastructure.clients.card_results import API_ERRORS, is_image_url
 from infrastructure.clients.scryfall_client import ScryfallClient
 from infrastructure.clients.tcgdex_client import TcgdexClient, TcgdexSet
 from infrastructure.repositories.card_sets_repository import CardSetsRepository
@@ -44,8 +42,10 @@ LIVE_CODES = {
     "PR-BLW": "BWP",
 }
 
-# A body of the wrong shape is a failed answer as much as a 500 is.
-_API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
+# The printings read whole that are of no use to a deck: none in either
+# language, or no picture in either (the energies of MEE). Not asked again in
+# this process. shortcut: kept in memory like the editions, lost on a restart.
+UNUSABLE_PRINTINGS: set[str] = set()
 
 
 def tcgdex_numbers(number: str) -> list[str]:
@@ -132,7 +132,7 @@ class CardPrintingsService:
 
             if game == CardGame.MAGIC:
                 return self._magic(printing)
-        except _API_ERRORS as exc:
+        except API_ERRORS as exc:
             # The name path is still there: a printing never found is a line
             # looked up by its name, not an error.
             logger.warning("Printing %s of %s not read: %s", printing, game, exc)
@@ -222,11 +222,19 @@ class CardPrintingsService:
         if cached:
             return cached
 
+        if card_id in UNUSABLE_PRINTINGS:
+            return None
+
         with ThreadPoolExecutor(max_workers=LANGUAGE_WORKERS) as pool:
             english = pool.submit(self._tcgdex.get_card, card_id, "en")
             portuguese = pool.submit(self._tcgdex.get_card, card_id, "pt")
 
-        return self._store(CardGame.POKEMON, joined(english.result(), portuguese.result()))
+        card = joined(english.result(), portuguese.result())
+
+        if not card:
+            UNUSABLE_PRINTINGS.add(card_id)
+
+        return self._store(CardGame.POKEMON, card)
 
     def _pokemon_named_in_set(self, card_set: CardSet, name: str) -> Optional[Card]:
         """The card of that name in an edition, the first in its order: an

@@ -39,6 +39,30 @@ COPY_SUFFIX = " (cópia)"
 MAX_NAME_LENGTH = 60
 
 
+def copy_name(name: str, taken: set[str]) -> str:
+    """The first name of a copy that no list of the game holds yet.
+
+    "<name> (cópia)", then "<name> (cópia 2)", "(cópia 3)"…, the name cut so
+    the suffix always fits in the 60 characters of the column.
+
+    Args:
+        name (str): name of the list being copied
+        taken (set[str]): names of the lists of the player in that game
+    Returns:
+        str: the name of the copy
+    """
+    number = 1
+
+    while True:
+        suffix = COPY_SUFFIX if number == 1 else f" (cópia {number})"
+        candidate = name[: MAX_NAME_LENGTH - len(suffix)].rstrip() + suffix
+
+        if candidate not in taken:
+            return candidate
+
+        number += 1
+
+
 class SavedDecklistsService:
     """Saved decklists service class
 
@@ -128,6 +152,9 @@ class SavedDecklistsService:
     def duplicate_my_decklist(self, user: User, *, decklist_id: int) -> SavedDecklist:
         """Copy a decklist of the logged-in player under "<name> (cópia)"
 
+        Copied again, the next free one: "(cópia 2)", "(cópia 3)". The name is
+        taken only by a copy made at the same instant (409).
+
         Args:
             user (User): logged-in user
             decklist_id (int): decklist to copy
@@ -139,12 +166,17 @@ class SavedDecklistsService:
             ConflictException: see create_my_decklist
         """
         source = self._require_own(self._require_player(user), decklist_id)
-        # The name is cut so the suffix always fits in the column.
-        name = source.name[: MAX_NAME_LENGTH - len(COPY_SUFFIX)].rstrip() + COPY_SUFFIX
+        taken = {
+            decklist.name
+            for decklist in self._repo.list_by_player(source.player_id, game=source.game)
+        }
 
         copy = self._create(
             SavedDecklist(
-                player_id=source.player_id, game=source.game, name=name, cards=source.cards
+                player_id=source.player_id,
+                game=source.game,
+                name=copy_name(source.name, taken),
+                cards=source.cards,
             )
         )
 
