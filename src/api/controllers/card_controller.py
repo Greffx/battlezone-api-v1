@@ -8,8 +8,8 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
 
 from api.mappers import card_mapper
-from api.schemas.card_request_schemas import CardSearchRequest
-from api.schemas.card_response_schemas import CardResponse
+from api.schemas.card_request_schemas import CardImportRequest, CardSearchRequest
+from api.schemas.card_response_schemas import CardImportResponse, CardResponse
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_game import CardGame
 from application.services.card_images_service import MEDIA_TYPES, CardImagesService
@@ -46,6 +46,38 @@ def search_cards(search: Annotated[CardSearchRequest, Query()]) -> list[CardResp
         card_mapper.to_response(card)
         for card in service.search(game=search.game, query=search.q)
     ]
+
+
+@card_controller.post(
+    "/import",
+    response_model=CardImportResponse,
+    dependencies=[Depends(get_current_user)],
+)
+def import_cards(body: CardImportRequest) -> CardImportResponse:
+    """Read a pasted list of cards and find each one, for the deck builder
+
+    Only reads and finds: no decklist is saved. Lines as `4 Name`, `4x Name`,
+    `4 x Name` or just the name, under optional `Main`, `Extra` and `Side`
+    headers, or JSON (a list of names, of `{name, qty, section}` objects, or
+    an object of those lists by section). A name matches a card of the same
+    name, in Portuguese or English, ignoring case and accents; the others are
+    answered in `notFound` with their line.
+
+    Args:
+        body (CardImportRequest): game of the deck and the text, up to 20 KB
+    Returns:
+        CardImportResponse: the cards found and the lines not found
+    Raises:
+        UnprocessableException: 422 with `resultData.reason`, and
+            `resultData.details.line` where a line is at fault:
+            `import_text_too_long`, `import_bad_format`, `import_bad_quantity`,
+            `section_not_in_game` and `import_too_many_cards`
+        BadGatewayException: 502 `card_api_unavailable` when the API of the
+            game failed for a name never searched
+    """
+    service = CardsService()
+
+    return card_mapper.to_import_response(service.import_list(game=body.game, text=body.text))
 
 
 @card_controller.get("/{game}/{api_id}/image")

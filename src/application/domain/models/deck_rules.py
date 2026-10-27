@@ -16,6 +16,9 @@ MAIN = DecklistSection.MAIN
 EXTRA = DecklistSection.EXTRA
 SIDE = DecklistSection.SIDE
 
+# Stable identifier of the refusal of a card in a section the game has not.
+SECTION_NOT_IN_GAME_REASON = "section_not_in_game"
+
 
 class DeckRules(BaseModel):
     """The sections a deck of one game has, and the fewest copies its Main takes.

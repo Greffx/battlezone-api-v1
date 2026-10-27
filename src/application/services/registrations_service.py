@@ -4,13 +4,14 @@
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Iterable, Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
-from application.domain.models.deck_rules import DECK_RULES
+from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON
 from application.domain.models.decklist import Decklist, DecklistCard
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
@@ -84,23 +85,28 @@ UNPAYABLE_TOURNAMENTS = {
 }
 
 
-def require_game_sections(game: CardGame, cards: list[DecklistCard]) -> None:
+def require_game_sections(game: CardGame, sections: Iterable[DecklistSection]) -> None:
     """Refuse a card in a section a deck of the game does not have.
 
     Shared by the decklist of a registration and the saved decklists.
 
     Args:
         game (CardGame): game of the deck
-        cards (list[DecklistCard]): list being saved or sent
+        sections (Iterable[DecklistSection]): section of each card
     Raises:
         UnprocessableException: a card sits in a section the game has not
+            (reason `section_not_in_game`, details `sections`)
     """
     rules = DECK_RULES[game]
-    foreign = sorted({card.section.value for card in cards if not rules.allows(card.section)})
+    foreign = sorted({section.value for section in sections if not rules.allows(section)})
 
     if foreign:
         names = ", ".join(foreign)
-        raise UnprocessableException(f"A {game.value} deck has no {names} section.")
+        raise UnprocessableException(
+            f"A {game.value} deck has no {names} section.",
+            reason=SECTION_NOT_IN_GAME_REASON,
+            details={"sections": foreign},
+        )
 
 
 class RegistrationsService:
@@ -656,7 +662,7 @@ class RegistrationsService:
                     reason=DECKLIST_ALREADY_SENT_REASON,
                 )
 
-            require_game_sections(tournament.game, cards)
+            require_game_sections(tournament.game, (card.section for card in cards))
 
             if submit:
                 self._require_main_minimum(tournament, cards)

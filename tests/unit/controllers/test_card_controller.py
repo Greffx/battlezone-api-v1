@@ -8,10 +8,17 @@ from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.card import Card
+from application.domain.models.decklist import DecklistCard
+from application.domain.models.decklist_import import DecklistImport, ImportLine
 from application.domain.models.user import User
 from main import app
-from utils.exceptions.common_exceptions import BadGatewayException, NotFoundException
+from utils.exceptions.common_exceptions import (
+    BadGatewayException,
+    NotFoundException,
+    UnprocessableException,
+)
 
 from tests.helpers import service_mock
 from tests.unit.unit_support import ApiTestCase
@@ -32,6 +39,8 @@ CARD = Card(
     type="Instant",
     set_name="Alpha",
 )
+
+IMPORT_TEXT = "Side\n4 Shock\nShok"
 
 
 class TestCardController(ApiTestCase):
@@ -158,3 +167,109 @@ class TestCardImageRoute(ApiTestCase):
     def test_get_card_image_of_an_unknown_game(self):
         """A game outside the enum answers 422"""
         self.assertEqual(self.client.get("/cards/chess/1/image").status_code, 422)
+
+
+class TestCardImportRoute(ApiTestCase):
+    """Test class for the import of a pasted list"""
+
+    overrides = {get_current_user: lambda: LOGGED_USER}
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_import_cards(self, mock_service_cls):
+        """The cards found answer as a decklist takes them, and the lines not
+        found with their number and name"""
+        service = service_mock(
+            mock_service_cls,
+            import_list=DecklistImport(
+                cards=[
+                    DecklistCard(
+                        api_id="s1",
+                        name="Shock",
+                        image_url="https://cards.scryfall.io/normal/s1.jpg",
+                        section=DecklistSection.SIDE,
+                        qty=4,
+                    )
+                ],
+                not_found=[ImportLine(line=2, name="Shok", qty=1, section=DecklistSection.MAIN)],
+            ),
+        )
+
+        response = self.client.post(
+            "/cards/import", json={"game": "magic", "text": IMPORT_TEXT}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "cards": [
+                    {
+                        "apiId": "s1",
+                        "name": "Shock",
+                        "imageUrl": "https://cards.scryfall.io/normal/s1.jpg",
+                        "section": "side",
+                        "qty": 4,
+                    }
+                ],
+                "notFound": [{"line": 2, "name": "Shok"}],
+            },
+        )
+        service.import_list.assert_called_once_with(
+            game=CardGame.MAGIC, text=IMPORT_TEXT
+        )
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_import_cards_refuses_a_bad_body(self, mock_service_cls):
+        """No game, an unknown game or no text is a 422"""
+        for body in ({"text": "Shock"}, {"game": "chess", "text": "Shock"}, {"game": "magic"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.post("/cards/import", json=body).status_code, 422)
+
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_import_cards_leaves_the_size_to_the_service(self, mock_service_cls):
+        """A long text reaches the service, whose refusal carries a reason"""
+        service_mock(
+            mock_service_cls,
+            import_list=UnprocessableException(
+                "Too long.", reason="import_text_too_long", details={"limit": 20480}
+            ),
+        )
+
+        response = self.client.post(
+            "/cards/import", json={"game": "magic", "text": "x" * (20 * 1024 + 1)}
+        )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["resultData"]["reason"], "import_text_too_long")
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_import_cards_refusals_carry_their_reason(self, mock_service_cls):
+        """A bad line answers 422 with the reason and the line; the API down, 502"""
+        service_mock(
+            mock_service_cls,
+            import_list=UnprocessableException(
+                "Line 3 asks for 0 copies.", reason="import_bad_quantity", details={"line": 3}
+            ),
+        )
+        response = self.client.post("/cards/import", json={"game": "magic", "text": "0 A"})
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["resultData"]["reason"], "import_bad_quantity")
+        self.assertEqual(response.json()["resultData"]["details"], {"line": 3})
+
+        service_mock(
+            mock_service_cls,
+            import_list=BadGatewayException("down", reason="card_api_unavailable"),
+        )
+        response = self.client.post("/cards/import", json={"game": "magic", "text": "A"})
+        self.assertEqual(response.status_code, 502)
+
+    def test_import_cards_requires_login(self):
+        """Without the Authorization header the import answers 401"""
+        app.dependency_overrides.clear()
+
+        response = self.client.post("/cards/import", json={"game": "magic", "text": "A"})
+
+        self.assertEqual(response.status_code, 401)

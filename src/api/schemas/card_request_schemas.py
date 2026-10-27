@@ -19,3 +19,11 @@ class CardSearchRequest(ApiModel):
 
     game: CardGame
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=60)]
+
+
+class CardImportRequest(ApiModel):
+    """Body of the import: the game of the deck and the list as pasted."""
+
+    game: CardGame
+    # Its size is checked by the service, so the refusal carries a reason.
+    text: str

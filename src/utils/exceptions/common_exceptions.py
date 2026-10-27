@@ -250,5 +250,7 @@ class UnprocessableException(BaseApiException):
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
+        details: Optional[dict] = None,
     ):
-        super().__init__(error_message, HTTPStatus.UNPROCESSABLE_ENTITY)
+        super().__init__(error_message, HTTPStatus.UNPROCESSABLE_ENTITY, reason, details)

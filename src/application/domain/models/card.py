@@ -66,6 +66,18 @@ class Card(BaseModel):
         """
         return any(term in name for name in self._names())
 
+    def is_named(self, name: str) -> bool:
+        """Whether the name or the English name is exactly this one, with no
+        regard to case or accents: how an imported line finds its card.
+
+        Args:
+            name (str): name as the line wrote it
+        Returns:
+            bool: True when either name is equal to it
+        """
+        # A card with no English name folds it to "", which no name is.
+        return fold(name) in {known for known in self._names() if known}
+
     def rank(self, term: str) -> tuple:
         """Where the card goes in the answer: the ones whose name starts with
         the term first, then by the English name, then by id. The card query

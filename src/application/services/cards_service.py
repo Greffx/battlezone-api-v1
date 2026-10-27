@@ -10,6 +10,16 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card, fold
+from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON
+from application.domain.models.decklist import DecklistCard
+from application.domain.models.decklist_import import (
+    BAD_QUANTITY_REASON,
+    MAX_QTY,
+    DecklistImport,
+    ImportFormatError,
+    ImportLine,
+    parse_import,
+)
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -18,7 +28,7 @@ from infrastructure.clients.tcgdex_client import TcgdexClient
 from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils import datetime_utils
-from utils.exceptions.common_exceptions import BadGatewayException
+from utils.exceptions.common_exceptions import BadGatewayException, UnprocessableException
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +48,17 @@ LANGUAGES = {
     CardGame.YUGIOH: ("pt", "en"),
 }
 ENGLISH_ONLY = ("en",)
+
+# shortcut: sanity ceilings on one import, far above any deck: the text in
+# UTF-8 bytes, and what it may look up, one search per distinct name and
+# section; raise them if real lists come near.
+MAX_IMPORT_BYTES = 20 * 1024
+IMPORT_TEXT_TOO_LONG_REASON = "import_text_too_long"
+MAX_IMPORT_ENTRIES = 200
+IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
+# The term column of the cache holds 60 characters; a longer name is searched
+# by its first 60, which still finds it, since the search is by "contains".
+MAX_TERM_LENGTH = 60
 
 # A body of the wrong shape is a failed answer as much as a 500 is.
 _API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
@@ -192,3 +213,157 @@ class CardsService:
         self._repo.save_search(game, term, lang, cards, searched_at=moment)
 
         return cards
+
+    def import_list(self, game: CardGame, text: str) -> DecklistImport:
+        """Turn a pasted list into the cards of a deck, without saving anything
+
+        Each distinct name is looked up once, one after the other, by the
+        search of the deck builder (the cache first, the API for a new term):
+        the API of Yu-Gi-Oh! blocks past 20 calls a second. A line takes the
+        first card of the search whose name or English name is equal to it,
+        ignoring case and accents; a line with none goes to `not_found`, and no
+        look-alike is taken in its place. The same card twice in a section is
+        one card with the copies added.
+
+        Args:
+            game (CardGame): game of the deck
+            text (str): the list as pasted
+        Returns:
+            DecklistImport: the cards found, in the order of the list, and the
+                lines not found
+        Raises:
+            UnprocessableException: a text past 20 KB (reason
+                `import_text_too_long`, details `limit`); a JSON that is not a
+                list of cards (reason `import_bad_format`, details `line` when
+                an item is at fault); a count out of 1-99, also once added up
+                (reason `import_bad_quantity`, details `line`); a section the
+                game has not (reason `section_not_in_game`, details `line` of
+                the first such card and `sections`); more than 200 distinct
+                entries (reason `import_too_many_cards`, details `limit`)
+            BadGatewayException: 502 `card_api_unavailable` when the API of the
+                game failed for a name never searched
+        """
+        if len(text.encode("utf-8")) > MAX_IMPORT_BYTES:
+            raise UnprocessableException(
+                f"An import takes at most {MAX_IMPORT_BYTES} bytes of text.",
+                reason=IMPORT_TEXT_TOO_LONG_REASON,
+                details={"limit": MAX_IMPORT_BYTES},
+            )
+
+        try:
+            lines = parse_import(text)
+        except ImportFormatError as exc:
+            raise UnprocessableException(
+                str(exc),
+                reason=exc.reason,
+                details=None if exc.line is None else {"line": exc.line},
+            ) from exc
+
+        self._require_import_sections(game, lines)
+
+        if len({(fold(line.name), line.section) for line in lines}) > MAX_IMPORT_ENTRIES:
+            raise UnprocessableException(
+                f"An import takes at most {MAX_IMPORT_ENTRIES} distinct cards.",
+                reason=IMPORT_TOO_MANY_CARDS_REASON,
+                details={"limit": MAX_IMPORT_ENTRIES},
+            )
+
+        found: dict[str, Optional[Card]] = {}
+        result = DecklistImport()
+        positions: dict[tuple, int] = {}
+
+        for line in lines:
+            key = fold(line.name)
+
+            if key not in found:
+                found[key] = self._find_named(game, line.name)
+
+            card = found[key]
+
+            if not card:
+                result.not_found.append(line)
+                continue
+
+            self._add(result.cards, positions, card, line)
+
+        return result
+
+    @staticmethod
+    def _require_import_sections(game: CardGame, lines: list[ImportLine]) -> None:
+        """Refuse an import with a line in a section the game has not.
+
+        Args:
+            game (CardGame): game of the deck
+            lines (list[ImportLine]): lines read
+        Raises:
+            UnprocessableException: reason `section_not_in_game`, details
+                `line` of the first such line and `sections` it names
+        """
+        rules = DECK_RULES[game]
+        foreign = [line for line in lines if not rules.allows(line.section)]
+
+        if foreign:
+            sections = sorted({line.section.value for line in foreign})
+            names = ", ".join(sections)
+            raise UnprocessableException(
+                f"A {game.value} deck has no {names} section "
+                f"(line {foreign[0].line}).",
+                reason=SECTION_NOT_IN_GAME_REASON,
+                details={"line": foreign[0].line, "sections": sections},
+            )
+
+    def _find_named(self, game: CardGame, name: str) -> Optional[Card]:
+        """The first card of the search named exactly this, None when there is none.
+
+        Args:
+            game (CardGame): game of the deck
+            name (str): name as the line wrote it
+        Returns:
+            Optional[Card]: the card, in the order of the search
+        """
+        cards = self.search(game, name[:MAX_TERM_LENGTH])
+
+        return next((card for card in cards if card.is_named(name)), None)
+
+    @staticmethod
+    def _add(
+        cards: list[DecklistCard], positions: dict[tuple, int], card: Card, line: ImportLine
+    ) -> None:
+        """Put a found line in the deck, adding to the same card of the same section.
+
+        Args:
+            cards (list[DecklistCard]): deck being built, in the order of the list
+            positions (dict[tuple, int]): where each (card, section) already is
+            card (Card): card the line found
+            line (ImportLine): the line
+        Raises:
+            UnprocessableException: the copies added pass 99 (reason
+                `import_bad_quantity`, details `line`)
+        """
+        key = (card.api_id, line.section)
+
+        if key not in positions:
+            positions[key] = len(cards)
+            cards.append(
+                DecklistCard(
+                    api_id=card.api_id,
+                    name=card.name,
+                    image_url=card.image_url,
+                    section=line.section,
+                    qty=line.qty,
+                )
+            )
+            return
+
+        existing = cards[positions[key]]
+        total = existing.qty + line.qty
+
+        if total > MAX_QTY:
+            raise UnprocessableException(
+                f"Line {line.line} takes {card.name} to {total} copies; "
+                f"a card takes at most {MAX_QTY}.",
+                reason=BAD_QUANTITY_REASON,
+                details={"line": line.line},
+            )
+
+        cards[positions[key]] = existing.model_copy(update={"qty": total})

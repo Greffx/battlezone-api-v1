@@ -193,7 +193,7 @@ class SavedDecklistsService:
 
             if cards is not None:
                 cards = self._card_images_service.restore(stored.game, cards)
-                require_game_sections(stored.game, cards)
+                require_game_sections(stored.game, (card.section for card in cards))
 
             if (cards is None and name is None) or not stored.takes_draft(saved_at, now_ms()):
                 logger.info(
