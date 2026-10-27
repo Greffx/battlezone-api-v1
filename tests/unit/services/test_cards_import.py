@@ -549,3 +549,15 @@ class TestCardsImportLimits(TestCase):
             self._refused(CardGame.POKEMON, USER_POKEMON_LIST + "1 Mew\n"),
             {"section": "main", "limit": 60, "count": 61},
         )
+
+    def test_a_list_over_the_limit_is_refused_although_some_lines_were_not_found(self):
+        """The cards not found do not hide the ones over: 61 found and 5 not
+        found is still refused with 61"""
+        self.search.side_effect = lambda game, term: (
+            [_card("1", "Kuriboh")] if term == "Kuriboh" else []
+        )
+
+        self.assertEqual(
+            self._refused(CardGame.POKEMON, "61 Kuriboh\n5 Nada"),
+            {"section": "main", "limit": 60, "count": 61},
+        )
