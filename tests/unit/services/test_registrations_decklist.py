@@ -3,6 +3,7 @@
 """
 
 from datetime import datetime, timedelta
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.decklist import Decklist, DecklistCard
+from application.services.card_images_service import CardImagesService
 from application.services.registrations_service import (
     DECKLIST_ALREADY_SENT_REASON,
     DECKLIST_CLOSED_REASON,
@@ -73,6 +75,16 @@ GAME_SECTIONS = {
 }
 
 
+def _no_stored_pictures(test: TestCase) -> CardImagesService:
+    """Card pictures on an empty folder of the test, never the media folder of
+    the machine: a server run from this checkout downloads into that one, and a
+    stored picture would swap the addresses these tests compare."""
+    folder = TemporaryDirectory()  # pylint: disable=consider-using-with
+    test.addCleanup(folder.cleanup)
+
+    return CardImagesService(media_dir=folder.name)
+
+
 @patch("application.services.registrations_service.now", return_value=EARLIER)
 class TestRegistrationsDecklist(TestCase):
     """The decklist routes of RegistrationsService"""
@@ -101,6 +113,7 @@ class TestRegistrationsDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
+            card_images_service=_no_stored_pictures(self),
         )
 
     def _owes_a_list(self, status=RegistrationStatus.REQUIRES_DECKLIST):
@@ -681,6 +694,7 @@ class TestOrganizerReadsTheDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            card_images_service=_no_stored_pictures(self),
         )
 
     def _read(self, registration_id: int = 50):
