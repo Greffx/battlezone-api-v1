@@ -696,6 +696,8 @@ class TestOrganizerReadsTheDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
             card_images_service=_no_stored_pictures(self),
         )
 
