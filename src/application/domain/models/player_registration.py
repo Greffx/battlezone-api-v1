@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.decklist import DecklistSummary
 from application.domain.models.registration import Registration
 from application.domain.models.tournament import resolve_effective_status
 
@@ -115,3 +116,6 @@ class PlayerRegistration(BaseModel):
 
     registration: Registration
     tournament: TournamentSummary
+    # The list saved for this registration, None when there is none. Only the
+    # player's own list reads it; the public history never does.
+    decklist: Optional[DecklistSummary] = None

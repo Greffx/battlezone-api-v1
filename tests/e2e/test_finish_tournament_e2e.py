@@ -396,6 +396,7 @@ class TestFinishTournamentE2E(E2ETestCase):
             sorted(row),
             [
                 "coinsAwarded",
+                "decklist",
                 "heldUntil",
                 "id",
                 "placement",

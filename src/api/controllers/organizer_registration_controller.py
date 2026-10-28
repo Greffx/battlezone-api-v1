@@ -6,7 +6,8 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
-from api.mappers import registration_mapper
+from api.mappers import decklist_mapper, registration_mapper
+from api.schemas.decklist_response_schemas import DecklistResponse
 from api.schemas.registration_request_schemas import (
     RegistrationBatchCheckInRequest,
     RegistrationUpdateRequest,
@@ -57,6 +58,40 @@ def get_tournament_registrations(
         registration_mapper.to_tournament_response(registration)
         for registration in registrations
     ]
+
+
+@organizer_registration_controller.get(
+    "/{tournament_id}/registrations/{registration_id}/decklist",
+    response_model=DecklistResponse,
+)
+def get_tournament_decklist(
+    tournament_id: int,
+    registration_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> DecklistResponse:
+    """Read the decklist a player sent, in a tournament of the logged-in organizer
+
+    Read-only, in the same shape as the player's own route.
+
+    Args:
+        tournament_id (int): tournament id
+        registration_id (int): registration id
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        DecklistResponse: the list as it was last sent
+    Raises:
+        ForbiddenException: 403 when the account is not an organizer
+        NotFoundException: 404 when the tournament belongs to someone else, the
+            registration is not part of it, or the list was not sent (reason
+            `decklist_not_sent`)
+    """
+    service = RegistrationsService()
+
+    return decklist_mapper.to_response(
+        service.get_tournament_decklist(
+            organizer, tournament_id=tournament_id, registration_id=registration_id
+        )
+    )
 
 
 @organizer_registration_controller.patch(

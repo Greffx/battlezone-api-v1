@@ -3,23 +3,32 @@
 """
 
 from datetime import datetime, timedelta
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.decklist import Decklist, DecklistCard
+from application.services.card_images_service import CardImagesService
 from application.services.registrations_service import (
     DECKLIST_ALREADY_SENT_REASON,
     DECKLIST_CLOSED_REASON,
-    DECKLIST_EMPTY_REASON,
+    DECKLIST_NOT_SENT_REASON,
+    DECKLIST_TOO_SMALL_REASON,
     RegistrationsService,
 )
-from utils.exceptions.common_exceptions import ConflictException, NotFoundException
+from utils.exceptions.common_exceptions import (
+    ConflictException,
+    NotFoundException,
+    UnprocessableException,
+)
 
 from tests.unit.services.test_registrations_service import (
+    ORGANIZER,
     PLAYER,
     TOURNAMENT_ID,
     USER,
@@ -39,11 +48,41 @@ CARD = DecklistCard(
     name="Blue-Eyes White Dragon",
     image_url="https://images.ygoprodeck.com/images/cards/89631139.jpg",
     section=DecklistSection.MAIN,
-    qty=3,
+    # The Yu-Gi-Oh! minimum in one row, so sending it passes the size rule.
+    qty=40,
 )
 SIDE_CARD = DecklistCard(
     api_id="14558127", name="Ash Blossom", image_url="", section=DecklistSection.SIDE, qty=1
 )
+
+# Item 26 of the contract, copies in the Main.
+MAIN_MINIMUM = {
+    CardGame.POKEMON: 60,
+    CardGame.YUGIOH: 40,
+    CardGame.MAGIC: 60,
+    CardGame.LORCANA: 60,
+    CardGame.ONE_PIECE: 50,
+    CardGame.RIFTBOUND: 40,
+}
+# Item 25 of the contract, written out here so a change to DECK_RULES shows up.
+GAME_SECTIONS = {
+    CardGame.YUGIOH: ("main", "extra", "side"),
+    CardGame.MAGIC: ("main", "side"),
+    CardGame.RIFTBOUND: ("main", "side"),
+    CardGame.POKEMON: ("main",),
+    CardGame.LORCANA: ("main",),
+    CardGame.ONE_PIECE: ("main",),
+}
+
+
+def _no_stored_pictures(test: TestCase) -> CardImagesService:
+    """Card pictures on an empty folder of the test, never the media folder of
+    the machine: a server run from this checkout downloads into that one, and a
+    stored picture would swap the addresses these tests compare."""
+    folder = TemporaryDirectory()  # pylint: disable=consider-using-with
+    test.addCleanup(folder.cleanup)
+
+    return CardImagesService(media_dir=folder.name)
 
 
 @patch("application.services.registrations_service.now", return_value=EARLIER)
@@ -74,6 +113,7 @@ class TestRegistrationsDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
+            card_images_service=_no_stored_pictures(self),
         )
 
     def _owes_a_list(self, status=RegistrationStatus.REQUIRES_DECKLIST):
@@ -99,14 +139,14 @@ class TestRegistrationsDecklist(TestCase):
 
         return refusals
 
-    def test_get_without_a_list_answers_an_empty_one(self, _now):
+    def test_get_without_a_list_answers_an_empty_one(self, unused_now):
         """Nothing saved yet reads as an empty draft of this registration"""
         result = self.sut.get_my_decklist(USER, tournament_id=TOURNAMENT_ID)
 
         self.assertEqual(result, Decklist(registration_id=50))
         self.repo.get_decklist.assert_called_once_with(registration_id=50)
 
-    def test_get_answers_the_stored_list(self, _now):
+    def test_get_answers_the_stored_list(self, unused_now):
         """A sent list is read back as it is, from a confirmed registration"""
         self._owes_a_list(RegistrationStatus.CONFIRMED)
         self.repo.get_decklist.return_value = self._sent()
@@ -115,7 +155,7 @@ class TestRegistrationsDecklist(TestCase):
             self.sut.get_my_decklist(USER, tournament_id=TOURNAMENT_ID), self._sent()
         )
 
-    def test_get_of_somebody_who_never_signed_up(self, _now):
+    def test_get_of_somebody_who_never_signed_up(self, unused_now):
         """No registration of this user answers 404, before anything else is read"""
         self.repo.get_by_player_and_tournament.return_value = None
 
@@ -124,7 +164,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.repo.get_decklist.assert_not_called()
 
-    def test_every_call_refuses_a_tournament_without_decklist(self, _now):
+    def test_every_call_refuses_a_tournament_without_decklist(self, unused_now):
         """A tournament that does not ask for a list takes none, and nothing is
         written; the read is refused as well"""
         self.tournaments_service.require_tournament.return_value = _tournament(
@@ -181,7 +221,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(result.submitted_at, LAST_MINUTE)
 
-    def test_every_write_refuses_a_tournament_no_longer_open(self, _now):
+    def test_every_write_refuses_a_tournament_no_longer_open(self, unused_now):
         """Starting the tournament ends the deadline early, and a cancelled one
         confirms nobody: both read as closed"""
         for status in (
@@ -200,7 +240,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.repo.save_decklist.assert_not_called()
 
-    def test_every_write_refuses_a_registration_that_owes_no_list(self, _now):
+    def test_every_write_refuses_a_registration_that_owes_no_list(self, unused_now):
         """Waitlisted, held, awaiting payment, checked in or cancelled: no list"""
         for status in (
             RegistrationStatus.WAITLISTED,
@@ -220,7 +260,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.repo.save_decklist.assert_not_called()
 
-    def test_a_confirmed_registration_needs_a_list_already_sent(self, _now):
+    def test_a_confirmed_registration_needs_a_list_already_sent(self, unused_now):
         """Confirmed with only a draft, or with nothing, takes no list"""
         self._owes_a_list(RegistrationStatus.CONFIRMED)
 
@@ -232,7 +272,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.repo.save_decklist.assert_not_called()
 
-    def test_save_writes_a_draft_and_leaves_the_status(self, _now):
+    def test_save_writes_a_draft_and_leaves_the_status(self, unused_now):
         """The save stores the cards and neither sends them nor moves the registration"""
         result = self.sut.save_my_decklist(
             USER, tournament_id=TOURNAMENT_ID, cards=[CARD, SIDE_CARD]
@@ -250,7 +290,7 @@ class TestRegistrationsDecklist(TestCase):
         self.assertIsNone(result.submitted_at)
         self.repo.release.assert_called_once()
 
-    def test_submit_confirms_a_registration_that_owes_the_list(self, _now):
+    def test_submit_confirms_a_registration_that_owes_the_list(self, unused_now):
         """Sending stamps submitted_at and confirms, in the same write"""
         result = self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
@@ -276,7 +316,7 @@ class TestRegistrationsDecklist(TestCase):
         self.assertIsNone(kwargs["status"])
         self.notifications_service.notify.assert_not_called()
 
-    def test_save_after_sending_is_refused(self, _now):
+    def test_save_after_sending_is_refused(self, unused_now):
         """Once sent, a draft cannot swap the list: 409 decklist_already_sent,
         nothing written, the locks freed"""
         self._owes_a_list(RegistrationStatus.CONFIRMED)
@@ -303,7 +343,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(refusal.exception.reason, DECKLIST_CLOSED_REASON)
 
-    def test_submit_without_cards_sends_the_stored_draft(self, _now):
+    def test_submit_without_cards_sends_the_stored_draft(self, unused_now):
         """No body sends what was saved before"""
         self.repo.get_decklist.return_value = Decklist(registration_id=50, cards=[CARD])
 
@@ -311,7 +351,7 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [CARD])
 
-    def test_write_locks_before_reading_the_tournament(self, _now):
+    def test_write_locks_before_reading_the_tournament(self, unused_now):
         """The tournament is read only under the lock a payment takes, so the
         send cannot run between the start and its refund"""
         order = MagicMock()
@@ -331,7 +371,7 @@ class TestRegistrationsDecklist(TestCase):
             {"registration_id": 50, "tournament_id": TOURNAMENT_ID},
         )
 
-    def test_submit_after_the_start_won_the_race(self, _now):
+    def test_submit_after_the_start_won_the_race(self, unused_now):
         """Under the lock the registration reads cancelled by the start: refused"""
         self.repo.lock_for_payment.side_effect = None
         self.repo.lock_for_payment.return_value = _registration(
@@ -344,7 +384,7 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.save_decklist.assert_not_called()
         self.repo.release.assert_called_once()
 
-    def test_submit_of_a_registration_gone_under_the_lock(self, _now):
+    def test_submit_of_a_registration_gone_under_the_lock(self, unused_now):
         """The row vanished between the two reads: 404, and the locks are freed"""
         self.repo.lock_for_payment.side_effect = None
         self.repo.lock_for_payment.return_value = None
@@ -354,35 +394,207 @@ class TestRegistrationsDecklist(TestCase):
 
         self.repo.release.assert_called_once()
 
-    def test_submit_without_a_main_deck_is_refused(self, _now):
-        """Nothing, or only a side deck, is no list: 409 decklist_empty, nothing
-        written, nobody confirmed or notified"""
+    def test_submit_without_a_main_deck_is_refused(self, unused_now):
+        """Nothing, or only a side deck, is the far end of a small Main: 409
+        decklist_too_small, nothing written, nobody confirmed or notified"""
         for cards in ([], [SIDE_CARD]):
             with self.subTest(cards=cards):
                 with self.assertRaises(ConflictException) as refusal:
                     self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
 
-                self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+                self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
+                self.assertEqual(refusal.exception.details, {"minimum": 40, "current": 0})
 
         self.repo.save_decklist.assert_not_called()
         self.notifications_service.notify.assert_not_called()
         self.assertEqual(self.repo.release.call_count, 2)
 
-    def test_submit_of_an_empty_stored_draft_is_refused(self, _now):
+    def test_submit_of_an_empty_stored_draft_is_refused(self, unused_now):
         """No body and nothing saved: the list sent would be empty"""
         with self.assertRaises(ConflictException) as refusal:
             self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
 
-        self.assertEqual(refusal.exception.reason, DECKLIST_EMPTY_REASON)
+        self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
         self.repo.save_decklist.assert_not_called()
 
-    def test_an_empty_draft_is_saved(self, _now):
+    def test_submit_one_copy_under_the_minimum_of_each_game(self, unused_now):
+        """A Main one copy short is refused with the minimum and the count"""
+        for game, minimum in MAIN_MINIMUM.items():
+            with self.subTest(game=game):
+                self._in_game(game)
+                cards = [
+                    CARD.model_copy(update={"qty": minimum - 2}),
+                    CARD.model_copy(update={"api_id": "2", "qty": 1}),
+                ]
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=cards)
+
+                self.assertEqual(refusal.exception.reason, "decklist_too_small")
+                self.assertEqual(
+                    refusal.exception.details, {"minimum": minimum, "current": minimum - 1}
+                )
+
+        self.repo.save_decklist.assert_not_called()
+
+    def test_submit_at_the_minimum_of_each_game(self, unused_now):
+        """Exactly the minimum, in one row of copies, is sent"""
+        for game, minimum in MAIN_MINIMUM.items():
+            with self.subTest(game=game):
+                self._in_game(game)
+                card = CARD.model_copy(update={"qty": minimum})
+
+                result = self.sut.submit_my_decklist(
+                    USER, tournament_id=TOURNAMENT_ID, cards=[card]
+                )
+
+                self.assertEqual(result.cards, [card])
+
+    def test_submit_counts_only_the_main(self, unused_now):
+        """Copies in the other sections do not make up for a short Main"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in set(sections) - {"main"}:
+                with self.subTest(game=game, section=section):
+                    self._in_game(game)
+                    minimum = MAIN_MINIMUM[game]
+                    cards = [
+                        CARD.model_copy(update={"qty": minimum - 1}),
+                        SIDE_CARD.model_copy(update={"section": section, "qty": 15}),
+                    ]
+
+                    with self.assertRaises(ConflictException) as refusal:
+                        self.sut.submit_my_decklist(
+                            USER, tournament_id=TOURNAMENT_ID, cards=cards
+                        )
+
+                    self.assertEqual(refusal.exception.details["current"], minimum - 1)
+
+    def test_a_small_draft_is_saved(self, unused_now):
+        """The draft takes any size: one copy is stored"""
+        card = CARD.model_copy(update={"qty": 1})
+
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[card])
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [card])
+
+    def test_a_draft_carries_its_saved_at(self, unused_now):
+        """The browser clock of the draft goes to the write"""
+        self.sut.save_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD], saved_at=200
+        )
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].client_saved_at, 200)
+
+    def _save_in_order(self, *stamps) -> list:
+        """Save one draft per stamp, in order, over a list stored in memory;
+        each draft carries its stamp as the qty of its only card."""
+        stored = {}
+        self.repo.get_decklist.side_effect = lambda registration_id: stored.get("list")
+
+        def save(decklist, status=None):
+            del status
+            stored["list"] = decklist
+            return decklist
+
+        self.repo.save_decklist.side_effect = save
+
+        with patch("application.services.registrations_service.now_ms", return_value=1_000):
+            answers = [
+                self.sut.save_my_decklist(
+                    USER,
+                    tournament_id=TOURNAMENT_ID,
+                    cards=[CARD.model_copy(update={"qty": index + 1})],
+                    saved_at=stamp,
+                )
+                for index, stamp in enumerate(stamps)
+            ]
+
+        return [answer.cards[0].qty for answer in answers], stored["list"]
+
+    def test_saved_at_is_stored_as_it_came(self, unused_now):
+        """No min with the server clock: a stamp ahead is kept as it was"""
+        _, stored = self._save_in_order(5_000)
+
+        self.assertEqual(stored.client_saved_at, 5_000)
+
+    def test_a_device_ahead_keeps_its_own_saves_in_order(self, unused_now):
+        """Server at 1000, a device at 5000: its B (5001) lands, then its older
+        A (5000) arrives late and is dropped; the list ends as B"""
+        answers, stored = self._save_in_order(5_001, 5_000)
+
+        self.assertEqual(answers, [1, 1])
+        self.assertEqual(stored.client_saved_at, 5_001)
+        self.assertEqual(stored.cards[0].qty, 1)
+
+    def test_a_right_device_writes_after_one_ahead(self, unused_now):
+        """A stored stamp in the future of the server loses to one that is not,
+        even an older number; then the device ahead wins again by being newer"""
+        answers, stored = self._save_in_order(5_000, 900, 6_000)
+
+        self.assertEqual(answers, [1, 2, 3])
+        self.assertEqual(stored.client_saved_at, 6_000)
+
+    def test_the_normal_case_keeps_the_newest(self, unused_now):
+        """Clocks right: an older or equal stamp is dropped, a newer one lands"""
+        answers, stored = self._save_in_order(200, 100, 200, 300)
+
+        self.assertEqual(answers, [1, 1, 1, 4])
+        self.assertEqual(stored.client_saved_at, 300)
+
+    def test_a_dropped_draft_writes_nothing_and_frees_the_locks(self, unused_now):
+        """The older draft never reaches the repository"""
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], client_saved_at=200
+        )
+
+        with patch("application.services.registrations_service.now_ms", return_value=1_000):
+            result = self.sut.save_my_decklist(
+                USER,
+                tournament_id=TOURNAMENT_ID,
+                cards=[SIDE_CARD],
+                saved_at=100,
+                tasks=MagicMock(),
+            )
+
+        self.assertEqual(result.cards, [CARD])
+        self.repo.save_decklist.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_a_draft_without_saved_at_writes_as_before(self, unused_now):
+        """No savedAt, no stamp: the write lands as it always did"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertIsNone(self.repo.save_decklist.call_args.args[0].client_saved_at)
+
+
+    def test_a_send_lands_over_any_stamped_draft(self, unused_now):
+        """The send does not go through the savedAt rule: over a draft stamped
+        in the future, or newer than anything, it is written all the same"""
+        for stamp in (200, 5_000, 2**53):
+            with self.subTest(stamp=stamp):
+                self.repo.save_decklist.reset_mock()
+                self.repo.get_decklist.return_value = Decklist(
+                    registration_id=50, cards=[CARD], client_saved_at=stamp
+                )
+
+                with patch("application.services.registrations_service.now_ms", return_value=1_000):
+                    self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+                self.repo.save_decklist.assert_called_once()
+
+    def test_a_send_never_carries_a_stamp(self, unused_now):
+        """The send does not use savedAt, so it always lands"""
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertIsNone(self.repo.save_decklist.call_args.args[0].client_saved_at)
+
+    def test_an_empty_draft_is_saved(self, unused_now):
         """The draft has no such rule: an empty one is stored"""
         self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[])
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [])
 
-    def test_submit_that_confirms_notifies_like_the_payment(self, _now):
+    def test_submit_that_confirms_notifies_like_the_payment(self, unused_now):
         """requires_decklist to confirmed tells the player, with the notice the
         payment sends"""
         self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
@@ -395,13 +607,13 @@ class TestRegistrationsDecklist(TestCase):
             link=f"/tournaments/{TOURNAMENT_ID}",
         )
 
-    def test_a_draft_notifies_nobody(self, _now):
+    def test_a_draft_notifies_nobody(self, unused_now):
         """Saving a draft confirms nothing, so it tells nothing"""
         self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
         self.notifications_service.notify.assert_not_called()
 
-    def test_a_failed_notice_does_not_undo_the_send(self, _now):
+    def test_a_failed_notice_does_not_undo_the_send(self, unused_now):
         """The list and the status are stored before the bell is rung"""
         self.notifications_service.notify.side_effect = Exception("bell down")
 
@@ -409,3 +621,141 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(result.submitted_at, EARLIER)
         self.repo.save_decklist.assert_called_once()
+
+
+    def _in_game(self, game: CardGame) -> None:
+        """Make the tournament of the registration be of this game."""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT, game=game
+        )
+
+    def test_every_section_of_the_game_is_saved(self, unused_now):
+        """A card in each section the game has goes through the draft"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in sections:
+                with self.subTest(game=game, section=section):
+                    self._in_game(game)
+                    card = CARD.model_copy(update={"section": section})
+
+                    self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[card])
+
+                    self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [card])
+
+    def test_a_section_the_game_has_not_is_refused(self, unused_now):
+        """A card in a section outside the game is a 422 on the save and on the
+        send, even next to a main deck: nothing written, the locks freed"""
+        for game, sections in GAME_SECTIONS.items():
+            for section in set(DecklistSection) - set(sections):
+                for write in (self.sut.save_my_decklist, self.sut.submit_my_decklist):
+                    with self.subTest(game=game, section=section, write=write.__name__):
+                        self._in_game(game)
+                        self.repo.release.reset_mock()
+                        foreign = SIDE_CARD.model_copy(update={"section": section})
+
+                        with self.assertRaises(UnprocessableException):
+                            write(USER, tournament_id=TOURNAMENT_ID, cards=[CARD, foreign])
+
+                        self.repo.release.assert_called_once()
+
+        self.repo.save_decklist.assert_not_called()
+
+    def test_submit_of_a_stored_draft_in_a_foreign_section(self, unused_now):
+        """The stored draft is held to the same rule when it is sent without a body"""
+        self._in_game(CardGame.POKEMON)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD, SIDE_CARD]
+        )
+
+        with self.assertRaises(UnprocessableException):
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.save_decklist.assert_not_called()
+
+
+@patch("application.services.registrations_service.now", return_value=EARLIER)
+class TestOrganizerReadsTheDecklist(TestCase):
+    """The organizer reads the list a player sent, and nothing else"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.tournaments_service = MagicMock()
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT
+        )
+        self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CONFIRMED)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], submitted_at=EARLIER
+        )
+
+        self.sut = RegistrationsService(
+            repo=self.repo,
+            tournaments_service=self.tournaments_service,
+            players_repo=MagicMock(),
+            organizers_service=MagicMock(),
+            notifications_service=MagicMock(),
+            resend_client=MagicMock(),
+            card_images_service=_no_stored_pictures(self),
+        )
+
+    def _read(self, registration_id: int = 50):
+        """Read the list of a registration in the test tournament."""
+        return self.sut.get_tournament_decklist(
+            ORGANIZER, tournament_id=TOURNAMENT_ID, registration_id=registration_id
+        )
+
+    def _wrote_nothing(self):
+        """The read never takes a lock nor writes."""
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.save_decklist.assert_not_called()
+        self.repo.update_status.assert_not_called()
+
+    def test_answers_the_sent_list(self, unused_now):
+        """The tournament is checked as the organizer's own, then the list read"""
+        result = self._read()
+
+        self.assertEqual(result.cards, [CARD])
+        self.tournaments_service.get_my_tournament.assert_called_once_with(
+            organizer=ORGANIZER, tournament_id=TOURNAMENT_ID
+        )
+        self.repo.get_by_id.assert_called_once_with(registration_id=50)
+        self.repo.get_decklist.assert_called_once_with(registration_id=50)
+        self._wrote_nothing()
+
+    def test_another_organizer_reads_nothing(self, unused_now):
+        """A tournament of another store is not found, and no list is read"""
+        self.tournaments_service.get_my_tournament.side_effect = NotFoundException(
+            "Tournament not found."
+        )
+
+        with self.assertRaises(NotFoundException):
+            self._read()
+
+        self.repo.get_by_id.assert_not_called()
+        self.repo.get_decklist.assert_not_called()
+
+    def test_a_registration_of_another_tournament_reads_nothing(self, unused_now):
+        """An id from somebody else's tournament, with the organizer's own
+        tournament in the path, is not found; a missing id neither"""
+        for registration in (_registration(tournament_id=999), None):
+            with self.subTest(registration=registration):
+                self.repo.get_by_id.return_value = registration
+
+                with self.assertRaises(NotFoundException) as refusal:
+                    self._read()
+
+                self.assertIsNone(refusal.exception.reason)
+
+        self.repo.get_decklist.assert_not_called()
+
+    def test_a_draft_is_not_read(self, unused_now):
+        """A list never sent, or no list at all, is 404 decklist_not_sent"""
+        for stored in (Decklist(registration_id=50, cards=[CARD]), None):
+            with self.subTest(stored=stored):
+                self.repo.get_decklist.return_value = stored
+
+                with self.assertRaises(NotFoundException) as refusal:
+                    self._read()
+
+                self.assertEqual(refusal.exception.reason, DECKLIST_NOT_SENT_REASON)
+
+        self._wrote_nothing()

@@ -1,0 +1,237 @@
+"""
+@module: test_cards_repository
+"""
+
+from datetime import datetime
+
+from application.domain.enums.card_game import CardGame
+from application.domain.models.card import ACCENTED, PLAIN, Card
+from infrastructure.db.queries.card_queries import (
+    GET_CARD,
+    GET_CARD_SEARCH,
+    LIST_CARDS_BY_NAME,
+    UPSERT_CARD,
+    UPSERT_CARD_SEARCH,
+)
+from infrastructure.repositories.cards_repository import CardsRepository
+from utils.exceptions.common_exceptions import RepositoryException
+
+from tests.unit.unit_support import RepositoryTestCase
+
+SEARCHED_AT = datetime(2026, 10, 23, 12, 0)
+
+ROW = {
+    "id": 7,
+    "game": "magic",
+    "api_id": "s1",
+    "name": "Shock",
+    "image_url": "https://cards.scryfall.io/normal/s1.jpg",
+    "type": "Instant",
+    "set_name": "Alpha",
+    "lang": "en",
+    "name_en": None,
+    "fetched_at": SEARCHED_AT,
+}
+
+
+def _card(api_id: str, lang: str = "en", name_en=None) -> Card:
+    """A Magic card."""
+    return Card(
+        game=CardGame.MAGIC,
+        lang=lang,
+        name_en=name_en,
+        api_id=api_id,
+        name="Shock",
+        image_url=f"https://cards.scryfall.io/normal/{api_id}.jpg",
+        type="Instant",
+        set_name="Alpha",
+    )
+
+
+class TestCardsRepository(RepositoryTestCase):
+    """Test CardsRepository class"""
+
+    repository = CardsRepository
+
+    def test_get(self):
+        """A stored card by game and id; None when it was never fetched"""
+        self._cursor_mock.fetchone.side_effect = [ROW, None]
+
+        self.assertEqual(self.sut.get(CardGame.MAGIC, "s1"), Card.model_validate(ROW))
+        self.assertIsNone(self.sut.get(CardGame.MAGIC, "s2"))
+        self.assertEqual(
+            self._executed(GET_CARD),
+            [{"game": "magic", "api_id": "s1"}, {"game": "magic", "api_id": "s2"}],
+        )
+        # The same id can be stored in both languages: the Portuguese one wins.
+        self.assertIn("ORDER BY lang = 'pt' DESC", GET_CARD)
+        self.assertIn("LIMIT 1", GET_CARD)
+
+    def test_get_when_the_query_fails(self):
+        """A database error becomes a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get(CardGame.MAGIC, "s1")
+
+    def test_get_searched_at(self):
+        """The moment of the last search of the term in that game"""
+        self._cursor_mock.fetchone.return_value = {"searched_at": SEARCHED_AT}
+
+        self.assertEqual(
+            self.sut.get_searched_at(CardGame.MAGIC, "shock", "pt"), SEARCHED_AT
+        )
+        self.assertEqual(
+            self._executed(GET_CARD_SEARCH), [{"game": "magic", "term": "shock", "lang": "pt"}]
+        )
+        self.assertIn("AND lang = %(lang)s", GET_CARD_SEARCH)
+
+    def test_get_searched_at_of_a_new_term(self):
+        """A term never searched answers None"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_searched_at(CardGame.MAGIC, "shock", "en"))
+
+    def test_get_searched_at_when_the_query_fails(self):
+        """A database error becomes a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_searched_at(CardGame.MAGIC, "shock", "en")
+
+    def test_list_by_name(self):
+        """Cards of the game and language by name, with the LIKE wildcards of
+        the term escaped, matched with no regard to case or accents"""
+        self._cursor_mock.fetchall.return_value = [ROW]
+
+        cards = self.sut.list_by_name(CardGame.MAGIC, r"100%_\x", "pt", limit=60)
+
+        self.assertEqual(cards, [Card.model_validate(ROW)])
+        self.assertEqual(
+            self._executed(LIST_CARDS_BY_NAME),
+            [{"game": "magic", "term": r"100\%\_\\x", "lang": "pt", "limit": 60}],
+        )
+        self.assertIn("AND lang = %(lang)s", LIST_CARDS_BY_NAME)
+        self.assertIn("lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ", LIST_CARDS_BY_NAME)
+        self.assertIn("lower(translate(%(term)s, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
+
+    def test_list_by_name_orders_as_card_rank(self):
+        """Starts with the term first, then the English name, then the id,
+        byte by byte like Python; no limit unless one is given"""
+        order = LIST_CARDS_BY_NAME[LIST_CARDS_BY_NAME.index("ORDER BY"):]
+
+        self.assertIn("LIKE lower(translate(%(term)s", order)
+        self.assertIn("THEN 0", order)
+        self.assertIn("ELSE 1", order)
+        self.assertIn("lower(translate(COALESCE(name_en, name), 'ÁÀÂÃÄ", order)
+        self.assertLess(order.index("THEN 0"), order.index("COALESCE(name_en, name)"))
+        self.assertLess(order.index("COALESCE(name_en, name)"), order.index("api_id COLLATE"))
+        self.assertEqual(order.count('COLLATE "C"'), 2)
+
+        self.sut.list_by_name(CardGame.MAGIC, "shock", "en")
+        self.assertIsNone(self._executed(LIST_CARDS_BY_NAME)[0]["limit"])
+
+    def test_list_by_name_ranks_the_prefix_by_either_name(self):
+        """The CASE of the prefix is the whole rule of Card.rank: the name
+        starting with the term, or the English name starting with it"""
+        def folded(column):
+            return f"lower(translate({column}, '{ACCENTED}', '{PLAIN}'))"
+
+        term, name, name_en = folded("%(term)s"), folded("name"), folded("name_en")
+        case = (
+            "        CASE\n"
+            f"            WHEN {name} LIKE {term} || '%%' ESCAPE '\\'\n"
+            f"              OR {name_en} LIKE {term} || '%%' ESCAPE '\\'\n"
+            "            THEN 0\n"
+            "            ELSE 1\n"
+            "        END,\n"
+        )
+
+        self.assertIn(case, LIST_CARDS_BY_NAME.replace("\r\n", "\n"))
+
+    def test_list_by_name_matches_the_english_name_too(self):
+        """A card stored in Portuguese is found by its English name as well:
+        "lightning" finds "Relâmpago Farpado" (checked against Postgres on 23/10/2026)"""
+        self.assertIn("OR lower(translate(name_en, 'ÁÀÂÃÄ", LIST_CARDS_BY_NAME)
+        self.assertEqual(LIST_CARDS_BY_NAME.count("LIKE '%%' || lower(translate(%(term)s"), 2)
+        self.assertIn("ON CONFLICT (game, api_id, lang) DO UPDATE SET", UPSERT_CARD)
+        self.assertIn("name_en = EXCLUDED.name_en", UPSERT_CARD)
+        self.assertIn("name_en", GET_CARD)
+
+    def test_list_by_name_when_the_query_fails(self):
+        """A database error becomes a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_by_name(CardGame.MAGIC, "shock", "en", limit=60)
+
+    def test_save_search(self):
+        """Each card is upserted, then the term, in one commit"""
+        self.sut.save_search(
+            CardGame.MAGIC,
+            "shock",
+            "pt",
+            [_card("s1", lang="pt", name_en="Shock EN"), _card("s2", lang="pt")],
+            searched_at=SEARCHED_AT,
+        )
+
+        self.assertEqual(self._queries(), [UPSERT_CARD, UPSERT_CARD, UPSERT_CARD_SEARCH])
+        self.assertEqual(
+            self._executed(UPSERT_CARD)[0],
+            {
+                "game": "magic",
+                "api_id": "s1",
+                "name": "Shock",
+                "image_url": "https://cards.scryfall.io/normal/s1.jpg",
+                "type": "Instant",
+                "set_name": "Alpha",
+                "lang": "pt",
+                "name_en": "Shock EN",
+                "fetched_at": SEARCHED_AT,
+            },
+        )
+        self.assertEqual(
+            self._executed(UPSERT_CARD_SEARCH),
+            [{"game": "magic", "term": "shock", "lang": "pt", "searched_at": SEARCHED_AT}],
+        )
+        self._conn_mock.commit.assert_called_once()
+        self._conn_mock.rollback.assert_not_called()
+
+    def test_upsert_does_not_duplicate(self):
+        """The writes update on the unique keys instead of inserting a second row"""
+        self.assertIn("ON CONFLICT (game, api_id, lang) DO UPDATE", UPSERT_CARD)
+        self.assertIn("ON CONFLICT (game, term, lang) DO UPDATE", UPSERT_CARD_SEARCH)
+
+    def test_save_search_when_a_write_fails(self):
+        """A failed write rolls back, so the term is never remembered without its cards"""
+        self._cursor_mock.execute.side_effect = [None, Exception("boom")]
+
+        with self.assertRaises(RepositoryException):
+            self.sut.save_search(
+                CardGame.MAGIC,
+                "shock",
+                "en",
+                [_card("s1"), _card("s2")],
+                searched_at=SEARCHED_AT,
+            )
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_save_cards_upserts_with_no_term(self):
+        """Cards fetched one by one are upserted and committed, with no search"""
+        self.sut.save_cards(CardGame.POKEMON, [_card("s1")], fetched_at=SEARCHED_AT)
+
+        self.assertEqual(self._queries(), [UPSERT_CARD])
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["fetched_at"], SEARCHED_AT)
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["api_id"], "s1")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_save_cards_when_the_write_fails(self):
+        """A failed write rolls back and raises"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.save_cards(CardGame.POKEMON, [_card("s1")], fetched_at=SEARCHED_AT)
+
+        self._conn_mock.rollback.assert_called_once()

@@ -3,7 +3,7 @@
 """
 
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 from datetime import datetime
 
@@ -23,6 +23,7 @@ from application.domain.models.user import User
 from application.domain.models.achievement import Achievement
 from application.domain.models.player_profile import (
     PlayerGamePosition,
+    PlayerMonthEntry,
     PlayerSearchResult,
 )
 from application.services.players_service import (
@@ -439,6 +440,75 @@ class TestGetPublicProfile(_PlayersServiceTestCase):
         self.assertNotIn("coins", profile.model_dump())
         self.assertNotIn("email", profile.model_dump())
         self.assertNotIn("phone", profile.model_dump())
+
+
+def _month(month: str, points: int, total: int, position: int) -> PlayerMonthEntry:
+    """Build one month of a series of the monthly ranking."""
+    return PlayerMonthEntry(month=month, points=points, total=total, position=position)
+
+
+OVERALL_SERIES = [_month("2026-09", 200, 200, 3), _month("2026-10", 0, 200, 4)]
+MAGIC_SERIES = [_month("2026-09", 200, 200, 1), _month("2026-10", 0, 200, 2)]
+
+
+class TestMonthlyRanking(_PlayersServiceTestCase):
+    """The chart of the profile: one series per slice the player is in"""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.get_by_id.return_value = PLAYER
+        self.repo.list_positions.return_value = [
+            PlayerGamePosition(game=None, position=4),
+            PlayerGamePosition(game=CardGame.MAGIC, position=2),
+        ]
+        self.repo.list_monthly_ranking.side_effect = lambda player_id, game: (
+            MAGIC_SERIES if game == CardGame.MAGIC else OVERALL_SERIES
+        )
+        self.registrations_repo.list_played_by_player.return_value = []
+        self.registrations_repo.list_played_results_by_player.return_value = []
+        self.achievements_repo.list_by_player.return_value = []
+
+    def test_one_series_is_read_per_slice_the_player_is_in(self):
+        """One statement per slice, and only for the slices the ranking lists
+        the player in: a game they never scored at is never asked."""
+        self.sut.get_public_profile(player_id=3)
+
+        self.assertEqual(
+            self.repo.list_monthly_ranking.call_args_list,
+            [call(player_id=3, game=None), call(player_id=3, game=CardGame.MAGIC)],
+        )
+
+    def test_the_overall_series_is_all_and_each_game_is_keyed_by_it(self):
+        """The overall slice is `all`, and every game the player has points
+        in is a key of `games`, carrying the series the repository read."""
+        profile = self.sut.get_public_profile(player_id=3)
+
+        self.assertEqual(profile.monthly_ranking.all, OVERALL_SERIES)
+        self.assertEqual(profile.monthly_ranking.games, {CardGame.MAGIC: MAGIC_SERIES})
+
+    def test_a_player_on_zero_has_empty_series_and_no_query(self):
+        """No slice, no series: `all` empty and no game, without a statement
+        sent to find that out."""
+        self.repo.list_positions.return_value = []
+
+        profile = self.sut.get_public_profile(player_id=3)
+
+        self.assertEqual(profile.monthly_ranking.all, [])
+        self.assertEqual(profile.monthly_ranking.games, {})
+        self.repo.list_monthly_ranking.assert_not_called()
+
+    def test_the_points_curve_is_left_as_it_was(self):
+        """The monthly series is beside the curve, not in place of it."""
+        self.registrations_repo.list_played_results_by_player.return_value = [
+            _result(starts_at=datetime(2026, 9, 30, 23, 30), placement=1, points=200)
+        ]
+
+        profile = self.sut.get_public_profile(player_id=3)
+
+        self.assertEqual(
+            [(entry.date.isoformat(), entry.total) for entry in profile.points_over_time],
+            [("2026-09-30", 200)],
+        )
 
 
 class TestSearchByName(_PlayersServiceTestCase):

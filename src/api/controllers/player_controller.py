@@ -222,6 +222,9 @@ def get_player_profile(player_id: int) -> PlayerProfileResponse:
     `positions` is where the player stands in every slice of the ranking they
     are in: the overall table first, then one per game they have points in,
     each read through the query that draws the filtered ranking itself.
+    `monthlyRanking` crosses the same slices with time: per month, from the
+    first one with points to the current one, the points, the total and the
+    place the ranking gave at the end of it.
 
     There is no count of defeats and no win rate: the platform records where
     somebody finished a tournament, not who won a match, so a loss is not a

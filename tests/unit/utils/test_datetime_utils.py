@@ -4,8 +4,9 @@
 
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
+from unittest.mock import patch
 
-from utils.datetime_utils import APP_TIMEZONE, now
+from utils.datetime_utils import APP_TIMEZONE, now, now_ms
 
 
 class TestDatetimeUtils(TestCase):
@@ -26,3 +27,11 @@ class TestDatetimeUtils(TestCase):
         utc = datetime.now(timezone.utc).replace(tzinfo=None)
 
         self.assertLess(abs((utc - now()) - timedelta(hours=3)), timedelta(seconds=2))
+
+    def test_now_ms_is_the_epoch_in_milliseconds(self):
+        """The unit of Date.now() in the browser, with no zone in it"""
+        with patch("utils.datetime_utils.time.time", return_value=1_761_235_200.1234):
+            self.assertEqual(now_ms(), 1_761_235_200_123)
+
+        epoch = datetime.now(timezone.utc).timestamp() * 1000
+        self.assertLess(abs(now_ms() - epoch), 2000)

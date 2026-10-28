@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The decklists a player keeps outside any tournament ("Minhas
+       decklists"). `cards` holds the same items as the decklist of a
+       registration, {"apiId", "name", "imageUrl", "section", "qty"}: using one
+       in a registration is the screen copying the cards over, so the two
+       never point at each other. -->
+  <changeSet id="042-create-saved-decklist" author="matheus">
+    <createTable tableName="saved_decklist">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_saved_decklist_player"
+          references="player(id)"/>
+      </column>
+      <!-- A CardGame value, like tournament.game. Never changes after the
+           list is created: the sections of its cards depend on it. -->
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- 1 to 60 characters once trimmed, checked by the API. -->
+      <column name="name" type="VARCHAR(60)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="cards" type="JSONB" defaultValueComputed="'[]'::jsonb">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Browser clock, in milliseconds, of the change the last save
+           carried; null until a save carries one. -->
+      <column name="client_saved_at" type="BIGINT"/>
+      <column name="created_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="updated_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <!-- One name per game for each player. It also serves the list of a
+         player, which reads by its leading column. -->
+    <addUniqueConstraint tableName="saved_decklist"
+      columnNames="player_id, game, name"
+      constraintName="uq_saved_decklist_player_id_game_name"/>
+
+    <rollback>
+      <dropTable tableName="saved_decklist"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The editions of each game by their official code, the one exports
+       print next to a card ("4 Dreepy TWM 128", "4 Lightning Bolt (M10) 146"):
+       the code becomes the edition on the API of the game without calling it.
+       Filled as codes are met, from the API itself. -->
+  <changeSet id="043-create-card-set" author="matheus">
+    <createTable tableName="card_set">
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Official code, in capitals: TWM, MEE, M10. -->
+      <column name="code" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- The id of the edition on the API: sv06 on TCGdex, m10 on Scryfall. -->
+      <column name="api_set_id" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="name" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="updated_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addPrimaryKey tableName="card_set"
+      columnNames="game, code"
+      constraintName="pk_card_set"/>
+
+    <rollback>
+      <dropTable tableName="card_set"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
