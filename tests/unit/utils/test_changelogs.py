@@ -126,6 +126,22 @@ class TestStaleSentDecklistsChangelog(TestCase):
         self.assertLessEqual(statuses, {status.value for status in RegistrationStatus})
         self.assertFalse(statuses & {"confirmed", "checked_in", "cancelled"})
 
+    def test_the_where_is_exactly_this_one(self):
+        """The text of the condition, whitespace aside: the subquery picks the id of
+        the registration, the list is matched by registration_id, and a send date is
+        required. The changeSet is the author's own and fails loudly (no failOnError)"""
+        where = re.search(r"<where>(.*?)</where>", self.xml, re.S)[1]
+
+        self.assertEqual(
+            " ".join(where.split()),
+            "submitted_at IS NOT NULL AND registration_id IN ( SELECT id FROM registration "
+            "WHERE status IN ('requires_decklist', 'awaiting_payment', 'held', 'waitlisted') )",
+        )
+        header = self.xml[: self.xml.index(">") + 1]
+        self.assertEqual(
+            header, '<changeSet id="046-delete-stale-sent-decklists" author="matheus">'
+        )
+
     def test_its_rollback_is_empty_because_the_data_is_gone(self):
         """The player fills the list in again: nothing to restore"""
         self.assertIn("<rollback/>", self.xml)

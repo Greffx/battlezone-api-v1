@@ -504,6 +504,23 @@ class TestTheListAsTheServerKnowsIt(TestCase):
                     [(c.name, c.image_url, c.qty) for c in known], [("Carta do cliente", "", 3)]
                 )
 
+    def test_an_address_of_ours_is_dropped_too_when_the_server_has_no_picture(self):
+        """The local address of a picture is no picture either, where the card is unknown"""
+        known = self.sut.verify(
+            _tournament(game=CardGame.LORCANA, card_format=CardFormat.LORCANA_CORE),
+            [
+                DecklistCard(
+                    api_id="made-up",
+                    name="Carta",
+                    image_url="/cards/lorcana/made-up/image",
+                    section=DecklistSection.MAIN,
+                    qty=1,
+                )
+            ],
+        )
+
+        self.assertEqual(known[0].image_url, "")
+
     def test_the_cache_is_read_once_for_the_distinct_ids_after_the_apis_answer(self):
         """One read for the whole list, once the API has answered, so no
         transaction of the cache waits on a slow API"""

@@ -32,6 +32,14 @@ class TestImageAddress(TestCase):
 
         self.assertEqual(card.image_url, "")
 
+    def test_an_empty_address_is_valid_in_every_section(self):
+        """C2: the card with no picture is the same card in the Main, the Extra and the Side"""
+        for section in ("main", "extra", "side"):
+            with self.subTest(section=section):
+                card = DecklistCardRequest(**{**_card(""), "section": section})
+
+                self.assertEqual((card.image_url, card.section.value), ("", section))
+
     def test_an_https_address_and_our_own_are_valid(self):
         """The two that were always valid, in any case of the scheme"""
         for address in (
