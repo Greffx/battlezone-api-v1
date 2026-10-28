@@ -4,8 +4,9 @@
 
 import logging
 from datetime import datetime
-from typing import Iterable, Optional
+from typing import Iterable, NamedTuple, Optional
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
@@ -84,6 +85,34 @@ UNPAYABLE_TOURNAMENTS = {
         "This tournament was cancelled and the registration was cancelled too."
     ),
 }
+
+
+class VerifiedList(NamedTuple):
+    """A list the card APIs were already asked about, before the locks.
+
+    `known` is the list as the server knows it (see DecklistFormatService.verify)
+    and is only good for the very list, game and format it was made from.
+    """
+
+    game: CardGame
+    card_format: CardFormat
+    source: list[DecklistCard]
+    known: list[DecklistCard]
+
+    def covers(self, tournament: Tournament, cards: list[DecklistCard]) -> bool:
+        """Whether this check still holds for the list about to be written.
+
+        Args:
+            tournament (Tournament): tournament as read under the locks
+            cards (list[DecklistCard]): the list about to be written
+        Returns:
+            bool: True when it is the list, the game and the format that were checked
+        """
+        return (
+            tournament.game == self.game
+            and tournament.card_format == self.card_format
+            and cards == self.source
+        )
 
 
 def require_game_sections(game: CardGame, sections: Iterable[DecklistSection]) -> None:
@@ -620,6 +649,12 @@ class RegistrationsService:
         tournament: a list landing just after the start cancelled and refunded
         the registration would confirm a seat nobody holds any more.
 
+        A send goes to the card APIs before it takes the locks: a slow API
+        would otherwise hold every payment of the tournament for as long as it
+        takes. The order is the registration, the tournament, the size of the
+        Main, the APIs, the locks, the write; the refusals of the locks still
+        come first for a tournament that closed or a list already sent.
+
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
@@ -634,6 +669,7 @@ class RegistrationsService:
             ConflictException: see _require_decklist_open
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
+        verified = self._verify_before_locking(own, cards) if submit else None
 
         try:
             registration = self._repo.lock_for_payment(
@@ -667,9 +703,7 @@ class RegistrationsService:
 
             if submit:
                 self._require_main_minimum(tournament, cards)
-                # shortcut: the card APIs are asked under the locks of the tournament;
-                # ask them before the locks if a slow API ever holds up the payments.
-                self._decklist_format_service.require_in_format(tournament, cards)
+                cards = self._verified_cards(tournament, cards, verified)
 
             if not submit and not stored.takes_draft(saved_at, now_ms()):
                 logger.info(
@@ -711,6 +745,79 @@ class RegistrationsService:
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
+
+    def _verify_before_locking(
+        self, own: Registration, cards: Optional[list[DecklistCard]]
+    ) -> VerifiedList:
+        """Check the list of a send against the format, before any lock is taken.
+
+        The same refusals the write makes, in the same order, on what is read
+        now without a lock: they decide again under the locks, so a tournament
+        that closes in between still answers its own error. The transaction of
+        the reads is ended before the APIs are asked.
+
+        Args:
+            own (Registration): registration of the logged-in user
+            cards (Optional[list[DecklistCard]]): the list sent, None for the stored draft
+        Returns:
+            VerifiedList: the list as the server knows it
+        Raises:
+            NotFoundException: the tournament does not exist
+            ConflictException: see _require_decklist_open; a Main under the
+                minimum; cards outside the format
+            UnprocessableException: a card in a section the game has not
+            BadGatewayException: the card API could not be asked
+        """
+        try:
+            tournament = self._tournaments_service.require_tournament(
+                tournament_id=own.tournament_id
+            )
+            stored = self._repo.get_decklist(registration_id=own.id) or Decklist(
+                registration_id=own.id
+            )
+
+            self._require_decklist_open(tournament, own, stored, now())
+            source = self._card_images_service.restore(
+                tournament.game, stored.cards if cards is None else cards
+            )
+            require_game_sections(tournament.game, (card.section for card in source))
+            self._require_main_minimum(tournament, source)
+        finally:
+            self._repo.release()
+
+        return VerifiedList(
+            game=tournament.game,
+            card_format=tournament.card_format,
+            source=source,
+            known=self._decklist_format_service.verify(tournament, source),
+        )
+
+    def _verified_cards(
+        self,
+        tournament: Tournament,
+        cards: list[DecklistCard],
+        verified: Optional[VerifiedList],
+    ) -> list[DecklistCard]:
+        """The list to write, as the server knows it.
+
+        Under the locks the list is read again. When it is the one that was
+        checked before them, that check stands; when somebody changed the
+        draft in between, it is checked again, here, and slowly.
+
+        Args:
+            tournament (Tournament): tournament as read under the locks
+            cards (list[DecklistCard]): the list about to be written
+            verified (Optional[VerifiedList]): the check made before the locks
+        Returns:
+            list[DecklistCard]: the cards to store
+        Raises:
+            ConflictException: cards outside the format
+            BadGatewayException: the card API could not be asked
+        """
+        if verified and verified.covers(tournament, cards):
+            return verified.known
+
+        return self._decklist_format_service.verify(tournament, cards)
 
     @staticmethod
     def _require_main_minimum(tournament: Tournament, cards: list[DecklistCard]) -> None:

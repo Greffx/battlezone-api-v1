@@ -14,6 +14,7 @@ import requests
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.card import Card
 from application.domain.models.card_legality import MagicCard, PokemonPrinting, YugiohCard
 from application.domain.models.decklist import DecklistCard
 from application.services.decklist_format_service import DecklistFormatService
@@ -46,14 +47,19 @@ def _printing(api_id, name, category="Pokemon", *, mark=None, standard=True, ene
 
 
 class TestDecklistFormatService(TestCase):
-    """DecklistFormatService.require_in_format"""
+    """DecklistFormatService.verify"""
 
     def setUp(self):
         self.tcgdex = MagicMock()
         self.scryfall = MagicMock()
         self.ygoprodeck = MagicMock()
+        self.cards_repo = MagicMock()
+        self.cards_repo.get_many.return_value = {}
         self.sut = DecklistFormatService(
-            tcgdex=self.tcgdex, scryfall=self.scryfall, ygoprodeck=self.ygoprodeck
+            tcgdex=self.tcgdex,
+            scryfall=self.scryfall,
+            ygoprodeck=self.ygoprodeck,
+            cards_repo=self.cards_repo,
         )
         self.tcgdex.get_legal_names.return_value = set()
 
@@ -65,7 +71,7 @@ class TestDecklistFormatService(TestCase):
     def _refusal(self, tournament, cards) -> ConflictException:
         """The 409 the list is refused with."""
         with self.assertRaises(ConflictException) as ctx:
-            self.sut.require_in_format(tournament, cards)
+            self.sut.verify(tournament, cards)
 
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(ctx.exception.reason, "decklist_out_of_format")
@@ -114,7 +120,7 @@ class TestDecklistFormatService(TestCase):
             "sv06-128": _printing("sv06-128", "Dreepy", mark="H")
         }
 
-        self.sut.require_in_format(
+        self.sut.verify(
             self._tournament(CardGame.POKEMON, CardFormat.POKEMON_STANDARD),
             [_card("sv06-128", "Dreepy", 4)],
         )
@@ -146,7 +152,7 @@ class TestDecklistFormatService(TestCase):
             "svp-101": _printing("svp-101", "Pikachu", mark="G", standard=False)
         }
 
-        self.sut.require_in_format(
+        self.sut.verify(
             self._tournament(CardGame.POKEMON, CardFormat.POKEMON_EXPANDED),
             [_card("svp-101", "Pikachu", 4)],
         )
@@ -169,7 +175,8 @@ class TestDecklistFormatService(TestCase):
         )
 
     def test_magic_a_card_banned_in_the_format_is_refused(self):
-        """Oko in Modern: banned, with the id and the name of the list"""
+        """Oko in Modern: banned, with the id and the name of the server (the API
+        name, as the cache has no row), not the one the list wrote"""
         self.scryfall.get_legalities.return_value = {
             "oko": MagicCard(api_id="oko", name="Oko", legalities={"modern": "banned"}),
             "bolt": MagicCard(api_id="bolt", name="Bolt", legalities={"modern": "legal"}),
@@ -184,7 +191,7 @@ class TestDecklistFormatService(TestCase):
             refusal.details,
             {
                 "format": "magic_modern",
-                "cards": [{"apiId": "oko", "name": "Oko, Ladrão de Coroas", "reason": "banned"}],
+                "cards": [{"apiId": "oko", "name": "Oko", "reason": "banned"}],
             },
         )
         self.scryfall.get_legalities.assert_called_once_with(["bolt", "oko"])
@@ -220,7 +227,7 @@ class TestDecklistFormatService(TestCase):
             "89631139": YugiohCard(api_id="89631139", name="Blue-Eyes")
         }
 
-        self.sut.require_in_format(
+        self.sut.verify(
             self._tournament(CardGame.YUGIOH, CardFormat.YUGIOH_ADVANCED),
             [_card("89631139", "Blue-Eyes", 3)],
         )
@@ -232,7 +239,7 @@ class TestDecklistFormatService(TestCase):
             "2": YugiohCard(api_id="2", name="B"),
         }
 
-        self.sut.require_in_format(
+        self.sut.verify(
             self._tournament(CardGame.YUGIOH, CardFormat.YUGIOH_ADVANCED),
             [_card("1", "A"), _card("2", "B"), _card("1", "A", section="side")],
         )
@@ -247,7 +254,7 @@ class TestDecklistFormatService(TestCase):
             (CardGame.RIFTBOUND, CardFormat.RIFTBOUND_STANDARD),
         ):
             with self.subTest(game=game.value):
-                self.sut.require_in_format(self._tournament(game, card_format), [_card("x", "X")])
+                self.sut.verify(self._tournament(game, card_format), [_card("x", "X")])
 
         for client in (self.tcgdex, self.scryfall, self.ygoprodeck):
             self.assertEqual(client.method_calls, [])
@@ -270,7 +277,7 @@ class TestDecklistFormatService(TestCase):
                 tournament = self._tournament(game, card_format)
 
                 with self.assertRaises(BadGatewayException) as ctx:
-                    self.sut.require_in_format(tournament, [_card("x", "X")])
+                    self.sut.verify(tournament, [_card("x", "X")])
 
                 self.assertEqual(ctx.exception.status_code, 502)
                 self.assertEqual(ctx.exception.reason, "card_api_unavailable")
@@ -283,7 +290,7 @@ class TestDecklistFormatService(TestCase):
         self.tcgdex.get_legal_names.side_effect = requests.ConnectionError("down")
 
         with self.assertRaises(BadGatewayException):
-            self.sut.require_in_format(
+            self.sut.verify(
                 self._tournament(CardGame.POKEMON, CardFormat.POKEMON_STANDARD),
                 [_card("sv01-196", "Ultra Ball")],
             )
@@ -298,3 +305,202 @@ class TestDecklistFormatService(TestCase):
         )
 
         self.assertEqual(refusal.details["cards"][0]["reason"], "unknown_card")
+
+
+def _row(game: CardGame, api_id: str, name: str, image: str, lang: str = "pt") -> Card:
+    """A row of the card cache."""
+    return Card(
+        game=game,
+        api_id=api_id,
+        name=name,
+        image_url=image,
+        type="Normal",
+        set_name="Set",
+        lang=lang,
+    )
+
+
+FORGED_IMAGE = "https://evil.example/forged.jpg"
+
+
+class TestTheListAsTheServerKnowsIt(TestCase):
+    """B1: the name and the picture of a sent card are the server's, never the body's"""
+
+    def setUp(self):
+        self.tcgdex = MagicMock()
+        self.scryfall = MagicMock()
+        self.ygoprodeck = MagicMock()
+        self.cards_repo = MagicMock()
+        self.cards_repo.get_many.return_value = {}
+        self.tcgdex.get_legal_names.return_value = set()
+        self.sut = DecklistFormatService(
+            tcgdex=self.tcgdex,
+            scryfall=self.scryfall,
+            ygoprodeck=self.ygoprodeck,
+            cards_repo=self.cards_repo,
+        )
+
+    def _forged(self, api_id: str, name: str = "Pot of Greed", qty: int = 1, section="main"):
+        """A card whose name and picture the client made up."""
+        return DecklistCard(
+            api_id=api_id,
+            name=name,
+            image_url=FORGED_IMAGE,
+            section=DecklistSection(section),
+            qty=qty,
+        )
+
+    def test_the_cache_row_gives_the_portuguese_name_and_the_picture(self):
+        """Yu-Gi-Oh!: the id of Blue-Eyes sent as Pot of Greed is stored as the
+        Portuguese name of the cache, with the picture of the cache"""
+        self.ygoprodeck.get_banlist.return_value = {
+            "89631139": YugiohCard(api_id="89631139", name="Blue-Eyes White Dragon")
+        }
+        self.cards_repo.get_many.return_value = {
+            "89631139": _row(
+                CardGame.YUGIOH, "89631139", "Dragão Branco de Olhos Azuis", "https://x.test/a.jpg"
+            )
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.YUGIOH, card_format=CardFormat.YUGIOH_ADVANCED),
+            [self._forged("89631139", qty=40, section="main")],
+        )
+
+        self.assertEqual(
+            [(c.api_id, c.name, c.image_url, c.qty, c.section.value) for c in known],
+            [
+                (
+                    "89631139",
+                    "Dragão Branco de Olhos Azuis",
+                    "https://x.test/a.jpg",
+                    40,
+                    "main",
+                )
+            ],
+        )
+
+    def test_with_no_cache_row_the_name_is_the_one_of_the_api_and_there_is_no_picture(self):
+        """The picture the client wrote is not kept: an empty one, until a search stores the card"""
+        self.scryfall.get_legalities.return_value = {
+            "forest": MagicCard(api_id="forest", name="Forest", legalities={"modern": "legal"})
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+            [self._forged("forest", name="Oko, Thief of Crowns", qty=60)],
+        )
+
+        self.assertEqual([(c.name, c.image_url, c.qty) for c in known], [("Forest", "", 60)])
+
+    def test_pokemon_names_come_from_the_printing_and_the_cache(self):
+        """Dreepy sent as Pikachu is Dreepy; with a Portuguese cache row, the row's name"""
+        self.tcgdex.get_printings.return_value = {
+            "sv06-128": _printing("sv06-128", "Dreepy", mark="H"),
+            "sv01-196": _printing("sv01-196", "Ultra Ball", "Trainer", mark="G", standard=True),
+        }
+        self.cards_repo.get_many.return_value = {
+            "sv01-196": _row(CardGame.POKEMON, "sv01-196", "Ultra Bola", "https://x.test/u.webp")
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.POKEMON, card_format=CardFormat.POKEMON_STANDARD),
+            [self._forged("sv06-128", name="Pikachu", qty=4), self._forged("sv01-196", qty=4)],
+        )
+
+        self.assertEqual(
+            [(c.name, c.image_url) for c in known],
+            [("Dreepy", ""), ("Ultra Bola", "https://x.test/u.webp")],
+        )
+
+    def test_the_refusal_names_the_card_as_the_server_does(self):
+        """The 409 says Oko (the API), and Floresta (the cache) for the row,
+        whatever the list called them"""
+        self.scryfall.get_legalities.return_value = {
+            "oko": MagicCard(api_id="oko", name="Oko", legalities={"modern": "banned"}),
+            "forest": MagicCard(api_id="forest", name="Forest", legalities={"modern": "banned"}),
+        }
+        self.cards_repo.get_many.return_value = {
+            "forest": _row(CardGame.MAGIC, "forest", "Floresta", "https://x.test/f.jpg")
+        }
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.verify(
+                _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+                [self._forged("oko", name="Plains"), self._forged("forest", name="Island")],
+            )
+
+        self.assertEqual(
+            [(c["apiId"], c["name"]) for c in refusal.exception.details["cards"]],
+            [("oko", "Oko"), ("forest", "Floresta")],
+        )
+
+    def test_a_card_the_server_knows_nothing_of_keeps_the_name_it_came_with(self):
+        """Refused as unknown, in the words of the one who sent it: nothing else to say"""
+        self.scryfall.get_legalities.return_value = {}
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.verify(
+                _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+                [self._forged("nope", name="Made Up")],
+            )
+
+        self.assertEqual(refusal.exception.details["cards"][0]["name"], "Made Up")
+
+    def test_games_with_no_check_take_the_cache_row_where_there_is_one(self):
+        """Lorcana: the card of the cache is stored with the name of the cache; a
+        card the cache lacks stays as the screen sent it, since nothing knows better"""
+        self.cards_repo.get_many.return_value = {
+            "crd_1": _row(CardGame.LORCANA, "crd_1", "Elsa - Snow Queen", "https://x.test/e.avif")
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.LORCANA, card_format=CardFormat.LORCANA_CORE),
+            [self._forged("crd_1", name="Mickey"), self._forged("crd_2", name="Mickey Mouse")],
+        )
+
+        self.assertEqual(
+            [(c.name, c.image_url) for c in known],
+            [("Elsa - Snow Queen", "https://x.test/e.avif"), ("Mickey Mouse", FORGED_IMAGE)],
+        )
+        for client in (self.tcgdex, self.scryfall, self.ygoprodeck):
+            self.assertEqual(client.method_calls, [])
+
+    def test_the_cache_is_read_once_for_the_distinct_ids_after_the_apis_answer(self):
+        """One read for the whole list, once the API has answered, so no
+        transaction of the cache waits on a slow API"""
+        order = MagicMock()
+        order.attach_mock(self.scryfall.get_legalities, "api")
+        order.attach_mock(self.cards_repo.get_many, "cache")
+        self.scryfall.get_legalities.return_value = {
+            "forest": MagicCard(api_id="forest", name="Forest", legalities={"modern": "legal"})
+        }
+
+        self.sut.verify(
+            _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+            [self._forged("forest"), self._forged("forest", section="side")],
+        )
+
+        self.assertEqual([call[0] for call in order.mock_calls], ["api", "cache"])
+        self.cards_repo.get_many.assert_called_once_with(CardGame.MAGIC, ["forest"])
+
+    def test_the_order_and_the_other_fields_of_the_list_are_kept(self):
+        """Same cards in the same order, with their copies and sections"""
+        self.ygoprodeck.get_banlist.return_value = {
+            "1": YugiohCard(api_id="1", name="A"),
+            "2": YugiohCard(api_id="2", name="B"),
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.YUGIOH, card_format=CardFormat.YUGIOH_ADVANCED),
+            [
+                self._forged("2", qty=3),
+                self._forged("1", qty=2, section="side"),
+                self._forged("2", qty=1, section="extra"),
+            ],
+        )
+
+        self.assertEqual(
+            [(c.api_id, c.name, c.qty, c.section.value) for c in known],
+            [("2", "B", 3, "main"), ("1", "A", 2, "side"), ("2", "B", 1, "extra")],
+        )

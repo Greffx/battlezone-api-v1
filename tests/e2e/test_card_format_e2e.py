@@ -48,6 +48,9 @@ def _has_card_format() -> bool:
         connection.close()
 
 
+FORGED_IMAGE = "https://evil.example/forged.jpg"
+
+
 def _card(api_id: str, name: str, qty: int, section: str = "main") -> dict:
     """A card of a decklist body."""
     return {"apiId": api_id, "name": name, "imageUrl": IMAGE, "section": section, "qty": qty}
@@ -353,18 +356,21 @@ class TestDecklistFormatE2E(E2ETestCase):
         )
 
         self.assertEqual(refused.status_code, 409, refused.text)
+        details = refused.json()["resultData"]["details"]
+        # The names are the server's, in Portuguese where the cache has the card.
+        names = {
+            "55144522": ("Pot of Greed", "Pote da Ganância"),
+            MONSTER_REBORN: ("Monster Reborn", "Reviver Monstro"),
+        }
+        for card in details["cards"]:
+            self.assertIn(card.pop("name"), names[card["apiId"]])
         self.assertEqual(
-            refused.json()["resultData"]["details"],
+            details,
             {
                 "format": "yugioh_advanced",
                 "cards": [
-                    {"apiId": "55144522", "name": "Pot of Greed", "reason": "banned"},
-                    {
-                        "apiId": MONSTER_REBORN,
-                        "name": "Monster Reborn",
-                        "reason": "over_copy_limit",
-                        "allowed": 1,
-                    },
+                    {"apiId": "55144522", "reason": "banned"},
+                    {"apiId": MONSTER_REBORN, "reason": "over_copy_limit", "allowed": 1},
                 ],
             },
         )
@@ -385,10 +391,9 @@ class TestDecklistFormatE2E(E2ETestCase):
         refused = self._submit(modern, [OKO, FOREST])
 
         self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertEqual(
-            refused.json()["resultData"]["details"]["cards"],
-            [{"apiId": OKO["apiId"], "name": OKO["name"], "reason": "banned"}],
-        )
+        cards = refused.json()["resultData"]["details"]["cards"]
+        self.assertIn("Oko", cards[0].pop("name"))
+        self.assertEqual(cards, [{"apiId": OKO["apiId"], "reason": "banned"}])
 
     def test_magic_a_list_of_basic_lands_is_sent(self):
         """Forest is legal everywhere"""
@@ -397,6 +402,38 @@ class TestDecklistFormatE2E(E2ETestCase):
         sent = self._submit(url, [{**FOREST, "qty": 60}])
 
         self.assertEqual(sent.status_code, 200, sent.text)
+
+    def test_the_name_and_the_picture_of_a_sent_card_are_the_servers(self):
+        """B1: the id of Blue-Eyes sent as Pot of Greed, and the Forest sent as Oko with a
+        picture of another host, are stored with their own name and picture; the
+        answer and the later read agree"""
+        url = self._owing("yugioh", "yugioh_advanced")
+        forged = {**BLUE_EYES, "name": "Pot of Greed", "qty": 40, "imageUrl": FORGED_IMAGE}
+
+        sent = self._submit(url, [forged])
+
+        self.assertEqual(sent.status_code, 200, sent.text)
+        card = sent.json()["cards"][0]
+        self.assertEqual(card["apiId"], BLUE_EYES["apiId"])
+        self.assertNotEqual(card["name"], "Pot of Greed")
+        self.assertIn(card["name"], ("Blue-Eyes White Dragon", "Dragão Branco de Olhos Azuis"))
+        self.assertNotEqual(card["imageUrl"], FORGED_IMAGE)
+        read = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist", headers=self.player
+        )
+        self.assertEqual(read.json()["cards"][0]["name"], card["name"])
+        self.assertNotEqual(read.json()["cards"][0]["imageUrl"], FORGED_IMAGE)
+
+    def test_the_refusal_names_the_card_as_the_server_does(self):
+        """B1: Oko sent as Forest is refused as Oko, never as the Forest it was called"""
+        url = self._owing("magic", "magic_modern")
+
+        refused = self._submit(url, [{**OKO, "name": "Forest", "qty": 1}, FOREST])
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        names = [card["name"] for card in refused.json()["resultData"]["details"]["cards"]]
+        self.assertEqual(len(names), 1)
+        self.assertIn("Oko", names[0])
 
     def test_a_draft_is_saved_whatever_the_cards(self):
         """The PUT does not check the format, like it does not check the minimum"""

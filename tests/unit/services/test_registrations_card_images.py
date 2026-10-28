@@ -80,6 +80,7 @@ class TestRegistrationsCardImages(TestCase):
         self.tasks = MagicMock()
 
         self.format_service = MagicMock()
+        self.format_service.verify.side_effect = lambda tournament, cards: cards
 
         self.sut = RegistrationsService(
             repo=self.repo,
@@ -162,6 +163,7 @@ class TestRegistrationsCardImages(TestCase):
         image_client = MagicMock()
         image_client.download.side_effect = requests.ConnectionError("down")
         self.format_service = MagicMock()
+        self.format_service.verify.side_effect = lambda tournament, cards: cards
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,

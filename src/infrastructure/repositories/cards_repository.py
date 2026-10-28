@@ -11,6 +11,7 @@ from application.domain.models.card import Card
 from infrastructure.db.queries.card_queries import (
     GET_CARD,
     GET_CARD_SEARCH,
+    GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
     UPSERT_CARD,
     UPSERT_CARD_SEARCH,
@@ -53,6 +54,31 @@ class CardsRepository:
         except Exception as exc:
             logger.exception(exc)
             raise RepositoryException(f"Error while reading card: {exc}") from exc
+
+    def get_many(self, game: CardGame, api_ids: list[str]) -> dict[str, Card]:
+        """The stored cards of a game by their ids on the API, the Portuguese
+        row of an id first where both languages are stored
+
+        Args:
+            game (CardGame): game of the cards
+            api_ids (list[str]): ids of the cards on the API of the game
+        Returns:
+            dict[str, Card]: card by id; an id never fetched is missing
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_CARDS_BY_API_IDS, {"game": game.value, "api_ids": api_ids})
+                found: dict[str, Card] = {}
+
+                for row in cur.fetchall():
+                    found.setdefault(row["api_id"], Card.model_validate(row))
+
+                return found
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading cards: {exc}") from exc
 
     def get_searched_at(self, game: CardGame, term: str, lang: str) -> Optional[datetime]:
         """When a term was last searched on the API of the game, in a language

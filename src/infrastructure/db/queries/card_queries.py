@@ -32,6 +32,26 @@ GET_CARD = """
     LIMIT 1
 """
 
+# The cards of a list at once, the Portuguese row of an id first: the name and
+# the picture a decklist keeps come from here.
+GET_CARDS_BY_API_IDS = """
+    SELECT
+        id,
+        game,
+        api_id,
+        name,
+        image_url,
+        type,
+        set_name,
+        lang,
+        name_en,
+        fetched_at
+    FROM card
+    WHERE game = %(game)s
+      AND api_id = ANY(%(api_ids)s)
+    ORDER BY api_id, lang = 'pt' DESC
+"""
+
 # The fold of Card.matches and Card.rank, in SQL: translate the accents, then
 # lower, exactly as `fold` does.
 def _folded(column: str) -> str:
