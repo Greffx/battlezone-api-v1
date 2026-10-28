@@ -30,10 +30,13 @@ class TestCardFormatChangelog(TestCase):
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(files[-2:], ["027-card-set.xml", "028-tournament-card-format.xml"])
+        self.assertIn("025-card-cache.xml", files)
 
     def test_it_is_the_one_changeset_044_with_a_rollback(self):
         """Global sequence: 043 is the last one before it"""
-        self.assertEqual(re.findall(r'<changeSet id="([^"]+)"', self.xml), ["044-tournament-card-format"])
+        self.assertEqual(
+            re.findall(r'<changeSet id="([^"]+)"', self.xml), ["044-tournament-card-format"]
+        )
         self.assertIn("<rollback>", self.xml)
         self.assertIn('<dropColumn tableName="tournament" columnName="card_format"/>', self.xml)
 
@@ -57,3 +60,30 @@ class TestCardFormatChangelog(TestCase):
         self.assertEqual(
             filled, {game.value: default_card_format(game).value for game in CardGame}
         )
+
+
+class TestLorcanaDashTermsChangelog(TestCase):
+    """changeSet 045, in the file of the card cache"""
+
+    def setUp(self):
+        text = (MIGRATIONS / "changelogs/025-card-cache.xml").read_text(encoding="utf-8")
+        self.xml = text[text.index('<changeSet id="045-lorcana-dash-terms"') :]
+
+    def test_it_comes_after_044_in_the_global_sequence(self):
+        """The ids of the cache file are 038 to 041, then 045; 044 is the card format"""
+        text = (MIGRATIONS / "changelogs/025-card-cache.xml").read_text(encoding="utf-8")
+
+        ids = re.findall(r'<changeSet id="(\d+)-', text)
+
+        self.assertEqual(ids, ["038", "039", "040", "041", "045"])
+
+    def test_it_deletes_only_the_lorcana_terms_with_a_dash(self):
+        """card_search of game lorcana whose term has " - ": nothing else is touched"""
+        self.assertIn('<delete tableName="card_search">', self.xml)
+        self.assertIn("game = 'lorcana' AND term LIKE '% - %'", self.xml)
+        self.assertEqual(self.xml.count("<delete "), 1)
+        self.assertNotIn('tableName="card"', self.xml)
+
+    def test_its_rollback_is_empty_because_it_only_forgets_cache(self):
+        """A cache term asked again comes back by itself: nothing to restore"""
+        self.assertIn("<rollback/>", self.xml)
