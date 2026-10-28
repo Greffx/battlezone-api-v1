@@ -29,6 +29,18 @@ API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 HEADERS = {"User-Agent": USER_AGENT}
 
 
+def chunks(items: list, size: int) -> list[list]:
+    """The list cut into pieces of at most `size`, in order.
+
+    Args:
+        items (list): what to cut
+        size (int): most items of a piece
+    Returns:
+        list[list]: the pieces, none when there are no items
+    """
+    return [items[start : start + size] for start in range(0, len(items), size)]
+
+
 def is_image_url(url: Any) -> bool:
     """Whether the address is one a decklist accepts: a safe https URL, by the
     same rule the download uses.

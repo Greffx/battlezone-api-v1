@@ -261,9 +261,13 @@ def submit_my_decklist(
             deadline passed or it is no longer open (reason `decklist_closed`),
             or the registration does not take one
             — and when the Main is under the minimum of the game (reason
-            `decklist_too_small`, details `minimum` and `current`)
+            `decklist_too_small`, details `minimum` and `current`) — and when a
+            card is outside the card format (reason `decklist_out_of_format`,
+            details `format` and `cards`)
         UnprocessableException: 422 when a card sits in a section the game
             of the tournament does not have
+        BadGatewayException: 502 `card_api_unavailable` when the cards could
+            not be checked because the API of the game is down
     """
     service = RegistrationsService()
 

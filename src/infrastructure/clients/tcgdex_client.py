@@ -11,11 +11,13 @@ import requests
 from pydantic import BaseModel
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card
+from application.domain.models.card import Card, fold
+from application.domain.models.card_legality import PokemonPrinting
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
+    chunks,
     to_cards,
 )
 
@@ -65,6 +67,11 @@ class TcgdexSet(BaseModel):
 # if a search ever needs more than the 60 the deck builder shows.
 TRANSLATED_LIMIT = 60
 
+# What the format check reads of a printing, and how many are asked in a
+# request: one alias per card, as the import does.
+LEGALITY_FIELDS = "id name category regulationMark energyType legal { standard expanded }"
+LEGALITY_BATCH = 50
+
 
 def _is_pocket(image) -> bool:
     """Pokémon TCG Pocket is a phone game: its cards never reach a table."""
@@ -105,6 +112,18 @@ def _translate_brief(card: dict, english: dict) -> dict:
         "set_name": (english.get("set") or {}).get("name") or "",
         "name_en": english.get("name"),
     }
+
+
+def _printing(card: dict) -> PokemonPrinting:
+    """TCGdex card to the facts of the format check."""
+    return PokemonPrinting(
+        api_id=card["id"],
+        name=card["name"],
+        category=card["category"],
+        mark=card.get("regulationMark"),
+        energy_type=card.get("energyType"),
+        legal={key: bool(value) for key, value in (card.get("legal") or {}).items()},
+    )
 
 
 class TcgdexClient:
@@ -246,6 +265,67 @@ class TcgdexClient:
             type=card.get("category") or "",
             set_name=(card.get("set") or {}).get("name") or "",
         )
+
+    def get_printings(self, ids: list[str]) -> dict[str, PokemonPrinting]:
+        """What TCGdex says of each printing for the format check, in English.
+
+        Args:
+            ids (list[str]): card ids (`sv06-128`)
+        Returns:
+            dict[str, PokemonPrinting]: printing by id; an id TCGdex has no card of is missing
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer came in a shape it should not
+        """
+        found = {}
+
+        for batch in chunks(ids, LEGALITY_BATCH):
+            fields = "\n".join(
+                f"  c{index}: card(id: {json.dumps(card_id)}) {{ {LEGALITY_FIELDS} }}"
+                for index, card_id in enumerate(batch)
+            )
+            data = self._graphql({"query": "{\n" + fields + "\n}"})
+
+            for card in data.values():
+                if card:
+                    found[card["id"]] = _printing(card)
+
+        return found
+
+    def get_legal_names(self, names: list[str], key: str) -> set[str]:
+        """The English names that have a printing legal in a format.
+
+        The name search of TCGdex matches names that contain the term, so the
+        names are compared whole here.
+
+        Args:
+            names (list[str]): English names of the cards
+            key (str): format on TCGdex (`standard`, `expanded`)
+        Returns:
+            set[str]: folded names with at least one legal printing
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer came in a shape it should not
+        """
+        wanted = {fold(name) for name in names}
+        legal = set()
+
+        for batch in chunks(names, LEGALITY_BATCH):
+            fields = "\n".join(
+                f"  n{index}: cards(filters: {{ name: {json.dumps(name)} }}) "
+                "{ name legal { standard expanded } }"
+                for index, name in enumerate(batch)
+            )
+            data = self._graphql({"query": "{\n" + fields + "\n}"})
+
+            for cards in data.values():
+                legal.update(
+                    fold(card["name"])
+                    for card in cards or []
+                    if fold(card["name"]) in wanted and (card.get("legal") or {}).get(key)
+                )
+
+        return legal
 
     def list_set_ids(self) -> list[str]:
         """The ids of every edition, oldest first, as TCGdex lists them

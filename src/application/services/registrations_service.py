@@ -26,6 +26,7 @@ from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from application.interfaces.task_scheduler import TaskScheduler
 from application.services.card_images_service import CardImagesService
+from application.services.decklist_format_service import DecklistFormatService
 from application.services.notifications_service import NotificationsService
 from application.services.organizers_service import OrganizersService
 from application.services.tournaments_service import TournamentsService
@@ -122,6 +123,7 @@ class RegistrationsService:
         notifications_service: Optional[NotificationsService] = None,
         resend_client: Optional[ResendClient] = None,
         card_images_service: Optional[CardImagesService] = None,
+        decklist_format_service: Optional[DecklistFormatService] = None,
     ):
         self._repo = repo or RegistrationsRepository()
         self._tournaments_service = tournaments_service or TournamentsService()
@@ -130,6 +132,7 @@ class RegistrationsService:
         self._notifications_service = notifications_service or NotificationsService()
         self._resend_client = resend_client or ResendClient()
         self._card_images_service = card_images_service or CardImagesService()
+        self._decklist_format_service = decklist_format_service or DecklistFormatService()
 
     def register(self, user: User, tournament_id: int) -> Registration:
         """Sign the logged-in user up for a tournament
@@ -593,8 +596,11 @@ class RegistrationsService:
         Raises:
             NotFoundException: the registration or the tournament does not exist
             ConflictException: see _require_decklist_open; also a Main under
-                the minimum of the game (reason `decklist_too_small`)
+                the minimum of the game (reason `decklist_too_small`), or cards
+                outside the card format (reason `decklist_out_of_format`)
             UnprocessableException: a card in a section the game has not
+            BadGatewayException: the card API could not be asked (reason
+                `card_api_unavailable`)
         """
         return self._write_decklist(user, tournament_id, cards=cards, submit=True, tasks=tasks)
 
@@ -661,6 +667,9 @@ class RegistrationsService:
 
             if submit:
                 self._require_main_minimum(tournament, cards)
+                # shortcut: the card APIs are asked under the locks of the tournament;
+                # ask them before the locks if a slow API ever holds up the payments.
+                self._decklist_format_service.require_in_format(tournament, cards)
 
             if not submit and not stored.takes_draft(saved_at, now_ms()):
                 logger.info(

@@ -29,16 +29,27 @@ from tests.e2e.e2e_support import (
 
 HAS_DECKLIST_TABLE = table_exists("decklist")
 
+# Real Magic cards, since the tournaments of this suite are Magic and a sent list
+# is checked against its format: basic lands are legal in every one of them.
 CARD = {
-    "apiId": "89631139",
-    "name": "Blue-Eyes White Dragon",
-    "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
+    "apiId": "2e781bfd-f8cb-4d20-b977-4359f3a21311",
+    "name": "Forest",
+    "imageUrl": "https://cards.scryfall.io/normal/front/2/e/"
+    "2e781bfd-f8cb-4d20-b977-4359f3a21311.jpg",
     "section": "main",
-    # The tournaments of this suite are Magic: 60 copies is the minimum of its
-    # Main, so a list of this card alone can be sent.
+    # 60 copies is the minimum of the Main of Magic, so a list of this card
+    # alone can be sent.
     "qty": 60,
 }
-SIDE_CARD = {**CARD, "apiId": "14558127", "name": "Ash Blossom", "section": "side", "qty": 1}
+SIDE_CARD = {
+    **CARD,
+    "apiId": "1335d293-3dd2-4f13-bd2c-22181f4528ee",
+    "name": "Island",
+    "imageUrl": "https://cards.scryfall.io/normal/front/1/3/"
+    "1335d293-3dd2-4f13-bd2c-22181f4528ee.jpg",
+    "section": "side",
+    "qty": 1,
+}
 
 
 class _ReleasingClient(TestClient):

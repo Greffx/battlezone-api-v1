@@ -79,6 +79,8 @@ class TestRegistrationsCardImages(TestCase):
         self.card_images.restore.side_effect = lambda game, cards: cards
         self.tasks = MagicMock()
 
+        self.format_service = MagicMock()
+
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -86,6 +88,7 @@ class TestRegistrationsCardImages(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             card_images_service=self.card_images,
         )
 
@@ -158,6 +161,7 @@ class TestRegistrationsCardImages(TestCase):
         )
         image_client = MagicMock()
         image_client.download.side_effect = requests.ConnectionError("down")
+        self.format_service = MagicMock()
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -165,6 +169,7 @@ class TestRegistrationsCardImages(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             card_images_service=CardImagesService(
                 media_dir=folder, cards_repo=cards_repo, image_client=image_client
             ),

@@ -11,10 +11,12 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
+from application.domain.models.card_legality import MagicCard
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
+    chunks,
     to_cards,
 )
 
@@ -34,6 +36,15 @@ def _get(url: str, **kwargs) -> requests.Response:
     _PACE.wait()
 
     return requests.get(url, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs)
+
+
+# The identifiers one /cards/collection request takes at most.
+COLLECTION_LIMIT = 75
+# Scryfall refuses the whole request on an id that is not a UUID of a version
+# and a variant it knows, instead of calling it not found.
+_CARD_ID = re.compile(
+    "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
 
 
 def _translate(card: dict) -> dict:
@@ -136,6 +147,38 @@ class ScryfallClient:
         )
 
         return cards[0] if cards else None
+
+    def get_legalities(self, ids: list[str]) -> dict[str, MagicCard]:
+        """The English name and the legality in each format of printings, by id.
+
+        Args:
+            ids (list[str]): Scryfall card ids; one that is not an id is left out
+        Returns:
+            dict[str, MagicCard]: card by id; an id Scryfall has no card of is missing
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer came in a shape it should not
+        """
+        found = {}
+        valid = [card_id for card_id in ids if _CARD_ID.fullmatch(card_id)]
+
+        for batch in chunks(valid, COLLECTION_LIMIT):
+            _PACE.wait()
+            response = requests.post(
+                f"{API_URL}/cards/collection",
+                json={"identifiers": [{"id": card_id} for card_id in batch]},
+                headers=_ACCEPT,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+
+            response.raise_for_status()
+
+            for card in response.json()["data"]:
+                found[card["id"]] = MagicCard(
+                    api_id=card["id"], name=card["name"], legalities=card["legalities"]
+                )
+
+        return found
 
     def search_in_set(self, code: str, name: str) -> list[Card]:
         """The printings of a set whose English name is exactly this one

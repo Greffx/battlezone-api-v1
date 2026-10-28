@@ -22,6 +22,7 @@ from application.services.registrations_service import (
     RegistrationsService,
 )
 from utils.exceptions.common_exceptions import (
+    BadGatewayException,
     ConflictException,
     NotFoundException,
     UnprocessableException,
@@ -106,6 +107,8 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.get_decklist.return_value = None
         self.repo.save_decklist.side_effect = lambda decklist, status=None: decklist
 
+        self.format_service = MagicMock()
+
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -113,6 +116,7 @@ class TestRegistrationsDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             card_images_service=_no_stored_pictures(self),
         )
 
@@ -409,6 +413,64 @@ class TestRegistrationsDecklist(TestCase):
         self.notifications_service.notify.assert_not_called()
         self.assertEqual(self.repo.release.call_count, 2)
 
+    def test_submit_checks_the_format_of_the_list_it_sends(self, unused_now):
+        """After the minimum, the tournament and the list go to the format check"""
+        result = self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.require_in_format.assert_called_once_with(
+            self.tournaments_service.require_tournament.return_value, [CARD]
+        )
+        self.assertEqual(result.cards, [CARD])
+
+    def test_submit_of_the_stored_draft_checks_that_draft(self, unused_now):
+        """No body: the cards that are checked are the ones about to be sent"""
+        self.repo.get_decklist.return_value = Decklist(registration_id=50, cards=[CARD])
+
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(self.format_service.require_in_format.call_args.args[1], [CARD])
+
+    def test_a_list_out_of_format_writes_nothing_and_confirms_nobody(self, unused_now):
+        """The 409 of the check goes up as it is; no save, no notice, locks freed"""
+        self.format_service.require_in_format.side_effect = ConflictException(
+            "outside", reason="decklist_out_of_format", details={"format": "x", "cards": []}
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, "decklist_out_of_format")
+        self.repo.save_decklist.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_the_card_api_being_down_writes_nothing(self, unused_now):
+        """502 card_api_unavailable goes up, the registration stays owing the list"""
+        self.format_service.require_in_format.side_effect = BadGatewayException(
+            "down", reason="card_api_unavailable"
+        )
+
+        with self.assertRaises(BadGatewayException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, "card_api_unavailable")
+        self.repo.save_decklist.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_a_draft_is_never_checked_against_the_format(self, unused_now):
+        """Saving is not sending: a draft with any card is kept, like a short Main"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.require_in_format.assert_not_called()
+
+    def test_a_small_main_is_refused_before_the_cards_are_asked(self, unused_now):
+        """decklist_too_small first: no call to an API for a list that cannot be sent"""
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[SIDE_CARD])
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
+        self.format_service.require_in_format.assert_not_called()
+
     def test_submit_of_an_empty_stored_draft_is_refused(self, unused_now):
         """No body and nothing saved: the list sent would be empty"""
         with self.assertRaises(ConflictException) as refusal:
@@ -687,6 +749,8 @@ class TestOrganizerReadsTheDecklist(TestCase):
             registration_id=50, cards=[CARD], submitted_at=EARLIER
         )
 
+        self.format_service = MagicMock()
+
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -694,6 +758,7 @@ class TestOrganizerReadsTheDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             card_images_service=_no_stored_pictures(self),
         )
 
