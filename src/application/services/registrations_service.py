@@ -754,7 +754,10 @@ class RegistrationsService:
         The same refusals the write makes, in the same order, on what is read
         now without a lock: they decide again under the locks, so a tournament
         that closes in between still answers its own error. The transaction of
-        the reads is ended before the APIs are asked.
+        this service's own repository is ended before the APIs are asked. The
+        tournament is read through the connection of TournamentsService, which
+        stays idle in a transaction until it is closed, so a pending change to
+        the schema can still wait on it.
 
         Args:
             own (Registration): registration of the logged-in user
