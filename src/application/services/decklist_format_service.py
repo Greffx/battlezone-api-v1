@@ -77,7 +77,7 @@ class DecklistFormatService:
             list[DecklistCard]: the same cards, in the same order, with the name
                 and the picture of the cache (the name of the API and no picture
                 where the cache has none); the cards the server knows nothing of
-                keep what they came with
+                keep their name and lose their picture
         Raises:
             ConflictException: reason `decklist_out_of_format`, details `format`
                 and `cards` (`apiId`, `name`, `reason`, and `mark` or `allowed`)
@@ -126,7 +126,9 @@ class DecklistFormatService:
             api_name (Optional[str]): its name on the API of the game
         Returns:
             DecklistCard: with the cache name and picture, else the name of the
-                API and no picture; as it came when the server knows nothing of it
+                API and no picture; with no picture and the name it came with when
+                the server knows nothing of it (a game with no API to check, and a
+                card the cache lacks)
         """
         if stored:
             return card.model_copy(update={"name": stored.name, "image_url": stored.image_url})
@@ -134,7 +136,9 @@ class DecklistFormatService:
         if api_name:
             return card.model_copy(update={"name": api_name, "image_url": ""})
 
-        return card
+        # The name stays the client's, since nothing knows better, but the
+        # address never does: it would be shown to the organizer as it came.
+        return card.model_copy(update={"image_url": ""})
 
     def _ask(
         self, tournament: Tournament, cards: list[DecklistCard], ids: list[str]

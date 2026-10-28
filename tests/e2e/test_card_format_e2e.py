@@ -23,6 +23,7 @@ from utils.sql_db_utils import DbUtils
 from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
+    purge_tournament,
     table_exists,
     tournament_payload,
 )
@@ -528,6 +529,38 @@ class TestDecklistFormatE2E(E2ETestCase):
 
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(self._status(), "requires_decklist")
+
+    def test_a_card_nobody_knows_has_no_picture_in_the_three_unchecked_games(self):
+        """C1: Lorcana, One Piece and Riftbound take a made-up id (200), keep the name
+        and lose the address of another host, as the organizer reads it"""
+        for game, card_format, minimum in (
+            ("lorcana", "lorcana_core", 60),
+            ("one_piece", "one_piece_standard", 50),
+            ("riftbound", "riftbound_standard", 40),
+        ):
+            with self.subTest(game=game):
+                url = self._owing(game, card_format)
+                self.addCleanup(purge_tournament, self.tournament_id)
+                card = {
+                    **_card(f"bp58-{game}-1", "bp58 carta do cliente", minimum),
+                    "imageUrl": FORGED_IMAGE,
+                }
+
+                sent = self._submit(url, [card])
+
+                self.assertEqual(sent.status_code, 200, sent.text)
+                registration_id = self.client.get(
+                    f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+                ).json()["id"]
+                read = self.client.get(
+                    f"/organizers/me/tournaments/{self.tournament_id}"
+                    f"/registrations/{registration_id}/decklist",
+                    headers=self.organizer,
+                )
+                self.assertEqual(read.status_code, 200, read.text)
+                stored = read.json()["cards"][0]
+                self.assertEqual(stored["imageUrl"], "")
+                self.assertEqual(stored["name"], "bp58 carta do cliente")
 
     def test_lorcana_has_no_automatic_check(self):
         """No API says what is legal there: the format only informs and the list is sent"""

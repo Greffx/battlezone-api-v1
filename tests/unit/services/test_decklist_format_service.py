@@ -468,7 +468,8 @@ class TestTheListAsTheServerKnowsIt(TestCase):
 
     def test_games_with_no_check_take_the_cache_row_where_there_is_one(self):
         """Lorcana: the card of the cache is stored with the name of the cache; a
-        card the cache lacks stays as the screen sent it, since nothing knows better"""
+        card the cache lacks keeps the name the screen sent, since nothing knows
+        better, and has no picture, since the address is not to be believed"""
         self.cards_repo.get_many.return_value = {
             "crd_1": _row(CardGame.LORCANA, "crd_1", "Elsa - Snow Queen", "https://x.test/e.avif")
         }
@@ -480,10 +481,28 @@ class TestTheListAsTheServerKnowsIt(TestCase):
 
         self.assertEqual(
             [(c.name, c.image_url) for c in known],
-            [("Elsa - Snow Queen", "https://x.test/e.avif"), ("Mickey Mouse", FORGED_IMAGE)],
+            [("Elsa - Snow Queen", "https://x.test/e.avif"), ("Mickey Mouse", "")],
         )
         for client in (self.tcgdex, self.scryfall, self.ygoprodeck):
             self.assertEqual(client.method_calls, [])
+
+    def test_no_game_keeps_the_address_of_a_card_the_server_knows_nothing_of(self):
+        """C1: no cache row and no name on an API: the name stays the client's, the
+        address of the client never does, and the card is not refused"""
+        for game, card_format in (
+            (CardGame.LORCANA, CardFormat.LORCANA_CORE),
+            (CardGame.ONE_PIECE, CardFormat.ONE_PIECE_STANDARD),
+            (CardGame.RIFTBOUND, CardFormat.RIFTBOUND_STANDARD),
+        ):
+            with self.subTest(game=game.value):
+                known = self.sut.verify(
+                    _tournament(game=game, card_format=card_format),
+                    [self._forged("made-up", name="Carta do cliente", qty=3)],
+                )
+
+                self.assertEqual(
+                    [(c.name, c.image_url, c.qty) for c in known], [("Carta do cliente", "", 3)]
+                )
 
     def test_the_cache_is_read_once_for_the_distinct_ids_after_the_apis_answer(self):
         """One read for the whole list, once the API has answered, so no
