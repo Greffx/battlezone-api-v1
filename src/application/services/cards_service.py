@@ -365,7 +365,9 @@ class CardsService:
             if not card and printing:
                 card = self._find_named(game, printing.name, found)
 
-            if not card:
+            # A One Piece line with a code is a code, never a card name: the
+            # name search would ask three lists for it and find nothing.
+            if not card and not (game == CardGame.ONE_PIECE and printing):
                 card = self._find_named(game, line.name, found)
 
             if not card:

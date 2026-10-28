@@ -753,6 +753,28 @@ class TestCardsImportOnePieceCodes(TestCase):
         self.assertEqual(
             [(line.line, line.name, line.qty) for line in result.not_found], [(1, "OP99-999", 2)]
         )
+        self.search.assert_not_called()
+
+    def test_a_line_that_is_only_a_code_is_never_searched_by_name(self):
+        """B6: a made-up code costs one printing lookup, not three lists by name"""
+        self.sut.import_list(
+            CardGame.ONE_PIECE, "\n".join(f"1xOP{n:02d}-{n:03d}" for n in range(50, 60))
+        )
+
+        self.search.assert_not_called()
+        self.assertEqual(self.printings.find.call_count, 10)
+
+    def test_a_name_with_a_missing_code_searches_the_name_alone(self):
+        """Nami OP99-999 asks for Nami; the whole line is not a card name"""
+        self.sut.import_list(CardGame.ONE_PIECE, "2 Nami OP99-999")
+
+        self.assertEqual([call.args[1] for call in self.search.call_args_list], ["Nami"])
+
+    def test_other_games_still_search_the_whole_name(self):
+        """The whole name is the last try for a line without a One Piece code"""
+        self.sut.import_list(CardGame.POKEMON, "2 OP99-999")
+
+        self.assertEqual([call.args[1] for call in self.search.call_args_list], ["OP99-999"])
 
     def test_a_code_found_by_nobody_falls_back_to_its_name(self):
         """Nami OP99-999: the printing fails, the name Nami is searched"""
