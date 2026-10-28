@@ -456,7 +456,10 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn(
             "WHERE registration_id = %(registration_id)s", DELETE_DECKLIST_BY_REGISTRATION
         )
-        self.assertEqual(DELETE_DECKLIST_BY_REGISTRATION.count("WHERE"), 1)
+        self.assertEqual(
+            " ".join(DELETE_DECKLIST_BY_REGISTRATION.split()),
+            "DELETE FROM decklist WHERE registration_id = %(registration_id)s",
+        )
         self.assertNotIn("saved_decklist", DELETE_DECKLIST_BY_REGISTRATION)
 
     def test_a_failed_deletion_undoes_the_revival(self):
