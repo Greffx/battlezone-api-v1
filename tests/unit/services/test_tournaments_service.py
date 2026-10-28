@@ -809,7 +809,9 @@ class TestTournamentsService(TestCase):
 
         result = self.sut.update_tournament(ORGANIZER, 30, game=CardGame.POKEMON)
 
-        self.assertEqual((result.game, result.card_format), (CardGame.POKEMON, CardFormat.POKEMON_STANDARD))
+        self.assertEqual(
+            (result.game, result.card_format), (CardGame.POKEMON, CardFormat.POKEMON_STANDARD)
+        )
 
     def test_update_of_a_draft_that_changes_the_game_with_a_format_of_the_new_one(self):
         """The format sent wins over the default"""

@@ -533,7 +533,8 @@ class TestOrganizerTournamentController(ApiTestCase):
         self.client.put("/organizers/me/tournaments/30", json={"cardFormat": "yugioh_advanced"})
         self.client.put("/organizers/me/tournaments/30", json={"name": "Outro"})
 
-        sent = [call.kwargs["card_format"] for call in mock_service.update_tournament.call_args_list]
+        calls = mock_service.update_tournament.call_args_list
+        sent = [call.kwargs["card_format"] for call in calls]
         self.assertEqual(sent, [CardFormat.YUGIOH_ADVANCED, None])
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")

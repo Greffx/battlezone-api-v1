@@ -197,7 +197,9 @@ class TestTournamentCardFormat(TestCase):
     def test_update_may_leave_it_out(self):
         """Omitted is None, which the service reads as keep it"""
         self.assertIsNone(TournamentUpdateRequest().card_format)
-        self.assertEqual(TournamentUpdateRequest(cardFormat="pokemon_expanded").card_format, "pokemon_expanded")
+        self.assertEqual(
+            TournamentUpdateRequest(cardFormat="pokemon_expanded").card_format, "pokemon_expanded"
+        )
 
     def test_update_refuses_a_format_that_does_not_exist(self):
         """Same enum on both routes"""
