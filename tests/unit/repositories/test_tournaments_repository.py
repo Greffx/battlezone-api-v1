@@ -98,6 +98,18 @@ class TestTournamentsRepository(RepositoryTestCase):
                 self.assertIn("sent_d.submitted_at IS NOT NULL", query)
                 self.assertIn("sent_r.tournament_id = t.id", query)
 
+    def test_a_cancelled_registration_does_not_lock_the_format_in_either_question(self):
+        """C3: the column of the reads and the question under the lock count live
+        registrations only, and they say it the same way, or the screen and the
+        PUT would disagree"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, HAS_SUBMITTED_DECKLIST):
+            with self.subTest(query=query[:40]):
+                self.assertEqual(query.count("status <> 'cancelled'"), 1)
+                self.assertLess(
+                    query.index("status <> 'cancelled'"),
+                    query.index("submitted_at IS NOT NULL"),
+                )
+
     def test_the_lock_comes_before_the_question_and_stays_open(self):
         """B3: LOCK_TOURNAMENT (the lock of a send), then the question, no commit"""
         self._cursor_mock.fetchone.return_value = {"sent": True}

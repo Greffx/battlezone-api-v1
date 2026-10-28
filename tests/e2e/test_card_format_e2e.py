@@ -547,6 +547,29 @@ class TestDecklistFormatE2E(E2ETestCase):
         read = self._organizer_read()
         self.assertEqual((read["cardFormat"], read["cardFormatLocked"]), ("magic_pioneer", True))
 
+    def test_a_cancelled_registration_with_a_list_sent_does_not_lock_the_format(self):
+        """C3: the only list sent belongs to a registration that gave up: the
+        organizer reads the format unlocked and changes it (200); with the
+        registration alive, the same send locks it (409)"""
+        url = self._owing("magic", "magic_standard")
+        sent = self._submit(url, [{**FOREST, "qty": 60}])
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+        alive = self._organizer_put(cardFormat="magic_modern")
+        self.assertEqual(alive.status_code, 409, alive.text)
+        self.assertIs(self._organizer_read()["cardFormatLocked"], True)
+
+        gone = self.client.delete(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        self.assertEqual(gone.status_code, 204, gone.text)
+        self.assertEqual(self._status(), "cancelled")
+
+        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
+        changed = self._organizer_put(cardFormat="magic_modern")
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["cardFormat"], "magic_modern")
+
     def test_a_draft_alone_does_not_lock_the_format(self):
         """Only a list SENT locks: a saved draft leaves the format free"""
         self._owing("magic", "magic_standard")

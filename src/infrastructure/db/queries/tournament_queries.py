@@ -34,14 +34,16 @@ _TOURNAMENT_COLUMNS = """
 
         seats.occupied_seats,
         queue.waitlisted_count,
-        -- Whether any registration of the tournament sent its decklist: the
-        -- organizer screen locks the card format on it.
+        -- Whether any live registration of the tournament sent its decklist: the
+        -- organizer screen locks the card format on it. A cancelled one does
+        -- not count; if it comes back it owes the list again, checked as it is.
         EXISTS (
             SELECT 1
             FROM registration sent_r
             JOIN decklist sent_d
                 ON sent_d.registration_id = sent_r.id
             WHERE sent_r.tournament_id = t.id
+              AND sent_r.status <> 'cancelled'
               AND sent_d.submitted_at IS NOT NULL
         ) AS decklist_sent,
 
@@ -375,8 +377,8 @@ LOCK_TOURNAMENT = """
     FOR UPDATE
 """
 
-# The same question, asked under LOCK_TOURNAMENT by the edit that changes the
-# card format. The send takes that very lock, so a list cannot be sent between
+# The same question (and the same answer, which is why the two statements change
+# together), asked under LOCK_TOURNAMENT by the edit that changes the card format. The send takes that very lock, so a list cannot be sent between
 # this answer and the write that follows it.
 HAS_SUBMITTED_DECKLIST = """
     SELECT EXISTS (
@@ -385,6 +387,7 @@ HAS_SUBMITTED_DECKLIST = """
         JOIN decklist d
             ON d.registration_id = r.id
         WHERE r.tournament_id = %(id)s
+          AND r.status <> 'cancelled'
           AND d.submitted_at IS NOT NULL
     ) AS sent
 """
