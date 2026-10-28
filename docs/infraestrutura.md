@@ -244,13 +244,39 @@ evento **Pagamentos**. Detalhes em [organizador-e-empresa.md](organizador-e-empr
 O webhook só funciona com a API acessível pela internet: sem Elastic IP e sem HTTPS (seção 9), a
 URL cadastrada quebra a cada troca de IP.
 
+### Variáveis da conta Mercado Pago da loja (BP-55)
+
+Cada loja conecta a própria conta por OAuth. O ambiente da API precisa de:
+
+| Variável | Uso |
+|---|---|
+| `MERCADO_PAGO_CLIENT_ID` | credencial de produção do app no Mercado Pago |
+| `MERCADO_PAGO_CLIENT_SECRET` | credencial de produção do app no Mercado Pago |
+| `MERCADO_PAGO_ACCESS_TOKEN` | token da conta da plataforma (credenciais de produção do app), usado nas assinaturas de plano |
+| `MERCADO_PAGO_WEBHOOK_SECRET` | segredo da assinatura do webhook |
+| `MERCADO_PAGO_OAUTH_REDIRECT_URL` | `https://<domínio da API>/mercadopago/oauth/callback`. Cadastre a mesma URL como Redirect URL do app |
+| `MERCADO_PAGO_NOTIFICATION_URL` | `https://<domínio da API>/webhooks/mercadopago`. Obrigatória: sem ela a notificação da loja chega sem `company_id` |
+| `MERCADO_PAGO_TOKEN_KEY` | chave Fernet que cifra os tokens das lojas |
+| `APP_LINK` | URL do front, destino dos redirects do OAuth e do checkout |
+
+Gere a `MERCADO_PAGO_TOKEN_KEY` uma vez por ambiente e guarde um backup. Perder ou trocar a chave
+obriga todas as lojas a conectar de novo:
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Sandbox: o app precisa ser de um usuário de teste do tipo Marketplace, com um vendedor e um
+comprador de teste. Misturar conta real com contas de teste falha com o código 2034. O estorno
+pela API com o token de uma loja de teste falhou com "Unauthorized use of live credentials"
+(código 7); o estorno precisa ser validado em produção.
+
 ---
 
-## 9. Domínio & HTTPS (pendente)
+## 9. Domínio & HTTPS
 
 - Domínio: **`battlezone.net.br`** (registro.br, DNS do próprio registro.br).
-- Registros A (`@` e `www`) devem apontar pro IP da EC2 — **hoje apontam para um IP antigo**.
-- **HTTPS (certbot)** ainda não configurado; depende do DNS resolver para o IP certo:
+- Registros A (`@` e `www`) apontam pro IP da EC2 (em 27/10/2026 o domínio respondia a API atual).
+- **HTTPS (certbot)** ativo: `https://battlezone.net.br` responde com certificado válido. Comandos usados:
   ```bash
   sudo apt install -y certbot python3-certbot-nginx
   sudo certbot --nginx -d battlezone.net.br -d www.battlezone.net.br

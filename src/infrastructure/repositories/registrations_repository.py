@@ -8,6 +8,7 @@ from typing import Optional
 
 from psycopg2.extras import Json
 
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.decklist import Decklist, DecklistSummary
 from application.domain.models.player import Player
@@ -23,13 +24,16 @@ from infrastructure.db.queries.decklist_queries import (
 )
 from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
+    CONFIRM_REGISTRATION_PAYMENT,
     COUNT_OCCUPIED_SEATS,
     COUNT_WAITLISTED_REGISTRATIONS,
     CREATE_REGISTRATION,
     GET_REGISTRATION_BY_ID,
+    GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
+    LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
@@ -37,6 +41,8 @@ from infrastructure.db.queries.registration_queries import (
     LOCK_REGISTRATION,
     MARK_WAITLIST_NOTIFIED,
     REACTIVATE_REGISTRATION,
+    SET_REGISTRATION_PAYMENT_REFERENCE,
+    SET_REGISTRATION_REFUND,
     SET_WAITLIST_EMAIL_ID,
     UPDATE_REGISTRATION_STATUS,
 )
@@ -531,6 +537,150 @@ class RegistrationsRepository:
                 f"Error while locking a registration for payment: {exc}"
             ) from exc
 
+    def get_by_payment_reference(self, payment_reference: Optional[str]) -> Optional[Registration]:
+        """Get the registration a checkout reference belongs to
+
+        Args:
+            payment_reference (Optional[str]): external_reference of the payment
+        Returns:
+            Optional[Registration]: registration, or None when no row holds it
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    GET_REGISTRATION_BY_PAYMENT_REFERENCE,
+                    {"payment_reference": payment_reference},
+                )
+                row = cur.fetchone()
+
+                return self._build_registration(row=row) if row else None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while searching registration by payment reference: {exc}"
+            ) from exc
+
+    def list_refundable(self, tournament_id: int) -> list[Registration]:
+        """List the registrations of a tournament paid and not refunded yet
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            list[Registration]: registrations with a payment and no refund status
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
+                    {"tournament_id": tournament_id},
+                )
+
+                return [self._build_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing refundable registrations: {exc}"
+            ) from exc
+
+    def set_payment_reference(
+        self, *, registration_id: int, payment_reference: str
+    ) -> Registration:
+        """Store the reference of a new checkout
+
+        Commits, which also ends the transaction a lock_for_payment opened.
+
+        Args:
+            registration_id (int): registration id
+            payment_reference (str): reference sent as external_reference
+        Returns:
+            Registration: registration as stored
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_REGISTRATION_PAYMENT_REFERENCE,
+                    {"id": registration_id, "payment_reference": payment_reference},
+                )
+                cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
+                row = cur.fetchone()
+                self._conn.commit()
+
+                return self._build_registration(row=row)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while storing the payment reference: {exc}"
+            ) from exc
+
+    def mark_paid(
+        self, *, registration_id: int, status: RegistrationStatus, payment_id: str
+    ) -> Registration:
+        """Move a registration to its paid status and store the payment, together
+
+        Commits, which also ends the transaction a lock_for_payment opened.
+
+        Args:
+            registration_id (int): registration id
+            status (RegistrationStatus): status after the payment
+            payment_id (str): id of the approved payment
+        Returns:
+            Registration: registration as stored
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    CONFIRM_REGISTRATION_PAYMENT,
+                    {"id": registration_id, "status": status.value, "payment_id": payment_id},
+                )
+                cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
+                row = cur.fetchone()
+                self._conn.commit()
+
+                return self._build_registration(row=row)
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while storing the payment: {exc}") from exc
+
+    def set_refund(
+        self, *, registration_id: int, payment_id: str, refund_status: RefundStatus
+    ) -> None:
+        """Store how the refund of a payment went
+
+        Left alone when the row already holds another payment.
+
+        Args:
+            registration_id (int): registration id
+            payment_id (str): payment that was refunded
+            refund_status (RefundStatus): refunded, or failed
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_REGISTRATION_REFUND,
+                    {
+                        "id": registration_id,
+                        "payment_id": payment_id,
+                        "refund_status": refund_status.value,
+                    },
+                )
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while storing the refund: {exc}") from exc
+
     def release(self) -> None:
         """End the open transaction without writing, freeing any lock it holds
 
@@ -624,7 +774,8 @@ class RegistrationsRepository:
         tournament_id: int,
         max_players: int,
         now: datetime,
-        held_until: datetime,
+        status: RegistrationStatus,
+        held_until: Optional[datetime],
     ) -> Optional[Registration]:
         """Take a free seat for a waitlisted registration, or answer that there is none
 
@@ -638,9 +789,11 @@ class RegistrationsRepository:
             tournament_id (int): tournament the seat belongs to
             max_players (int): player limit of the tournament
             now (datetime): reference time, which decides whether a hold still counts
-            held_until (datetime): deadline the player gets to finish
+            status (RegistrationStatus): status the seat lands on
+            held_until (Optional[datetime]): deadline the player gets to pay,
+                None when there is nothing to pay
         Returns:
-            Optional[Registration]: registration holding the seat, or None when
+            Optional[Registration]: registration with the seat, or None when
                 somebody else took the last one
         Raises:
             RepositoryException: when the transaction fails
@@ -662,7 +815,7 @@ class RegistrationsRepository:
                     UPDATE_REGISTRATION_STATUS,
                     {
                         "id": registration_id,
-                        "status": RegistrationStatus.HELD.value,
+                        "status": status.value,
                         "held_until": held_until,
                     },
                 )

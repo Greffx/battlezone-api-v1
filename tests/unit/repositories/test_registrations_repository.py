@@ -469,6 +469,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
             tournament_id=30,
             max_players=32,
             now=NOW,
+            status=RegistrationStatus.HELD,
             held_until=held_until,
         )
 
@@ -480,6 +481,25 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(held, {"id": 50, "status": "held", "held_until": held_until})
         self._conn_mock.commit.assert_called_once()
 
+    def test_claim_seat_of_a_free_tournament_confirms_without_a_deadline(self):
+        """A free seat is written with the status it lands on and no deadline"""
+        self._cursor_mock.fetchone.side_effect = [{"total": 31}, self.registration_row]
+
+        self.sut.claim_seat(
+            registration_id=50,
+            tournament_id=30,
+            max_players=32,
+            now=NOW,
+            status=RegistrationStatus.CONFIRMED,
+            held_until=None,
+        )
+
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+        self.assertEqual(queries[:2], [LOCK_TOURNAMENT, COUNT_OCCUPIED_SEATS])
+        written = self._cursor_mock.execute.call_args_list[2].args[1]
+        self.assertEqual(written, {"id": 50, "status": "confirmed", "held_until": None})
+        self._conn_mock.commit.assert_called_once()
+
     def test_claim_seat_without_a_free_seat_writes_nothing(self):
         """A full tournament answers None and releases the lock"""
         self._cursor_mock.fetchone.side_effect = [{"total": 32}]
@@ -489,6 +509,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
             tournament_id=30,
             max_players=32,
             now=NOW,
+            status=RegistrationStatus.HELD,
             held_until=NOW + timedelta(minutes=15),
         )
 
@@ -563,6 +584,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
                     tournament_id=30,
                     max_players=32,
                     now=NOW,
+                    status=RegistrationStatus.HELD,
                     held_until=NOW + timedelta(minutes=15),
                 ),
                 True,

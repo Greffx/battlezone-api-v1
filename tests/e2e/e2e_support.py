@@ -8,22 +8,32 @@ touches the database has to skip there instead of failing. Everything in here
 exists to make that decision once and to give each test a clean slate.
 """
 
+import base64
 import gc
+import hashlib
+import hmac
 import os
 import unittest
 from datetime import datetime, timedelta
 from typing import Optional
 from unittest import TestCase
+from unittest.mock import patch
 
 import psycopg2
 from fastapi.testclient import TestClient
 from psycopg2 import errors
 from httpx import Response
 
+from application.domain.models.payment_account import PaymentAccount
 from application.services.security_service import SecurityService
+from infrastructure.clients.mercado_pago_client import MercadoPagoClient
+from infrastructure.repositories.company_payment_accounts_repository import (
+    CompanyPaymentAccountsRepository,
+)
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from main import app
 from utils import datetime_utils
+from utils.config import ApiConfig
 from utils.sql_db_utils import DbUtils
 
 # Accounts seeded in the development database. The e2e tests read and write
@@ -943,6 +953,86 @@ def open_tournament(
     return tournament_id
 
 
+# The Mercado Pago account the e2e suites connect to the seeded store when it
+# has none: a paid tournament needs one to be created at all. The mp_user_id is
+# the mark that the row is ours, so the cleanup never deletes a real account.
+E2E_MP_USER_ID = 900000001
+# Fernet key used only when MERCADO_PAGO_TOKEN_KEY is not set: it encrypts a
+# fake token and nothing else, so it is not a secret.
+E2E_TOKEN_KEY = base64.urlsafe_b64encode(b"e2e-only-key-not-a-secret-000000").decode()
+E2E_WEBHOOK_SECRET = "e2e-webhook-secret"
+
+
+def e2e_token_key() -> str:
+    """The key the e2e suites encrypt the store tokens with.
+
+    Returns:
+        str: the configured key, or the fixed e2e key when none is set
+    """
+    return ApiConfig.mercado_pago_token_key() or E2E_TOKEN_KEY
+
+
+def connect_test_payment_account(company_id: int) -> bool:
+    """Give the store a fake Mercado Pago account, unless it already has one.
+
+    Args:
+        company_id (int): store of the seeded organizer
+    Returns:
+        bool: True when the row was created here and has to be removed after
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM company_payment_account WHERE company_id = %(id)s",
+                {"id": company_id},
+            )
+            if cur.fetchone():
+                return False
+    finally:
+        connection.close()
+
+    moment = datetime_utils.now()
+
+    with patch.object(ApiConfig, "mercado_pago_token_key", return_value=e2e_token_key()):
+        CompanyPaymentAccountsRepository().save(
+            PaymentAccount(
+                company_id=company_id,
+                mp_user_id=E2E_MP_USER_ID,
+                access_token="E2E-access-token",
+                refresh_token="E2E-refresh-token",
+                expires_at=moment + timedelta(days=180),
+                created_at=moment,
+                updated_at=moment,
+            )
+        )
+
+    return True
+
+
+def disconnect_test_payment_account(company_id: int) -> None:
+    """Remove the fake account connect_test_payment_account created.
+
+    Args:
+        company_id (int): store of the seeded organizer
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM company_payment_account
+                WHERE company_id = %(id)s AND mp_user_id = %(mp_user_id)s
+                """,
+                {"id": company_id, "mp_user_id": E2E_MP_USER_ID},
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
 def seeded_organizer_plan() -> dict:
     """Name and free tournament limit of the plan of the seeded organizer.
 
@@ -1000,19 +1090,128 @@ def free_tournament_slots_left(company_id: int) -> Optional[int]:
     return limit - used
 
 
-def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -> int:
+class FakeMercadoPago:
+    """Stands in for the gateway, so no e2e suite ever calls Mercado Pago.
+
+    It remembers the reference of every checkout, approves every payment of
+    one of them, and accepts every refund, keeping each for the assertions.
+    """
+
+    def __init__(self):
+        self.preferences: list[dict] = []
+        self.refunds: list[dict] = []
+        self._payments: dict[str, dict] = {}
+
+    def create_registration_preference(self, **preference) -> dict:
+        """Remember the preference and answer a checkout url."""
+        self.preferences.append(preference)
+        return {"init_point": f"https://e2e.invalid/checkout/{len(self.preferences)}"}
+
+    def get_payment(self, payment_id: str, **_) -> dict:
+        """Answer an approved payment of the checkout it was made for."""
+        preference = self._payments[payment_id]
+
+        return {
+            "id": int(payment_id),
+            "status": "approved",
+            "external_reference": preference["external_reference"],
+            "transaction_amount": preference["unit_price"],
+        }
+
+    def refund_payment(self, **refund) -> dict:
+        """Accept the refund and remember it."""
+        self.refunds.append(refund)
+        return {"id": len(self.refunds), "status": "approved"}
+
+    def pay_last_checkout(self) -> str:
+        """Pay the last checkout in full and answer the payment id."""
+        payment_id = str(800000000 + len(self._payments))
+        self._payments[payment_id] = self.preferences[-1]
+        return payment_id
+
+
+def notify_payment(client: TestClient, *, company_id: int, payment_id: str) -> Response:
+    """Post the signed notification Mercado Pago sends for a store payment.
+
+    Args:
+        client (TestClient): client of the suite
+        company_id (int): store that received the payment
+        payment_id (str): payment id
+    Returns:
+        Response: what the webhook answered
+    """
+    request_id = f"e2e-{payment_id}"
+    ts = "1704908010"
+    manifest = f"id:{payment_id};request-id:{request_id};ts:{ts};"
+    digest = hmac.new(
+        E2E_WEBHOOK_SECRET.encode(), manifest.encode(), hashlib.sha256
+    ).hexdigest()
+
+    return client.post(
+        f"/webhooks/mercadopago?data.id={payment_id}&type=payment&company_id={company_id}",
+        headers={"x-signature": f"ts={ts},v1={digest}", "x-request-id": request_id},
+    )
+
+
+def pay_via_webhook(
+    client: TestClient,
+    headers: dict,
+    tournament_id: int,
+    *,
+    company_id: int,
+    gateway: FakeMercadoPago,
+) -> Response:
+    """Pay for the seat the way the player does: checkout, then the webhook.
+
+    Args:
+        client (TestClient): client of the suite
+        headers (dict): bearer header of the player paying
+        tournament_id (int): tournament of the seat
+        company_id (int): store hosting the tournament
+        gateway (FakeMercadoPago): the fake gateway patched in by E2ETestCase
+    Returns:
+        Response: the refusal of the checkout when it refused, otherwise the
+            registration as read back after the webhook
+    Raises:
+        AssertionError: when the webhook does not answer 200
+    """
+    checkout = client.post(
+        f"/tournaments/{tournament_id}/registrations/me/checkout", headers=headers
+    )
+
+    if checkout.status_code != 200:
+        return checkout
+
+    notified = notify_payment(
+        client, company_id=company_id, payment_id=gateway.pay_last_checkout()
+    )
+    assert notified.status_code == 200, notified.text
+
+    return client.get(f"/tournaments/{tournament_id}/registrations/me", headers=headers)
+
+
+def seat_player_via_api(
+    client: TestClient,
+    headers: dict,
+    tournament_id: int,
+    *,
+    company_id: int,
+    gateway: FakeMercadoPago,
+) -> int:
     """Sign a player up for a tournament, through the route the screen uses.
 
     Through the API and not through SQL, because this is the seat the test then
     drives: a row written straight into the table would have skipped the very
     rules the registration is supposed to have gone through. A paid seat is
-    paid too, through the route the simulated payment screen calls, so the
+    paid too, through the checkout and the webhook of the fake gateway, so the
     seat comes back where a player who finished signing up would be.
 
     Args:
         client (TestClient): client of the suite
         headers (dict): bearer header of the player signing up
         tournament_id (int): tournament to sign up for
+        company_id (int): store hosting the tournament
+        gateway (FakeMercadoPago): the fake gateway patched in by E2ETestCase
     Returns:
         int: id of the registration
     Raises:
@@ -1024,8 +1223,8 @@ def seat_player_via_api(client: TestClient, headers: dict, tournament_id: int) -
     assert registered.status_code in (200, 201), registered.text
 
     if registered.json()["status"] == "awaiting_payment":
-        paid = client.post(
-            f"/tournaments/{tournament_id}/registrations/me/confirm", headers=headers
+        paid = pay_via_webhook(
+            client, headers, tournament_id, company_id=company_id, gateway=gateway
         )
         assert paid.status_code == 200, paid.text
 
@@ -1071,6 +1270,59 @@ class E2ETestCase(TestCase):
         self.company_id = active_company_id()
         if self.company_id is None:
             raise unittest.SkipTest(NO_ACTIVE_COMPANY)
+
+        self._fake_the_gateway()
+
+        if connect_test_payment_account(self.company_id):
+            self.addCleanup(disconnect_test_payment_account, self.company_id)
+
+    def _fake_the_gateway(self) -> None:
+        """Put FakeMercadoPago in place of the gateway for the whole test.
+
+        Also the webhook secret the fake notifications are signed with, and
+        the token key when the environment has none.
+        """
+        self.gateway = FakeMercadoPago()
+        patchers = [
+            patch.object(
+                MercadoPagoClient,
+                name,
+                side_effect=getattr(self.gateway, name),
+            )
+            for name in ("create_registration_preference", "get_payment", "refund_payment")
+        ]
+        patchers.append(
+            patch.object(
+                ApiConfig, "mercado_pago_webhook_secret", return_value=E2E_WEBHOOK_SECRET
+            )
+        )
+        patchers.append(
+            patch.object(ApiConfig, "mercado_pago_token_key", return_value=e2e_token_key())
+        )
+
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def pay(self, tournament_id: Optional[int] = None, headers: Optional[dict] = None):
+        """Pay for a seat through the checkout and the webhook of the fake gateway.
+
+        Args:
+            tournament_id (Optional[int]): tournament, `self.tournament_id`
+                when omitted
+            headers (Optional[dict]): bearer header, the seeded player when
+                omitted
+        Returns:
+            Response: the refusal of the checkout, or the registration after
+                the webhook
+        """
+        return pay_via_webhook(
+            self.client,
+            headers or self.player,
+            self.tournament_id if tournament_id is None else tournament_id,
+            company_id=self.company_id,
+            gateway=self.gateway,
+        )
 
     def _purge_tournament(self) -> None:
         """Delete the tournament of this test, if it created one at all."""
@@ -1162,4 +1414,6 @@ class E2ETestCase(TestCase):
             self.client,
             headers or self.player,
             self.tournament_id if tournament_id is None else tournament_id,
+            company_id=self.company_id,
+            gateway=self.gateway,
         )

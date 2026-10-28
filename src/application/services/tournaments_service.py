@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_start_refusal import TournamentStartRefusal
@@ -32,6 +33,7 @@ from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
 from application.services.companies_service import CompaniesService
+from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.subscriptions_service import SubscriptionsService
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
@@ -40,6 +42,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    RepositoryException,
     TournamentException,
 )
 
@@ -124,6 +127,7 @@ class TournamentsService:
         companies_service: Optional[CompaniesService] = None,
         subscriptions_service: Optional[SubscriptionsService] = None,
         registrations_repo: Optional[RegistrationsRepository] = None,
+        payment_accounts_service: Optional[PaymentAccountsService] = None,
     ):
         self._repo = repo or TournamentsRepository()
         self._companies_service = companies_service or CompaniesService()
@@ -132,6 +136,7 @@ class TournamentsService:
         # one already depends on this service to resolve the tournament, and
         # closing a tournament only needs to know who played in it.
         self._registrations_repo = registrations_repo or RegistrationsRepository()
+        self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
 
     def list_open(
         self,
@@ -265,8 +270,10 @@ class TournamentsService:
             ForbiddenException: the subscription is inactive
             NotFoundException: the company does not exist or belongs to someone else
             ConflictException: the organizer has no active company, the
-                chosen company is deactivated, or the tournament is free and
-                the store already used the free tournaments of the month
+                chosen company is deactivated, the tournament is free and
+                the store already used the free tournaments of the month, or
+                it is paid and the store has no Mercado Pago account (reason
+                `payment_account_missing`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -311,6 +318,8 @@ class TournamentsService:
             self._require_free_tournament_quota(
                 company_id=company.id, subscription=subscription, moment=now()
             )
+        else:
+            self._payment_accounts_service.require_account(company_id=company.id)
 
         logger.info("Creating tournament for company %s.", company.id)
         return self._repo.create(tournament=tournament)
@@ -419,8 +428,10 @@ class TournamentsService:
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is no longer editable, the
                 entry fee or the decklist requirement changes after the
-                registrations opened, or it goes from paid to free and the
-                store already used the free tournaments of the month
+                registrations opened, it goes from paid to free and the
+                store already used the free tournaments of the month, or it is
+                paid and the store has no Mercado Pago account (reason
+                `payment_account_missing`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -481,6 +492,9 @@ class TournamentsService:
                 moment=tournament.created_at or now(),
             )
 
+        if updated.entry_fee > 0:
+            self._payment_accounts_service.require_account(company_id=tournament.company.id)
+
         logger.info("Updating tournament %s.", tournament_id)
         return self._repo.update(tournament=updated)
 
@@ -496,7 +510,9 @@ class TournamentsService:
             ForbiddenException: the subscription is inactive
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is not a draft, its company is
-                deactivated, or the registration deadline has passed
+                deactivated, the registration deadline has passed, or it is
+                paid and the store has no Mercado Pago account (reason
+                `payment_account_missing`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -510,6 +526,9 @@ class TournamentsService:
             raise ConflictException("The registration deadline has already passed.")
 
         self._require_active_subscription(organizer_id=tournament.company.organizer_id)
+
+        if tournament.entry_fee > 0:
+            self._payment_accounts_service.require_account(company_id=tournament.company.id)
 
         logger.info("Publishing tournament %s.", tournament_id)
         return self._repo.update_status(
@@ -665,7 +684,11 @@ class TournamentsService:
     def cancel_tournament(self, organizer: Organizer, tournament_id: int) -> None:
         """Cancel a tournament of the logged-in organizer
 
-        The record is kept, so the history stays readable.
+        The record is kept, so the history stays readable. Every seat paid
+        through Mercado Pago and still held is then refunded in full, service
+        fee included; a player who gave their paid seat back gets nothing.
+        A refund that fails marks its registration to be resolved by hand and
+        neither stops the others nor undoes the cancellation.
 
         Args:
             organizer (Organizer): logged-in organizer
@@ -682,6 +705,26 @@ class TournamentsService:
 
         logger.info("Cancelling tournament %s.", tournament_id)
         self._repo.update_status(tournament_id=tournament_id, status=TournamentStatus.CANCELLED)
+
+        for registration in self._registrations_repo.list_refundable(tournament_id=tournament_id):
+            refunded = self._payment_accounts_service.refund(
+                company_id=tournament.company.id,
+                payment_id=registration.payment_id,
+                idempotency_key=registration.payment_reference,
+            )
+
+            # The cancellation is stored already: a failed write here must
+            # not leave the remaining seats unrefunded.
+            try:
+                self._registrations_repo.set_refund(
+                    registration_id=registration.id,
+                    payment_id=registration.payment_id,
+                    refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
+                )
+            except RepositoryException as exc:
+                logger.error(
+                    "Could not store the refund of registration %s: %s", registration.id, exc
+                )
 
     def _price_awards(
         self,

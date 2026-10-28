@@ -18,6 +18,7 @@ from api.controllers.card_controller import card_controller
 from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
 from api.controllers.address_controller import address_controller
+from api.controllers.mercado_pago_oauth_controller import mercado_pago_oauth_controller
 from api.controllers.notification_controller import notification_controller
 from api.controllers.organizer_audit_controller import organizer_audit_controller
 from api.controllers.organizer_company_controller import organizer_company_controller
@@ -71,6 +72,7 @@ app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)
 app.include_router(card_controller)
 app.include_router(mercado_pago_webhook)
+app.include_router(mercado_pago_oauth_controller)
 
 
 @app.exception_handler(Exception)

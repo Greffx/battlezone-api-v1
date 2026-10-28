@@ -78,6 +78,26 @@ class ApiConfig:
         return os.getenv("MERCADO_PAGO_NOTIFICATION_URL")
 
     @classmethod
+    def mercado_pago_client_id(cls) -> str:
+        """Client id of the Mercado Pago application, used by the store OAuth"""
+        return os.getenv("MERCADO_PAGO_CLIENT_ID")
+
+    @classmethod
+    def mercado_pago_client_secret(cls) -> str:
+        """Client secret of the Mercado Pago application, used by the store OAuth"""
+        return os.getenv("MERCADO_PAGO_CLIENT_SECRET")
+
+    @classmethod
+    def mercado_pago_oauth_redirect_url(cls) -> str:
+        """Public url of GET /mercadopago/oauth/callback"""
+        return os.getenv("MERCADO_PAGO_OAUTH_REDIRECT_URL")
+
+    @classmethod
+    def mercado_pago_token_key(cls) -> str:
+        """Fernet key the tokens of the stores are encrypted with"""
+        return os.getenv("MERCADO_PAGO_TOKEN_KEY")
+
+    @classmethod
     def checkout_return_url(cls) -> str:
         """Page of the web app the buyer returns to after the checkout"""
         return os.getenv("CHECKOUT_RETURN_URL", f"{cls.app_link()}/planos")

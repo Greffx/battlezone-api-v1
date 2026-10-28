@@ -4,11 +4,16 @@
 
 import logging
 from datetime import datetime
+from http import HTTPStatus
 from typing import Iterable, Optional
+from uuid import uuid4
+
+import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.deck_rules import DECK_RULES
@@ -22,19 +27,24 @@ from application.domain.models.registration import (
     BatchCheckIn,
     Registration,
 )
+from application.domain.models.service_fee import service_fee, total_due
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from application.interfaces.task_scheduler import TaskScheduler
 from application.services.card_images_service import CardImagesService
 from application.services.notifications_service import NotificationsService
 from application.services.organizers_service import OrganizersService
+from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.tournaments_service import TournamentsService
+from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.players_repository import PlayersRepository
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
-from utils.datetime_utils import now, now_ms
+from utils.config import ApiConfig
+from utils.datetime_utils import APP_TIMEZONE, now, now_ms
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     NotFoundException,
     UnprocessableException,
@@ -121,6 +131,8 @@ class RegistrationsService:
         organizers_service: Optional[OrganizersService] = None,
         notifications_service: Optional[NotificationsService] = None,
         resend_client: Optional[ResendClient] = None,
+        payment_accounts_service: Optional[PaymentAccountsService] = None,
+        mercado_pago_client: Optional[MercadoPagoClient] = None,
         card_images_service: Optional[CardImagesService] = None,
     ):
         self._repo = repo or RegistrationsRepository()
@@ -129,6 +141,8 @@ class RegistrationsService:
         self._organizers_service = organizers_service or OrganizersService()
         self._notifications_service = notifications_service or NotificationsService()
         self._resend_client = resend_client or ResendClient()
+        self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
+        self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
         self._card_images_service = card_images_service or CardImagesService()
 
     def register(self, user: User, tournament_id: int) -> Registration:
@@ -285,13 +299,17 @@ class RegistrationsService:
             self._announce_free_seat(tournament=tournament, tasks=tasks)
 
     def claim_seat(self, user: User, tournament_id: int) -> Registration:
-        """Take the free seat for the logged-in user and hold it
+        """Take the free seat for the logged-in user
+
+        A seat of a paid tournament is held until paid. A free one skips the
+        payment and lands where a payment would have taken it, as in `register`.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: registration holding the seat, with its deadline
+            Registration: registration holding the seat, with its deadline, or,
+                in a free tournament, requiring a decklist or confirmed
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the user is not on the waitlist, the decklist
@@ -311,66 +329,261 @@ class RegistrationsService:
         if tournament.decklist_closed(reference):
             raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
 
-        held = self._repo.claim_seat(
+        paid = tournament.entry_fee > 0
+        claimed = self._repo.claim_seat(
             registration_id=registration.id,
             tournament_id=tournament.id,
             max_players=tournament.max_players,
             now=reference,
-            held_until=reference + HOLD_DURATION,
+            status=RegistrationStatus.HELD if paid else self._paid_status(tournament),
+            held_until=reference + HOLD_DURATION if paid else None,
         )
 
-        if not held:
+        if not claimed:
             raise ConflictException(
                 "Another player claimed the seat first. You are still on the waitlist."
             )
 
-        logger.info("Registration %s holds a seat until %s.", held.id, held.held_until)
-        return held
+        logger.info(
+            "Registration %s claimed a seat as %s.", claimed.id, claimed.status.value
+        )
+        return claimed
 
-    def confirm_own_registration(self, user: User, tournament_id: int) -> Registration:
-        """Pay for the seat of the logged-in user, held or awaiting payment
+    def create_checkout(self, user: User, tournament_id: int) -> str:
+        """Open the Mercado Pago checkout of the seat of the logged-in user
 
-        The payment is simulated: the screen that stands in for the payment
-        provider calls this, and the return of the real transaction will call
-        it the same way once there is one.
+        The player pays the entry fee plus the service fee to the account of
+        the store, and the service fee goes to the platform as the marketplace
+        fee. Every checkout gets a new reference, and the preference stops
+        taking payments when the seat stops being held.
 
-        The tournament row and the registration row are locked before either
-        status is read, so paying cannot race the start of the tournament —
-        a payment landing just after the decklist refund ran would owe a
-        list nobody refunds — nor a second payment of the same seat.
+        The registration is checked under the same locks and with the same
+        refusals as the payment itself: a seat that could not be paid now is
+        not offered for payment.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: registration requiring a decklist, when the
-                tournament demands one, and confirmed otherwise
+            str: checkout url
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the registration is neither holding a seat nor
-                awaiting payment; the tournament already started, was
-                cancelled or is past its decklist deadline, which cancels it;
-                or its deadline passed: a hold goes back to the waitlist, a
+            ConflictException: the tournament is free and takes no payment;
+                the store has no Mercado Pago account (reason
+                `payment_account_missing`); the registration is neither holding
+                a seat nor awaiting payment; the tournament already started,
+                was cancelled or is past its decklist deadline, which cancels
+                it; or its deadline passed: a hold goes back to the waitlist, a
                 payment due is cancelled
+            ExternalServiceException: 503 when the payment gateway is unreachable
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if tournament.entry_fee == 0:
+            raise ConflictException("This tournament takes no payment.")
+
+        access_token = self._payment_accounts_service.require_access_token(
+            company_id=tournament.company.id
+        )
 
         try:
-            return self._pay(own)
+            registration = self._lock(own)
+            tournament = self._require_payable(registration)
+            payment_reference = str(uuid4())
+
+            logger.info("Opening a checkout for registration %s.", registration.id)
+            registration = self._repo.set_payment_reference(
+                registration_id=registration.id, payment_reference=payment_reference
+            )
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
 
-    def _pay(self, own: Registration) -> Registration:
-        """Pay for a registration under the locks of its tournament and itself.
+        notification_url = ApiConfig.mercado_pago_notification_url()
+
+        try:
+            preference = self._mercado_pago_client.create_registration_preference(
+                access_token=access_token,
+                title=f"Inscrição - {tournament.name}",
+                unit_price=total_due(tournament.entry_fee) / 100,
+                marketplace_fee=service_fee(tournament.entry_fee) / 100,
+                external_reference=payment_reference,
+                back_url=f"{ApiConfig.app_link()}/campeonatos/{tournament.id}/pagamento",
+                notification_url=(
+                    f"{notification_url}?company_id={tournament.company.id}"
+                    if notification_url
+                    else None
+                ),
+                expiration_date_to=registration.held_until.replace(tzinfo=APP_TIMEZONE),
+            )
+        except requests.RequestException as exc:
+            logger.error("Mercado Pago checkout failed: %s", exc)
+            raise ExternalServiceException(
+                "The payment gateway is unavailable. Try again later."
+            ) from exc
+
+        return preference["init_point"]
+
+    def confirm_payment(self, *, company_id: int, payment_id: str) -> Optional[Registration]:
+        """Pay for the seat a Mercado Pago payment of a store was made for
+
+        The payment is read back from the gateway with the token of the store,
+        never taken from the notification. An approved payment that cannot pay
+        a seat is refunded at once: one of a stale checkout that matches no
+        registration, one of the wrong amount, and one the seat cannot take
+        any more — the hold expired, the tournament started or was cancelled.
+        The outcome of the refund is stored on the registration when there is
+        one.
 
         Args:
-            own (Registration): registration of the logged-in user, as first read
+            company_id (int): store the notification names
+            payment_id (str): payment id received on the webhook
         Returns:
-            Registration: registration as stored after the payment
+            Optional[Registration]: the paid registration, None when the
+                payment changed nothing or was refunded
+        Raises:
+            ExternalServiceException: 503 when the payment gateway is
+                unreachable, so the gateway resends the notification later
+        """
+        try:
+            access_token = self._payment_accounts_service.require_access_token(
+                company_id=company_id
+            )
+        except ConflictException as exc:
+            # Resending will not bring the account back, so this is answered
+            # as handled and left to be resolved by hand.
+            logger.error("Payment %s of company %s cannot be read: %s",
+                         payment_id, company_id, exc.error_message)
+            return None
+
+        payment = self._read_payment(payment_id=payment_id, access_token=access_token)
+
+        if not payment or payment.get("status") != "approved":
+            logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
+            return None
+
+        registration = self._repo.get_by_payment_reference(
+            payment_reference=payment.get("external_reference")
+        )
+
+        if not registration:
+            # A checkout left open in another tab: its reference was replaced
+            # by a newer one, so the money pays for no seat.
+            logger.error("Approved payment %s matches no registration, refunding it.",
+                         payment_id)
+            self._refund_payment(company_id=company_id, payment_id=payment_id)
+            return None
+
+        tournament = self._tournaments_service.require_tournament(
+            tournament_id=registration.tournament_id
+        )
+
+        # The company comes from the query string, which the signature does
+        # not cover: a payment only pays a seat of the store that received it.
+        if tournament.company.id != company_id:
+            logger.error("Payment %s of company %s is for a tournament of company %s.",
+                         payment_id, company_id, tournament.company.id)
+            return None
+
+        # In cents, so a float of reais cannot miss by a rounding error. The
+        # entry fee cannot change once registrations open, so this is the
+        # amount the checkout charged.
+        paid_cents = round(float(payment.get("transaction_amount") or 0) * 100)
+        if paid_cents != total_due(tournament.entry_fee):
+            logger.error("Payment %s paid %s cents for a seat of %s, refunding it.",
+                         payment_id, paid_cents, total_due(tournament.entry_fee))
+            self._refund_payment(
+                company_id=company_id, payment_id=payment_id, registration=registration
+            )
+            return None
+
+        try:
+            return self._pay(registration, payment_id=payment_id)
+        except ConflictException as refusal:
+            logger.info("Payment %s refused (%s), refunding it.", payment_id,
+                        refusal.error_message)
+        finally:
+            # A refusal that wrote nothing still holds the two locks.
+            self._repo.release()
+
+        self._refund_payment(
+            company_id=company_id, payment_id=payment_id, registration=registration
+        )
+
+        return None
+
+    def _refund_payment(
+        self,
+        *,
+        company_id: int,
+        payment_id: str,
+        registration: Optional[Registration] = None,
+    ) -> None:
+        """Refund a payment that pays no seat, and store how it went.
+
+        Args:
+            company_id (int): store that received the payment
+            payment_id (str): payment to refund
+            registration (Optional[Registration]): the registration it was
+                for, None when it matches none
+        """
+        refunded = self._payment_accounts_service.refund(
+            company_id=company_id,
+            payment_id=payment_id,
+            idempotency_key=f"refund-{payment_id}",
+        )
+
+        if registration:
+            self._repo.set_refund(
+                registration_id=registration.id,
+                payment_id=payment_id,
+                refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
+            )
+
+    def _read_payment(self, *, payment_id: str, access_token: str) -> Optional[dict]:
+        """Read a payment from the gateway with the token of the store.
+
+        Args:
+            payment_id (str): payment id
+            access_token (str): token of the store
+        Returns:
+            Optional[dict]: the payment, None when the gateway does not know it
+        Raises:
+            ExternalServiceException: 503 when the gateway is unreachable
+        """
+        try:
+            return self._mercado_pago_client.get_payment(
+                payment_id=payment_id, access_token=access_token
+            )
+        except requests.RequestException as exc:
+            # An unknown payment is an answer, not an outage: a 503 would make
+            # the gateway resend it forever.
+            if (
+                isinstance(exc, requests.HTTPError)
+                and exc.response is not None
+                and exc.response.status_code == HTTPStatus.NOT_FOUND
+            ):
+                logger.warning("Payment %s is unknown to the gateway.", payment_id)
+                return None
+
+            logger.error("Mercado Pago payment %s could not be read: %s", payment_id, exc)
+            raise ExternalServiceException(
+                "The payment gateway is unavailable. Try again later."
+            ) from exc
+
+    def _lock(self, own: Registration) -> Registration:
+        """Lock the tournament, then the registration, and read it again.
+
+        The transaction is left open: the caller ends it with its write or
+        with release.
+
+        Args:
+            own (Registration): registration as first read
+        Returns:
+            Registration: registration as it stands under the lock
         Raises:
             NotFoundException: the registration is gone
-            ConflictException: the payment is refused, see confirm_own_registration
         """
         registration = self._repo.lock_for_payment(
             registration_id=own.id, tournament_id=own.tournament_id
@@ -379,9 +592,64 @@ class RegistrationsService:
         if not registration:
             raise NotFoundException("Registration not found.")
 
+        return registration
+
+    def _pay(self, own: Registration, *, payment_id: str) -> Registration:
+        """Pay for a registration under the locks of its tournament and itself.
+
+        The tournament row and the registration row are locked before either
+        status is read, so paying cannot race the start of the tournament —
+        a payment landing just after the decklist refund ran would owe a
+        list nobody refunds — nor a second notification of the same payment.
+
+        Args:
+            own (Registration): registration the payment is for, as first read
+            payment_id (str): id of the approved payment
+        Returns:
+            Registration: registration as stored after the payment
+        Raises:
+            NotFoundException: the registration is gone
+            ConflictException: the payment is refused, see _require_payable
+        """
+        registration = self._lock(own)
+
+        # Checked under the lock: two deliveries of the same notification
+        # would otherwise both find the seat unpaid, and the second one would
+        # refund the payment that paid it.
+        if registration.payment_id == payment_id:
+            logger.info("Payment %s was already applied.", payment_id)
+            return registration
+
+        tournament = self._require_payable(registration)
+        status = self._paid_status(tournament)
+
+        logger.info("Registration %s paid, now %s.", registration.id, status.value)
+        paid = self._repo.mark_paid(
+            registration_id=registration.id, status=status, payment_id=payment_id
+        )
+
+        if status == RegistrationStatus.CONFIRMED:
+            self._notify_confirmed(registration=registration, tournament=tournament)
+
+        return paid
+
+    def _require_payable(self, registration: Registration) -> Tournament:
+        """Refuse a registration locked for payment that cannot be paid now.
+
+        Args:
+            registration (Registration): registration as read under the lock
+        Returns:
+            Tournament: its tournament, read under the lock
+        Raises:
+            ConflictException: the registration is neither holding a seat nor
+                awaiting payment; the tournament already started, was
+                cancelled or is past its decklist deadline, which cancels it;
+                or its deadline passed: a hold goes back to the waitlist, a
+                payment due is cancelled
+        """
         # Read only now: while the lock is held nothing starts or cancels it.
         tournament = self._tournaments_service.require_tournament(
-            tournament_id=own.tournament_id
+            tournament_id=registration.tournament_id
         )
         reference = now()
         refusal = self._payment_refusal(tournament, reference)
@@ -410,15 +678,7 @@ class RegistrationsService:
         if not registration.has_valid_hold(reference):
             self._expire(registration=registration)
 
-        status = self._paid_status(tournament)
-
-        logger.info("Registration %s paid, now %s.", registration.id, status.value)
-        paid = self._repo.update_status(registration_id=registration.id, status=status)
-
-        if status == RegistrationStatus.CONFIRMED:
-            self._notify_confirmed(registration=registration, tournament=tournament)
-
-        return paid
+        return tournament
 
     def _notify_confirmed(self, registration: Registration, tournament: Tournament) -> None:
         """Tell the player the seat is confirmed, by payment or by the decklist.

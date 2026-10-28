@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
@@ -30,9 +31,11 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    RepositoryException,
     TournamentException,
 )
 
+PAYMENT_ACCOUNT_MISSING = "payment_account_missing"
 ORGANIZER_ID = 7
 OTHER_ORGANIZER_ID = 99
 ORGANIZER = Organizer(id=ORGANIZER_ID, user_id=1, name="Matheus", email="matheus@example.com")
@@ -188,6 +191,8 @@ class TestTournamentsService(TestCase):
         self.companies_service = MagicMock()
         self.subscriptions_service = MagicMock()
         self.registrations_repo = MagicMock()
+        self.payment_accounts_service = MagicMock()
+        self.payment_accounts_service.refund.return_value = True
 
         self.companies_service.has_active_company.return_value = True
         self.companies_service.require_own_company.return_value = _company()
@@ -206,6 +211,7 @@ class TestTournamentsService(TestCase):
             companies_service=self.companies_service,
             subscriptions_service=self.subscriptions_service,
             registrations_repo=self.registrations_repo,
+            payment_accounts_service=self.payment_accounts_service,
         )
 
     def test_create_tournament_starts_as_draft(self):
@@ -993,6 +999,165 @@ class TestTournamentsService(TestCase):
             tournament_id=30, status=TournamentStatus.CANCELLED
         )
 
+    def _no_payment_account(self):
+        """Make the store of the tournament have no Mercado Pago account."""
+        self.payment_accounts_service.require_account.side_effect = ConflictException(
+            "This store has no Mercado Pago account connected.",
+            reason=PAYMENT_ACCOUNT_MISSING,
+        )
+
+    def test_create_paid_tournament_without_a_payment_account(self):
+        """A paid tournament needs a store that can receive the entry fee"""
+        self._no_payment_account()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs())
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING)
+        self.payment_accounts_service.require_account.assert_called_once_with(company_id=10)
+        self.repo.create.assert_not_called()
+
+    def test_create_free_tournament_without_a_payment_account(self):
+        """A free tournament takes no payment, so it needs no account"""
+        self._no_payment_account()
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription()
+        )
+        self.repo.count_free_by_company_in_month.return_value = 0
+
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.payment_accounts_service.require_account.assert_not_called()
+        self.repo.create.assert_called_once()
+
+    def test_update_to_paid_without_a_payment_account(self):
+        """Starting to charge needs the account too"""
+        self._no_payment_account()
+        self.repo.get_by_id.return_value = _tournament(entry_fee=0)
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.update_tournament(ORGANIZER, 30, entry_fee=4000)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING)
+        self.repo.update.assert_not_called()
+
+    def test_update_free_tournament_without_a_payment_account(self):
+        """A tournament that stays free is edited without an account"""
+        self._no_payment_account()
+        self.repo.get_by_id.return_value = _tournament(entry_fee=0)
+
+        self.sut.update_tournament(ORGANIZER, 30, name="Outro nome")
+
+        self.payment_accounts_service.require_account.assert_not_called()
+        self.repo.update.assert_called_once()
+
+    def test_publish_paid_tournament_without_a_payment_account(self):
+        """A paid draft is not opened by a store that cannot receive the fee"""
+        self._no_payment_account()
+        self.repo.get_by_id.return_value = _tournament()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.publish_tournament(ORGANIZER, tournament_id=30)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING)
+        self.repo.update_status.assert_not_called()
+
+    def test_publish_free_tournament_without_a_payment_account(self):
+        """A free draft opens without an account"""
+        self._no_payment_account()
+        self.repo.get_by_id.return_value = _tournament(entry_fee=0)
+
+        self.sut.publish_tournament(ORGANIZER, tournament_id=30)
+
+        self.payment_accounts_service.require_account.assert_not_called()
+        self.repo.update_status.assert_called_once()
+
+    def test_cancel_refunds_every_paid_seat(self):
+        """Every seat paid through Mercado Pago is refunded, by its reference"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.registrations_repo.list_refundable.return_value = [
+            _registration(50, 40, payment_id="111", payment_reference="ref-50"),
+            _registration(51, 41, payment_id="222", payment_reference="ref-51"),
+        ]
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.registrations_repo.list_refundable.assert_called_once_with(tournament_id=30)
+        self.assertEqual(
+            [call.kwargs for call in self.payment_accounts_service.refund.call_args_list],
+            [
+                {"company_id": 10, "payment_id": "111", "idempotency_key": "ref-50"},
+                {"company_id": 10, "payment_id": "222", "idempotency_key": "ref-51"},
+            ],
+        )
+        self.assertEqual(
+            [call.kwargs for call in self.registrations_repo.set_refund.call_args_list],
+            [
+                {"registration_id": 50, "payment_id": "111",
+                 "refund_status": RefundStatus.REFUNDED},
+                {"registration_id": 51, "payment_id": "222",
+                 "refund_status": RefundStatus.REFUNDED},
+            ],
+        )
+
+    def test_cancel_refunds_after_the_status_is_stored(self):
+        """The cancellation is written first, so a refund can never undo it"""
+        order = MagicMock()
+        order.attach_mock(self.repo.update_status, "cancel")
+        order.attach_mock(self.payment_accounts_service.refund, "refund")
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.registrations_repo.list_refundable.return_value = [
+            _registration(50, 40, payment_id="111", payment_reference="ref-50"),
+        ]
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.assertEqual([call[0] for call in order.mock_calls], ["cancel", "refund"])
+
+    def test_cancel_a_failed_refund_does_not_stop_the_others(self):
+        """A refund that fails is marked failed and the next one still runs"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.registrations_repo.list_refundable.return_value = [
+            _registration(50, 40, payment_id="111", payment_reference="ref-50"),
+            _registration(51, 41, payment_id="222", payment_reference="ref-51"),
+        ]
+        self.payment_accounts_service.refund.side_effect = [False, True]
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.assertEqual(
+            [
+                call.kwargs["refund_status"]
+                for call in self.registrations_repo.set_refund.call_args_list
+            ],
+            [RefundStatus.FAILED, RefundStatus.REFUNDED],
+        )
+
+    def test_cancel_a_failed_write_does_not_stop_the_others(self):
+        """The refund outcome failing to be stored leaves the next seat refunded"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.registrations_repo.list_refundable.return_value = [
+            _registration(50, 40, payment_id="111", payment_reference="ref-50"),
+            _registration(51, 41, payment_id="222", payment_reference="ref-51"),
+        ]
+        self.registrations_repo.set_refund.side_effect = [
+            RepositoryException("db down"),
+            None,
+        ]
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.assertEqual(self.payment_accounts_service.refund.call_count, 2)
+
+    def test_cancel_without_paid_seats_refunds_nothing(self):
+        """A tournament nobody paid for cancels with no refund"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.registrations_repo.list_refundable.return_value = []
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.payment_accounts_service.refund.assert_not_called()
+
     def test_cancel_started_tournament_is_refused(self):
         """A tournament being played cannot be called off mid-round.
 
@@ -1129,6 +1294,7 @@ class TestFreeTournamentQuota(TestCase):
             companies_service=self.companies_service,
             subscriptions_service=self.subscriptions_service,
             registrations_repo=MagicMock(),
+            payment_accounts_service=MagicMock(),
         )
 
     def _plan(self, free_tournament_limit, name="Trial"):
@@ -1290,6 +1456,7 @@ class _FinishTournamentTestCase(TestCase):
             companies_service=MagicMock(),
             subscriptions_service=self.subscriptions_service,
             registrations_repo=self.registrations_repo,
+            payment_accounts_service=MagicMock(),
         )
 
     def _finish(self, *placements: tuple[int, int]) -> Tournament:
@@ -1813,6 +1980,7 @@ class TestStartTournament(TestCase):
             companies_service=MagicMock(),
             subscriptions_service=MagicMock(),
             registrations_repo=self.registrations_repo,
+            payment_accounts_service=MagicMock(),
         )
 
     def _start(self) -> Tournament:

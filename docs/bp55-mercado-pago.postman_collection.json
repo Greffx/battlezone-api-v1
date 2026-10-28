@@ -1,0 +1,895 @@
+{
+  "info": {
+    "name": "BattleZone - BP-55 Mercado Pago (split da inscricao)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Roteiro do teste manual da BP-55, na ordem das pastas.\n\nPreencha antes as variaveis de login (organizador e jogador comprador), `companyId` (loja ativa do organizador) e, para a pasta 05, `webhookSecret`.\n\nCada requisicao tem testes que conferem o status esperado: rode uma por vez e olhe a aba Test Results.\n\nOs passos marcados com NAVEGADOR exigem abrir a URL que a requisicao grava (no Console do Postman ou na variavel)."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "organizerEmail",
+      "value": ""
+    },
+    {
+      "key": "organizerPassword",
+      "value": ""
+    },
+    {
+      "key": "playerEmail",
+      "value": ""
+    },
+    {
+      "key": "playerPassword",
+      "value": ""
+    },
+    {
+      "key": "organizerToken",
+      "value": ""
+    },
+    {
+      "key": "playerToken",
+      "value": ""
+    },
+    {
+      "key": "companyId",
+      "value": "1"
+    },
+    {
+      "key": "entryFee",
+      "value": "4000",
+      "description": "Centavos: 4000 = R$ 40,00; o jogador paga R$ 42,80"
+    },
+    {
+      "key": "tournamentId",
+      "value": ""
+    },
+    {
+      "key": "authorizationUrl",
+      "value": ""
+    },
+    {
+      "key": "checkoutUrl",
+      "value": ""
+    },
+    {
+      "key": "paymentId",
+      "value": "",
+      "description": "Id do pagamento (painel do MP ou log da API)"
+    },
+    {
+      "key": "webhookSecret",
+      "value": "",
+      "description": "Mesmo valor de MERCADO_PAGO_WEBHOOK_SECRET"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Login",
+      "item": [
+        {
+          "name": "Login organizador",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "login"
+              ]
+            },
+            "description": "Grava o JWT em `organizerToken`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{organizerEmail}}\",\n  \"password\": \"{{organizerPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.collectionVariables.set('organizerToken', data.accessToken || data.access_token || data.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login jogador (comprador)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "login"
+              ]
+            },
+            "description": "Grava o JWT em `playerToken`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{playerEmail}}\",\n  \"password\": \"{{playerPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "pm.collectionVariables.set('playerToken', data.accessToken || data.access_token || data.token);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "01 - Loja sem conta",
+      "item": [
+        {
+          "name": "Status da conta (nao conectada)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/companies/{{companyId}}/mercado-pago",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "companies",
+                "{{companyId}}",
+                "mercado-pago"
+              ]
+            },
+            "description": "Espera `{connected: false, connectedAt: null}`. Nunca traz token.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "pm.test('nao conectada', () => pm.expect(pm.response.json().connected).to.eql(false));",
+                  "pm.test('sem token na resposta', () => pm.expect(pm.response.text()).to.not.match(/token|APP_USR/i));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Criar torneio pago sem conta (409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments"
+              ]
+            },
+            "description": "Torneio pago sem conta conectada e recusado.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"name\": \"BP55 Teste Split\",\n  \"description\": \"Teste do split do Mercado Pago.\",\n  \"game\": \"magic\",\n  \"category\": \"cup\",\n  \"structure\": \"swiss_top_cut\",\n  \"rounds\": 5,\n  \"topCut\": 8,\n  \"maxPlayers\": 32,\n  \"entryFee\": {{entryFee}},\n  \"requiresDecklist\": false,\n  \"allowsWaitlist\": false,\n  \"startsAt\": \"{{startsAt}}\",\n  \"endsAt\": \"{{endsAt}}\",\n  \"registrationClosesAt\": \"{{closesAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pad = (n) => String(n).padStart(2, '0');",
+                  "const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;",
+                  "const day = (n, h, m) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(h, m, 0, 0); return d; };",
+                  "pm.variables.set('closesAt', fmt(day(2, 23, 59)));",
+                  "pm.variables.set('startsAt', fmt(day(3, 14, 0)));",
+                  "pm.variables.set('endsAt', fmt(day(3, 20, 0)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409', () => pm.response.to.have.status(409));",
+                  "pm.test('reason payment_account_missing', () => {",
+                  "    pm.expect(pm.response.json().resultData.reason).to.eql('payment_account_missing');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Conectar a conta da loja",
+      "item": [
+        {
+          "name": "Pedir URL de autorizacao",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/companies/{{companyId}}/mercado-pago/connect",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "companies",
+                "{{companyId}}",
+                "mercado-pago",
+                "connect"
+              ]
+            },
+            "description": "NAVEGADOR: abra `authorizationUrl` numa janela anonima logada com o usuario de teste da LOJA (vendedor) e autorize. O MP volta para o callback da API (tunel), que redireciona para `APP_LINK/organizador/lojas?mercadoPago=connected&companyId=...`. Sem front rodando, essa ultima pagina nao abre: tudo bem, o que importa e a URL na barra.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().authorizationUrl;",
+                  "pm.collectionVariables.set('authorizationUrl', u);",
+                  "console.log('Abra no navegador:', u);",
+                  "pm.test('URL do MP', () => pm.expect(u).to.include('auth.mercadopago.com'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Status da conta (conectada)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/companies/{{companyId}}/mercado-pago",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "companies",
+                "{{companyId}}",
+                "mercado-pago"
+              ]
+            },
+            "description": "Depois de autorizar: `connected: true` com `connectedAt`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "pm.test('conectada', () => pm.expect(pm.response.json().connected).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Callback com state invalido (redirect de erro)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/mercadopago/oauth/callback?code=x&state=invalido",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "mercadopago",
+                "oauth",
+                "callback"
+              ],
+              "query": [
+                {
+                  "key": "code",
+                  "value": "x"
+                },
+                {
+                  "key": "state",
+                  "value": "invalido"
+                }
+              ]
+            },
+            "description": "Desligue o 'Automatically follow redirects' nas settings da requisicao. Espera 302 para `?mercadoPago=error`.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('redirect', () => pm.expect(pm.response.code).to.be.oneOf([302, 303, 307]));",
+                  "pm.test('para o erro', () => pm.expect(pm.response.headers.get('Location')).to.include('mercadoPago=error'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 - Torneio pago",
+      "item": [
+        {
+          "name": "Criar torneio pago",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments"
+              ]
+            },
+            "description": "Agora a loja tem conta: cria. Grava `tournamentId`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"name\": \"BP55 Teste Split\",\n  \"description\": \"Teste do split do Mercado Pago.\",\n  \"game\": \"magic\",\n  \"category\": \"cup\",\n  \"structure\": \"swiss_top_cut\",\n  \"rounds\": 5,\n  \"topCut\": 8,\n  \"maxPlayers\": 32,\n  \"entryFee\": {{entryFee}},\n  \"requiresDecklist\": false,\n  \"allowsWaitlist\": false,\n  \"startsAt\": \"{{startsAt}}\",\n  \"endsAt\": \"{{endsAt}}\",\n  \"registrationClosesAt\": \"{{closesAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pad = (n) => String(n).padStart(2, '0');",
+                  "const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;",
+                  "const day = (n, h, m) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(h, m, 0, 0); return d; };",
+                  "pm.variables.set('closesAt', fmt(day(2, 23, 59)));",
+                  "pm.variables.set('startsAt', fmt(day(3, 14, 0)));",
+                  "pm.variables.set('endsAt', fmt(day(3, 20, 0)));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('tournamentId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Publicar torneio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}",
+                "publish"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - Jogador paga",
+      "item": [
+        {
+          "name": "Inscrever-se",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations"
+              ]
+            },
+            "description": "Torneio pago: a inscricao fica aguardando pagamento por 15 minutos.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{playerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('2xx', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                  "console.log('status:', pm.response.json().status, 'ate', pm.response.json().heldUntil);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Abrir checkout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/checkout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me",
+                "checkout"
+              ]
+            },
+            "description": "NAVEGADOR: abra `checkoutUrl` numa janela anonima logada com o usuario de teste COMPRADOR e pague com cartao de teste (titular APRO = aprovado, OTHE = recusado; CPF 12345678909). O valor tem de ser R$ 42,80 com entryFee 4000.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{playerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().checkoutUrl;",
+                  "pm.collectionVariables.set('checkoutUrl', u);",
+                  "console.log('Abra no navegador:', u);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Minha inscricao (depois de pagar)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me"
+              ]
+            },
+            "description": "Depois do webhook chegar: `confirmed`. Se ainda estiver aguardando, o webhook nao chegou: veja o log da API.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{playerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "pm.test('confirmada', () => pm.expect(pm.response.json().status).to.eql('confirmed'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rota antiga /confirm (404)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me",
+                "confirm"
+              ]
+            },
+            "description": "Removida na BP-55.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{playerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 - Webhook reenviado (idempotencia)",
+      "item": [
+        {
+          "name": "Reenviar notificacao assinada",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/mercadopago?data.id={{paymentId}}&type=payment&company_id={{companyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "mercadopago"
+              ],
+              "query": [
+                {
+                  "key": "data.id",
+                  "value": "{{paymentId}}"
+                },
+                {
+                  "key": "type",
+                  "value": "payment"
+                },
+                {
+                  "key": "company_id",
+                  "value": "{{companyId}}"
+                }
+              ]
+            },
+            "description": "Preencha `paymentId` e `webhookSecret`. Reenviar o mesmo pagamento nao muda nada: a inscricao continua `confirmed` e nao ha estorno (confira no painel do MP).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Assina a notificacao do jeito do Mercado Pago: HMAC-SHA256 de",
+                  "// id:<data.id>;request-id:<x-request-id>;ts:<ts>; com o segredo do webhook.",
+                  "const ts = String(Math.floor(Date.now() / 1000));",
+                  "const requestId = 'postman-' + ts;",
+                  "const dataId = String(pm.collectionVariables.get('paymentId')).toLowerCase();",
+                  "const manifest = `id:${dataId};request-id:${requestId};ts:${ts};`;",
+                  "const digest = CryptoJS.HmacSHA256(manifest, pm.collectionVariables.get('webhookSecret')).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'x-signature', value: `ts=${ts},v1=${digest}` });",
+                  "pm.request.headers.upsert({ key: 'x-request-id', value: requestId });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Notificacao sem assinatura (401)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/mercadopago?data.id={{paymentId}}&type=payment&company_id={{companyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "mercadopago"
+              ],
+              "query": [
+                {
+                  "key": "data.id",
+                  "value": "{{paymentId}}"
+                },
+                {
+                  "key": "type",
+                  "value": "payment"
+                },
+                {
+                  "key": "company_id",
+                  "value": "{{companyId}}"
+                }
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 - Cancelar torneio (estorno)",
+      "item": [
+        {
+          "name": "Cancelar torneio",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/organizers/me/tournaments/{{tournamentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "organizers",
+                "me",
+                "tournaments",
+                "{{tournamentId}}"
+              ]
+            },
+            "description": "Estorna o valor inteiro (R$ 42,80, a taxa de 7% junto) de cada inscricao paga. Confira no painel do MP do comprador e no banco: `SELECT id, status, payment_id, refund_status FROM registration WHERE tournament_id = <id>;` deve mostrar `refund_status = 'refunded'`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{organizerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -18,7 +18,9 @@ from tests.e2e.e2e_support import (
     PLAYER_EMAIL,
     active_company_id,
     auth_header,
+    connect_test_payment_account,
     database_available,
+    disconnect_test_payment_account,
     open_tournament,
     purge_player_registrations,
     purge_tournament,
@@ -43,12 +45,19 @@ class TestRegistrationsE2E(TestCase):
         if company_id is None:
             raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
+        # A paid tournament needs a store with a Mercado Pago account.
+        cls.payment_company_id = company_id
+        cls.connected_account = connect_test_payment_account(company_id)
+
         cls.tournament_id = open_tournament(cls.client, cls.organizer, company_id)
 
     @classmethod
     def tearDownClass(cls):
         if cls.tournament_id:
             purge_tournament(cls.tournament_id)
+
+        if cls.connected_account:
+            disconnect_test_payment_account(cls.payment_company_id)
 
     def setUp(self):
         # Cancelling through the API leaves the row as `cancelled`, so the

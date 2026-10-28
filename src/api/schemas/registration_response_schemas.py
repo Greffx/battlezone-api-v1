@@ -134,3 +134,9 @@ class PlayerRegistrationListResponse(ApiModel):
     """Every registration of the logged-in player, latest first."""
 
     items: list[PlayerRegistrationResponse]
+
+
+class RegistrationCheckoutResponse(ApiModel):
+    """Mercado Pago checkout the player is sent to, to pay for the seat."""
+
+    checkout_url: str
