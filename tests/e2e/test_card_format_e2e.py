@@ -599,11 +599,35 @@ class TestDecklistFormatE2E(E2ETestCase):
 
         return next(row for row in rows if row["id"] == registration_id)["decklistSubmittedAt"]
 
-    def test_a_revived_registration_owes_its_list_again_and_nobody_sees_the_old_one(self):
-        """D1: send, cancel, change the format, come back. The list it had is a draft:
-        the format is free, the organizer sees no send and no cards, a draft saved
-        with a picture of another host never reaches the organizer, the send outside
-        the format is a 409 and the valid one confirms"""
+    def _saved_decklist_of_forests(self) -> list[dict]:
+        """Make a saved decklist of the player for Magic, with sixty Forests, and
+        answer its cards as the screen reads them. It is deleted afterwards."""
+        created = self.client.post(
+            "/players/me/decklists",
+            json={"name": "bp58-lista salva", "game": "magic"},
+            headers=self.player,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        saved_id = created.json()["id"]
+        self.addCleanup(
+            self.client.delete, f"/players/me/decklists/{saved_id}", headers=self.player
+        )
+        filled = self.client.put(
+            f"/players/me/decklists/{saved_id}",
+            json={"cards": [{**FOREST, "qty": 60}]},
+            headers=self.player,
+        )
+        self.assertEqual(filled.status_code, 200, filled.text)
+
+        return self.client.get(f"/players/me/decklists/{saved_id}", headers=self.player).json()[
+            "cards"
+        ]
+
+    def test_a_revived_registration_starts_its_list_over(self):
+        """D1: send, cancel, change the format, come back. The list it had is gone: the
+        player reads an empty one like a new registration, the organizer reads nothing,
+        the format is free; a saved decklist of the game is sent (200), and a list
+        outside the format is a 409"""
         url = self._owing("magic", "magic_standard")
         sent = self._submit(url, [{**FOREST, "qty": 60}])
         self.assertEqual(sent.status_code, 200, sent.text)
@@ -622,24 +646,22 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.seat_player()
 
         self.assertEqual(self._status(), "requires_decklist")
-        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
-        self.assertIsNone(self._sent_at_in_the_listing(registration_id))
+        mine = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist", headers=self.player
+        )
+        self.assertEqual(mine.status_code, 200, mine.text)
+        self.assertEqual(
+            mine.json(),
+            {
+                "registrationId": registration_id,
+                "cards": [],
+                "submittedAt": None,
+                "updatedAt": None,
+            },
+        )
         hidden = self._organizer_decklist(registration_id)
         self.assertEqual(hidden.status_code, 404, hidden.text)
         self.assertEqual(hidden.json()["resultData"]["reason"], "decklist_not_sent")
-        mine = self.client.get(
-            f"/tournaments/{self.tournament_id}/registrations/me/decklist", headers=self.player
-        ).json()
-        self.assertIsNone(mine["submittedAt"])
-        self.assertEqual(mine["cards"][0]["apiId"], FOREST["apiId"])
-
-        draft = self.client.put(
-            f"/tournaments/{self.tournament_id}/registrations/me/decklist",
-            json={"cards": [{**FOREST, "qty": 60, "imageUrl": FORGED_IMAGE, "name": "Forjada"}]},
-            headers=self.player,
-        )
-        self.assertEqual(draft.status_code, 200, draft.text)
-        self.assertEqual(self._organizer_decklist(registration_id).status_code, 404)
         self.assertIsNone(self._sent_at_in_the_listing(registration_id))
         self.assertIs(self._organizer_read()["cardFormatLocked"], False)
 
@@ -647,14 +669,14 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409, refused.text)
         self.assertEqual(refused.json()["resultData"]["reason"], "decklist_out_of_format")
         self.assertEqual(self._status(), "requires_decklist")
+        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
 
-        valid = self._submit(url, [{**FOREST, "qty": 60}])
+        valid = self._submit(url, self._saved_decklist_of_forests())
         self.assertEqual(valid.status_code, 200, valid.text)
         self.assertEqual(self._status(), "confirmed")
         self.assertIs(self._organizer_read()["cardFormatLocked"], True)
-        shown = self._organizer_decklist(registration_id).json()["cards"][0]
-        self.assertNotEqual(shown["imageUrl"], FORGED_IMAGE)
-        self.assertNotEqual(shown["name"], "Forjada")
+        shown = self._organizer_decklist(registration_id).json()["cards"]
+        self.assertEqual([(c["apiId"], c["qty"]) for c in shown], [(FOREST["apiId"], 60)])
 
     def test_a_draft_alone_does_not_lock_the_format(self):
         """Only a list SENT locks: a saved draft leaves the format free"""

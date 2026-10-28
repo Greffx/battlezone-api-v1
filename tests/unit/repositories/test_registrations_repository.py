@@ -15,7 +15,7 @@ from infrastructure.db.queries.player_queries import (
     GET_PLAYER_POSITION,
     RANKED_PLAYERS,
 )
-from infrastructure.db.queries.decklist_queries import CLEAR_DECKLIST_SUBMISSION
+from infrastructure.db.queries.decklist_queries import DELETE_DECKLIST_BY_REGISTRATION
 from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     COUNT_OCCUPIED_SEATS,
@@ -432,9 +432,9 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(params["status"], "awaiting_payment")
         self.assertEqual(params["held_until"], held_until)
 
-    def test_reactivate_clears_the_send_of_the_decklist_in_the_same_transaction(self):
-        """D1: the registration owes its list again, so the list it had is a draft:
-        the date of the send goes, between the revival and the read, with one commit"""
+    def test_reactivate_deletes_the_decklist_in_the_same_transaction(self):
+        """D1: the registration starts its list over, so the list it had goes, cards and
+        send, between the revival and the read, with one commit"""
         self._cursor_mock.fetchone.return_value = self.registration_row
 
         self.sut.reactivate(
@@ -443,21 +443,23 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         self.assertEqual(
             [call.args[0] for call in self._cursor_mock.execute.call_args_list],
-            [REACTIVATE_REGISTRATION, CLEAR_DECKLIST_SUBMISSION, GET_REGISTRATION_BY_ID],
+            [REACTIVATE_REGISTRATION, DELETE_DECKLIST_BY_REGISTRATION, GET_REGISTRATION_BY_ID],
         )
         self.assertEqual(
             self._cursor_mock.execute.call_args_list[1].args[1], {"registration_id": 50}
         )
         self._conn_mock.commit.assert_called_once()
 
-    def test_the_clearing_keeps_the_cards_and_touches_nothing_else(self):
-        """Only submitted_at, only the registration asked: the cards stay as a draft"""
-        self.assertIn("SET submitted_at = NULL", CLEAR_DECKLIST_SUBMISSION)
-        self.assertIn("WHERE registration_id = %(registration_id)s", CLEAR_DECKLIST_SUBMISSION)
-        for kept in ("cards", "client_saved_at", "updated_at"):
-            self.assertNotIn(kept, CLEAR_DECKLIST_SUBMISSION)
+    def test_the_deletion_touches_only_the_list_of_that_registration(self):
+        """One table, one registration: no other list, no other table"""
+        self.assertTrue(DELETE_DECKLIST_BY_REGISTRATION.strip().startswith("DELETE FROM decklist"))
+        self.assertIn(
+            "WHERE registration_id = %(registration_id)s", DELETE_DECKLIST_BY_REGISTRATION
+        )
+        self.assertEqual(DELETE_DECKLIST_BY_REGISTRATION.count("WHERE"), 1)
+        self.assertNotIn("saved_decklist", DELETE_DECKLIST_BY_REGISTRATION)
 
-    def test_a_failed_clearing_undoes_the_revival(self):
+    def test_a_failed_deletion_undoes_the_revival(self):
         """Both statements or none: the revival rolls back with it"""
         self._cursor_mock.execute.side_effect = [None, Exception("boom")]
 

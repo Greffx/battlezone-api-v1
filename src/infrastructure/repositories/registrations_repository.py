@@ -18,7 +18,7 @@ from application.domain.models.player_registration import (
 )
 from application.domain.models.registration import Registration
 from infrastructure.db.queries.decklist_queries import (
-    CLEAR_DECKLIST_SUBMISSION,
+    DELETE_DECKLIST_BY_REGISTRATION,
     GET_DECKLIST_BY_REGISTRATION,
     SAVE_DECKLIST,
 )
@@ -465,8 +465,8 @@ class RegistrationsRepository:
     ) -> Registration:
         """Bring a cancelled registration, or a payment that ran out of time, back to life
 
-        Its decklist, if it had one, is no longer a sent list: the cards stay as
-        a draft and the date of the send is cleared, in the same transaction.
+        Its decklist, if it had one, is deleted in the same transaction, cards
+        and send: the player starts the list over, or takes a saved decklist.
 
         Args:
             registration_id (int): registration id
@@ -490,9 +490,8 @@ class RegistrationsRepository:
                         "held_until": held_until,
                     },
                 )
-                # Same transaction: the registration owes its list again, so the
-                # one it had stops being a sent list (its cards stay as a draft).
-                cur.execute(CLEAR_DECKLIST_SUBMISSION, {"registration_id": registration_id})
+                # Same transaction: the registration owes its list again, from scratch.
+                cur.execute(DELETE_DECKLIST_BY_REGISTRATION, {"registration_id": registration_id})
                 cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
                 row = cur.fetchone()
                 self._conn.commit()

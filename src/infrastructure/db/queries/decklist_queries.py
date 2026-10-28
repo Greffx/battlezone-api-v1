@@ -14,15 +14,13 @@ GET_DECKLIST_BY_REGISTRATION = """
     WHERE registration_id = %(registration_id)s
 """
 
-# A registration that comes back to life owes its list again. The cards stay,
-# as the draft of the player, but the date of the send goes: a sent list is one
-# that passed the check of the format of the tournament and whose registration
-# never went back to owing it. Without this a revived registration would carry a
-# list nobody checked, a draft saved over it would skip the check, and the
-# format of the tournament would stay locked by a send that no longer counts.
-CLEAR_DECKLIST_SUBMISSION = """
-    UPDATE decklist
-    SET submitted_at = NULL
+# A registration that comes back to life starts its decklist over: the list it
+# had (cards and send) goes, and the player fills it in from scratch or takes a
+# saved decklist. Keeping the cards as a draft was not enough: a list that was
+# sent before the revival is a list nobody checked against the format of today,
+# and a draft saved over it would skip the check and keep the date of the send.
+DELETE_DECKLIST_BY_REGISTRATION = """
+    DELETE FROM decklist
     WHERE registration_id = %(registration_id)s
 """
 
