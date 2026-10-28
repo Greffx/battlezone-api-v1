@@ -623,6 +623,31 @@ class TestDecklistFormatE2E(E2ETestCase):
             "cards"
         ]
 
+    def test_the_organizer_reads_no_list_of_a_cancelled_registration(self):
+        """E1: confirmed, the sent list and its date are the organizer's; once the player
+        gives the seat up, the read is a 404 decklist_not_sent and the listing has no date"""
+        url = self._owing("magic", "magic_standard")
+        sent = self._submit(url, [{**FOREST, "qty": 60}])
+        self.assertEqual(sent.status_code, 200, sent.text)
+        registration_id = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()["id"]
+
+        self.assertEqual(self._status(), "confirmed")
+        self.assertIsNotNone(self._sent_at_in_the_listing(registration_id))
+        self.assertEqual(self._organizer_decklist(registration_id).status_code, 200)
+
+        gone = self.client.delete(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        self.assertEqual(gone.status_code, 204, gone.text)
+
+        self.assertEqual(self._status(), "cancelled")
+        self.assertIsNone(self._sent_at_in_the_listing(registration_id))
+        hidden = self._organizer_decklist(registration_id)
+        self.assertEqual(hidden.status_code, 404, hidden.text)
+        self.assertEqual(hidden.json()["resultData"]["reason"], "decklist_not_sent")
+
     def test_a_revived_registration_starts_its_list_over(self):
         """D1: send, cancel, change the format, come back. The list it had is gone: the
         player reads an empty one like a new registration, the organizer reads nothing,

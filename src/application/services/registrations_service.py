@@ -975,8 +975,8 @@ class RegistrationsService:
             Decklist: the list as it was last sent
         Raises:
             NotFoundException: the tournament belongs to someone else, the
-                registration is not part of it, or its list was not sent
-                (reason `decklist_not_sent`)
+                registration is not part of it, its list was not sent or the
+                registration is cancelled (reason `decklist_not_sent`)
         """
         tournament = self._tournaments_service.get_my_tournament(
             organizer=organizer, tournament_id=tournament_id
@@ -986,7 +986,13 @@ class RegistrationsService:
         if not registration or registration.tournament_id != tournament.id:
             raise NotFoundException("Registration not found.")
 
-        decklist = self._repo.get_decklist(registration_id=registration.id)
+        # A cancelled registration has no list for the organizer, even one sent
+        # before it was cancelled: the listing already shows no date for it.
+        decklist = (
+            None
+            if registration.status == RegistrationStatus.CANCELLED
+            else self._repo.get_decklist(registration_id=registration.id)
+        )
 
         if not decklist or not decklist.is_submitted():
             raise NotFoundException(

@@ -672,6 +672,14 @@ class TestTournamentRegistrationsQuery(TestCase):
             LIST_REGISTRATIONS_BY_TOURNAMENT,
         )
 
+    def test_the_date_of_the_send_is_not_shown_for_a_cancelled_registration(self):
+        """E1: the join to the decklist leaves a cancelled registration out, as the
+        lock of the card format does"""
+        self.assertIn(
+            "ON sent.registration_id = r.id\n            AND r.status <> 'cancelled'",
+            LIST_REGISTRATIONS_BY_TOURNAMENT,
+        )
+
     def test_the_ranking_it_joins_still_ignores_a_cancelled_seat(self):
         """A seat given back pays no points anywhere, and that rule travels
         with the fragment: it cannot be dropped here without being dropped

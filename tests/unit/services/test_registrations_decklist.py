@@ -956,6 +956,28 @@ class TestOrganizerReadsTheDecklist(TestCase):
 
         self.repo.get_decklist.assert_not_called()
 
+    def test_a_cancelled_registration_has_no_list_for_the_organizer(self, unused_now):
+        """E1: the list was sent before the player gave the seat up: 404
+        decklist_not_sent, and it is not even read"""
+        self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CANCELLED)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], submitted_at=EARLIER
+        )
+
+        with self.assertRaises(NotFoundException) as refusal:
+            self._read()
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_NOT_SENT_REASON)
+        self.repo.get_decklist.assert_not_called()
+
+    def test_every_other_status_with_a_sent_list_is_read(self, unused_now):
+        """Only cancelled is hidden: confirmed and checked in show their list"""
+        for status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN):
+            with self.subTest(status=status.value):
+                self.repo.get_by_id.return_value = _registration(status=status)
+
+                self.assertEqual(self._read().cards, [CARD])
+
     def test_a_draft_is_not_read(self, unused_now):
         """A list never sent, or no list at all, is 404 decklist_not_sent"""
         for stored in (Decklist(registration_id=50, cards=[CARD]), None):
