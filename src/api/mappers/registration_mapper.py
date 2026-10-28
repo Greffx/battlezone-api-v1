@@ -116,6 +116,7 @@ def to_player_registration_response(
             id=tournament.id,
             name=tournament.name,
             game=tournament.game.value,
+            card_format=tournament.card_format.value,
             category=tournament.category.value,
             entry_fee=tournament.entry_fee,
             service_fee=service_fee(tournament.entry_fee),

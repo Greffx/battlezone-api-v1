@@ -597,6 +597,7 @@ class TournamentsRepository:
             "game": tournament.game.value,
             "category": tournament.category.value,
             "structure": tournament.structure.value,
+            "card_format": tournament.card_format.value,
             "rounds": tournament.rounds,
             "top_cut": tournament.top_cut,
             "max_players": tournament.max_players,

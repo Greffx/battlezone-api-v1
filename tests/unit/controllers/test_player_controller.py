@@ -7,6 +7,7 @@ from typing import Optional
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
@@ -74,6 +75,7 @@ def _player_registration(
         "id": data["tournament_id"],
         "name": "Cup do Bairro",
         "game": CardGame.YUGIOH,
+            "card_format": CardFormat.YUGIOH_ADVANCED,
         "category": TournamentCategory.CUP,
         "entry_fee": 4000,
         "starts_at": datetime(2099, 10, 5, 14),
@@ -310,6 +312,7 @@ class TestPlayerController(ApiTestCase):
                 "id": 30,
                 "name": "Cup do Bairro",
                 "game": "yugioh",
+                "cardFormat": "yugioh_advanced",
                 "category": "cup",
                 "entryFee": 4000,
                 # The payment screen reads these two instead of doing the sum.
@@ -604,6 +607,7 @@ class TestGetPlayerProfile(ApiTestCase):
                         "id": 307,
                         "name": "Copa Battlezone de Outubro",
                         "game": CardGame.MAGIC,
+                        "card_format": CardFormat.MAGIC_STANDARD,
                         "starts_at": datetime(2026, 10, 30, 8, 43),
                         "ends_at": datetime(2026, 10, 30, 14, 43),
                         "registration_closes_at": datetime(2026, 10, 29, 20),

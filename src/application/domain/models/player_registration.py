@@ -7,6 +7,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
@@ -31,6 +32,7 @@ class TournamentSummary(BaseModel):
     id: int
     name: str
     game: CardGame
+    card_format: CardFormat
     category: TournamentCategory
     entry_fee: int = 0
     # Whether the list is asked, so the row can tell when the decklist

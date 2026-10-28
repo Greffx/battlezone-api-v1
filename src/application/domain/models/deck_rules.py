@@ -2,7 +2,8 @@
 @module: deck rules domain
 
 What a deck of each game is made of: its sections, the size of its Main and
-the most copies each section takes.
+the most copies each section takes, and the formats of cards a tournament of
+the game can be played in.
 The one place that knows it: the service reads it to refuse a list, and
 nothing else spells the games out again.
 """
@@ -11,6 +12,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.models.decklist import DecklistCard
@@ -75,11 +77,40 @@ DECK_RULES: dict[CardGame, DeckRules] = {
         maximums={MAIN: 60, EXTRA: 15, SIDE: 15},
     ),
     # shortcut: 60 holds for the constructed formats only; Commander (100) and
-    # limited (40) need a format field the tournament does not have yet.
+    # limited (40) need the size to follow the card format of the tournament.
     CardGame.MAGIC: DeckRules(sections=(MAIN, SIDE), main_minimum=60, maximums={SIDE: 15}),
     CardGame.RIFTBOUND: DeckRules(sections=(MAIN, SIDE), main_minimum=40, maximums={SIDE: 8}),
     CardGame.POKEMON: DeckRules(sections=(MAIN,), main_minimum=60, maximums={MAIN: 60}),
     CardGame.LORCANA: DeckRules(sections=(MAIN,), main_minimum=60),
-    # 51: the export of One Piece may bring the Leader in the list (Leader + 50).
+    # The 50 of the Main does not count the Leader, which the import sets apart.
+    # shortcut: sending a list counts the Leader inside the Main (minimum 50), so a
+    # Leader + 49 passes the send; split the Leader off the Main when the send learns it.
     CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 51}),
 }
+
+# The formats of cards of each game, the default one first.
+CARD_FORMATS: dict[CardGame, tuple[CardFormat, ...]] = {
+    CardGame.POKEMON: (CardFormat.POKEMON_STANDARD, CardFormat.POKEMON_EXPANDED),
+    CardGame.MAGIC: (
+        CardFormat.MAGIC_STANDARD,
+        CardFormat.MAGIC_PIONEER,
+        CardFormat.MAGIC_MODERN,
+        CardFormat.MAGIC_LEGACY,
+        CardFormat.MAGIC_COMMANDER,
+    ),
+    CardGame.YUGIOH: (CardFormat.YUGIOH_ADVANCED,),
+    CardGame.LORCANA: (CardFormat.LORCANA_CORE,),
+    CardGame.ONE_PIECE: (CardFormat.ONE_PIECE_STANDARD,),
+    CardGame.RIFTBOUND: (CardFormat.RIFTBOUND_STANDARD,),
+}
+
+
+def default_card_format(game: CardGame) -> CardFormat:
+    """The format a tournament of a game is played in unless it says otherwise.
+
+    Args:
+        game (CardGame): game of the tournament
+    Returns:
+        CardFormat: the first format of the game
+    """
+    return CARD_FORMATS[game][0]

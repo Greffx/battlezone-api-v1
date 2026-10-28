@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
@@ -14,6 +15,7 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.store_credit_reason import StoreCreditReason
+from application.domain.models.deck_rules import CARD_FORMATS, default_card_format
 from application.domain.models.organizer import Organizer
 from application.domain.models.ranking_points import (
     MAX_PLACEMENT,
@@ -41,6 +43,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     TournamentException,
+    UnprocessableException,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,6 +226,7 @@ class TournamentsService:
         game: CardGame,
         category: TournamentCategory,
         structure: TournamentStructure,
+        card_format: CardFormat,
         rounds: Optional[int] = None,
         top_cut: Optional[int] = None,
         max_players: int,
@@ -247,6 +251,7 @@ class TournamentsService:
             game (CardGame): card game played
             category (TournamentCategory): category, such as cup or league
             structure (TournamentStructure): how players are paired
+            card_format (CardFormat): format of cards the decklists are checked against
             rounds (Optional[int]): number of swiss rounds
             top_cut (Optional[int]): players that advance to the elimination phase
             max_players (int): player limit
@@ -270,6 +275,8 @@ class TournamentsService:
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
+            UnprocessableException: the card format is not one of the game
+                (reason `card_format_not_in_game`)
         """
         # Checked before the ownership lookup so an organizer with no company
         # reads "register a company" instead of a misleading "not found".
@@ -292,6 +299,7 @@ class TournamentsService:
             game=game,
             category=category,
             structure=structure,
+            card_format=card_format,
             rounds=rounds,
             top_cut=top_cut,
             max_players=max_players,
@@ -363,6 +371,7 @@ class TournamentsService:
         game: Optional[CardGame] = None,
         category: Optional[TournamentCategory] = None,
         structure: Optional[TournamentStructure] = None,
+        card_format: Optional[CardFormat] = None,
         rounds: Optional[int] = None,
         clear_rounds: bool = False,
         top_cut: Optional[int] = None,
@@ -400,6 +409,9 @@ class TournamentsService:
             game (Optional[CardGame]): new card game
             category (Optional[TournamentCategory]): new category
             structure (Optional[TournamentStructure]): new structure
+            card_format (Optional[CardFormat]): new card format; omitted keeps the
+                stored one, or takes the default of the game when the game changes
+                to one the stored format does not belong to
             rounds (Optional[int]): new number of rounds
             clear_rounds (bool): store the rounds empty, ignoring `rounds`
             top_cut (Optional[int]): new top cut size
@@ -418,12 +430,14 @@ class TournamentsService:
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is no longer editable, the
-                entry fee or the decklist requirement changes after the
-                registrations opened, or it goes from paid to free and the
-                store already used the free tournaments of the month
+                entry fee, the decklist requirement, the card format or the game
+                changes after the registrations opened, or it goes from paid to free and
+                the store already used the free tournaments of the month
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
+            UnprocessableException: the card format is not one of the game
+                (reason `card_format_not_in_game`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -433,7 +447,19 @@ class TournamentsService:
             )
 
         self._require_terms_unchanged(
-            tournament, entry_fee=entry_fee, requires_decklist=requires_decklist
+            tournament,
+            entry_fee=entry_fee,
+            requires_decklist=requires_decklist,
+            card_format=card_format,
+            game=game,
+        )
+
+        # A draft that changes game without a format takes the default of the new one.
+        new_game = game or tournament.game
+        card_format = card_format or (
+            tournament.card_format
+            if tournament.card_format in CARD_FORMATS[new_game]
+            else default_card_format(new_game)
         )
 
         structure = structure or tournament.structure
@@ -448,6 +474,7 @@ class TournamentsService:
                 "game": game or tournament.game,
                 "category": category or tournament.category,
                 "structure": structure,
+                "card_format": card_format,
                 "rounds": None if clear_rounds
                 else rounds if rounds is not None else tournament.rounds,
                 "top_cut": top_cut,
@@ -878,21 +905,27 @@ class TournamentsService:
         *,
         entry_fee: Optional[int],
         requires_decklist: Optional[bool],
+        card_format: Optional[CardFormat],
+        game: Optional[CardGame],
     ) -> None:
         """Refuse changing what players signed up against, once they can sign up.
 
         The decklist refund pays the entry fee the tournament carries when it
         starts, so a fee changed after somebody paid would refund the wrong
         amount. Switching the decklist on or off mid-registration leaves
-        players confirmed without a list, or stuck owing one. Sending the
-        value already stored is not a change.
+        players confirmed without a list, or stuck owing one. The card format
+        is what the lists already sent were checked against, and the game is
+        what the format belongs to. Sending the value already stored is not a
+        change.
 
         Args:
             tournament (Tournament): tournament as stored
             entry_fee (Optional[int]): entry fee asked for, None to keep it
             requires_decklist (Optional[bool]): requirement asked for, None to keep it
+            card_format (Optional[CardFormat]): format asked for, None to keep it
+            game (Optional[CardGame]): game asked for, None to keep it
         Raises:
-            ConflictException: either one changes and the tournament is no
+            ConflictException: any of them changes and the tournament is no
                 longer a draft
         """
         if tournament.status == TournamentStatus.DRAFT:
@@ -903,14 +936,16 @@ class TournamentsService:
             for name, asked, stored in (
                 ("entryFee", entry_fee, tournament.entry_fee),
                 ("requiresDecklist", requires_decklist, tournament.requires_decklist),
+                ("cardFormat", card_format, tournament.card_format),
+                ("game", game, tournament.game),
             )
             if asked is not None and asked != stored
         ]
 
         if changed:
             raise ConflictException(
-                "The entry fee and the decklist requirement cannot change once "
-                f"registrations opened: {", ".join(changed)}.",
+                "The entry fee, the decklist requirement, the card format and the game "
+                f"cannot change once registrations opened: {", ".join(changed)}.",
                 reason="registration_terms_locked",
                 details={"fields": changed},
             )
@@ -1227,7 +1262,15 @@ class TournamentsService:
             start_must_be_future (bool): whether the start was just set
         Raises:
             TournamentException: the first rule the tournament breaks
+            UnprocessableException: the card format is not one of the game
         """
+        if tournament.card_format not in CARD_FORMATS[tournament.game]:
+            raise UnprocessableException(
+                f"{tournament.card_format.value} is not a card format of {tournament.game.value}.",
+                reason="card_format_not_in_game",
+                details={"game": tournament.game.value, "cardFormat": tournament.card_format.value},
+            )
+
         TournamentsService._validate_prizes(tournament.prizes)
 
         if start_must_be_future and tournament.starts_at <= now():

@@ -6,6 +6,7 @@
     "game": "yugioh",
     "category": "cup",
     "structure": "swiss_top_cut",
+    "card_format": "yugioh_advanced",
     "rounds": 5,
     "top_cut": 8,
     "max_players": 32,

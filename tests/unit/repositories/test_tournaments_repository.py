@@ -7,6 +7,7 @@ from unittest import TestCase
 
 import pytest
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
@@ -19,6 +20,7 @@ from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWAR
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
     COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
+    CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
     FINISH_TOURNAMENT,
@@ -26,10 +28,12 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
+    LIST_TOURNAMENTS_BY_ORGANIZER,
     LOCK_TOURNAMENT,
     CANCEL_UNPAID_REGISTRATIONS,
     REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
+    UPDATE_TOURNAMENT,
 )
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.exceptions.common_exceptions import RepositoryException
@@ -121,6 +125,49 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(params["status"], "open")
         self.assertTrue(params["requires_decklist"])
         self._conn_mock.commit.assert_called_once()
+
+    def test_the_card_format_is_read_from_the_row(self):
+        """The column becomes the enum, whatever the game"""
+        self.assertEqual(self._stored().card_format, CardFormat.YUGIOH_ADVANCED)
+
+        self._cursor_mock.fetchone.return_value = {
+            **self.tournament_row,
+            "game": "pokemon",
+            "card_format": "pokemon_expanded",
+        }
+
+        self.assertEqual(
+            self.sut.get_by_id(tournament_id=30).card_format, CardFormat.POKEMON_EXPANDED
+        )
+
+    def test_create_and_update_write_the_card_format(self):
+        """Both statements carry card_format as the text of the enum, and name the column"""
+        tournament = self._stored().model_copy(
+            update={"game": CardGame.POKEMON, "card_format": CardFormat.POKEMON_EXPANDED}
+        )
+
+        for action, query in (("create", CREATE_TOURNAMENT), ("update", UPDATE_TOURNAMENT)):
+            with self.subTest(action=action):
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.fetchone.side_effect = (
+                    [{"id": 30}, self.tournament_row]
+                    if action == "create"
+                    else [self.tournament_row]
+                )
+
+                getattr(self.sut, action)(tournament=tournament)
+
+                executed = self._cursor_mock.execute.call_args_list[0]
+                self.assertEqual(executed.args[0], query)
+                self.assertEqual(executed.args[1]["card_format"], "pokemon_expanded")
+                self.assertIn("%(card_format)s", query)
+                self.assertIn("card_format", query)
+
+    def test_every_read_selects_the_card_format(self):
+        """The shared column list is what the listing, the detail and the organizer read"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, LIST_TOURNAMENTS_BY_ORGANIZER):
+            with self.subTest(query=query[:60]):
+                self.assertIn("t.card_format", query)
 
     def test_list_open_sends_filters_and_page(self):
         """Filters travel as plain values and the page becomes limit and offset"""

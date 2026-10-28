@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, call
 
 from datetime import datetime
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
@@ -212,6 +213,7 @@ def _played(**overrides) -> PlayerRegistration:
             id=data["tournament_id"],
             name="Copa Battlezone de Outubro",
             game=CardGame.MAGIC,
+            card_format=CardFormat.MAGIC_STANDARD,
             category=TournamentCategory.CUP,
             entry_fee=1000,
             starts_at=datetime(2026, 10, 3, 8, 43),

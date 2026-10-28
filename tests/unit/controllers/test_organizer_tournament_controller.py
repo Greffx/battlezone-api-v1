@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from api.validation.organizer_auth import get_current_organizer
 from api.validation.user_auth import get_current_user
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
@@ -25,6 +26,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     TournamentException,
+    UnprocessableException,
 )
 
 from tests.helpers import service_mock
@@ -65,6 +67,7 @@ PAYLOAD = {
     "game": "yugioh",
     "category": "cup",
     "structure": "swiss_top_cut",
+    "cardFormat": "yugioh_advanced",
     "rounds": 5,
     "topCut": 8,
     "maxPlayers": 32,
@@ -93,6 +96,7 @@ def _tournament(**overrides) -> Tournament:
         "game": CardGame.YUGIOH,
         "category": TournamentCategory.CUP,
         "structure": TournamentStructure.SWISS_TOP_CUT,
+        "card_format": CardFormat.YUGIOH_ADVANCED,
         "rounds": 5,
         "top_cut": 8,
         "max_players": 32,
@@ -460,6 +464,77 @@ class TestOrganizerTournamentController(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["requiresDecklist"])
         self.assertIs(mock_service.update_tournament.call_args.kwargs["requires_decklist"], False)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_forwards_the_card_format_and_answers_it(self, mock_service_cls):
+        """cardFormat reaches the service as the enum and comes back in the body"""
+        mock_service = service_mock(mock_service_cls, create_tournament=_tournament())
+
+        response = self.client.post("/organizers/me/tournaments", json=PAYLOAD)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["cardFormat"], "yugioh_advanced")
+        self.assertEqual(
+            mock_service.create_tournament.call_args.kwargs["card_format"],
+            CardFormat.YUGIOH_ADVANCED,
+        )
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_without_the_card_format_is_a_422(self, mock_service_cls):
+        """It is required on create: refused at the border, the service never called"""
+        mock_service = service_mock(mock_service_cls)
+        body = {key: value for key, value in PAYLOAD.items() if key != "cardFormat"}
+
+        response = self.client.post("/organizers/me/tournaments", json=body)
+
+        self.assertEqual(response.status_code, 422)
+        mock_service.create_tournament.assert_not_called()
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_with_an_unknown_card_format_is_a_422(self, mock_service_cls):
+        """A value outside the enum is refused at the border"""
+        mock_service = service_mock(mock_service_cls)
+
+        response = self.client.post(
+            "/organizers/me/tournaments", json={**PAYLOAD, "cardFormat": "yugioh_goat"}
+        )
+
+        self.assertEqual(response.status_code, 422)
+        mock_service.create_tournament.assert_not_called()
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_post_tournament_with_a_format_of_another_game_answers_the_reason(
+        self, mock_service_cls
+    ):
+        """The service refuses with 422 card_format_not_in_game and the envelope carries it"""
+        service_mock(
+            mock_service_cls,
+            create_tournament=UnprocessableException(
+                "magic_modern is not a card format of yugioh.",
+                reason="card_format_not_in_game",
+                details={"game": "yugioh", "cardFormat": "magic_modern"},
+            ),
+        )
+
+        response = self.client.post(
+            "/organizers/me/tournaments", json={**PAYLOAD, "cardFormat": "magic_modern"}
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["resultData"]["reason"], "card_format_not_in_game")
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_put_tournament_forwards_the_card_format_and_none_when_left_out(
+        self, mock_service_cls
+    ):
+        """Sent, it is the enum; left out, None, which the service reads as keep it"""
+        mock_service = service_mock(mock_service_cls, update_tournament=_tournament())
+
+        self.client.put("/organizers/me/tournaments/30", json={"cardFormat": "yugioh_advanced"})
+        self.client.put("/organizers/me/tournaments/30", json={"name": "Outro"})
+
+        sent = [call.kwargs["card_format"] for call in mock_service.update_tournament.call_args_list]
+        self.assertEqual(sent, [CardFormat.YUGIOH_ADVANCED, None])
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_forwards_the_cashback(self, mock_service_cls):

@@ -20,6 +20,8 @@ from fastapi.testclient import TestClient
 from psycopg2 import errors
 from httpx import Response
 
+from application.domain.enums.card_game import CardGame
+from application.domain.models.deck_rules import default_card_format
 from application.services.security_service import SecurityService
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from main import app
@@ -148,6 +150,8 @@ def tournament_payload(company_id: int, **overrides) -> dict:
         "registrationClosesAt": stamp(now + timedelta(days=29)),
     }
     body.update(overrides)
+    # The format of the game asked for, unless the test names one.
+    body.setdefault("cardFormat", default_card_format(CardGame(body["game"])).value)
 
     return body
 

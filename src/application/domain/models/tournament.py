@@ -7,6 +7,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
@@ -93,6 +94,8 @@ class Tournament(BaseModel):
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
+    # The format of cards the decklist is checked against: see deck_rules.CARD_FORMATS.
+    card_format: CardFormat
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int

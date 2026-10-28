@@ -49,6 +49,7 @@ class TournamentResponse(ApiModel):
     game: str
     category: str
     structure: str
+    card_format: str
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int
@@ -98,6 +99,7 @@ class TournamentPublicResponse(ApiModel):
     game: str
     category: str
     structure: str
+    card_format: str
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int

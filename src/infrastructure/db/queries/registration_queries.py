@@ -152,6 +152,7 @@ _TOURNAMENT_SUMMARY_COLUMNS = """,
 
         t.name AS tournament_name,
         t.game AS tournament_game,
+        t.card_format AS tournament_card_format,
         t.category AS tournament_category,
         t.entry_fee AS tournament_entry_fee,
         t.requires_decklist AS tournament_requires_decklist,

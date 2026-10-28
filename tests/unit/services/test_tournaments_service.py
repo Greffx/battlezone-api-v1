@@ -6,6 +6,7 @@ from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.subscription_status import SubscriptionStatus
@@ -14,6 +15,7 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.models.address import Address
 from application.domain.models.company import Company
+from application.domain.models.deck_rules import CARD_FORMATS
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.models.organizer import Organizer
@@ -31,6 +33,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     TournamentException,
+    UnprocessableException,
 )
 
 ORGANIZER_ID = 7
@@ -73,6 +76,7 @@ def _tournament(**overrides) -> Tournament:
         "game": CardGame.YUGIOH,
         "category": TournamentCategory.CUP,
         "structure": TournamentStructure.SWISS_TOP_CUT,
+        "card_format": CardFormat.YUGIOH_ADVANCED,
         "rounds": 5,
         "top_cut": 8,
         "max_players": 32,
@@ -92,6 +96,7 @@ def _create_kwargs(**overrides) -> dict:
         "game": CardGame.YUGIOH,
         "category": TournamentCategory.CUP,
         "structure": TournamentStructure.SWISS_TOP_CUT,
+        "card_format": CardFormat.YUGIOH_ADVANCED,
         "rounds": 5,
         "top_cut": 8,
         "max_players": 32,
@@ -712,6 +717,162 @@ class TestTournamentsService(TestCase):
         result = self.sut.update_tournament(ORGANIZER, 30, entry_fee=5000)
 
         self.assertEqual(result.entry_fee, 5000)
+
+    def test_update_locks_the_card_format_once_registrations_opened(self):
+        """The lists sent were checked against it: 409 naming cardFormat, nothing written"""
+        for status in (TournamentStatus.OPEN, TournamentStatus.IN_PROGRESS):
+            with self.subTest(status=status):
+                self.repo.update.reset_mock()
+                self.repo.get_by_id.return_value = _tournament(
+                    game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=status
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.update_tournament(
+                        ORGANIZER, 30, card_format=CardFormat.MAGIC_MODERN
+                    )
+
+                self.assertEqual(refusal.exception.reason, "registration_terms_locked")
+                self.assertEqual(refusal.exception.details, {"fields": ["cardFormat"]})
+                self.repo.update.assert_not_called()
+
+    def test_update_locks_the_game_once_registrations_opened(self):
+        """Changing the game would take the format with it: 409 naming game"""
+        for status in (TournamentStatus.OPEN, TournamentStatus.IN_PROGRESS):
+            with self.subTest(status=status):
+                self.repo.update.reset_mock()
+                self.repo.get_by_id.return_value = _tournament(status=status)
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.update_tournament(ORGANIZER, 30, game=CardGame.MAGIC)
+
+                self.assertEqual(refusal.exception.reason, "registration_terms_locked")
+                self.assertEqual(refusal.exception.details, {"fields": ["game"]})
+                self.repo.update.assert_not_called()
+
+    def test_update_locks_the_game_and_the_format_together(self):
+        """Both changing: both are named, in the order fee, list, format, game"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.update_tournament(
+                ORGANIZER,
+                30,
+                game=CardGame.MAGIC,
+                card_format=CardFormat.MAGIC_MODERN,
+                entry_fee=5000,
+            )
+
+        self.assertEqual(refusal.exception.details, {"fields": ["entryFee", "cardFormat", "game"]})
+
+    def test_update_with_the_same_game_and_format_is_not_a_change(self):
+        """A form sending back what is stored edits the rest normally"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+
+        result = self.sut.update_tournament(
+            ORGANIZER,
+            30,
+            name="Novo nome",
+            game=CardGame.YUGIOH,
+            card_format=CardFormat.YUGIOH_ADVANCED,
+        )
+
+        self.assertEqual(result.name, "Novo nome")
+        self.assertEqual(result.card_format, CardFormat.YUGIOH_ADVANCED)
+        self.repo.update.assert_called_once()
+
+    def test_update_of_a_draft_can_change_the_format(self):
+        """Nobody signed up yet: a pokemon draft goes from Standard to Expanded"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.POKEMON, card_format=CardFormat.POKEMON_STANDARD
+        )
+
+        result = self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.POKEMON_EXPANDED)
+
+        self.assertEqual(result.card_format, CardFormat.POKEMON_EXPANDED)
+
+    def test_update_omitting_the_format_keeps_the_stored_one(self):
+        """Not sent is keep it, in a draft and in a published tournament"""
+        for status in (TournamentStatus.DRAFT, TournamentStatus.OPEN):
+            with self.subTest(status=status):
+                self.repo.get_by_id.return_value = _tournament(
+                    game=CardGame.MAGIC, card_format=CardFormat.MAGIC_LEGACY, status=status
+                )
+
+                result = self.sut.update_tournament(ORGANIZER, 30, name="Outro nome")
+
+                self.assertEqual(result.card_format, CardFormat.MAGIC_LEGACY)
+
+    def test_update_of_a_draft_that_changes_the_game_takes_the_default_of_the_new_one(self):
+        """Yu-Gi-Oh! to Pokémon with no format: pokemon_standard, not a Yu-Gi-Oh! one"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(ORGANIZER, 30, game=CardGame.POKEMON)
+
+        self.assertEqual((result.game, result.card_format), (CardGame.POKEMON, CardFormat.POKEMON_STANDARD))
+
+    def test_update_of_a_draft_that_changes_the_game_with_a_format_of_the_new_one(self):
+        """The format sent wins over the default"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        result = self.sut.update_tournament(
+            ORGANIZER, 30, game=CardGame.MAGIC, card_format=CardFormat.MAGIC_PIONEER
+        )
+
+        self.assertEqual(result.card_format, CardFormat.MAGIC_PIONEER)
+
+    def test_update_of_a_draft_that_changes_the_game_keeps_a_format_the_new_game_also_has(self):
+        """Magic Modern stays when the "new" game is Magic again (a draft sent
+        back with the same game keeps its format)"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN
+        )
+
+        result = self.sut.update_tournament(ORGANIZER, 30, game=CardGame.MAGIC)
+
+        self.assertEqual(result.card_format, CardFormat.MAGIC_MODERN)
+
+    def test_update_with_a_format_of_another_game_is_refused(self):
+        """422 card_format_not_in_game, with the game and the format; nothing written"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        with self.assertRaises(UnprocessableException) as refusal:
+            self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.MAGIC_MODERN)
+
+        self.assertEqual(refusal.exception.status_code, 422)
+        self.assertEqual(refusal.exception.reason, "card_format_not_in_game")
+        self.assertEqual(
+            refusal.exception.details, {"game": "yugioh", "cardFormat": "magic_modern"}
+        )
+        self.repo.update.assert_not_called()
+
+    def test_update_with_a_game_and_a_format_that_do_not_match_is_refused(self):
+        """The pair is checked, not each alone"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        with self.assertRaises(UnprocessableException):
+            self.sut.update_tournament(
+                ORGANIZER, 30, game=CardGame.POKEMON, card_format=CardFormat.YUGIOH_ADVANCED
+            )
+
+    def test_create_takes_every_format_of_the_game_and_only_those(self):
+        """Each game accepts its own formats and refuses every other game's"""
+        for game, formats in CARD_FORMATS.items():
+            for card_format in CardFormat:
+                with self.subTest(game=game.value, format=card_format.value):
+                    self.repo.create.reset_mock()
+                    kwargs = _create_kwargs(game=game, card_format=card_format)
+
+                    if card_format in formats:
+                        result = self.sut.create_tournament(ORGANIZER, **kwargs)
+
+                        self.assertEqual(result.card_format, card_format)
+                    else:
+                        with self.assertRaises(UnprocessableException) as refusal:
+                            self.sut.create_tournament(ORGANIZER, **kwargs)
+
+                        self.assertEqual(refusal.exception.reason, "card_format_not_in_game")
+                        self.repo.create.assert_not_called()
 
     def test_update_to_a_category_that_cannot_require_a_decklist(self):
         """Moving a tournament that asks for a list to casual is refused"""

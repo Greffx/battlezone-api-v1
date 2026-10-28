@@ -51,6 +51,8 @@ def post_tournament(
             subscription is inactive
         NotFoundException: 404 when the company does not belong to the organizer
         ConflictException: 409 when the company is deactivated
+        UnprocessableException: 422 `card_format_not_in_game` when the card format
+            is not one of the game
         TournamentException: 400 when the dates or the structure are inconsistent,
             the category cannot require a decklist, or a prize breaks a rule
             of its own
@@ -65,6 +67,7 @@ def post_tournament(
         game=request.game,
         category=request.category,
         structure=request.structure,
+        card_format=request.card_format,
         rounds=request.rounds,
         top_cut=request.top_cut,
         max_players=request.max_players,
@@ -150,7 +153,10 @@ def put_tournament(
         TournamentResponse: tournament as stored
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
-        ConflictException: 409 when the tournament is no longer editable
+        ConflictException: 409 when the tournament is no longer editable, or the
+            card format or the game changes after the registrations opened
+        UnprocessableException: 422 `card_format_not_in_game` when the card format
+            is not one of the game
         TournamentException: 400 when the dates or the structure are inconsistent,
             the category cannot require a decklist, or a prize breaks a rule
             of its own
@@ -165,6 +171,7 @@ def put_tournament(
         game=request.game,
         category=request.category,
         structure=request.structure,
+        card_format=request.card_format,
         rounds=request.rounds,
         clear_rounds="rounds" in request.model_fields_set and request.rounds is None,
         top_cut=request.top_cut,

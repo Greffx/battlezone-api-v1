@@ -740,6 +740,7 @@ class RegistrationsRepository:
                 id=row["tournament_id"],
                 name=row["tournament_name"],
                 game=row["tournament_game"],
+                card_format=row["tournament_card_format"],
                 category=row["tournament_category"],
                 entry_fee=row["tournament_entry_fee"],
                 requires_decklist=row["tournament_requires_decklist"],
