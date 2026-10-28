@@ -40,11 +40,13 @@ class DecklistFormatService:
     asking the API of the game about the distinct cards of the list, and
     answers the list as the server knows it: the name and the picture of a card
     are the ones of the card cache (the name the player searched by, Portuguese
-    where there is one) and, with no cache row, the name of the API. What the
-    client wrote in those two fields is never kept nor answered, because the
-    check looks at the id only. Lorcana, One Piece and Riftbound have no API
-    that says what is legal, so their lists pass: the format only informs
-    there, and their names come from the cache where it has the card.
+    where there is one) and, with no cache row, the name of the API. In the
+    games with an API, what the client wrote in those two fields is never kept
+    nor answered, because the check looks at the id only. Lorcana, One Piece
+    and Riftbound have no API that says what is legal, so their lists pass: the
+    format only informs there. Their names come from the cache where it has the card; where it has
+    not, the name the client sent is kept (nothing knows better, and the card
+    is not refused), and the picture is dropped.
     """
 
     def __init__(
