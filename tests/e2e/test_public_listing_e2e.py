@@ -18,7 +18,9 @@ from tests.e2e.e2e_support import (
     ORGANIZER_EMAIL,
     active_company_id,
     auth_header,
+    connect_test_payment_account,
     database_available,
+    disconnect_test_payment_account,
     purge_tournament,
     shift_tournament_dates,
     stamp,
@@ -45,10 +47,17 @@ class TestPublicListingE2E(TestCase):
         if cls.company_id is None:
             raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
+        # A paid tournament needs a store with a Mercado Pago account.
+        cls.payment_company_id = cls.company_id
+        cls.connected_account = connect_test_payment_account(cls.company_id)
+
     @classmethod
     def tearDownClass(cls):
         for tournament_id in cls.created_ids:
             purge_tournament(tournament_id)
+
+        if cls.connected_account:
+            disconnect_test_payment_account(cls.payment_company_id)
 
     def _create(self, publish=True, **overrides):
         """Create a tournament and remember it so the class can clean it up."""

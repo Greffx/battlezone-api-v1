@@ -10,7 +10,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from api.mappers import decklist_mapper, registration_mapper
 from api.schemas.decklist_request_schemas import DecklistRequest
 from api.schemas.decklist_response_schemas import DecklistResponse
-from api.schemas.registration_response_schemas import RegistrationResponse
+from api.schemas.registration_response_schemas import (
+    RegistrationCheckoutResponse,
+    RegistrationResponse,
+)
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.registrations_service import RegistrationsService
@@ -136,31 +139,33 @@ def claim_seat(
 
 
 @registration_controller.post(
-    "/{tournament_id}/registrations/me/confirm", response_model=RegistrationResponse
+    "/{tournament_id}/registrations/me/checkout", response_model=RegistrationCheckoutResponse
 )
-def confirm_my_registration(
+def post_my_checkout(
     tournament_id: int,
     user: User = Depends(get_current_user),
-) -> RegistrationResponse:
-    """Pay for the seat of the logged-in user, held or awaiting payment
+) -> RegistrationCheckoutResponse:
+    """Open the Mercado Pago checkout of the seat of the logged-in user
 
-    The payment is simulated for now: the screen standing in for the provider
-    calls this route.
+    The seat is paid when the gateway notifies the webhook, not here.
 
     Args:
         tournament_id (int): tournament id
         user (User): logged-in user, resolved from the bearer token
     Returns:
-        RegistrationResponse: registration requiring a decklist, or confirmed
+        RegistrationCheckoutResponse: url of the checkout
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
-        ConflictException: 409 when there is nothing to pay, or the deadline
-            passed: a hold goes back to the waitlist, a payment due is cancelled
+        ConflictException: 409 when there is nothing to pay, the deadline
+            passed (a hold goes back to the waitlist, a payment due is
+            cancelled), the tournament takes no payment, or the store has no
+            Mercado Pago account (reason `payment_account_missing`)
+        ExternalServiceException: 503 when the payment gateway is unreachable
     """
     service = RegistrationsService()
 
-    return registration_mapper.to_response(
-        service.confirm_own_registration(user, tournament_id=tournament_id)
+    return registration_mapper.to_checkout_response(
+        service.create_checkout(user, tournament_id=tournament_id)
     )
 
 

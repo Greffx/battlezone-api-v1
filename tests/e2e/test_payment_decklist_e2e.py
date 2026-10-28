@@ -2,8 +2,9 @@
 @module e2e.test_payment_decklist_e2e
 
 End-to-end of the two states between signing up and having a seat: paying
-for it, and owing the decklist after paying. Real app, real database, no
-mocks; skips when there is no Postgres.
+for it, and owing the decklist after paying. Real app, real database; the
+only fake is the Mercado Pago gateway, behind the checkout and the webhook.
+Skips when there is no Postgres.
 
 The deadlines are moved straight in the table, because the point is that a
 deadline passing frees the seat with nobody acting: the listing and the count
@@ -17,6 +18,7 @@ from typing import Optional
 from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
+    notify_payment,
     put_under_way,
     reschedule,
     seed_active_registrations,
@@ -80,6 +82,23 @@ def _stored_status(registration_id: int) -> str:
     )[0]["status"]
 
 
+def _payment_columns(registration_id: int) -> tuple:
+    """The payment id and the refund status of a registration, from the table.
+
+    Args:
+        registration_id (int): registration to read
+    Returns:
+        tuple: payment_id and refund_status
+    """
+    row = _run(
+        "SELECT payment_id, refund_status FROM registration WHERE id = %(id)s",
+        {"id": registration_id},
+        fetch=True,
+    )[0]
+
+    return row["payment_id"], row["refund_status"]
+
+
 def _refunds(tournament_id: int) -> list[dict]:
     """The decklist refunds a tournament wrote.
 
@@ -114,11 +133,8 @@ class TestPaymentE2E(E2ETestCase):
         return created.json()
 
     def _pay(self):
-        """Call the route the simulated payment screen calls."""
-        return self.client.post(
-            f"/tournaments/{self.tournament_id}/registrations/me/confirm",
-            headers=self.player,
-        )
+        """Open the checkout and pay it through the webhook of the fake gateway."""
+        return self.pay()
 
     def _occupied(self) -> tuple[int, int]:
         """Seats taken according to the listing and to the sign-up count."""
@@ -238,6 +254,86 @@ class TestPaymentE2E(E2ETestCase):
         )
         self.assertEqual(self._occupied(), (0, 0))
 
+    def test_paying_charges_the_store_with_the_platform_fee(self):
+        """The checkout charges entry fee plus 7%, the 7% as the marketplace fee"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        self._sign_up()
+
+        checkout = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout",
+            headers=self.player,
+        )
+
+        self.assertEqual(checkout.status_code, 200, checkout.text)
+        self.assertTrue(checkout.json()["checkoutUrl"])
+        preference = self.gateway.preferences[-1]
+        self.assertEqual(preference["unit_price"], 10.7)
+        self.assertEqual(preference["marketplace_fee"], 0.7)
+
+    def test_a_payment_after_the_deadline_is_refunded(self):
+        """Paid in the checkout but notified late: the seat goes and the money comes back"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        checkout = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout",
+            headers=self.player,
+        )
+        self.assertEqual(checkout.status_code, 200, checkout.text)
+        _expire_deadline(created["id"])
+        payment_id = self.gateway.pay_last_checkout()
+
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(_stored_status(created["id"]), "cancelled")
+        self.assertEqual(_payment_columns(created["id"]), (payment_id, "refunded"))
+        self.assertEqual(len(self.gateway.refunds), 1)
+
+    def test_the_same_notification_twice_pays_once(self):
+        """A resent notification changes nothing and refunds nothing"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        self.assertEqual(self._pay().status_code, 200)
+        payment_id = _payment_columns(created["id"])[0]
+
+        again = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(_stored_status(created["id"]), "confirmed")
+        self.assertEqual(self.gateway.refunds, [])
+
+    def test_cancelling_the_tournament_refunds_the_paid_seat(self):
+        """A cancelled tournament gives the whole payment back"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        self.assertEqual(self._pay().status_code, 200)
+
+        cancelled = self.client.delete(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+
+        self.assertEqual(cancelled.status_code, 204, cancelled.text)
+        self.assertEqual(_payment_columns(created["id"])[1], "refunded")
+        self.assertEqual(len(self.gateway.refunds), 1)
+
+    def test_cancelling_the_tournament_skips_a_seat_the_player_gave_back(self):
+        """Who cancelled their own paid seat gets nothing back, not even later"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self._sign_up()
+        self.assertEqual(self._pay().status_code, 200)
+        given_back = self.client.delete(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        self.assertEqual(given_back.status_code, 204, given_back.text)
+
+        cancelled = self.client.delete(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+
+        self.assertEqual(cancelled.status_code, 204, cancelled.text)
+        self.assertIsNone(_payment_columns(created["id"])[1])
+        self.assertEqual(self.gateway.refunds, [])
+
     def test_a_free_tournament_confirms_at_once(self):
         """Nothing to pay and no list asked: the seat is confirmed on sign-up"""
         self.tournament_id = self.open_tournament(entryFee=0)
@@ -260,10 +356,7 @@ class TestDecklistRefundE2E(E2ETestCase):
         self.assertEqual(created.status_code, 201, created.text)
 
         if created.json()["status"] == "awaiting_payment":
-            paid = self.client.post(
-                f"/tournaments/{self.tournament_id}/registrations/me/confirm",
-                headers=self.player,
-            )
+            paid = self.pay()
             self.assertEqual(paid.status_code, 200, paid.text)
 
         registration = self.client.get(

@@ -11,9 +11,28 @@ https://claude.ai/artifact/8YJxDe98LohoVtCsywmD6u.
 4. **Front e back** (`dev-front`, `dev-back`) — em paralelo, do mesmo contrato.
 5. **Teste** (`tester`) — agente que não escreveu o código.
 6. **QA** (`qa`) — agente que não escreveu nem testou.
-7. **Entrega** (`video`) — vídeo narrado; depois o Claude principal empurra o branch e move o Jira.
+7. **Entrega** (`video`) — vídeo narrado; depois o usuário commita, e o Claude principal empurra o branch e move o Jira.
 
 Reprovar em 5 ou 6 devolve à estação 4, não ao usuário. Não se pula estação.
+
+## As estações em detalhe
+
+| # | Papel | Ferramenta | Entrega | Portão |
+|---|---|---|---|---|
+| 1 | Tarefa | Claude principal + usuário | `BP-nn` no Jira: objetivo, contexto, alterações, decisões e porquês, critérios de aceite, cenários | o usuário confirma que a tarefa descreve o que ele quis |
+| 2 | `designer` | skill `design-taste-frontend` (em `~/.claude/skills`, é skill e não plugin) | duas versões em captura de desktop e celular: uma nas convenções do app, outra proposta pela skill | `lint.mjs` e `inspect.mjs` da skill nas duas (contraste, tamanho de texto, estado vazio); contraste abaixo de 4,5:1 é defeito e se corrige antes de chegar ao usuário; a esteira para até ele escolher |
+| 3 | Contrato | Claude principal | rotas, formato de resposta, nomes de campo, quem valida o quê | nunca delegado |
+| 4 | `dev-front`, `dev-back` | skill `ponytail` (em `~/.claude/skills`, só as skills, sem os hooks do plugin), um agente por lado (mais de um se a tarefa tiver partes independentes); o agente carrega a skill com `/ponytail` antes de começar | código no branch da tarefa, sem commit, com os testes da própria camada | back: lint 10.00 sem mensagem e unitários; front: `build` e `eslint` limpos. O e2e do back espera a vez (ver abaixo) |
+| 5 | `tester` | pytest + bateria de mutação (hoje 18 mutações escolhidas à mão) | veredito por fluxo com os valores conferidos e placar da mutação | suíte verde não basta: mutação sobrevivente sem explicação bloqueia |
+| 6 | `qa` | leitura do diff inteiro | achados com arquivo e linha, cada um confirmado executando | procura cobertura enfraquecida, teste apagado, código morto, duplicação nova, segredo esquecido |
+| 7 | `video` | playwright + edge-tts | MP4 narrado, com legenda, painel do banco antes e depois de cada escrita e placar de veredito | asserção que falha aparece em vermelho no vídeo |
+
+Depois do vídeo, o usuário commita. Com o commit feito, o Claude principal (com autorização do usuário) empurra o branch do back para o fork e
+abre o PR, empurra o front direto na `main` e move a tarefa para `REVISÃO/TESTES`. Merge é sempre do usuário.
+
+Ferramentas previstas para trocar o SonarQube Community nas estações 5 e 6: `mutmut` (mutação na suíte
+inteira, em vez das 18 manuais), `gitleaks` (segredos), `pip-audit` (dependências vulneráveis) e `bandit`
+(análise de segurança do Python).
 
 ## Repositórios
 
@@ -26,7 +45,10 @@ O `origin` do back é o fork do usuário e fica atrasado; nunca parta dele.
 
 ## O que nenhum agente faz
 
-- **Push, PR, merge** — nunca. Branch e commit são seus; o resto é do Claude principal com autorização do usuário.
+- **Commit** — nunca, nem o Claude principal. O trabalho fica no branch da tarefa, sem commit, e quem commita é
+  o usuário.
+- **Push, PR, merge** — nunca. Criar o branch é seu; push e PR são do Claude principal, com autorização do
+  usuário e depois do commit dele.
 - **Trocar de branch no fim** — deixe no branch da tarefa.
 - **Migration, banco de produção** — nunca, a menos que o briefing mande. Produção nunca.
 - **`Co-Authored-By`** nos commits — o usuário não quer.
@@ -34,7 +56,10 @@ O `origin` do back é o fork do usuário e fica atrasado; nunca parta dele.
 
 ## Commits
 
-Português, prefixo `BP-nn`, sem `Co-Authored-By`. Código, docstrings e nomes em inglês; documentação, commits e texto de interface em português.
+Feitos pelo usuário. Nenhum agente nem o Claude principal roda `git commit`, `git commit --amend` ou
+`git stash`; ao fim de cada estação, a mudança fica no working tree do branch da tarefa e a entrega diz
+quais arquivos mudaram. O formato que o usuário usa: português, prefixo `BP-nn`, sem `Co-Authored-By`.
+Código, docstrings e nomes em inglês; documentação, commits e texto de interface em português.
 
 ## Rodar o back
 

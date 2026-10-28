@@ -159,8 +159,11 @@ O webhook não confia no aviso recebido:
 - a chamada precisa vir assinada (`x-signature`, HMAC-SHA256 com o segredo do
   webhook). Sem assinatura válida, ou com o segredo não configurado, a
   resposta é 401 e nada muda;
-- o pagamento é relido na API do Mercado Pago. Só `approved` ativa, e só se o
-  valor pago for o preço do plano;
+- o pagamento é relido na API do Mercado Pago, e só `approved` ativa. O valor
+  não é comparado com o preço do plano: o preço fica fixo na preferência, e
+  um plano que muda de preço com o checkout aberto não pode deixar quem pagou
+  sem o plano. Um pagamento que o Mercado Pago não encontra (como o aviso de
+  teste do painel) responde 200 sem efeito;
 - a assinatura é encontrada pelo `external_reference`, uma referência que a
   API gera e guarda em `payment_reference` antes de abrir o checkout;
 - o Mercado Pago reenvia avisos, então uma assinatura já ativa fica como está.
@@ -172,11 +175,14 @@ Variáveis de ambiente:
 |---|---|
 | `MERCADO_PAGO_ACCESS_TOKEN` | token da conta (o de teste começa com `TEST-`) |
 | `MERCADO_PAGO_WEBHOOK_SECRET` | segredo da assinatura, gerado no painel ao cadastrar o webhook |
-| `MERCADO_PAGO_NOTIFICATION_URL` | opcional; URL pública do webhook. Sem ela vale a do painel |
+| `MERCADO_PAGO_NOTIFICATION_URL` | obrigatória; URL pública do webhook. Sem ela a notificação da loja chega sem `company_id` |
 | `CHECKOUT_RETURN_URL` | opcional; página de volta do checkout |
 
+As variáveis da conta da loja (BP-55) estão em
+[infraestrutura.md](infraestrutura.md#variáveis-da-conta-mercado-pago-da-loja-bp-55).
+
 Ainda não existe: renovação automática ao fim dos 30 dias, reembolso e
-estorno.
+estorno de plano.
 
 ---
 

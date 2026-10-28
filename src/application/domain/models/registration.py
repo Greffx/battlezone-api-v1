@@ -7,6 +7,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from utils import datetime_utils
@@ -57,6 +58,12 @@ class Registration(BaseModel):
     held_until: Optional[datetime] = None
     waitlist_notified_at: Optional[datetime] = None
     waitlist_email_id: Optional[str] = None
+    # Our reference of the last checkout, sent to the gateway as
+    # external_reference; the approved payment that paid the seat; and how
+    # its refund went, when there was one.
+    payment_reference: Optional[str] = None
+    payment_id: Optional[str] = None
+    refund_status: Optional[RefundStatus] = None
 
     def occupies_seat(
         self, now: Optional[datetime] = None, *, starts_at: datetime

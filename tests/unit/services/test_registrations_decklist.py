@@ -74,6 +74,8 @@ class TestRegistrationsDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
         )
 
     def _owes_a_list(self, status=RegistrationStatus.REQUIRES_DECKLIST):

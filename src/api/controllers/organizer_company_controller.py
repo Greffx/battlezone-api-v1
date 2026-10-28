@@ -7,8 +7,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 
-from api.mappers import audit_mapper, store_credit_mapper
+from api.mappers import audit_mapper, payment_account_mapper, store_credit_mapper
 from api.schemas.audit_response_schemas import AuditEntryResponse
+from api.schemas.payment_account_response_schemas import (
+    PaymentAccountConnectResponse,
+    PaymentAccountResponse,
+)
 from api.schemas.store_credit_request_schemas import StoreCreditEntryRequest
 from api.schemas.store_credit_response_schemas import (
     OrganizerStoreCreditEntryResponse,
@@ -20,6 +24,7 @@ from application.domain.models.organizer import Organizer
 from application.services.audits_service import AuditsService
 from application.services.companies_service import CompaniesService
 from application.services.company_images_service import CompanyImagesService
+from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.store_credits_service import StoreCreditsService
 
 organizer_company_controller = APIRouter(
@@ -268,3 +273,58 @@ def put_company_image(
     )
 
     return Response(status_code=HTTPStatus.NO_CONTENT)
+
+
+@organizer_company_controller.get(
+    "/{company_id}/mercado-pago",
+    status_code=HTTPStatus.OK,
+    response_model=PaymentAccountResponse,
+)
+def get_company_mercado_pago(
+    company_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> PaymentAccountResponse:
+    """Tell whether a store of the logged-in organizer has Mercado Pago connected
+
+    Args:
+        company_id (int): company id
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        PaymentAccountResponse: connected or not, and since when
+    Raises:
+        NotFoundException: 404 when the company does not belong to the organizer
+    """
+    service = PaymentAccountsService()
+
+    return payment_account_mapper.to_response(
+        service.get_account(organizer, company_id=company_id)
+    )
+
+
+@organizer_company_controller.post(
+    "/{company_id}/mercado-pago/connect",
+    status_code=HTTPStatus.OK,
+    response_model=PaymentAccountConnectResponse,
+)
+def post_company_mercado_pago_connect(
+    company_id: int,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> PaymentAccountConnectResponse:
+    """Start connecting the Mercado Pago account of a store of the logged-in organizer
+
+    The screen sends the browser to the url it gets back; Mercado Pago then
+    returns it to GET /mercadopago/oauth/callback.
+
+    Args:
+        company_id (int): company id
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        PaymentAccountConnectResponse: the Mercado Pago authorization page
+    Raises:
+        NotFoundException: 404 when the company does not belong to the organizer
+    """
+    service = PaymentAccountsService()
+
+    return payment_account_mapper.to_connect_response(
+        service.authorization_url(organizer, company_id=company_id)
+    )

@@ -2,16 +2,25 @@
 @module: test_mercado_pago_client
 """
 
+from datetime import datetime
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import requests
 
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
+from utils.datetime_utils import APP_TIMEZONE
 
 PREFERENCE = {
     "id": "pref-1",
     "init_point": "https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-1",
+}
+BACK_URL = "https://battlezone.net.br/campeonatos/30/pagamento"
+TOKENS = {
+    "access_token": "APP_USR-store",
+    "refresh_token": "TG-refresh",
+    "expires_in": 15552000,
+    "user_id": 123456,
 }
 
 
@@ -139,3 +148,153 @@ class TestMercadoPagoClient(TestCase):
 
         with self.assertRaises(requests.HTTPError):
             MercadoPagoClient().get_payment(payment_id="999")
+
+    @staticmethod
+    def _create_registration(back_url=BACK_URL):
+        """Create a registration preference with the values the service sends"""
+        return MercadoPagoClient().create_registration_preference(
+            access_token="STORE-token",
+            title="Inscrição - Cup do Bairro",
+            unit_price=42.8,
+            marketplace_fee=2.8,
+            external_reference="ref-2",
+            back_url=back_url,
+            expiration_date_to=datetime(2026, 10, 26, 12, 15, tzinfo=APP_TIMEZONE),
+            notification_url="https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
+        )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_create_registration_preference_splits_with_the_store(self, mock_post, _token):
+        """The store token pays, the fee goes to the platform, the hold sets the expiry"""
+        mock_post.return_value = _response(201, PREFERENCE)
+
+        self.assertEqual(self._create_registration(), PREFERENCE)
+
+        args, kwargs = mock_post.call_args
+        body = kwargs["json"]
+        self.assertEqual(args[0], "https://api.mercadopago.com/checkout/preferences")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer STORE-token")
+        self.assertEqual(body["items"][0]["title"], "Inscrição - Cup do Bairro")
+        self.assertEqual(body["items"][0]["unit_price"], 42.8)
+        self.assertEqual(body["items"][0]["currency_id"], "BRL")
+        self.assertEqual(body["marketplace_fee"], 2.8)
+        self.assertEqual(body["external_reference"], "ref-2")
+        self.assertTrue(body["expires"])
+        self.assertEqual(body["expiration_date_to"], "2026-10-26T12:15:00.000-03:00")
+        self.assertEqual(
+            body["notification_url"],
+            "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
+        )
+        self.assertEqual(body["back_urls"]["success"], BACK_URL)
+        self.assertIn("timeout", kwargs)
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_create_registration_preference_offers_pix_and_cards(self, mock_post, _token):
+        """Boleto and ATM clear in days, longer than the hold, so they are left out"""
+        mock_post.return_value = _response(201, PREFERENCE)
+
+        self._create_registration()
+
+        _, kwargs = mock_post.call_args
+        excluded = kwargs["json"]["payment_methods"]["excluded_payment_types"]
+        self.assertEqual({item["id"] for item in excluded}, {"ticket", "atm"})
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_create_registration_preference_raises_on_error(self, mock_post, _token):
+        """A refused preference surfaces as a requests error"""
+        mock_post.return_value = _response(400, {"message": "invalid"})
+
+        with self.assertRaises(requests.HTTPError):
+            self._create_registration()
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_get_payment_with_the_token_of_a_store(self, mock_get, _token):
+        """A store payment is read with the token of the store"""
+        mock_get.return_value = _response(200, {"id": 123})
+
+        MercadoPagoClient().get_payment(payment_id="123", access_token="STORE-token")
+
+        _, kwargs = mock_get.call_args
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer STORE-token")
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_refund_payment_sends_the_idempotency_key(self, mock_post, _token):
+        """A whole refund, with the token of the store and the idempotency key"""
+        mock_post.return_value = _response(201, {"id": 9, "status": "approved"})
+
+        result = MercadoPagoClient().refund_payment(
+            access_token="STORE-token", payment_id="123", idempotency_key="ref-2"
+        )
+
+        self.assertEqual(result, {"id": 9, "status": "approved"})
+        args, kwargs = mock_post.call_args
+        self.assertEqual(args[0], "https://api.mercadopago.com/v1/payments/123/refunds")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer STORE-token")
+        self.assertEqual(kwargs["headers"]["X-Idempotency-Key"], "ref-2")
+        self.assertEqual(kwargs["json"], {})
+        self.assertIn("timeout", kwargs)
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_refund_payment_raises_on_error(self, mock_post, _token):
+        """A refused refund, such as a store with no balance, surfaces as an error"""
+        mock_post.return_value = _response(400, {"message": "insufficient balance"})
+
+        with self.assertRaises(requests.HTTPError):
+            MercadoPagoClient().refund_payment(
+                access_token="STORE-token", payment_id="123", idempotency_key="ref-2"
+            )
+
+    @patch("infrastructure.clients.mercado_pago_client.ApiConfig")
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_exchange_code_sends_the_application_credentials(self, mock_post, config, _token):
+        """The code is traded with the client id, the secret and the redirect uri"""
+        config.mercado_pago_client_id.return_value = "client-1"
+        config.mercado_pago_client_secret.return_value = "secret-1"
+        config.mercado_pago_oauth_redirect_url.return_value = "https://api.test/callback"
+        mock_post.return_value = _response(200, TOKENS)
+
+        self.assertEqual(MercadoPagoClient().exchange_code(code="TG-code"), TOKENS)
+
+        args, kwargs = mock_post.call_args
+        self.assertEqual(args[0], "https://api.mercadopago.com/oauth/token")
+        self.assertEqual(
+            kwargs["json"],
+            {
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "grant_type": "authorization_code",
+                "code": "TG-code",
+                "redirect_uri": "https://api.test/callback",
+            },
+        )
+        self.assertNotIn("Authorization", kwargs["headers"])
+        self.assertIn("timeout", kwargs)
+
+    @patch("infrastructure.clients.mercado_pago_client.ApiConfig")
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_refresh_token_sends_the_refresh_grant(self, mock_post, config, _token):
+        """The renewal sends the refresh token with the application credentials"""
+        config.mercado_pago_client_id.return_value = "client-1"
+        config.mercado_pago_client_secret.return_value = "secret-1"
+        mock_post.return_value = _response(200, TOKENS)
+
+        MercadoPagoClient().refresh_token(refresh_token="TG-refresh")
+
+        _, kwargs = mock_post.call_args
+        self.assertEqual(
+            kwargs["json"],
+            {
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "grant_type": "refresh_token",
+                "refresh_token": "TG-refresh",
+            },
+        )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_exchange_code_raises_on_error(self, mock_post, _token):
+        """A refused code surfaces as a requests error"""
+        mock_post.return_value = _response(400, {"error": "invalid_grant"})
+
+        with self.assertRaises(requests.HTTPError):
+            MercadoPagoClient().exchange_code(code="bad")
