@@ -14,8 +14,8 @@ from application.domain.models.card_legality import MagicCard, PokemonPrinting, 
 from infrastructure.clients.card_image_client import USER_AGENT
 from infrastructure.clients.card_results import chunks
 from infrastructure.clients.scryfall_client import ScryfallClient
-from infrastructure.clients.tcgdex_client import LEGALITY_BATCH, TcgdexClient
-from infrastructure.clients.ygoprodeck_client import BANLIST_BATCH, YgoprodeckClient
+from infrastructure.clients.tcgdex_client import TcgdexClient
+from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
 
 SESSION = "infrastructure.clients.tcgdex_client._SESSION"
 SCRYFALL_POST = "infrastructure.clients.scryfall_client.requests.post"
@@ -110,14 +110,19 @@ class TestTcgdexLegality(TestCase):
 
     @patch(SESSION)
     def test_get_printings_splits_a_long_list_in_requests(self, session):
-        """More ids than the batch go in more requests, and nothing is lost"""
+        """Fifty-one ids go in two requests, fifty and one; fifty go in one"""
         session.post.return_value = _response(200, {"data": {}})
 
-        TcgdexClient().get_printings([f"x-{n}" for n in range(LEGALITY_BATCH + 1)])
+        TcgdexClient().get_printings([f"x-{n}" for n in range(51)])
 
         queries = [call.kwargs["json"]["query"] for call in session.post.call_args_list]
         sizes = [query.count(": card(id:") for query in queries]
-        self.assertEqual(sizes, [LEGALITY_BATCH, 1])
+        self.assertEqual(sizes, [50, 1])
+
+        session.post.reset_mock()
+        TcgdexClient().get_printings([f"x-{n}" for n in range(50)])
+
+        self.assertEqual(session.post.call_count, 1)
 
     @patch(SESSION)
     def test_get_printings_without_ids_asks_nothing(self, session):
@@ -178,12 +183,17 @@ class TestTcgdexLegality(TestCase):
         """More names than the batch go in more requests"""
         session.post.return_value = _response(200, {"data": {}})
 
-        TcgdexClient().get_legal_names([f"Card {n}" for n in range(LEGALITY_BATCH + 1)], "standard")
+        TcgdexClient().get_legal_names([f"Card {n}" for n in range(51)], "standard")
 
         queries = [call.kwargs["json"]["query"] for call in session.post.call_args_list]
         sizes = [query.count(": cards(filters") for query in queries]
-        self.assertEqual(sizes, [LEGALITY_BATCH, 1])
+        self.assertEqual(sizes, [50, 1])
         self.assertTrue(all("legal { standard expanded }" in query for query in queries))
+
+        session.post.reset_mock()
+        TcgdexClient().get_legal_names([f"Card {n}" for n in range(50)], "standard")
+
+        self.assertEqual(session.post.call_count, 1)
 
 
 class TestScryfallLegality(TestCase):
@@ -327,10 +337,15 @@ class TestYgoprodeckBanlist(TestCase):
         """The ids of the address are 50 at most"""
         get.return_value = _response(200, {"data": []})
 
-        YgoprodeckClient().get_banlist([str(n) for n in range(BANLIST_BATCH + 1)])
+        YgoprodeckClient().get_banlist([str(n) for n in range(51)])
 
         sizes = [len(call.kwargs["params"]["id"].split(",")) for call in get.call_args_list]
-        self.assertEqual(sizes, [BANLIST_BATCH, 1])
+        self.assertEqual(sizes, [50, 1])
+
+        get.reset_mock()
+        YgoprodeckClient().get_banlist([str(n) for n in range(50)])
+
+        self.assertEqual(get.call_count, 1)
 
     @patch(YGO_GET)
     def test_when_the_api_fails(self, get):
