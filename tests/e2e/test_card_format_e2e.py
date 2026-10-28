@@ -17,6 +17,8 @@ import unittest
 
 from fastapi.testclient import TestClient
 
+from application.domain.enums.card_game import CardGame
+from application.services.card_images_service import CardImagesService
 from main import app
 from utils.sql_db_utils import DbUtils
 
@@ -312,7 +314,8 @@ class TestDecklistFormatE2E(E2ETestCase):
         ).json()
 
     def _without_cache_row(self, game: str, api_id: str) -> None:
-        """Take a card out of the card cache for this test, and put it back after.
+        """Take a card out of the card cache and its picture off the disk for this
+        test, and put them back after.
 
         Args:
             game (str): game of the card
@@ -337,6 +340,15 @@ class TestDecklistFormatE2E(E2ETestCase):
             connection.close()
 
         self.addCleanup(self._put_back_in_cache, game, api_id, saved, columns)
+
+        # The downloaded picture too: where a file is stored the answer carries our
+        # own address for it, whatever the cache says.
+        picture = CardImagesService().stored(CardGame(game), api_id)
+
+        if picture:
+            content = picture.read_bytes()
+            picture.unlink()
+            self.addCleanup(picture.write_bytes, content)
 
     @staticmethod
     def _put_back_in_cache(game: str, api_id: str, rows: list, columns: str) -> None:
