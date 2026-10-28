@@ -52,6 +52,23 @@ SIDE_CARD = {
 }
 
 
+def _shape(cards: list[dict]) -> list[tuple]:
+    """What a list is made of, apart from the name and the picture: those are the
+    server's (the card cache decides them, and the picture turns into our own
+    address once it is downloaded), so a test must not depend on them."""
+    return [(card["apiId"], card["section"], card["qty"]) for card in cards]
+
+
+def _summary(decklist: dict) -> tuple:
+    """A decklist answer without the pictures: registration, cards and dates."""
+    return (
+        decklist["registrationId"],
+        _shape(decklist["cards"]),
+        decklist["submittedAt"],
+        decklist["updatedAt"],
+    )
+
+
 class _ReleasingClient(TestClient):
     """A test client that lets go of the connections of each request.
 
@@ -142,7 +159,7 @@ class TestDecklistE2E(E2ETestCase):
 
         sent = self.client.post(self._url("/submit"), headers=self.player)
         self.assertEqual(sent.status_code, 200, sent.text)
-        self.assertEqual(sent.json()["cards"], [CARD])
+        self.assertEqual(_shape(sent.json()["cards"]), _shape([CARD]))
         self.assertIsNotNone(sent.json()["submittedAt"])
         self.assertEqual(self._status(), "confirmed")
 
@@ -181,14 +198,15 @@ class TestDecklistE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409, refused.text)
         self.assertEqual(refused.json()["resultData"]["reason"], "decklist_already_sent")
         self.assertEqual(
-            self.client.get(self._url(), headers=self.player).json(), first.json()
+            _summary(self.client.get(self._url(), headers=self.player).json()),
+            _summary(first.json()),
         )
 
         again = self.client.post(
             self._url("/submit"), json={"cards": [SIDE_CARD, CARD]}, headers=self.player
         )
         self.assertEqual(again.status_code, 200, again.text)
-        self.assertEqual(again.json()["cards"], [SIDE_CARD, CARD])
+        self.assertEqual(_shape(again.json()["cards"]), _shape([SIDE_CARD, CARD]))
         self.assertEqual(self._status(), "confirmed")
 
     def test_writes_refuse_after_the_deadline_and_the_read_does_not(self):
@@ -217,7 +235,7 @@ class TestDecklistE2E(E2ETestCase):
 
         read = self.client.get(self._url(), headers=self.player)
         self.assertEqual(read.status_code, 200, read.text)
-        self.assertEqual(read.json()["cards"], [CARD])
+        self.assertEqual(_shape(read.json()["cards"]), _shape([CARD]))
 
     def test_sending_a_small_main_deck_is_refused(self):
         """An empty list, only a side deck, or a Main one copy under the 60 of
@@ -253,9 +271,9 @@ class TestDecklistE2E(E2ETestCase):
 
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(late.status_code, 200, late.text)
-        self.assertEqual(late.json(), first.json())
+        self.assertEqual(_summary(late.json()), _summary(first.json()))
         stored = self.client.get(self._url(), headers=self.player).json()
-        self.assertEqual(stored["cards"], newer)
+        self.assertEqual(_shape(stored["cards"]), _shape(newer))
 
     def test_a_tournament_without_decklist_takes_none(self):
         """A confirmed player in a tournament that asks for no list gets 409"""
@@ -319,7 +337,7 @@ class TestDecklistE2E(E2ETestCase):
 
         read = self.client.get(self._organizer_url(owing["id"]), headers=self.organizer)
         self.assertEqual(read.status_code, 200, read.text)
-        self.assertEqual(read.json(), sent.json())
+        self.assertEqual(_summary(read.json()), _summary(sent.json()))
         self.assertEqual(self._listed_sent_at(owing["id"]), sent.json()["submittedAt"])
 
     def test_nobody_else_reads_the_list(self):
