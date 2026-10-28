@@ -59,6 +59,7 @@ MAX_IMPORT_BYTES = 20 * 1024
 IMPORT_TEXT_TOO_LONG_REASON = "import_text_too_long"
 MAX_IMPORT_ENTRIES = 200
 IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
+IMPORT_OVER_LIMIT_REASON = "import_over_limit"
 # The term column of the cache holds 60 characters; a longer name is searched
 # by its first 60, which still finds it, since the search is by "contains".
 MAX_TERM_LENGTH = 60
@@ -305,7 +306,9 @@ class CardsService:
                 (reason `import_bad_quantity`, details `line`); a section the
                 game has not (reason `section_not_in_game`, details `line` of
                 the first such card and `sections`); more than 200 distinct
-                entries (reason `import_too_many_cards`, details `limit`)
+                entries (reason `import_too_many_cards`, details `limit`); more
+                copies found in a section than the game takes (reason
+                `import_over_limit`, details `section`, `limit` and `count`)
             BadGatewayException: 502 `card_api_unavailable` when the API of the
                 game failed for a name never searched
         """
@@ -360,7 +363,35 @@ class CardsService:
 
             self._add(result.cards, positions, card, line)
 
+        self._require_within_limits(game, result.cards)
+
         return result
+
+    @staticmethod
+    def _require_within_limits(game: CardGame, cards: list[DecklistCard]) -> None:
+        """Refuse an import with more copies in a section than the game takes.
+
+        Args:
+            game (CardGame): game of the deck
+            cards (list[DecklistCard]): the cards found; what went to not_found
+                is not in it, so it does not count
+        Raises:
+            UnprocessableException: reason `import_over_limit`, details
+                `section`, `limit` and `count` of the first section over
+        """
+        rules = DECK_RULES[game]
+
+        for section in rules.sections:
+            limit = rules.maximum(section)
+            count = sum(card.qty for card in cards if card.section == section)
+
+            if limit is not None and count > limit:
+                raise UnprocessableException(
+                    f"The list has {count} cards in {section.value}; "
+                    f"a {game.value} deck takes at most {limit}.",
+                    reason=IMPORT_OVER_LIMIT_REASON,
+                    details={"section": section.value, "limit": limit, "count": count},
+                )
 
     @staticmethod
     def _require_import_sections(game: CardGame, lines: list[ImportLine]) -> None:

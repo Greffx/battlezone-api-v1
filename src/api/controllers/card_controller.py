@@ -71,7 +71,8 @@ def import_cards(body: CardImportRequest) -> CardImportResponse:
         UnprocessableException: 422 with `resultData.reason`, and
             `resultData.details.line` where a line is at fault:
             `import_text_too_long`, `import_bad_format`, `import_bad_quantity`,
-            `section_not_in_game` and `import_too_many_cards`
+            `section_not_in_game`, `import_too_many_cards` and
+            `import_over_limit` (details `section`, `limit`, `count`)
         BadGatewayException: 502 `card_api_unavailable` when the API of the
             game failed for a name never searched
     """
