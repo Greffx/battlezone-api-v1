@@ -24,6 +24,7 @@ from infrastructure.clients.tcgdex_client import TcgdexSet
 NOW = datetime(2026, 10, 27, 12)
 POKEMON = CardGame.POKEMON
 MAGIC = CardGame.MAGIC
+ONE_PIECE = CardGame.ONE_PIECE
 
 TWM = CardSet(game=POKEMON, code="TWM", api_set_id="sv06", name="Twilight Masquerade")
 FIRE = [("mee-002", "Fire Energy")]
@@ -569,3 +570,64 @@ class TestMagicPrintings(TestCase):
         )
         self.cards_repo.save_cards.assert_not_called()
         self.sets_repo.save.assert_not_called()
+
+
+class TestOnePiecePrintings(TestCase):
+    """One Piece: the card code is the printing"""
+
+    def setUp(self):
+        self.cards_repo = MagicMock()
+        self.optcg = MagicMock()
+        self.cards_repo.get.return_value = None
+        self.sut = CardPrintingsService(
+            self.cards_repo, MagicMock(), tcgdex=MagicMock(), scryfall=MagicMock(), optcg=self.optcg
+        )
+        patcher = patch(
+            "application.services.card_printings_service.datetime_utils.now", return_value=NOW
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.nami = _card(
+            "OP01-016", "Nami", game=ONE_PIECE, image="https://optcgapi.com/media/OP01-016.jpg"
+        )
+        self.code = Printing(name="", code="OP01-016", number="")
+
+    def test_the_code_is_asked_of_the_api_and_stored(self):
+        """The cache first (a miss), then optcgapi by the code; the card is stored"""
+        self.optcg.get_card.return_value = self.nami
+
+        self.assertEqual(self.sut.find(ONE_PIECE, self.code), self.nami)
+
+        self.cards_repo.get.assert_called_once_with(ONE_PIECE, "OP01-016")
+        self.optcg.get_card.assert_called_once_with("OP01-016")
+        self.cards_repo.save_cards.assert_called_once_with(ONE_PIECE, [self.nami], fetched_at=NOW)
+
+    def test_the_cache_comes_before_the_network(self):
+        """A code already stored calls no API and stores nothing"""
+        self.cards_repo.get.return_value = self.nami
+
+        self.assertEqual(self.sut.find(ONE_PIECE, self.code), self.nami)
+
+        self.optcg.get_card.assert_not_called()
+        self.cards_repo.save_cards.assert_not_called()
+
+    def test_the_name_of_the_line_is_not_asked(self):
+        """The code is the whole id: Zoro OP01-016 is still OP01-016"""
+        self.optcg.get_card.return_value = self.nami
+
+        found = self.sut.find(ONE_PIECE, Printing(name="Zoro", code="OP01-016", number=""))
+
+        self.assertEqual(found, self.nami)
+
+    def test_a_code_no_list_has_is_none_and_nothing_is_stored(self):
+        """None, so the name of the line is looked up"""
+        self.optcg.get_card.return_value = None
+
+        self.assertIsNone(self.sut.find(ONE_PIECE, self.code))
+        self.cards_repo.save_cards.assert_not_called()
+
+    def test_a_failed_api_is_none_so_the_name_path_runs(self):
+        """optcgapi down: no printing, no error"""
+        self.optcg.get_card.side_effect = requests.ConnectionError("down")
+
+        self.assertIsNone(self.sut.find(ONE_PIECE, self.code))

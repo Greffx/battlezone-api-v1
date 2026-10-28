@@ -62,7 +62,7 @@ class TestDeckRules(TestCase):
             {
                 CardGame.POKEMON: (60, None, None),
                 CardGame.YUGIOH: (60, 15, 15),
-                CardGame.ONE_PIECE: (51, None, None),
+                CardGame.ONE_PIECE: (50, None, None),
                 CardGame.MAGIC: (None, None, 15),
                 CardGame.LORCANA: (None, None, None),
                 CardGame.RIFTBOUND: (None, None, 8),
@@ -84,7 +84,10 @@ class TestCardFormats(TestCase):
     def test_the_formats_of_each_game_in_order(self):
         """The contract table; the first of each game is the default"""
         self.assertEqual(
-            {game: [card_format.value for card_format in formats] for game, formats in CARD_FORMATS.items()},
+            {
+                game: [card_format.value for card_format in formats]
+                for game, formats in CARD_FORMATS.items()
+            },
             {
                 CardGame.POKEMON: ["pokemon_standard", "pokemon_expanded"],
                 CardGame.MAGIC: [

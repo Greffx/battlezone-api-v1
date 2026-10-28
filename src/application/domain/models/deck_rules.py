@@ -85,7 +85,7 @@ DECK_RULES: dict[CardGame, DeckRules] = {
     # The 50 of the Main does not count the Leader, which the import sets apart.
     # shortcut: sending a list counts the Leader inside the Main (minimum 50), so a
     # Leader + 49 passes the send; split the Leader off the Main when the send learns it.
-    CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 51}),
+    CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 50}),
 }
 
 # The formats of cards of each game, the default one first.

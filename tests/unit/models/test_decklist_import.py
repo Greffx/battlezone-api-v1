@@ -12,6 +12,7 @@ from application.domain.models.card import Card
 from application.domain.models.decklist_import import (
     ImportFormatError,
     Printing,
+    optcg_printing_of,
     parse_import,
     printing_of,
     section_named,
@@ -574,3 +575,66 @@ class TestImportOfEmenda7(TestCase):
                     (ctx.exception.reason, ctx.exception.line, str(ctx.exception)),
                     ("import_bad_quantity", line, message),
                 )
+
+
+class TestOnePieceCodes(TestCase):
+    """The One Piece lists: OPTCGSim writes 1xOP01-001, other tools 4 OP01-025."""
+
+    def test_a_count_glued_to_the_code(self):
+        """1xOP01-001 and 4xOP01-016 are a count and a code, with or without a space"""
+        self.assertEqual(
+            _read("1xOP01-001\n4xOP01-016\n4x OP01-017\n4 x OP01-018\n4X OP01-019"),
+            [
+                (1, "OP01-001", 1, MAIN),
+                (2, "OP01-016", 4, MAIN),
+                (3, "OP01-017", 4, MAIN),
+                (4, "OP01-018", 4, MAIN),
+                (5, "OP01-019", 4, MAIN),
+            ],
+        )
+
+    def test_a_count_and_a_code_with_a_space_and_the_code_alone(self):
+        """4 OP01-025 is a count of the code; the code alone is one copy"""
+        self.assertEqual(
+            _read("4 OP01-025\nST01-001\nP-001\nEB01-001\nPRB01-001"),
+            [
+                (1, "OP01-025", 4, MAIN),
+                (2, "ST01-001", 1, MAIN),
+                (3, "P-001", 1, MAIN),
+                (4, "EB01-001", 1, MAIN),
+                (5, "PRB01-001", 1, MAIN),
+            ],
+        )
+
+    def test_a_name_starting_with_x_after_a_number_is_still_a_name(self):
+        """The glued form only reads a code: 4 X-Ray stays four of X-Ray."""
+        self.assertEqual(_read("4 X-Ray Vision"), [(1, "X-Ray Vision", 4, MAIN)])
+        self.assertEqual(_read("4xAlakazam"), [(1, "4xAlakazam", 1, MAIN)])
+
+    def test_the_count_of_the_glued_form_is_checked_like_any_other(self):
+        """0xOP01-001 and a count of more than 99 name their line"""
+        for text in ("0xOP01-001", "100xOP01-001"):
+            with self.subTest(text=text), self.assertRaises(ImportFormatError) as ctx:
+                parse_import(text)
+
+            self.assertEqual((ctx.exception.reason, ctx.exception.line), ("import_bad_quantity", 1))
+
+    def test_optcg_printing_of(self):
+        """The code alone has no name; a name before it is kept; no code is None"""
+        self.assertEqual(
+            optcg_printing_of("OP01-001"), Printing(name="", code="OP01-001", number="")
+        )
+        self.assertEqual(
+            optcg_printing_of("Nami OP01-016"), Printing(name="Nami", code="OP01-016", number="")
+        )
+        self.assertEqual(
+            optcg_printing_of("Monkey.D.Luffy ST01-001"),
+            Printing(name="Monkey.D.Luffy", code="ST01-001", number=""),
+        )
+        self.assertEqual(optcg_printing_of("P-001"), Printing(name="", code="P-001", number=""))
+
+    def test_optcg_printing_of_a_name_with_no_code(self):
+        """Names, Pokémon printings and near-codes are not One Piece codes"""
+        for name in ("Nami", "Dreepy TWM 128", "OP01-01", "op01-001", "OP01-0011", "Nami OP01"):
+            with self.subTest(name=name):
+                self.assertIsNone(optcg_printing_of(name))

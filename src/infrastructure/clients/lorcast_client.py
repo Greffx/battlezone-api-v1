@@ -2,6 +2,8 @@
 @module: lorcast client
 """
 
+import re
+
 import requests
 
 from application.domain.enums.card_game import CardGame
@@ -18,6 +20,11 @@ from infrastructure.clients.card_results import (
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 MIN_INTERVAL_SECONDS = 0.1
 _PACE = Pace(MIN_INTERVAL_SECONDS)
+
+
+# Lorcast reads "Elsa - Snow Queen" as a search for the character, a dash and
+# the subtitle, and finds nothing; "Elsa Snow Queen" finds the card.
+_DASH = re.compile(r"\s+-\s+")
 
 
 def _translate(card: dict) -> dict:
@@ -48,7 +55,7 @@ class LorcastClient:
         """Search Lorcana cards by name
 
         Args:
-            query (str): search term
+            query (str): search term; the "Name - Version" of an export works
         Returns:
             list[Card]: cards found
         Raises:
@@ -57,7 +64,7 @@ class LorcastClient:
         _PACE.wait()
         response = requests.get(
             self._base_url,
-            params={"q": query},
+            params={"q": _DASH.sub(" ", query)},
             headers=HEADERS,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )

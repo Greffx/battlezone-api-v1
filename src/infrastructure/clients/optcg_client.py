@@ -3,6 +3,8 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
+from urllib.parse import quote
 
 import requests
 
@@ -67,6 +69,52 @@ class OptcgClient:
         cards = to_cards(CardGame.ONE_PIECE, items, _translate)
 
         return list({card.api_id: card for card in cards}.values())
+
+    def get_card(self, code: str) -> Optional[Card]:
+        """One printing by its card code, in the list that has it
+
+        Args:
+            code (str): code of the card (`OP01-001`, `ST01-001`, `P-001`)
+        Returns:
+            Optional[Card]: the printing whose image id is the code; the first
+                one when the code only has other printings (a promo is `P-001_pr12`);
+                None when no list has the code
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        for catalog in CATALOGS:
+            items = self._get(f"{catalog}/card/{quote(code, safe="")}/")
+
+            if items:
+                exact = [item for item in items if item.get("card_image_id") == code]
+                cards = to_cards(CardGame.ONE_PIECE, exact or items, _translate)
+
+                return cards[0] if cards else None
+
+        return None
+
+    def _get(self, path: str) -> list:
+        """GET a path of the API, empty when it answers 404
+
+        Args:
+            path (str): path after the base address
+        Returns:
+            list: cards as the API sent them
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        _PACE.wait()
+        response = requests.get(
+            f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+
+        # No such code in that list answers 404, which is an answer and not an outage.
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return []
+
+        response.raise_for_status()
+
+        return response.json()
 
     def _search_catalog(self, catalog: str, query: str) -> list:
         """Search one of the three lists

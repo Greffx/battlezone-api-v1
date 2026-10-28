@@ -11,6 +11,7 @@ from application.domain.models.card import Card, fold
 from application.domain.models.card_set import CardSet
 from application.domain.models.decklist_import import Printing
 from infrastructure.clients.card_results import API_ERRORS, is_image_url
+from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.scryfall_client import ScryfallClient
 from infrastructure.clients.tcgdex_client import TcgdexClient, TcgdexSet
 from infrastructure.repositories.card_sets_repository import CardSetsRepository
@@ -98,7 +99,8 @@ class CardPrintingsService:
     """Card printings service class
 
     The exact printing a line of an export names by the code of its edition
-    and its number. The cards found go to the card cache. On Pokémon the
+    and its number, or by its card code on One Piece. The cards found go to
+    the card cache. On Pokémon the
     cache is read before any API: a printing already there calls nothing.
     Magic asks Scryfall on every line (the cache is not read by set and
     number). The database is used only from the thread of the caller; the
@@ -112,11 +114,13 @@ class CardPrintingsService:
         *,
         tcgdex: Optional[TcgdexClient] = None,
         scryfall: Optional[ScryfallClient] = None,
+        optcg: Optional[OptcgClient] = None,
     ):
         self._cards_repo = cards_repo or CardsRepository()
         self._sets_repo = sets_repo or CardSetsRepository()
         self._tcgdex = tcgdex or TcgdexClient()
         self._scryfall = scryfall or ScryfallClient()
+        self._optcg = optcg or OptcgClient()
         # Within one service, the list of editions is read once.
         self._tcgdex_set_ids: Optional[list[str]] = None
 
@@ -137,6 +141,9 @@ class CardPrintingsService:
 
             if game == CardGame.MAGIC:
                 return self._magic(printing)
+
+            if game == CardGame.ONE_PIECE:
+                return self._one_piece(printing)
         except API_ERRORS as exc:
             # The name path is still there: a printing never found is a line
             # looked up by its name, not an error.
@@ -302,6 +309,18 @@ class CardPrintingsService:
         )
 
         return self._store(CardGame.MAGIC, card)
+
+    # --- One Piece --------------------------------------------------------
+
+    def _one_piece(self, printing: Printing) -> Optional[Card]:
+        """A One Piece printing by its card code: the cache, else optcgapi.com,
+        stored. The code is the whole id, so the name of the line is not asked."""
+        cached = self._cards_repo.get(CardGame.ONE_PIECE, printing.code)
+
+        if cached:
+            return cached
+
+        return self._store(CardGame.ONE_PIECE, self._optcg.get_card(printing.code))
 
     # --- shared -------------------------------------------------------------
 
