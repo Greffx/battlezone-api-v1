@@ -378,8 +378,9 @@ LOCK_TOURNAMENT = """
 """
 
 # The same question (and the same answer, which is why the two statements change
-# together), asked under LOCK_TOURNAMENT by the edit that changes the card format. The send takes that very lock, so a list cannot be sent between
-# this answer and the write that follows it.
+# together), asked under LOCK_TOURNAMENT by the edit that changes the card
+# format. The send takes that very lock, so a list cannot be sent between this
+# answer and the write that follows it.
 HAS_SUBMITTED_DECKLIST = """
     SELECT EXISTS (
         SELECT 1
