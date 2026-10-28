@@ -593,6 +593,25 @@ class TestOnePieceCodes(TestCase):
             ],
         )
 
+    def test_a_count_glued_to_the_code_of_every_kind_of_set(self):
+        """Starter decks (ST), extra boosters (EB), premium boosters (PRB: three
+        letters) and promos (P: no digits) are codes too"""
+        self.assertEqual(
+            _read("1xST01-001\n3xEB01-001\n2xPRB01-001\n4xP-001"),
+            [
+                (1, "ST01-001", 1, MAIN),
+                (2, "EB01-001", 3, MAIN),
+                (3, "PRB01-001", 2, MAIN),
+                (4, "P-001", 4, MAIN),
+            ],
+        )
+
+    def test_the_x_of_the_glued_count_is_either_case_and_not_optional(self):
+        """2XOP01-001 is a count; digits glued to the code with no x are a name,
+        as 4Alakazam is"""
+        self.assertEqual(_read("2XOP01-001"), [(1, "OP01-001", 2, MAIN)])
+        self.assertEqual(_read("4OP01-016"), [(1, "4OP01-016", 1, MAIN)])
+
     def test_a_count_and_a_code_with_a_space_and_the_code_alone(self):
         """4 OP01-025 is a count of the code; the code alone is one copy"""
         self.assertEqual(

@@ -121,6 +121,25 @@ class TestDecklistFormatService(TestCase):
 
         self.tcgdex.get_legal_names.assert_not_called()
 
+    def test_pokemon_expanded_asks_for_the_reprints_of_the_expanded_format(self):
+        """A trainer not legal in Expanded as printed is looked up by name in Expanded"""
+        self.tcgdex.get_printings.return_value = {
+            "x-1": PokemonPrinting(
+                api_id="x-1",
+                name="Old Item",
+                category="Trainer",
+                legal={"standard": False, "expanded": False},
+            )
+        }
+
+        refusal = self._refusal(
+            self._tournament(CardGame.POKEMON, CardFormat.POKEMON_EXPANDED),
+            [_card("x-1", "Old Item")],
+        )
+
+        self.tcgdex.get_legal_names.assert_called_once_with(["Old Item"], "expanded")
+        self.assertEqual(refusal.details["format"], "pokemon_expanded")
+
     def test_pokemon_expanded_asks_for_the_expanded_flag(self):
         """The format picks the flag: the same Pikachu passes in Expanded"""
         self.tcgdex.get_printings.return_value = {
@@ -145,6 +164,9 @@ class TestDecklistFormatService(TestCase):
         )
 
         self.assertEqual([card["apiId"] for card in refusal.details["cards"]], ["a-1", "b-1"])
+        self.assertEqual(
+            str(refusal), "The list has 2 cards outside pokemon_standard."
+        )
 
     def test_magic_a_card_banned_in_the_format_is_refused(self):
         """Oko in Modern: banned, with the id and the name of the list"""

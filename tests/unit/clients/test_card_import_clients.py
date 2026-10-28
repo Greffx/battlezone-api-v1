@@ -61,6 +61,27 @@ class TestOptcgCardByCode(TestCase):
         self.assertEqual(get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
     @patch(OPTCG_GET)
+    def test_the_code_is_quoted_in_the_path(self, get):
+        """A slash or a dot in the code cannot become another path"""
+        get.return_value = _response(404)
+
+        OptcgClient().get_card("OP01/../x")
+
+        self.assertEqual(
+            get.call_args_list[0].args[0], "https://optcgapi.com/api/sets/card/OP01%2F..%2Fx/"
+        )
+
+    @patch(OPTCG_GET)
+    def test_every_call_by_code_keeps_the_pace(self, get):
+        """get_card waits for the pace before each list it asks"""
+        get.return_value = _response(404)
+
+        with patch("infrastructure.clients.optcg_client._PACE") as pace:
+            OptcgClient().get_card("OP99-999")
+
+        self.assertEqual(pace.wait.call_count, 3)
+
+    @patch(OPTCG_GET)
     def test_the_leader_keeps_its_type(self, get):
         """card_type Leader is what the import sets apart"""
         get.return_value = _response(200, [self._item("OP01-001", "Roronoa Zoro", "Leader")])
@@ -134,6 +155,7 @@ class TestLorcastDash(TestCase):
             ("Elsa", "Elsa"),
             ("Mickey-Mouse", "Mickey-Mouse"),
             ("Maleficent - Monstrous Dragon", "Maleficent Monstrous Dragon"),
+            ("A - B - C", "A B C"),
         ):
             with self.subTest(query=query):
                 LorcastClient().search(query)

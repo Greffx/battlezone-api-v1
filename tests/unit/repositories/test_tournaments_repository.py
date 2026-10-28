@@ -2,6 +2,7 @@
 @module: test_tournaments_repository
 """
 
+import re
 from datetime import datetime
 from unittest import TestCase
 
@@ -162,6 +163,17 @@ class TestTournamentsRepository(RepositoryTestCase):
                 self.assertEqual(executed.args[1]["card_format"], "pokemon_expanded")
                 self.assertIn("%(card_format)s", query)
                 self.assertIn("card_format", query)
+
+    def test_the_insert_has_one_value_for_each_column(self):
+        """The column list and the VALUES list of CREATE_TOURNAMENT are the same length,
+        and every placeholder is a parameter the repository sends"""
+        columns = CREATE_TOURNAMENT.split("(", 1)[1].split(")", 1)[0].split()
+        values = CREATE_TOURNAMENT.split("VALUES", 1)[1]
+        placeholders = re.findall(r"%\((\w+)\)s", values)
+
+        self.assertEqual(len(columns), len(placeholders))
+        self.assertEqual([column.rstrip(",") for column in columns], placeholders[:-1] + ["status"])
+        self.assertIn("card_format", placeholders)
 
     def test_every_read_selects_the_card_format(self):
         """The shared column list is what the listing, the detail and the organizer read"""

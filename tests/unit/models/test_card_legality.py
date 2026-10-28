@@ -127,6 +127,17 @@ class TestPokemon(TestCase):
             [OutOfFormatCard(api_id="svp-101", name="Pikachu", reason="regulation_mark", mark="G")],
         )
 
+    def test_the_refusal_names_the_card_as_the_deck_shows_it(self):
+        """The deck may show the Portuguese name: the answer keeps it, not the English one"""
+        refused = pokemon_out_of_format(
+            [_card("svp-101", "Pikachu (promo)")],
+            self._printings(self.PIKACHU_G),
+            set(),
+            STANDARD,
+        )
+
+        self.assertEqual(refused[0].name, "Pikachu (promo)")
+
     def test_the_same_pokemon_is_legal_in_expanded(self):
         """legal.expanded is True for the printing"""
         self.assertEqual(

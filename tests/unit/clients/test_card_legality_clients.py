@@ -104,7 +104,8 @@ class TestTcgdexLegality(TestCase):
         query = session.post.call_args.kwargs["json"]["query"]
         self.assertIn('c0: card(id: "svp-101")', query)
         self.assertIn('c2: card(id: "mee-002")', query)
-        self.assertIn("regulationMark", query)
+        for field in ("regulationMark", "energyType", "category", "legal { standard expanded }"):
+            self.assertIn(field, query)
         self.assertEqual(session.post.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
     @patch(SESSION)
@@ -114,7 +115,9 @@ class TestTcgdexLegality(TestCase):
 
         TcgdexClient().get_printings([f"x-{n}" for n in range(LEGALITY_BATCH + 1)])
 
-        self.assertEqual(session.post.call_count, 2)
+        queries = [call.kwargs["json"]["query"] for call in session.post.call_args_list]
+        sizes = [query.count(": card(id:") for query in queries]
+        self.assertEqual(sizes, [LEGALITY_BATCH, 1])
 
     @patch(SESSION)
     def test_get_printings_without_ids_asks_nothing(self, session):
@@ -177,7 +180,10 @@ class TestTcgdexLegality(TestCase):
 
         TcgdexClient().get_legal_names([f"Card {n}" for n in range(LEGALITY_BATCH + 1)], "standard")
 
-        self.assertEqual(session.post.call_count, 2)
+        queries = [call.kwargs["json"]["query"] for call in session.post.call_args_list]
+        sizes = [query.count(": cards(filters") for query in queries]
+        self.assertEqual(sizes, [LEGALITY_BATCH, 1])
+        self.assertTrue(all("legal { standard expanded }" in query for query in queries))
 
 
 class TestScryfallLegality(TestCase):
@@ -190,7 +196,12 @@ class TestScryfallLegality(TestCase):
             200,
             {
                 "data": [
-                    {"id": OKO, "name": "Oko, Thief of Crowns", "legalities": {"modern": "banned"}},
+                    {
+                        "id": OKO,
+                        "name": "Oko, Thief of Crowns",
+                        "printed_name": "Oko, Ladrao de Coroas",
+                        "legalities": {"modern": "banned"},
+                    },
                     {
                         "id": LIGHTNING_BOLT,
                         "name": "Lightning Bolt",
@@ -227,7 +238,7 @@ class TestScryfallLegality(TestCase):
         and the card reads as unknown; a list of only such ids asks nothing"""
         post.return_value = _response(200, {"data": []})
 
-        not_ids = ["89631139", "11111111-2222-4444-4444-555555555555"]
+        not_ids = ["89631139", "11111111-2222-4444-4444-555555555555", f"x{OKO}", f"{OKO}x"]
 
         self.assertEqual(ScryfallClient().get_legalities(not_ids), {})
         post.assert_not_called()
@@ -247,6 +258,17 @@ class TestScryfallLegality(TestCase):
         self.assertEqual(
             [len(call.kwargs["json"]["identifiers"]) for call in post.call_args_list], [75, 1]
         )
+
+    @patch(SCRYFALL_POST)
+    def test_every_request_keeps_the_pace(self, post):
+        """Each batch waits for the pace of Scryfall"""
+        post.return_value = _response(200, {"data": []})
+        ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(76)]
+
+        with patch("infrastructure.clients.scryfall_client._PACE") as pace:
+            ScryfallClient().get_legalities(ids)
+
+        self.assertEqual(pace.wait.call_count, 2)
 
     @patch(SCRYFALL_POST)
     def test_when_the_api_fails(self, post):
@@ -307,7 +329,8 @@ class TestYgoprodeckBanlist(TestCase):
 
         YgoprodeckClient().get_banlist([str(n) for n in range(BANLIST_BATCH + 1)])
 
-        self.assertEqual(get.call_count, 2)
+        sizes = [len(call.kwargs["params"]["id"].split(",")) for call in get.call_args_list]
+        self.assertEqual(sizes, [BANLIST_BATCH, 1])
 
     @patch(YGO_GET)
     def test_when_the_api_fails(self, get):

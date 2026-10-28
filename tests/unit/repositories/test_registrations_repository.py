@@ -20,6 +20,7 @@ from infrastructure.db.queries.registration_queries import (
     COUNT_OCCUPIED_SEATS,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LOCK_REGISTRATION,
@@ -744,3 +745,13 @@ class TestBatchCheckInRepository(RepositoryTestCase):
         """Nothing to read, and no query to send"""
         self.assertEqual(self.sut.list_by_ids(tournament_id=30, registration_ids=[]), [])
         self._cursor_mock.execute.assert_not_called()
+
+
+class TestRegistrationQueriesCarryTheFormat(TestCase):
+    """The summary of the tournament in Minhas inscricoes and in the public history"""
+
+    def test_both_lists_select_the_card_format_of_the_tournament(self):
+        """The column the repository reads as tournament_card_format"""
+        for query in (LIST_REGISTRATIONS_BY_PLAYER, LIST_PLAYED_REGISTRATIONS_BY_PLAYER):
+            with self.subTest(query=query[:50]):
+                self.assertIn("t.card_format AS tournament_card_format", query)
