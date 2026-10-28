@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import TestCase
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.deck_rules import default_card_format
 
 MIGRATIONS = Path(__file__).resolve().parents[3] / "src/infrastructure/db/migrations"
@@ -86,4 +87,45 @@ class TestLorcanaDashTermsChangelog(TestCase):
 
     def test_its_rollback_is_empty_because_it_only_forgets_cache(self):
         """A cache term asked again comes back by itself: nothing to restore"""
+        self.assertIn("<rollback/>", self.xml)
+
+
+class TestStaleSentDecklistsChangelog(TestCase):
+    """changeSet 046, in the file of the decklist"""
+
+    def setUp(self):
+        self.text = (MIGRATIONS / "changelogs/023-decklist.xml").read_text(encoding="utf-8")
+        self.xml = self.text[self.text.index('<changeSet id="046-delete-stale-sent-decklists"') :]
+
+    def _statuses(self) -> set[str]:
+        """The statuses the changeSet deletes the sent lists of."""
+        listed = re.search(r"status IN \(([^)]*)\)", self.xml)[1]
+
+        return {part.strip(" '") for part in listed.split(",")}
+
+    def test_it_follows_045_in_the_global_sequence(self):
+        """036 creates the table, 046 is the next free number after the cache cleaning"""
+        self.assertEqual(re.findall(r'<changeSet id="(\d+)-', self.text), ["036", "046"])
+
+    def test_it_deletes_only_sent_lists_of_the_registrations_that_owe_or_wait(self):
+        """A send date filled, and a registration in one of the four statuses of the
+        real enum; nothing else"""
+        self.assertIn('<delete tableName="decklist">', self.xml)
+        self.assertIn("submitted_at IS NOT NULL", self.xml)
+        self.assertEqual(
+            sorted(self._statuses()),
+            ["awaiting_payment", "held", "requires_decklist", "waitlisted"],
+        )
+        self.assertEqual(self.xml.count("<delete "), 1)
+
+    def test_the_statuses_are_real_and_leave_out_the_ones_that_may_hold_a_send(self):
+        """They exist in RegistrationStatus; confirmed, checked_in and cancelled, where a
+        sent list is legitimate, are not among them"""
+        statuses = self._statuses()
+
+        self.assertLessEqual(statuses, {status.value for status in RegistrationStatus})
+        self.assertFalse(statuses & {"confirmed", "checked_in", "cancelled"})
+
+    def test_its_rollback_is_empty_because_the_data_is_gone(self):
+        """The player fills the list in again: nothing to restore"""
         self.assertIn("<rollback/>", self.xml)
