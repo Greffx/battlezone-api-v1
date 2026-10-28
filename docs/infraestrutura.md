@@ -234,6 +234,18 @@ Fail-safe: se o MIGRATION falhar, o DEPLOY não roda (a API não reinicia com sc
 
 ---
 
+### Variáveis do pagamento (BP-53)
+
+O gateway passou a ser o Mercado Pago. No ambiente da API (o `.env` lido pelo serviço `fastapi`
+na EC2), troque `ABACATE_PAY_KEY` por `MERCADO_PAGO_ACCESS_TOKEN` e `MERCADO_PAGO_WEBHOOK_SECRET`.
+O webhook a cadastrar no painel do Mercado Pago é `https://<domínio da API>/webhooks/mercadopago`,
+evento **Pagamentos**. Detalhes em [organizador-e-empresa.md](organizador-e-empresa.md#33-pagamento-do-plano).
+
+O webhook só funciona com a API acessível pela internet: sem Elastic IP e sem HTTPS (seção 9), a
+URL cadastrada quebra a cada troca de IP.
+
+---
+
 ## 9. Domínio & HTTPS (pendente)
 
 - Domínio: **`battlezone.net.br`** (registro.br, DNS do próprio registro.br).

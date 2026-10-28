@@ -60,9 +60,27 @@ class ApiConfig:
         return os.getenv("EMAIL_SENDER", "onboarding@resend.dev")
 
     @classmethod
-    def abacate_pay_key(cls):
-        """AbatePay key"""
-        return os.getenv("ABACATE_PAY_KEY")
+    def mercado_pago_access_token(cls) -> str:
+        """Mercado Pago access token"""
+        return os.getenv("MERCADO_PAGO_ACCESS_TOKEN")
+
+    @classmethod
+    def mercado_pago_webhook_secret(cls) -> str:
+        """Secret the Mercado Pago webhook notifications are signed with"""
+        return os.getenv("MERCADO_PAGO_WEBHOOK_SECRET")
+
+    @classmethod
+    def mercado_pago_notification_url(cls) -> str:
+        """Public url of the Mercado Pago webhook.
+
+        Optional: without it the gateway notifies the url set on its panel.
+        """
+        return os.getenv("MERCADO_PAGO_NOTIFICATION_URL")
+
+    @classmethod
+    def checkout_return_url(cls) -> str:
+        """Page of the web app the buyer returns to after the checkout"""
+        return os.getenv("CHECKOUT_RETURN_URL", f"{cls.app_link()}/planos")
 
     @classmethod
     def media_dir(cls):
