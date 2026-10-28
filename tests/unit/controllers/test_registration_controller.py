@@ -3,7 +3,7 @@
 """
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from fastapi import BackgroundTasks
 from api.validation.user_auth import get_current_user
@@ -19,6 +19,7 @@ from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     ForbiddenException,
     NotFoundException,
+    UnprocessableException,
 )
 
 from tests.helpers import service_mock
@@ -363,18 +364,25 @@ class TestRegistrationController(ApiTestCase):
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_submit_my_decklist_refusals_carry_their_reason(self, mock_service_cls):
-        """The deadline and the empty main deck reach the screen as 409 with a reason"""
-        for reason in ("decklist_closed", "decklist_empty"):
+        """The deadline and the small Main reach the screen as 409 with a reason,
+        and the small Main with the numbers the sentence needs"""
+        for reason, details in (
+            ("decklist_closed", None),
+            ("decklist_too_small", {"minimum": 60, "current": 52}),
+        ):
             with self.subTest(reason=reason):
                 service_mock(
                     mock_service_cls,
-                    submit_my_decklist=ConflictException("Refused.", reason=reason),
+                    submit_my_decklist=ConflictException(
+                        "Refused.", reason=reason, details=details
+                    ),
                 )
 
                 response = self.client.post(f"{DECKLIST_URL}/submit")
 
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["resultData"]["reason"], reason)
+                self.assertEqual(response.json()["resultData"].get("details"), details)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_success(self, mock_service_cls):
@@ -385,7 +393,11 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         mock_service.save_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=[CARD]
+            LOGGED_USER, tournament_id=30, cards=[CARD], saved_at=None, tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.save_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -393,7 +405,7 @@ class TestRegistrationController(ApiTestCase):
         """Each card is checked at the boundary: 422 and the service is never built"""
         broken = {
             "qty below 1": {**CARD_BODY, "qty": 0},
-            "qty above 3": {**CARD_BODY, "qty": 4},
+            "qty above 99": {**CARD_BODY, "qty": 100},
             "unknown section": {**CARD_BODY, "section": "deck"},
             "no apiId": {k: v for k, v in CARD_BODY.items() if k != "apiId"},
             "empty name": {**CARD_BODY, "name": ""},
@@ -404,6 +416,8 @@ class TestRegistrationController(ApiTestCase):
             "empty imageUrl": {**CARD_BODY, "imageUrl": ""},
             "bare scheme imageUrl": {**CARD_BODY, "imageUrl": "https://"},
             "spaced imageUrl": {**CARD_BODY, "imageUrl": " https://images.ygoprodeck.com/a.jpg"},
+            "NUL in the name": {**CARD_BODY, "name": "Blue\u0000Eyes"},
+            "control in the apiId": {**CARD_BODY, "apiId": "8963\u001b1139"},
         }
 
         for case, card in broken.items():
@@ -413,7 +427,110 @@ class TestRegistrationController(ApiTestCase):
                 self.assertEqual(response.status_code, 422)
 
         self.assertEqual(self.client.put(DECKLIST_URL, json={}).status_code, 422)
+        # A lone surrogate, as a client escapes it in the JSON.
+        surrogate = self.client.put(
+            DECKLIST_URL,
+            content=(
+                b'{"cards": [{"apiId": "1", "name": "Blue\\ud800Eyes", '
+                b'"imageUrl": "https://a.com/a.jpg", "section": "main", "qty": 1}]}'
+            ),
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(surrogate.status_code, 422, surrogate.text)
         mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_hands_saved_at_over(self, mock_service_cls):
+        """savedAt, the browser clock of the change, reaches the service"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(
+            DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": 1761235200123}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            mock_service.save_my_decklist.call_args.kwargs["saved_at"], 1761235200123
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_refuses_a_bad_saved_at(self, mock_service_cls):
+        """A negative, non-integer or over 2^53 savedAt is a 422"""
+        for saved_at in (-1, "ontem", 1.5, 2**53 + 1):
+            with self.subTest(saved_at=saved_at):
+                response = self.client.put(
+                    DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": saved_at}
+                )
+                self.assertEqual(response.status_code, 422)
+
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_saved_at_up_to_2_53(self, mock_service_cls):
+        """2^53 itself is still a number the browser holds exactly"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(
+            DECKLIST_URL, json={"cards": [CARD_BODY], "savedAt": 2**53}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(mock_service.save_my_decklist.call_args.kwargs["saved_at"], 2**53)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_submit_ignores_saved_at(self, mock_service_cls):
+        """The send does not take savedAt"""
+        mock_service = service_mock(mock_service_cls, submit_my_decklist=_decklist())
+
+        self.client.post(
+            f"{DECKLIST_URL}/submit", json={"cards": [CARD_BODY], "savedAt": 200}
+        )
+
+        self.assertNotIn("saved_at", mock_service.submit_my_decklist.call_args.kwargs)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_up_to_99_copies(self, mock_service_cls):
+        """There is no limit of 3 any more: 4 and 99 copies go through"""
+        mock_service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        for qty in (4, 99):
+            with self.subTest(qty=qty):
+                response = self.client.put(
+                    DECKLIST_URL, json={"cards": [{**CARD_BODY, "qty": qty}]}
+                )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                sent = mock_service.save_my_decklist.call_args.kwargs["cards"]
+                self.assertEqual(sent[0].qty, qty)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_decklist_in_a_section_the_game_has_not(self, mock_service_cls):
+        """The refusal of the service for a foreign section answers 422, on the
+        save and on the send"""
+        refusal = UnprocessableException("A magic deck has no extra section.")
+        service_mock(mock_service_cls, save_my_decklist=refusal, submit_my_decklist=refusal)
+
+        saved = self.client.put(DECKLIST_URL, json={"cards": [CARD_BODY]})
+        sent = self.client.post(f"{DECKLIST_URL}/submit", json={"cards": [CARD_BODY]})
+
+        self.assertEqual(saved.status_code, 422)
+        self.assertEqual(sent.status_code, 422)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_our_own_image_address(self, mock_service_cls):
+        """The address the list was answered with comes back and is accepted,
+        but only our address of that very card"""
+        service_mock(mock_service_cls, save_my_decklist=_decklist())
+        api_id = CARD_BODY["apiId"]
+        own = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{api_id}/image"}
+        other = {**CARD_BODY, "imageUrl": "/cards/yugioh/1/image"}
+        bare = {**CARD_BODY, "imageUrl": f"/cards/yugioh/{api_id}"}
+
+        self.assertEqual(self.client.put(DECKLIST_URL, json={"cards": [own]}).status_code, 200)
+        for card in (other, bare):
+            with self.subTest(image_url=card["imageUrl"]):
+                response = self.client.put(DECKLIST_URL, json={"cards": [card]})
+                self.assertEqual(response.status_code, 422)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_takes_an_https_image(self, mock_service_cls):
@@ -453,7 +570,11 @@ class TestRegistrationController(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["submittedAt"], "2099-09-02T10:00:00")
         mock_service.submit_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=[CARD]
+            LOGGED_USER, tournament_id=30, cards=[CARD], tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.submit_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -465,7 +586,11 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         mock_service.submit_my_decklist.assert_called_once_with(
-            LOGGED_USER, tournament_id=30, cards=None
+            LOGGED_USER, tournament_id=30, cards=None, tasks=ANY
+        )
+        # The queue FastAPI hands the route, so the downloads run after the response.
+        self.assertIsInstance(
+            mock_service.submit_my_decklist.call_args.kwargs["tasks"], BackgroundTasks
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")

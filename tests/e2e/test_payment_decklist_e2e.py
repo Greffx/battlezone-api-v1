@@ -234,9 +234,13 @@ class TestPaymentE2E(E2ETestCase):
 
     def test_a_decklist_owed_takes_a_seat_until_ten_minutes_before(self):
         """The seat of a list still owed is let go ten minutes before the start"""
-        self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
-        created = self._sign_up()
-        self.assertEqual(created["status"], "requires_decklist")
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        self._sign_up()
+        paid = self._pay()
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()["status"], "requires_decklist")
 
         reschedule(
             self.tournament_id,
@@ -336,6 +340,7 @@ class TestPaymentE2E(E2ETestCase):
 
     def test_a_free_tournament_confirms_at_once(self):
         """Nothing to pay and no list asked: the seat is confirmed on sign-up"""
+        self.require_free_tournament_slot()
         self.tournament_id = self.open_tournament(entryFee=0)
 
         created = self._sign_up()
@@ -413,6 +418,7 @@ class TestDecklistRefundE2E(E2ETestCase):
 
     def test_a_free_tournament_cancels_without_a_refund(self):
         """Nobody paid, so starting takes the seat back and credits nothing"""
+        self.require_free_tournament_slot()
         self.tournament_id = self.open_tournament(entryFee=0, requiresDecklist=True)
         owing = self._owing_player()
 

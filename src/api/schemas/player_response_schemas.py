@@ -110,6 +110,29 @@ class PlayerPointsEntryResponse(ApiModel):
     total: int = 0
 
 
+class PlayerMonthResponse(ApiModel):
+    """One month of the chart of a profile: what it paid, the total, the place.
+
+    `month` is "YYYY-MM". A month without a tournament is still here, with
+    `points` at zero and the position recounted.
+    """
+
+    month: str
+    points: int = 0
+    total: int = 0
+    position: int
+
+
+class PlayerMonthlyRankingResponse(ApiModel):
+    """The month-by-month standing: overall, and per game the player scored in.
+
+    The keys of `games` are the game values, the same ones `positions` uses.
+    """
+
+    all: list[PlayerMonthResponse] = []
+    games: dict[str, list[PlayerMonthResponse]] = {}
+
+
 class PlayerAchievementResponse(ApiModel):
     """One badge on a public profile.
 
@@ -160,6 +183,7 @@ class PlayerProfileResponse(ApiModel):
     tournaments_played: int = 0
     podiums: int = 0
     points_over_time: list[PlayerPointsEntryResponse] = []
+    monthly_ranking: PlayerMonthlyRankingResponse = PlayerMonthlyRankingResponse()
     achievements: list[PlayerAchievementResponse] = []
     history: list[PlayerHistoryEntryResponse] = []
 

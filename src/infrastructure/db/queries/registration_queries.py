@@ -111,6 +111,18 @@ _PLAYER_POSITION_SOURCE = """
         ON ranked.player_id = p.id
 """
 
+# When the list of each registration was sent, for the "Ver decklist" button
+# of the organizer: a LEFT JOIN, since most registrations have none, and only
+# the date, since the cards are read one registration at a time.
+_DECKLIST_SENT_COLUMN = """,
+
+        sent.submitted_at AS decklist_submitted_at"""
+
+_DECKLIST_SENT_SOURCE = """
+    LEFT JOIN decklist sent
+        ON sent.registration_id = r.id
+"""
+
 # Oldest first, because the queue is read in the order people joined it.
 #
 # `game` and `state` are the two optional filters of the ranking, riding in
@@ -120,8 +132,10 @@ _PLAYER_POSITION_SOURCE = """
 LIST_REGISTRATIONS_BY_TOURNAMENT = (
     _REGISTRATION_COLUMNS
     + _PLAYER_POSITION_COLUMN
+    + _DECKLIST_SENT_COLUMN
     + _REGISTRATION_SOURCE
     + _PLAYER_POSITION_SOURCE
+    + _DECKLIST_SENT_SOURCE
     + """
     WHERE r.tournament_id = %(tournament_id)s
       AND (%(status)s IS NULL OR r.status = %(status)s)
@@ -164,14 +178,35 @@ _TOURNAMENT_SUMMARY_SOURCE = """
         ON a.id = c.address_id
 """
 
+# Where the player left the decklist of each registration, so the card can
+# offer to pick it up again. A LEFT JOIN, because most registrations have no
+# list, and a count added up here instead of shipping every card of every list
+# to answer one number. The count runs over the copies (`qty`) of all sections.
+_DECKLIST_SUMMARY_COLUMNS = """,
+
+        d.id AS decklist_id,
+        d.updated_at AS decklist_updated_at,
+        d.submitted_at AS decklist_submitted_at,
+        (
+            SELECT COALESCE(SUM((card ->> 'qty')::int), 0)
+            FROM jsonb_array_elements(d.cards) AS card
+        ) AS decklist_card_count"""
+
+_DECKLIST_SUMMARY_SOURCE = """
+    LEFT JOIN decklist d
+        ON d.registration_id = r.id
+"""
+
 # Latest first, which is the reverse of the organizer list: a player opens the
 # screen to find what they just signed up for. Cancelled registrations stay in
 # it, because this is the history of the player and not a list of live seats.
 LIST_REGISTRATIONS_BY_PLAYER = (
     _REGISTRATION_COLUMNS
     + _TOURNAMENT_SUMMARY_COLUMNS
+    + _DECKLIST_SUMMARY_COLUMNS
     + _REGISTRATION_SOURCE
     + _TOURNAMENT_SUMMARY_SOURCE
+    + _DECKLIST_SUMMARY_SOURCE
     + """
     WHERE r.player_id = %(player_id)s
     ORDER BY r.registered_at DESC, r.id DESC

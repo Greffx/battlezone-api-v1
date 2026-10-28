@@ -9,6 +9,7 @@ exists to make that decision once and to give each test a clean slate.
 """
 
 import base64
+import gc
 import hashlib
 import hmac
 import os
@@ -20,6 +21,7 @@ from unittest.mock import patch
 
 import psycopg2
 from fastapi.testclient import TestClient
+from psycopg2 import errors
 from httpx import Response
 
 from application.domain.models.payment_account import PaymentAccount
@@ -28,6 +30,7 @@ from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.repositories.company_payment_accounts_repository import (
     CompanyPaymentAccountsRepository,
 )
+from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from main import app
 from utils import datetime_utils
 from utils.config import ApiConfig
@@ -292,6 +295,22 @@ def store_credit_balance(company_id: int, player_id: int) -> int:
         connection.close()
 
 
+def _has_table(cur, table: str) -> bool:
+    """Whether a table is in the database, asked on a cursor already open.
+
+    table_exists opens connections of its own; a purge must not need them.
+
+    Args:
+        cur: open cursor
+        table (str): table name, unqualified
+    Returns:
+        bool: True when the table is there
+    """
+    cur.execute("SELECT to_regclass(%(table)s) AS found", {"table": table})
+
+    return cur.fetchone()["found"] is not None
+
+
 def _purge_decklists(cur, tournament_id: int) -> None:
     """Delete the decklists of a tournament, which hold its registrations by a foreign key.
 
@@ -301,7 +320,7 @@ def _purge_decklists(cur, tournament_id: int) -> None:
         cur: open cursor of the purge
         tournament_id (int): tournament whose decklists go away
     """
-    if not table_exists("decklist"):
+    if not _has_table(cur, "decklist"):
         return
 
     cur.execute(
@@ -333,7 +352,7 @@ def _purge_notifications(cur, tournament_id: int) -> None:
     )
 
 
-def purge_tournament(tournament_id: int) -> None:
+def purge_tournament(tournament_id: int, *, connection=None) -> None:
     """Remove a tournament and everything hanging off it.
 
     The API only cancels a tournament, which is right for the product and
@@ -341,17 +360,28 @@ def purge_tournament(tournament_id: int) -> None:
     up with cancelled leftovers. Deleting straight through SQL keeps the
     database the way the test found it.
 
+    Every delete runs on one connection, and a failure raises: a purge that
+    could not connect leaves the tournament behind, and that has to be loud.
+
     Args:
         tournament_id (int): tournament created by the test
+        connection: connection to purge on, kept open; None opens one and
+            closes it. A suite that runs out of connections hands one it
+            opened before it started.
     """
-    # The movements go first: store_credit_entry points at the tournament, so
-    # a cashback row would hold the delete below with a foreign key.
-    purge_store_credit(tournament_id=tournament_id)
-
-    connection = DbUtils.connect()
+    owned = connection is None
+    connection = connection or DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
+            # The movements go first: store_credit_entry points at the
+            # tournament, so a cashback row would hold the deletes below.
+            if _has_table(cur, "store_credit_entry"):
+                cur.execute(
+                    "DELETE FROM store_credit_entry WHERE tournament_id = %(id)s",
+                    {"id": tournament_id},
+                )
+
             _purge_decklists(cur, tournament_id)
             _purge_notifications(cur, tournament_id)
             cur.execute(
@@ -370,8 +400,12 @@ def purge_tournament(tournament_id: int) -> None:
                 {"id": tournament_id},
             )
             connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
-        connection.close()
+        if owned:
+            connection.close()
 
 
 def purge_player_registrations(tournament_id: int) -> None:
@@ -999,6 +1033,63 @@ def disconnect_test_payment_account(company_id: int) -> None:
         connection.close()
 
 
+def seeded_organizer_plan() -> dict:
+    """Name and free tournament limit of the plan of the seeded organizer.
+
+    Returns:
+        dict: `name` and `free_tournament_limit`, None when unlimited
+    Raises:
+        unittest.SkipTest: the column of changeSet 037 is not there yet
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.name, p.free_tournament_limit
+                FROM subscription s
+                JOIN plan p ON p.id = s.plan_id
+                JOIN organizer o ON o.id = s.organizer_id
+                JOIN users u ON u.id = o.user_id
+                WHERE u.email = %(email)s
+                """,
+                {"email": ORGANIZER_EMAIL},
+            )
+
+            return cur.fetchone()
+    except errors.UndefinedColumn as exc:
+        raise unittest.SkipTest("changeSet 037 was not applied") from exc
+    finally:
+        connection.close()
+
+
+def free_tournament_slots_left(company_id: int) -> Optional[int]:
+    """Free tournaments the store can still create this month.
+
+    The seeded store is shared with whoever uses the development database, and
+    its real free tournaments of the month count too: no suite may assume a
+    slot is left.
+
+    Args:
+        company_id (int): store of the seeded organizer
+    Returns:
+        Optional[int]: slots left, None on a plan with no limit
+    Raises:
+        unittest.SkipTest: the column of changeSet 037 is not there yet
+    """
+    limit = seeded_organizer_plan()["free_tournament_limit"]
+
+    if limit is None:
+        return None
+
+    used = TournamentsRepository().count_free_by_company_in_month(
+        company_id=company_id, moment=datetime_utils.now()
+    )
+
+    return limit - used
+
+
 class FakeMercadoPago:
     """Stands in for the gateway, so no e2e suite ever calls Mercado Pago.
 
@@ -1162,6 +1253,10 @@ class E2ETestCase(TestCase):
     snapshots_players = False
 
     def setUp(self):
+        # shortcut: each request leaves its repositories' connections open until
+        # garbage collection, and a full run reached Postgres' 100 clients; drop
+        # this once the API closes its connections per request.
+        self.addCleanup(gc.collect)
         self.client = TestClient(app)
         self.organizer = auth_header(ORGANIZER_EMAIL)
         self.player = auth_header(PLAYER_EMAIL)
@@ -1287,6 +1382,20 @@ class E2ETestCase(TestCase):
         return open_tournament(
             self.client, self.organizer, self.company_id, **overrides
         )
+
+    def require_free_tournament_slot(self) -> None:
+        """Skip, with the reason, when the seeded store has no free tournament
+        left this month: for the tests where a free tournament is the point.
+
+        Raises:
+            unittest.SkipTest: the month is used up, or changeSet 037 is missing
+        """
+        left = free_tournament_slots_left(self.company_id)
+
+        if left is not None and left < 1:
+            raise unittest.SkipTest(
+                "the seeded store already used its free tournaments of the month"
+            )
 
     def seat_player(
         self, tournament_id: Optional[int] = None, headers: Optional[dict] = None

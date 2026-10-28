@@ -8,6 +8,8 @@ from api.schemas.player_response_schemas import (
     PlayerAchievementResponse,
     PlayerGamePositionResponse,
     PlayerHistoryEntryResponse,
+    PlayerMonthlyRankingResponse,
+    PlayerMonthResponse,
     PlayerPointsEntryResponse,
     PlayerProfileResponse,
     PlayerSearchResponse,
@@ -19,6 +21,8 @@ from api.schemas.player_response_schemas import (
 from application.domain.models.achievement import Achievement
 from application.domain.models.player_profile import (
     PlayerGamePosition,
+    PlayerMonthEntry,
+    PlayerMonthlyRanking,
     PlayerPointsEntry,
     PlayerProfile,
     PlayerSearchResult,
@@ -138,6 +142,44 @@ def _to_points_entry_response(entry: PlayerPointsEntry) -> PlayerPointsEntryResp
     )
 
 
+def _to_month_responses(entries: list[PlayerMonthEntry]) -> list[PlayerMonthResponse]:
+    """Map one series of the monthly ranking, oldest month first.
+
+    Args:
+        entries (list[PlayerMonthEntry]): months of one slice
+    Returns:
+        list[PlayerMonthResponse]: the same months as the API answers them
+    """
+    return [
+        PlayerMonthResponse(
+            month=entry.month,
+            points=entry.points,
+            total=entry.total,
+            position=entry.position,
+        )
+        for entry in entries
+    ]
+
+
+def _to_monthly_ranking_response(
+    ranking: PlayerMonthlyRanking,
+) -> PlayerMonthlyRankingResponse:
+    """Map the monthly ranking, keyed by game value like `positions`.
+
+    Args:
+        ranking (PlayerMonthlyRanking): the overall series and one per game
+    Returns:
+        PlayerMonthlyRankingResponse: the series as the API answers them
+    """
+    return PlayerMonthlyRankingResponse(
+        all=_to_month_responses(ranking.all),
+        games={
+            game.value: _to_month_responses(entries)
+            for game, entries in ranking.games.items()
+        },
+    )
+
+
 def _to_achievement_response(achievement: Achievement) -> PlayerAchievementResponse:
     """Map one badge of a profile.
 
@@ -186,6 +228,7 @@ def to_profile_response(profile: PlayerProfile) -> PlayerProfileResponse:
         points_over_time=[
             _to_points_entry_response(entry) for entry in profile.points_over_time
         ],
+        monthly_ranking=_to_monthly_ranking_response(profile.monthly_ranking),
         achievements=[
             _to_achievement_response(achievement)
             for achievement in profile.achievements

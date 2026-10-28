@@ -9,7 +9,7 @@
        tournaments lands in its own account and the platform keeps the
        service fee as the marketplace fee. One row per store: connecting
        again replaces it. The tokens are stored encrypted (Fernet). -->
-  <changeSet id="038-create-company-payment-account" author="Greff">
+  <changeSet id="044-create-company-payment-account" author="Greff">
     <createTable tableName="company_payment_account">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" nullable="false"/>
@@ -50,7 +50,7 @@
   <!-- What ties a registration to its payment: our reference, sent to the
        gateway as external_reference, the id of the approved payment, and the
        outcome of its refund ('refunded' or 'failed', null when none). -->
-  <changeSet id="039-add-registration-payment" author="Greff">
+  <changeSet id="045-add-registration-payment" author="Greff">
     <addColumn tableName="registration">
       <column name="payment_reference" type="VARCHAR(36)">
         <constraints unique="true" uniqueConstraintName="uq_registration_payment_reference"/>

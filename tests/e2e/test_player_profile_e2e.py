@@ -207,6 +207,7 @@ class TestPlayerProfileE2E(E2ETestCase):
             [
                 "achievements",
                 "history",
+                "monthlyRanking",
                 "name",
                 "playerId",
                 "podiums",

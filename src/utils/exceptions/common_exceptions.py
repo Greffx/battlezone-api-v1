@@ -21,6 +21,11 @@ class RepositoryException(CommonException):
     Repository Exception
     """
 
+class DuplicateRecordException(RepositoryException):
+    """
+    Duplicate Record Exception, raised when a write breaks a unique constraint
+    """
+
 class ProcessingError(CommonException):
     """Processing Error"""
 
@@ -111,13 +116,17 @@ class EmailNotVerifiedException(BaseApiException):
 class NotFoundException(BaseApiException):
     """
     NotFoundException class
+
+    `reason` tells apart the one 404 a screen acts on — a decklist that exists
+    but was not sent — from the plain "no such record".
     """
 
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
     ):
-        super().__init__(error_message, HTTPStatus.NOT_FOUND)
+        super().__init__(error_message, HTTPStatus.NOT_FOUND, reason)
 
 class ConflictException(BaseApiException):
     """
@@ -214,3 +223,34 @@ class ExternalServiceException(BaseApiException):
         error_message: str,
     ):
         super().__init__(error_message, HTTPStatus.SERVICE_UNAVAILABLE)
+
+
+class BadGatewayException(BaseApiException):
+    """
+    BadGatewayException class, raised when a third party API the answer
+    depends on failed or answered something unusable, and there is nothing
+    stored to answer with instead.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        reason: Optional[str] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_GATEWAY, reason)
+
+
+class UnprocessableException(BaseApiException):
+    """
+    UnprocessableException class, raised when the body is well formed but one
+    of its values breaks a rule that depends on stored data, such as a card in
+    a section the game of the tournament does not have.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        reason: Optional[str] = None,
+        details: Optional[dict] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.UNPROCESSABLE_ENTITY, reason, details)

@@ -64,6 +64,9 @@ class Registration(BaseModel):
     payment_reference: Optional[str] = None
     payment_id: Optional[str] = None
     refund_status: Optional[RefundStatus] = None
+    # When the decklist of this registration was sent, None while it was not.
+    # Only the reads that join the decklist fill it; the rest leave it None.
+    decklist_submitted_at: Optional[datetime] = None
 
     def occupies_seat(
         self, now: Optional[datetime] = None, *, starts_at: datetime

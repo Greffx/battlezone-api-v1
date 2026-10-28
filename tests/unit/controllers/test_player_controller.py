@@ -15,9 +15,12 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.achievement import Achievement
 from application.domain.models.address import Address
 from application.domain.models.company import Company
+from application.domain.models.decklist import DecklistSummary
 from application.domain.models.player import Player
 from application.domain.models.player_profile import (
     PlayerGamePosition,
+    PlayerMonthEntry,
+    PlayerMonthlyRanking,
     PlayerPointsEntry,
     PlayerProfile,
     PlayerSearchResult,
@@ -364,6 +367,35 @@ class TestPlayerController(ApiTestCase):
         self.assertIn("organizer", response.json()["resultData"]["description"])
 
 
+class TestMyRegistrationsDecklist(ApiTestCase):
+    """The decklist summary on each card of the list of my registrations"""
+
+    overrides = {get_current_user: lambda: LOGGED_USER}
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_a_saved_list_reaches_the_card(self, mock_service_cls):
+        """cardCount, updatedAt and submittedAt, under `decklist`"""
+        row = _player_registration()
+        row.decklist = DecklistSummary(card_count=41, updated_at=datetime(2099, 9, 2, 10))
+        service_mock(mock_service_cls, list_my_registrations=[row])
+
+        item = self.client.get("/players/me/registrations").json()["items"][0]
+
+        self.assertEqual(
+            item["decklist"],
+            {"cardCount": 41, "updatedAt": "2099-09-02T10:00:00", "submittedAt": None},
+        )
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_no_list_is_null(self, mock_service_cls):
+        """A registration with no list says so with a null, not an empty object"""
+        service_mock(mock_service_cls, list_my_registrations=[_player_registration()])
+
+        item = self.client.get("/players/me/registrations").json()["items"][0]
+
+        self.assertIsNone(item["decklist"])
+
+
 class TestGetRanking(ApiTestCase):
     """The public ranking, and the filters that slice it"""
 
@@ -681,6 +713,46 @@ class TestGetPlayerProfile(ApiTestCase):
         )
 
     @patch("api.controllers.player_controller.PlayersService")
+    def test_the_profile_prints_the_monthly_ranking_per_slice(self, mock_service_cls):
+        """The chart of the profile reads `monthlyRanking.all` and one list per
+        game under `monthlyRanking.games`, keyed by the game value that
+        `positions` uses, each month as "YYYY-MM" with its points, total and
+        place."""
+        service_mock(
+            mock_service_cls,
+            get_public_profile=self._profile(
+                monthly_ranking=PlayerMonthlyRanking(
+                    all=[
+                        PlayerMonthEntry(month="2026-09", points=200, total=200, position=3),
+                        PlayerMonthEntry(month="2026-10", points=0, total=200, position=5),
+                    ],
+                    games={
+                        CardGame.ONE_PIECE: [
+                            PlayerMonthEntry(month="2026-10", points=70, total=70, position=1)
+                        ]
+                    },
+                )
+            ),
+        )
+
+        response = self.client.get("/players/2")
+
+        self.assertEqual(
+            response.json()["monthlyRanking"],
+            {
+                "all": [
+                    {"month": "2026-09", "points": 200, "total": 200, "position": 3},
+                    {"month": "2026-10", "points": 0, "total": 200, "position": 5},
+                ],
+                "games": {
+                    "one_piece": [
+                        {"month": "2026-10", "points": 70, "total": 70, "position": 1}
+                    ]
+                },
+            },
+        )
+
+    @patch("api.controllers.player_controller.PlayersService")
     def test_the_profile_prints_the_badges_without_repeating_the_player(
         self, mock_service_cls
     ):
@@ -777,6 +849,7 @@ class TestGetPlayerProfile(ApiTestCase):
         self.assertEqual(body["tournamentsPlayed"], 0)
         self.assertEqual(body["podiums"], 0)
         self.assertEqual(body["pointsOverTime"], [])
+        self.assertEqual(body["monthlyRanking"], {"all": [], "games": {}})
         self.assertEqual(body["achievements"], [])
 
     @patch("api.controllers.player_controller.PlayersService")
