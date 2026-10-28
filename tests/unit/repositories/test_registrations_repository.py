@@ -4,6 +4,7 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -463,16 +464,73 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertNotIn("saved_decklist", DELETE_DECKLIST_BY_REGISTRATION)
 
     def test_a_failed_deletion_undoes_the_revival(self):
-        """Both statements or none: the revival rolls back with it"""
-        self._cursor_mock.execute.side_effect = [None, Exception("boom")]
+        """E2: only the DELETE fails, the revival before it was already executed: the
+        whole thing rolls back, nothing commits, and the DELETE was really attempted"""
+        attempted = []
+
+        def fail_on_the_deletion(query, *_):
+            attempted.append(query)
+
+            if query is DELETE_DECKLIST_BY_REGISTRATION:
+                raise Exception("boom")  # pylint: disable=broad-exception-raised
+
+        self._cursor_mock.execute.side_effect = fail_on_the_deletion
 
         with self.assertRaises(RepositoryException):
             self.sut.reactivate(
                 registration_id=50, status=RegistrationStatus.REQUIRES_DECKLIST, registered_at=NOW
             )
 
+        self.assertEqual(attempted, [REACTIVATE_REGISTRATION, DELETE_DECKLIST_BY_REGISTRATION])
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
+
+    def test_the_deletion_comes_before_the_commit(self):
+        """E2: the DELETE is part of the transaction the commit closes, not a statement
+        after it"""
+        order = MagicMock()
+        order.attach_mock(self._cursor_mock.execute, "execute")
+        order.attach_mock(self._conn_mock.commit, "commit")
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        self.sut.reactivate(
+            registration_id=50, status=RegistrationStatus.REQUIRES_DECKLIST, registered_at=NOW
+        )
+
+        steps = [
+            call.args[0] if call[0] == "execute" else "commit" for call in order.mock_calls
+        ]
+        self.assertIn(DELETE_DECKLIST_BY_REGISTRATION, steps)
+        self.assertLess(steps.index(DELETE_DECKLIST_BY_REGISTRATION), steps.index("commit"))
+        self.assertEqual(steps[-1], "commit")
+
+    def test_every_status_a_registration_comes_back_into_loses_its_list(self):
+        """E3: it owes the list (requires_decklist, awaiting_payment), waits for a seat
+        (waitlisted) or holds one (held): the list goes whichever of them it is revived into"""
+        for status in (
+            RegistrationStatus.REQUIRES_DECKLIST,
+            RegistrationStatus.WAITLISTED,
+            RegistrationStatus.AWAITING_PAYMENT,
+            RegistrationStatus.HELD,
+        ):
+            with self.subTest(status=status.value):
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.fetchone.return_value = self.registration_row
+
+                self.sut.reactivate(registration_id=50, status=status, registered_at=NOW)
+
+                queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+                self.assertEqual(
+                    queries,
+                    [
+                        REACTIVATE_REGISTRATION,
+                        DELETE_DECKLIST_BY_REGISTRATION,
+                        GET_REGISTRATION_BY_ID,
+                    ],
+                )
+                self.assertEqual(
+                    self._cursor_mock.execute.call_args_list[0].args[1]["status"], status.value
+                )
 
     def test_lock_for_payment_locks_the_tournament_then_the_registration(self):
         """Same order as the start and the claim, and nothing committed: the
