@@ -365,6 +365,17 @@ class TestRegistrationController(ApiTestCase):
         )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_my_decklist_takes_a_card_with_no_picture(self, mock_service_cls):
+        """C2: the server answers "" for a card it has no picture of, and the screen
+        sends the list back as it read it: the empty address is valid"""
+        service = service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        response = self.client.put(DECKLIST_URL, json={"cards": [{**CARD_BODY, "imageUrl": ""}]})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(service.save_my_decklist.call_args.kwargs["cards"][0].image_url, "")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_refuses_a_malformed_card(self, mock_service_cls):
         """Each card is checked at the boundary: 422 and the service is never built"""
         broken = {
@@ -377,7 +388,6 @@ class TestRegistrationController(ApiTestCase):
             "javascript imageUrl": {**CARD_BODY, "imageUrl": "javascript:alert(1)"},
             "http imageUrl": {**CARD_BODY, "imageUrl": "http://images.ygoprodeck.com/a.jpg"},
             "data imageUrl": {**CARD_BODY, "imageUrl": "data:image/png;base64,AAAA"},
-            "empty imageUrl": {**CARD_BODY, "imageUrl": ""},
             "bare scheme imageUrl": {**CARD_BODY, "imageUrl": "https://"},
             "spaced imageUrl": {**CARD_BODY, "imageUrl": " https://images.ygoprodeck.com/a.jpg"},
             "NUL in the name": {**CARD_BODY, "name": "Blue\u0000Eyes"},

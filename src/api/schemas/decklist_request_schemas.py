@@ -58,7 +58,12 @@ class DecklistCardRequest(ApiModel):
         """Refuse anything but an https address, or our own address of this
         card's picture, which is what the list was answered with: the lists of
         other players are shown on the organizer screen, and `javascript:` is an
-        address too."""
+        address too. An empty address is a card with no picture (the server
+        answers one for a card it has no picture of), and the screen sends the
+        list back as it read it, so it is valid."""
+        if self.image_url == "":
+            return self
+
         if self.image_url in {local_url(game, self.api_id) for game in CardGame}:
             return self
 

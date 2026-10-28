@@ -311,6 +311,53 @@ class TestDecklistFormatE2E(E2ETestCase):
             f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
         ).json()
 
+    def _without_cache_row(self, game: str, api_id: str) -> None:
+        """Take a card out of the card cache for this test, and put it back after.
+
+        Args:
+            game (str): game of the card
+            api_id (str): id of the card on its API
+        """
+        columns = "game, api_id, name, image_url, type, set_name, lang, name_en, fetched_at"
+        connection = DbUtils.connect()
+
+        try:
+            with connection.cursor() as cur:
+                params = {"game": game, "api_id": api_id}
+                cur.execute(
+                    f"SELECT {columns} FROM card WHERE game = %(game)s AND api_id = %(api_id)s",
+                    params,
+                )
+                saved = cur.fetchall()
+                cur.execute(
+                    "DELETE FROM card WHERE game = %(game)s AND api_id = %(api_id)s", params
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.addCleanup(self._put_back_in_cache, game, api_id, saved, columns)
+
+    @staticmethod
+    def _put_back_in_cache(game: str, api_id: str, rows: list, columns: str) -> None:
+        """Give the cache its rows back: what the test stored goes, what it took out returns."""
+        connection = DbUtils.connect()
+
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM card WHERE game = %(game)s AND api_id = %(api_id)s",
+                    {"game": game, "api_id": api_id},
+                )
+
+                placeholders = ", ".join(f"%({name})s" for name in columns.split(", "))
+
+                for row in rows:
+                    cur.execute(f"INSERT INTO card ({columns}) VALUES ({placeholders})", row)
+            connection.commit()
+        finally:
+            connection.close()
+
     def _status(self) -> str:
         """Status of the registration of the player, as they read it."""
         return self.client.get(
@@ -561,6 +608,36 @@ class TestDecklistFormatE2E(E2ETestCase):
                 stored = read.json()["cards"][0]
                 self.assertEqual(stored["imageUrl"], "")
                 self.assertEqual(stored["name"], "bp58 carta do cliente")
+
+    def test_a_known_card_with_no_cache_row_goes_around_the_whole_cycle(self):
+        """C2: the card is on Scryfall and not in the cache: the send answers no
+        picture (200), the GET shows it, the screen sends it back as it read it
+        (200) and saves it as a draft (200)"""
+        mountain = "85177bd7-6c50-48da-b692-ae5fe7bd357c"
+        self._without_cache_row("magic", mountain)
+        url = self._owing("magic", "magic_standard")
+        draft_url = f"/tournaments/{self.tournament_id}/registrations/me/decklist"
+
+        sent = self._submit(url, [_card(mountain, "Mountain", 60)])
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["cards"][0]["imageUrl"], "")
+
+        read = self.client.get(draft_url, headers=self.player)
+        self.assertEqual(read.json()["cards"][0]["imageUrl"], "")
+        again = self.client.post(url, json={"cards": read.json()["cards"]}, headers=self.player)
+        self.assertEqual(again.status_code, 200, again.text)
+
+        # The draft of another registration takes the same list, as the screen read it.
+        first_tournament = self.tournament_id
+        self._owing("magic", "magic_standard")
+        self.addCleanup(purge_tournament, first_tournament)
+        saved = self.client.put(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist",
+            json={"cards": read.json()["cards"]},
+            headers=self.player,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["cards"][0]["imageUrl"], "")
 
     def test_lorcana_has_no_automatic_check(self):
         """No API says what is legal there: the format only informs and the list is sent"""
