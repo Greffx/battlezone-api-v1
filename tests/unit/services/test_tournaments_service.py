@@ -794,6 +794,33 @@ class TestTournamentsService(TestCase):
 
                 self.repo.lock_and_has_submitted_decklist.assert_not_called()
 
+    def test_a_free_tournament_locks_the_format_the_same_way(self):
+        """The rule does not depend on the fee"""
+        self.repo.lock_and_has_submitted_decklist.return_value = True
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC,
+            card_format=CardFormat.MAGIC_STANDARD,
+            status=TournamentStatus.OPEN,
+            entry_fee=0,
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.MAGIC_MODERN)
+
+        self.repo.lock_and_has_submitted_decklist.assert_called_once_with(30)
+
+    def test_a_refusal_that_took_no_lock_does_not_roll_back(self):
+        """Nothing was locked, so nothing is let go: a refusal of the dates, say"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+
+        with self.assertRaises(TournamentException):
+            self.sut.update_tournament(
+                ORGANIZER, 30, ends_at=_tournament().starts_at - timedelta(hours=1)
+            )
+
+        self.repo.lock_and_has_submitted_decklist.assert_not_called()
+        self.repo.release.assert_not_called()
+
     def test_the_game_stays_locked_even_with_no_decklist_sent(self):
         """B3: the game locks on publishing for good; the format asked with it is
         free, so only the game is named, and the lock is let go"""

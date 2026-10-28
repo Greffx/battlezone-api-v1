@@ -494,7 +494,9 @@ class TestOrganizerTournamentController(ApiTestCase):
             with self.subTest(status=status.value, sent=sent):
                 service_mock(
                     mock_service_cls,
-                    get_my_tournament=_tournament(status=status, decklist_sent=sent),
+                    get_my_tournament=_tournament(
+                        status=status, decklist_sent=sent, entry_fee=0
+                    ),
                 )
 
                 response = self.client.get("/organizers/me/tournaments/30")

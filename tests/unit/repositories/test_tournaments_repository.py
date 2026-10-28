@@ -94,7 +94,7 @@ class TestTournamentsRepository(RepositoryTestCase):
         """The shared columns carry the EXISTS over the decklists of the tournament"""
         for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, LIST_TOURNAMENTS_BY_ORGANIZER):
             with self.subTest(query=query[:60]):
-                self.assertIn("AS decklist_sent", query)
+                self.assertIn(") AS decklist_sent,", query)
                 self.assertIn("sent_d.submitted_at IS NOT NULL", query)
                 self.assertIn("sent_r.tournament_id = t.id", query)
 
