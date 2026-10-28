@@ -354,3 +354,30 @@ class TestYgoprodeckBanlist(TestCase):
 
         with self.assertRaises(requests.HTTPError):
             YgoprodeckClient().get_banlist(["1"])
+
+
+class TestTcgdexNoData(TestCase):
+    """B8: a GraphQL error answers 200 with data null; that is a failure, not a bug"""
+
+    @patch(SESSION)
+    def test_a_null_data_is_a_value_error_for_every_call(self, session):
+        """The three calls raise ValueError, which the service answers as a 502"""
+        session.post.return_value = _response(200, {"data": None, "errors": [{"message": "x"}]})
+
+        for call in (
+            lambda: TcgdexClient().get_printings(["svp-101"]),
+            lambda: TcgdexClient().get_legal_names(["Ultra Ball"], "standard"),
+            lambda: TcgdexClient().search("pikachu"),
+        ):
+            with self.subTest(call=call), self.assertRaises(ValueError):
+                call()
+
+    @patch(SESSION)
+    def test_a_data_that_is_not_an_object_is_one_too(self, session):
+        """A list or a text where the object should be"""
+        for data in ([], "x", 3):
+            with self.subTest(data=data):
+                session.post.return_value = _response(200, {"data": data})
+
+                with self.assertRaises(ValueError):
+                    TcgdexClient().get_printings(["svp-101"])

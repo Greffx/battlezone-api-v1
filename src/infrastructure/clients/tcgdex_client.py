@@ -219,6 +219,7 @@ class TcgdexClient:
 
         Raises:
             requests.RequestException: the API is unreachable or failed
+            ValueError: the answer carries no data (a GraphQL error)
         """
         response = _send(
             "post",
@@ -229,8 +230,14 @@ class TcgdexClient:
         )
 
         response.raise_for_status()
+        data = response.json()["data"]
 
-        return response.json()["data"]
+        # A GraphQL error answers `"data": null`; a caller reading it as a
+        # dict would raise AttributeError, which no one maps to a 502.
+        if not isinstance(data, dict):
+            raise ValueError("TCGdex answered no data.")
+
+        return data
 
     def get_card(self, card_id: str, lang: str = "en") -> Optional[Card]:
         """One card by its id, in a language
