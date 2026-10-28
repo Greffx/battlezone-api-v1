@@ -118,6 +118,10 @@ class Tournament(BaseModel):
     registration_closes_at: datetime
     status: TournamentStatus = TournamentStatus.DRAFT
     created_at: Optional[datetime] = None
+    # Whether any registration of the tournament sent its decklist, counted by
+    # the read query. A snapshot like occupied_seats: the edit that depends on
+    # it asks again under the lock of the tournament.
+    decklist_sent: bool = False
     # Seats actually taken right now, counted by the read query. It is a
     # snapshot, not state the tournament owns, so nothing writes it back.
     occupied_seats: int = 0
@@ -149,6 +153,15 @@ class Tournament(BaseModel):
             registration_closes_at=self.registration_closes_at,
             now=now,
         )
+
+    def card_format_locked(self) -> bool:
+        """Whether the card format can no longer change: the tournament left
+        the draft and a decklist was already sent against it.
+
+        Returns:
+            bool: True when a change of format is refused
+        """
+        return self.status != TournamentStatus.DRAFT and self.decklist_sent
 
     def ranking_points(self) -> list[RankingPoints]:
         """What each placement of this tournament is worth, points and coins.

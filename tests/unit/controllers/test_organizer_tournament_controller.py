@@ -480,6 +480,29 @@ class TestOrganizerTournamentController(ApiTestCase):
         )
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_the_organizer_reads_whether_the_card_format_is_locked(self, mock_service_cls):
+        """B3: cardFormatLocked is true for a published tournament with a list sent,
+        false for the same one with none, and false for a draft"""
+        cases = (
+            (TournamentStatus.OPEN, True, True),
+            (TournamentStatus.OPEN, False, False),
+            (TournamentStatus.DRAFT, True, False),
+            (TournamentStatus.DRAFT, False, False),
+        )
+
+        for status, sent, locked in cases:
+            with self.subTest(status=status.value, sent=sent):
+                service_mock(
+                    mock_service_cls,
+                    get_my_tournament=_tournament(status=status, decklist_sent=sent),
+                )
+
+                response = self.client.get("/organizers/me/tournaments/30")
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIs(response.json()["cardFormatLocked"], locked)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_post_tournament_without_the_card_format_is_a_422(self, mock_service_cls):
         """It is required on create: refused at the border, the service never called"""
         mock_service = service_mock(mock_service_cls)

@@ -160,3 +160,30 @@ class TestDecklistClosed(TestCase):
         tournament = _tournament(TournamentStatus.OPEN, starts_at=NOW)
 
         self.assertFalse(tournament.decklist_closed(NOW))
+
+
+class TestCardFormatLocked(TestCase):
+    """B3: the card format locks when the tournament left the draft AND a list was sent"""
+
+    def test_it_takes_both_a_published_tournament_and_a_decklist_sent(self):
+        """Every status against sent or not: only the published ones with a list sent lock"""
+        for status in TournamentStatus:
+            for sent in (False, True):
+                with self.subTest(status=status.value, sent=sent):
+                    tournament = _tournament(status=status, decklist_sent=sent)
+
+                    self.assertEqual(
+                        tournament.card_format_locked(),
+                        sent and status != TournamentStatus.DRAFT,
+                    )
+
+    def test_a_draft_is_never_locked_even_with_a_list_somehow_sent(self):
+        """The row says sent, the status says draft: draft wins"""
+        self.assertFalse(
+            _tournament(status=TournamentStatus.DRAFT, decklist_sent=True).card_format_locked()
+        )
+
+    def test_the_default_is_no_list_sent(self):
+        """A tournament built without the flag reads as not sent"""
+        self.assertFalse(_tournament(status=TournamentStatus.OPEN).decklist_sent)
+        self.assertFalse(_tournament(status=TournamentStatus.OPEN).card_format_locked())

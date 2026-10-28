@@ -27,6 +27,7 @@ from infrastructure.db.queries.tournament_queries import (
     DELETE_TOURNAMENT_PRIZES,
     FINISH_TOURNAMENT,
     GET_TOURNAMENT_BY_ID,
+    HAS_SUBMITTED_DECKLIST,
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
@@ -112,6 +113,38 @@ class TournamentsRepository:
             raise RepositoryException(
                 f"Error while counting free tournaments: {exc}"
             ) from exc
+
+    def lock_and_has_submitted_decklist(self, tournament_id: int) -> bool:
+        """Lock the tournament row, then say whether any decklist was sent for it
+
+        The lock is the one a send takes (see RegistrationsRepository.lock_for_payment),
+        so the answer holds until the transaction ends: update commits it,
+        release rolls it back.
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            bool: True when some registration of the tournament sent its list
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LOCK_TOURNAMENT, {"id": tournament_id})
+                cur.execute(HAS_SUBMITTED_DECKLIST, {"id": tournament_id})
+
+                return bool(cur.fetchone()["sent"])
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while locking a tournament: {exc}") from exc
+
+    def release(self) -> None:
+        """End the open transaction without writing, freeing the tournament lock
+
+        A no-op once the transaction was committed.
+        """
+        self._conn.rollback()
 
     def get_by_id(self, tournament_id: int) -> Optional[Tournament]:
         """Get a tournament with its company and its prizes

@@ -50,6 +50,10 @@ class TournamentResponse(ApiModel):
     category: str
     structure: str
     card_format: str
+    # True once the tournament left the draft and a decklist was sent: the card
+    # format is then locked. The game, the fee and the decklist requirement
+    # lock on publishing, whatever this says.
+    card_format_locked: bool
     rounds: Optional[int] = None
     top_cut: Optional[int] = None
     max_players: int

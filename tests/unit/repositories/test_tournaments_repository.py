@@ -26,6 +26,7 @@ from infrastructure.db.queries.tournament_queries import (
     DELETE_TOURNAMENT_PRIZES,
     FINISH_TOURNAMENT,
     GET_TOURNAMENT_BY_ID,
+    HAS_SUBMITTED_DECKLIST,
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
@@ -80,6 +81,62 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(result.company.id, 10)
         self.assertEqual(result.company.organizer_id, 7)
         self.assertEqual(result.company.address.city, "Porto Alegre")
+
+    def test_decklist_sent_comes_from_the_row(self):
+        """The read query's EXISTS column becomes the flag; a row without it reads as not sent"""
+        self.assertFalse(self._stored().decklist_sent)
+
+        self._cursor_mock.fetchone.return_value = {**self.tournament_row, "decklist_sent": True}
+
+        self.assertTrue(self.sut.get_by_id(tournament_id=30).decklist_sent)
+
+    def test_every_read_asks_whether_a_decklist_was_sent(self):
+        """The shared columns carry the EXISTS over the decklists of the tournament"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, LIST_TOURNAMENTS_BY_ORGANIZER):
+            with self.subTest(query=query[:60]):
+                self.assertIn("AS decklist_sent", query)
+                self.assertIn("sent_d.submitted_at IS NOT NULL", query)
+                self.assertIn("sent_r.tournament_id = t.id", query)
+
+    def test_the_lock_comes_before_the_question_and_stays_open(self):
+        """B3: LOCK_TOURNAMENT (the lock of a send), then the question, no commit"""
+        self._cursor_mock.fetchone.return_value = {"sent": True}
+
+        answer = self.sut.lock_and_has_submitted_decklist(30)
+
+        self.assertIs(answer, True)
+        self.assertEqual(
+            [call.args for call in self._cursor_mock.execute.call_args_list],
+            [(LOCK_TOURNAMENT, {"id": 30}), (HAS_SUBMITTED_DECKLIST, {"id": 30})],
+        )
+        self._conn_mock.commit.assert_not_called()
+        self._conn_mock.rollback.assert_not_called()
+
+    def test_the_question_asks_for_a_sent_list_of_any_registration_of_the_tournament(self):
+        """submitted_at filled, registration of the tournament, nothing else"""
+        self.assertIn("r.tournament_id = %(id)s", HAS_SUBMITTED_DECKLIST)
+        self.assertIn("d.submitted_at IS NOT NULL", HAS_SUBMITTED_DECKLIST)
+
+    def test_no_list_sent_answers_false(self):
+        """The EXISTS says no"""
+        self._cursor_mock.fetchone.return_value = {"sent": False}
+
+        self.assertIs(self.sut.lock_and_has_submitted_decklist(30), False)
+
+    def test_a_failed_lock_rolls_back_and_is_a_repository_exception(self):
+        """Nothing is left holding the row"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.lock_and_has_submitted_decklist(30)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_release_rolls_back(self):
+        """Letting the lock go is a rollback"""
+        self.sut.release()
+
+        self._conn_mock.rollback.assert_called_once()
 
     def test_get_by_id_not_found(self):
         """A missing row answers None"""

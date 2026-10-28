@@ -34,6 +34,16 @@ _TOURNAMENT_COLUMNS = """
 
         seats.occupied_seats,
         queue.waitlisted_count,
+        -- Whether any registration of the tournament sent its decklist: the
+        -- organizer screen locks the card format on it.
+        EXISTS (
+            SELECT 1
+            FROM registration sent_r
+            JOIN decklist sent_d
+                ON sent_d.registration_id = sent_r.id
+            WHERE sent_r.tournament_id = t.id
+              AND sent_d.submitted_at IS NOT NULL
+        ) AS decklist_sent,
 
         c.id AS company_id,
         c.organizer_id AS company_organizer_id,
@@ -363,6 +373,20 @@ LOCK_TOURNAMENT = """
     FROM tournament
     WHERE id = %(id)s
     FOR UPDATE
+"""
+
+# The same question, asked under LOCK_TOURNAMENT by the edit that changes the
+# card format. The send takes that very lock, so a list cannot be sent between
+# this answer and the write that follows it.
+HAS_SUBMITTED_DECKLIST = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM registration r
+        JOIN decklist d
+            ON d.registration_id = r.id
+        WHERE r.tournament_id = %(id)s
+          AND d.submitted_at IS NOT NULL
+    ) AS sent
 """
 
 # The prizes live in their own table because a prize carries either an amount

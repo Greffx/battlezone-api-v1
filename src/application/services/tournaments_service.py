@@ -430,9 +430,10 @@ class TournamentsService:
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
             ConflictException: the tournament is no longer editable, the
-                entry fee, the decklist requirement, the card format or the game
-                changes after the registrations opened, or it goes from paid to free and
-                the store already used the free tournaments of the month
+                entry fee, the decklist requirement or the game changes after the
+                registrations opened, the card format changes after a decklist
+                was sent, or it goes from paid to free and the store already
+                used the free tournaments of the month
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -446,70 +447,89 @@ class TournamentsService:
                 "A cancelled or finished tournament can no longer be edited."
             )
 
-        self._require_terms_unchanged(
-            tournament,
-            entry_fee=entry_fee,
-            requires_decklist=requires_decklist,
-            card_format=card_format,
-            game=game,
+        # The card format moves until the first decklist is sent, and the answer
+        # to "was one sent" is only good under the lock a send takes: from here
+        # to the write the row of the tournament is ours.
+        changing_format = (
+            tournament.status != TournamentStatus.DRAFT
+            and card_format is not None
+            and card_format != tournament.card_format
+        )
+        format_locked = changing_format and self._repo.lock_and_has_submitted_decklist(
+            tournament.id
         )
 
-        # A draft that changes game without a format takes the default of the new one.
-        new_game = game or tournament.game
-        card_format = card_format or (
-            tournament.card_format
-            if tournament.card_format in CARD_FORMATS[new_game]
-            else default_card_format(new_game)
-        )
-
-        structure = structure or tournament.structure
-        if top_cut is None and structure == TournamentStructure.SWISS_TOP_CUT:
-            top_cut = tournament.top_cut
-
-        updated = tournament.model_copy(
-            update={
-                "name": name or tournament.name,
-                "description": description if description is not None
-                else tournament.description,
-                "game": game or tournament.game,
-                "category": category or tournament.category,
-                "structure": structure,
-                "card_format": card_format,
-                "rounds": None if clear_rounds
-                else rounds if rounds is not None else tournament.rounds,
-                "top_cut": top_cut,
-                "max_players": max_players or tournament.max_players,
-                "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
-                "cashback": cashback if cashback is not None else tournament.cashback,
-                "prizes": self._ordered_prizes(prizes) if prizes is not None
-                else tournament.prizes,
-                "requires_decklist": requires_decklist if requires_decklist is not None
-                else tournament.requires_decklist,
-                "allows_waitlist": allows_waitlist if allows_waitlist is not None
-                else tournament.allows_waitlist,
-                "starts_at": starts_at or tournament.starts_at,
-                "ends_at": ends_at or tournament.ends_at,
-                "registration_closes_at": registration_closes_at
-                or tournament.registration_closes_at,
-            }
-        )
-        self._validate(updated, start_must_be_future=starts_at is not None)
-
-        # Only the move from paid to free takes a slot. The tournament itself
-        # is still paid in the table, so the count already leaves it out. The
-        # month checked is the one it counts in, that of its created_at: a paid
-        # draft of last month turned free today would otherwise escape both.
-        if tournament.entry_fee > 0 and updated.entry_fee == 0:
-            self._require_free_tournament_quota(
-                company_id=tournament.company.id,
-                subscription=self._subscriptions_service.get_subscription_by_organizer_id(
-                    tournament.company.organizer_id
-                ),
-                moment=tournament.created_at or now(),
+        try:
+            self._require_terms_unchanged(
+                tournament,
+                entry_fee=entry_fee,
+                requires_decklist=requires_decklist,
+                card_format=card_format,
+                game=game,
+                card_format_locked=format_locked,
             )
 
-        logger.info("Updating tournament %s.", tournament_id)
-        return self._repo.update(tournament=updated)
+            # A draft that changes game without a format takes the default of the new one.
+            new_game = game or tournament.game
+            card_format = card_format or (
+                tournament.card_format
+                if tournament.card_format in CARD_FORMATS[new_game]
+                else default_card_format(new_game)
+            )
+
+            structure = structure or tournament.structure
+            if top_cut is None and structure == TournamentStructure.SWISS_TOP_CUT:
+                top_cut = tournament.top_cut
+
+            updated = tournament.model_copy(
+                update={
+                    "name": name or tournament.name,
+                    "description": description if description is not None
+                    else tournament.description,
+                    "game": game or tournament.game,
+                    "category": category or tournament.category,
+                    "structure": structure,
+                    "card_format": card_format,
+                    "rounds": None if clear_rounds
+                    else rounds if rounds is not None else tournament.rounds,
+                    "top_cut": top_cut,
+                    "max_players": max_players or tournament.max_players,
+                    "entry_fee": entry_fee if entry_fee is not None else tournament.entry_fee,
+                    "cashback": cashback if cashback is not None else tournament.cashback,
+                    "prizes": self._ordered_prizes(prizes) if prizes is not None
+                    else tournament.prizes,
+                    "requires_decklist": requires_decklist if requires_decklist is not None
+                    else tournament.requires_decklist,
+                    "allows_waitlist": allows_waitlist if allows_waitlist is not None
+                    else tournament.allows_waitlist,
+                    "starts_at": starts_at or tournament.starts_at,
+                    "ends_at": ends_at or tournament.ends_at,
+                    "registration_closes_at": registration_closes_at
+                    or tournament.registration_closes_at,
+                }
+            )
+            self._validate(updated, start_must_be_future=starts_at is not None)
+
+            # Only the move from paid to free takes a slot. The tournament itself
+            # is still paid in the table, so the count already leaves it out. The
+            # month checked is the one it counts in, that of its created_at: a paid
+            # draft of last month turned free today would otherwise escape both.
+            if tournament.entry_fee > 0 and updated.entry_fee == 0:
+                self._require_free_tournament_quota(
+                    company_id=tournament.company.id,
+                    subscription=self._subscriptions_service.get_subscription_by_organizer_id(
+                        tournament.company.organizer_id
+                    ),
+                    moment=tournament.created_at or now(),
+                )
+
+            logger.info("Updating tournament %s.", tournament_id)
+            return self._repo.update(tournament=updated)
+        except Exception:
+            if changing_format:
+                self._repo.release()
+
+            raise
 
     def publish_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
         """Open a draft tournament for registrations
@@ -907,16 +927,18 @@ class TournamentsService:
         requires_decklist: Optional[bool],
         card_format: Optional[CardFormat],
         game: Optional[CardGame],
+        card_format_locked: bool,
     ) -> None:
         """Refuse changing what players signed up against, once they can sign up.
 
         The decklist refund pays the entry fee the tournament carries when it
         starts, so a fee changed after somebody paid would refund the wrong
         amount. Switching the decklist on or off mid-registration leaves
-        players confirmed without a list, or stuck owing one. The card format
-        is what the lists already sent were checked against, and the game is
-        what the format belongs to. Sending the value already stored is not a
-        change.
+        players confirmed without a list, or stuck owing one. The game is what
+        the format belongs to, so it is locked for good. The card format is
+        what the lists already sent were checked against, so it is locked only
+        from the first send on (the caller says it with `card_format_locked`).
+        Sending the value already stored is not a change.
 
         Args:
             tournament (Tournament): tournament as stored
@@ -924,6 +946,7 @@ class TournamentsService:
             requires_decklist (Optional[bool]): requirement asked for, None to keep it
             card_format (Optional[CardFormat]): format asked for, None to keep it
             game (Optional[CardGame]): game asked for, None to keep it
+            card_format_locked (bool): whether a decklist was already sent
         Raises:
             ConflictException: any of them changes and the tournament is no
                 longer a draft
@@ -936,7 +959,7 @@ class TournamentsService:
             for name, asked, stored in (
                 ("entryFee", entry_fee, tournament.entry_fee),
                 ("requiresDecklist", requires_decklist, tournament.requires_decklist),
-                ("cardFormat", card_format, tournament.card_format),
+                ("cardFormat", card_format if card_format_locked else None, tournament.card_format),
                 ("game", game, tournament.game),
             )
             if asked is not None and asked != stored
@@ -944,8 +967,9 @@ class TournamentsService:
 
         if changed:
             raise ConflictException(
-                "The entry fee, the decklist requirement, the card format and the game "
-                f"cannot change once registrations opened: {", ".join(changed)}.",
+                "The game, the entry fee and the decklist requirement cannot change once "
+                "registrations opened, nor the card format once a decklist was sent: "
+                f"{", ".join(changed)}.",
                 reason="registration_terms_locked",
                 details={"fields": changed},
             )

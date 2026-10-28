@@ -11,6 +11,8 @@ Skips when there is no Postgres or the database has not got changeSet 044.
 """
 
 import gc
+import threading
+import time
 import unittest
 
 from fastapi.testclient import TestClient
@@ -224,17 +226,41 @@ class TestCardFormatE2E(E2ETestCase):
         self.assertEqual(wrong.status_code, 422, wrong.text)
         self.assertEqual(wrong.json()["resultData"]["reason"], "card_format_not_in_game")
 
-    def test_a_published_tournament_refuses_a_new_format_or_game(self):
-        """409 registration_terms_locked naming the field; the same value is not a change"""
+    def test_a_published_tournament_with_no_list_sent_changes_its_format(self):
+        """B3: published, nobody sent a list: 200, and the organizer reads it unlocked"""
         self._create(publish=True, game="magic", cardFormat="magic_standard")
 
-        format_change = self._put(cardFormat="magic_modern")
+        before = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+        changed = self._put(cardFormat="magic_modern")
+
+        self.assertIs(before.json()["cardFormatLocked"], False)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["cardFormat"], "magic_modern")
+        self.assertIs(changed.json()["cardFormatLocked"], False)
+        self.assertEqual(changed.json()["storedStatus"], "open")
+
+    def test_a_draft_is_never_locked(self):
+        """cardFormatLocked is false in a draft"""
+        self._create(game="magic", cardFormat="magic_standard")
+
+        read = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+
+        self.assertIs(read.json()["cardFormatLocked"], False)
+
+    def test_a_published_tournament_refuses_a_new_game_even_with_no_list_sent(self):
+        """409 registration_terms_locked naming the game only: the format asked with
+        it is free; the same value is not a change"""
+        self._create(publish=True, game="magic", cardFormat="magic_standard")
+
         game_change = self._put(game="pokemon", cardFormat="pokemon_standard")
         both = self._put(game="pokemon")
 
         for refused, fields in (
-            (format_change, ["cardFormat"]),
-            (game_change, ["cardFormat", "game"]),
+            (game_change, ["game"]),
             (both, ["game"]),
         ):
             with self.subTest(fields=fields):
@@ -244,7 +270,9 @@ class TestCardFormatE2E(E2ETestCase):
                 )
                 self.assertEqual(refused.json()["resultData"]["details"], {"fields": fields})
 
-        same = self._put(game="magic", cardFormat="magic_standard", description="bp58 igual")
+        same = self._put(
+            game="magic", cardFormat="magic_standard", description="bp58 igual"
+        )
         self.assertEqual(same.status_code, 200, same.text)
         self.assertEqual(same.json()["cardFormat"], "magic_standard")
 
@@ -269,6 +297,18 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.seat_player()
 
         return f"/tournaments/{self.tournament_id}/registrations/me/decklist/submit"
+
+    def _organizer_put(self, **body):
+        """Edit the tournament of the test as its organizer."""
+        return self.client.put(
+            f"/organizers/me/tournaments/{self.tournament_id}", json=body, headers=self.organizer
+        )
+
+    def _organizer_read(self) -> dict:
+        """The tournament of the test as its organizer reads it."""
+        return self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        ).json()
 
     def _status(self) -> str:
         """Status of the registration of the player, as they read it."""
@@ -435,6 +475,47 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.assertEqual(len(names), 1)
         self.assertIn("Oko", names[0])
 
+    def test_after_the_first_list_is_sent_the_format_is_locked_and_the_game_still_is(self):
+        """B3: free format before the send (200), the send passes, then 409 naming
+        cardFormat, cardFormatLocked true; the game was never free"""
+        url = self._owing("magic", "magic_standard")
+        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
+        free = self._organizer_put(cardFormat="magic_pioneer")
+        self.assertEqual(free.status_code, 200, free.text)
+
+        sent = self._submit(url, [{**FOREST, "qty": 60}])
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+        locked = self._organizer_put(cardFormat="magic_modern")
+        game = self._organizer_put(game="pokemon", cardFormat="pokemon_standard")
+        same = self._organizer_put(cardFormat="magic_pioneer", description="bp58 mesmo formato")
+
+        self.assertEqual(locked.status_code, 409, locked.text)
+        self.assertEqual(locked.json()["resultData"]["reason"], "registration_terms_locked")
+        self.assertEqual(locked.json()["resultData"]["details"], {"fields": ["cardFormat"]})
+        self.assertEqual(game.status_code, 409, game.text)
+        self.assertEqual(game.json()["resultData"]["details"], {"fields": ["cardFormat", "game"]})
+        self.assertEqual(same.status_code, 200, same.text)
+        read = self._organizer_read()
+        self.assertEqual((read["cardFormat"], read["cardFormatLocked"]), ("magic_pioneer", True))
+
+    def test_a_draft_alone_does_not_lock_the_format(self):
+        """Only a list SENT locks: a saved draft leaves the format free"""
+        self._owing("magic", "magic_standard")
+        self.client.put(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist",
+            json={"cards": [FOREST]},
+            headers=self.player,
+        )
+
+        changed = self.client.put(
+            f"/organizers/me/tournaments/{self.tournament_id}",
+            json={"cardFormat": "magic_legacy"},
+            headers=self.organizer,
+        )
+
+        self.assertEqual(changed.status_code, 200, changed.text)
+
     def test_a_draft_is_saved_whatever_the_cards(self):
         """The PUT does not check the format, like it does not check the minimum"""
         self._owing("pokemon", "pokemon_standard")
@@ -455,3 +536,92 @@ class TestDecklistFormatE2E(E2ETestCase):
         sent = self._submit(url, [_card("bp58-lorcana-1", "bp58 carta", 60)])
 
         self.assertEqual(sent.status_code, 200, sent.text)
+
+
+@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 044 applied")
+class TestFormatChangeRaceE2E(E2ETestCase):
+    """B3: the edit and the send meet at the row of the tournament"""
+
+    HOLD_SECONDS = 1.5
+
+    def setUp(self):
+        super().setUp()
+        self.client = _ReleasingClient(app)
+        self.tournament_id = self.open_tournament(
+            name=NAME, game="magic", cardFormat="magic_standard", requiresDecklist=True
+        )
+        self.seat_player()
+        self.registration_id = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()["id"]
+        saved = self.client.put(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist",
+            json={"cards": [{**FOREST, "qty": 60}]},
+            headers=self.player,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+
+    def _edit_while_the_row_is_held(self, send_meanwhile: bool):
+        """Hold the row of the tournament as a send does, start the edit of the
+        format in another thread, and let go after a while.
+
+        Args:
+            send_meanwhile (bool): whether the send is written under the lock
+        Returns:
+            tuple: the answer of the edit and how long it waited
+        """
+        answer = {}
+
+        def edit_format():
+            started = time.monotonic()
+            answer["response"] = TestClient(app).put(
+                f"/organizers/me/tournaments/{self.tournament_id}",
+                json={"cardFormat": "magic_modern"},
+                headers=self.organizer,
+            )
+            answer["waited"] = time.monotonic() - started
+
+        holder = DbUtils.connect()
+        self.addCleanup(holder.close)
+
+        with holder.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM tournament WHERE id = %(id)s FOR UPDATE",
+                {"id": self.tournament_id},
+            )
+            worker = threading.Thread(target=edit_format)
+            worker.start()
+            time.sleep(self.HOLD_SECONDS)
+            still_waiting = worker.is_alive()
+
+            if send_meanwhile:
+                cur.execute(
+                    "UPDATE decklist SET submitted_at = NOW() WHERE registration_id = %(id)s",
+                    {"id": self.registration_id},
+                )
+
+        holder.commit()
+        worker.join(timeout=30)
+
+        return answer, still_waiting
+
+    def test_an_edit_waits_for_the_send_and_then_finds_the_list_sent(self):
+        """The edit does not answer while the send holds the row; the send lands first,
+        so the edit is refused (409) and the format is the old one"""
+        answer, still_waiting = self._edit_while_the_row_is_held(send_meanwhile=True)
+
+        self.assertTrue(still_waiting, "the edit did not wait for the row of the tournament")
+        self.assertEqual(answer["response"].status_code, 409, answer["response"].text)
+        self.assertGreaterEqual(answer["waited"], self.HOLD_SECONDS)
+        read = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        ).json()
+        self.assertEqual((read["cardFormat"], read["cardFormatLocked"]), ("magic_standard", True))
+
+    def test_an_edit_that_waited_with_no_send_goes_through(self):
+        """Held and let go with nothing sent: the edit waits, then writes"""
+        answer, still_waiting = self._edit_while_the_row_is_held(send_meanwhile=False)
+
+        self.assertTrue(still_waiting)
+        self.assertEqual(answer["response"].status_code, 200, answer["response"].text)
+        self.assertEqual(answer["response"].json()["cardFormat"], "magic_modern")

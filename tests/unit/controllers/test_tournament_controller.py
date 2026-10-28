@@ -75,6 +75,21 @@ class TestTournamentController(ApiTestCase):
         self.assertEqual([item["cardFormat"] for item in listed.json()], ["yugioh_advanced"])
 
     @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_players_do_not_read_whether_the_card_format_is_locked(self, mock_service_cls):
+        """cardFormatLocked is for the organizer: neither the listing nor the detail has it"""
+        service_mock(
+            mock_service_cls,
+            list_open=[_tournament(decklist_sent=True)],
+            get_open=_tournament(decklist_sent=True),
+        )
+
+        listed = self.client.get("/tournaments").json()[0]
+        detail = self.client.get("/tournaments/30").json()
+
+        self.assertNotIn("cardFormatLocked", listed)
+        self.assertNotIn("cardFormatLocked", detail)
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_is_public(self, mock_service_cls):
         """GET /tournaments answers without a token and with the store nested"""
         service_mock(mock_service_cls, list_open=[_tournament()])

@@ -201,6 +201,7 @@ class TestTournamentsService(TestCase):
         )
         self.repo.create.side_effect = lambda tournament: tournament
         self.repo.update.side_effect = lambda tournament: tournament
+        self.repo.lock_and_has_submitted_decklist.return_value = False
         self.repo.finish.side_effect = lambda tournament_id, awards, credit_entries: _tournament(
             status=TournamentStatus.FINISHED
         )
@@ -718,11 +719,15 @@ class TestTournamentsService(TestCase):
 
         self.assertEqual(result.entry_fee, 5000)
 
-    def test_update_locks_the_card_format_once_registrations_opened(self):
-        """The lists sent were checked against it: 409 naming cardFormat, nothing written"""
+    def test_update_locks_the_card_format_once_a_decklist_was_sent(self):
+        """B3: the lists sent were checked against it: 409 naming cardFormat, nothing
+        written, and the lock of the tournament let go"""
+        self.repo.lock_and_has_submitted_decklist.return_value = True
+
         for status in (TournamentStatus.OPEN, TournamentStatus.IN_PROGRESS):
             with self.subTest(status=status):
                 self.repo.update.reset_mock()
+                self.repo.release.reset_mock()
                 self.repo.get_by_id.return_value = _tournament(
                     game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=status
                 )
@@ -735,6 +740,98 @@ class TestTournamentsService(TestCase):
                 self.assertEqual(refusal.exception.reason, "registration_terms_locked")
                 self.assertEqual(refusal.exception.details, {"fields": ["cardFormat"]})
                 self.repo.update.assert_not_called()
+                self.repo.release.assert_called_once()
+
+    def test_update_changes_the_card_format_of_a_published_tournament_with_no_decklist_sent(self):
+        """B3: published and nobody sent a list yet: the format moves, under the lock
+        of the tournament, which the write then releases by committing"""
+        order = MagicMock()
+        order.attach_mock(self.repo.lock_and_has_submitted_decklist, "lock_and_ask")
+        order.attach_mock(self.repo.update, "write")
+        order.attach_mock(self.repo.release, "release")
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=TournamentStatus.OPEN
+        )
+
+        result = self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.MAGIC_MODERN)
+
+        self.assertEqual(result.card_format, CardFormat.MAGIC_MODERN)
+        self.assertEqual([call[0] for call in order.mock_calls], ["lock_and_ask", "write"])
+        self.repo.lock_and_has_submitted_decklist.assert_called_once_with(30)
+
+    def test_the_lock_is_taken_before_the_answer_and_the_write(self):
+        """B3: the answer to "was a list sent" and the write are both under the lock
+        a send takes, so no send passes between them"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=TournamentStatus.OPEN
+        )
+        seen = []
+        self.repo.lock_and_has_submitted_decklist.side_effect = (
+            lambda _: seen.append("lock") or False
+        )
+        self.repo.update.side_effect = lambda tournament: seen.append("write") or tournament
+
+        self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.MAGIC_PIONEER)
+
+        self.assertEqual(seen, ["lock", "write"])
+
+    def test_the_tournament_is_not_locked_when_the_format_does_not_change(self):
+        """No lock for a draft, for a form sending the stored format back, or for
+        a edit that leaves the format out"""
+        published = _tournament(status=TournamentStatus.OPEN)
+        draft = _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD)
+        cases = (
+            (published, {"card_format": CardFormat.YUGIOH_ADVANCED}),
+            (published, {"name": "Outro nome"}),
+            (draft, {"card_format": CardFormat.MAGIC_MODERN}),
+        )
+
+        for stored, change in cases:
+            with self.subTest(status=stored.status, change=change):
+                self.repo.get_by_id.return_value = stored
+
+                self.sut.update_tournament(ORGANIZER, 30, **change)
+
+                self.repo.lock_and_has_submitted_decklist.assert_not_called()
+
+    def test_the_game_stays_locked_even_with_no_decklist_sent(self):
+        """B3: the game locks on publishing for good; the format asked with it is
+        free, so only the game is named, and the lock is let go"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=TournamentStatus.OPEN
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.update_tournament(
+                ORGANIZER, 30, game=CardGame.POKEMON, card_format=CardFormat.POKEMON_STANDARD
+            )
+
+        self.assertEqual(refusal.exception.details, {"fields": ["game"]})
+        self.repo.update.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_any_refusal_after_the_lock_lets_the_lock_go(self):
+        """A format of another game (422) after the lock was taken: nothing written,
+        the row of the tournament is free again"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=TournamentStatus.OPEN
+        )
+
+        with self.assertRaises(UnprocessableException):
+            self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.POKEMON_STANDARD)
+
+        self.repo.update.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_a_write_that_succeeds_does_not_roll_back(self):
+        """The write commits and frees the lock itself"""
+        self.repo.get_by_id.return_value = _tournament(
+            game=CardGame.MAGIC, card_format=CardFormat.MAGIC_STANDARD, status=TournamentStatus.OPEN
+        )
+
+        self.sut.update_tournament(ORGANIZER, 30, card_format=CardFormat.MAGIC_MODERN)
+
+        self.repo.release.assert_not_called()
 
     def test_update_locks_the_game_once_registrations_opened(self):
         """Changing the game would take the format with it: 409 naming game"""
@@ -751,7 +848,8 @@ class TestTournamentsService(TestCase):
                 self.repo.update.assert_not_called()
 
     def test_update_locks_the_game_and_the_format_together(self):
-        """Both changing: both are named, in the order fee, list, format, game"""
+        """Both changing, with a list sent: both are named, in the order fee, list, format, game"""
+        self.repo.lock_and_has_submitted_decklist.return_value = True
         self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
 
         with self.assertRaises(ConflictException) as refusal:
