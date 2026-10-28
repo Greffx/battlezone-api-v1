@@ -52,8 +52,8 @@ _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
 # The code of a One Piece card: the set (OP01, ST01, EB01, PRB01, or P for the
 # promos) and the number in it. OPTCGSim writes it with the count and no
 # space: "1xOP01-001".
-_OPTCG_CODE = r"[A-Z]{1,3}\d{0,2}-\d{3}"
-_COUNTED_CODE = re.compile(rf"(\d+)\s*[xX]\s*({_OPTCG_CODE})")
+_OPTCG_CODE = r"[A-Z]{1,3}[0-9]{0,2}-[0-9]{3}"
+_COUNTED_CODE = re.compile(rf"([0-9]+)\s*[xX]\s*({_OPTCG_CODE})")
 # A code alone, or a name before it ("Nami OP01-016").
 _OPTCG_PRINTING = re.compile(rf"(?:(.+?)\s+)?({_OPTCG_CODE})")
 # "Pokémon: 6", "Lands: 24": a category with its count and nothing after it,

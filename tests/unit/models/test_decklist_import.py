@@ -638,6 +638,14 @@ class TestOnePieceCodes(TestCase):
 
             self.assertEqual((ctx.exception.reason, ctx.exception.line), ("import_bad_quantity", 1))
 
+    def test_only_ascii_digits_make_a_code(self):
+        """B7: the digits of other scripts (Arabic-Indic here) are no code and no count"""
+        arabic = "\u0660\u0661"
+        self.assertIsNone(optcg_printing_of(f"OP{arabic}-001"))
+        self.assertIsNone(optcg_printing_of(f"OP01-{arabic}1"))
+        self.assertEqual(_read(f"1xOP{arabic}-001"), [(1, f"1xOP{arabic}-001", 1, MAIN)])
+        self.assertEqual(_read(f"{arabic}xOP01-001"), [(1, f"{arabic}xOP01-001", 1, MAIN)])
+
     def test_optcg_printing_of(self):
         """The code alone has no name; a name before it is kept; no code is None"""
         self.assertEqual(
