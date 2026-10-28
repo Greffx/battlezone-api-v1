@@ -380,6 +380,25 @@ class TestTheListAsTheServerKnowsIt(TestCase):
             ],
         )
 
+    def test_the_name_of_the_row_is_the_one_searched_by_not_the_english_one(self):
+        """The row holds the Portuguese name and the English one beside it: the
+        list keeps the first, as the deck builder shows it"""
+        self.scryfall.get_legalities.return_value = {
+            "forest": MagicCard(api_id="forest", name="Forest", legalities={"modern": "legal"})
+        }
+        self.cards_repo.get_many.return_value = {
+            "forest": _row(
+                CardGame.MAGIC, "forest", "Floresta", "https://x.test/f.jpg"
+            ).model_copy(update={"name_en": "Forest"})
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+            [self._forged("forest")],
+        )
+
+        self.assertEqual(known[0].name, "Floresta")
+
     def test_with_no_cache_row_the_name_is_the_one_of_the_api_and_there_is_no_picture(self):
         """The picture the client wrote is not kept: an empty one, until a search stores the card"""
         self.scryfall.get_legalities.return_value = {

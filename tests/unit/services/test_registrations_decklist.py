@@ -545,10 +545,17 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.save_decklist.assert_not_called()
 
     def test_the_check_made_before_the_lock_stands_when_nothing_changed(self, unused_now):
-        """The same list under the lock: the APIs are asked once"""
+        """The same list under the lock: the APIs are asked once, and what is
+        written is the list as the server knows it, which is not the list sent"""
+        self.format_service.verify.side_effect = lambda tournament, cards: [
+            card.model_copy(update={"name": "server"}) for card in cards
+        ]
+
         self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
         self.format_service.verify.assert_called_once()
+        written = self.repo.save_decklist.call_args.args[0]
+        self.assertEqual([card.name for card in written.cards], ["server"])
 
     def test_a_draft_changed_between_the_check_and_the_lock_is_checked_again(self, unused_now):
         """Sending the stored draft while it is saved elsewhere: what is written

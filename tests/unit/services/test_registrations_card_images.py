@@ -131,6 +131,20 @@ class TestRegistrationsCardImages(TestCase):
         self.assertEqual(result.registration_id, -1)
         self.assertEqual(self.repo.save_decklist.call_args.args[0].registration_id, 50)
 
+    def test_a_send_checks_the_restored_list_once_before_the_lock(self, unused_now):
+        """The screen sends our addresses back: the list that is checked is the
+        restored one, and the same one is found under the lock, so the APIs are
+        asked once"""
+        restored = CARD.model_copy(update={"image_url": "https://cards.example/api.jpg"})
+        self.card_images.restore.side_effect = lambda game, cards: [restored for _ in cards]
+
+        self.sut.submit_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD], tasks=self.tasks
+        )
+
+        self.format_service.verify.assert_called_once()
+        self.assertEqual(self.format_service.verify.call_args.args[1], [restored])
+
     def test_every_read_answers_localized(self, unused_now):
         """The player and the organizer both read the swapped addresses"""
         self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CONFIRMED)
