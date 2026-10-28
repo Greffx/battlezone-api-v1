@@ -504,6 +504,22 @@ class TestTheListAsTheServerKnowsIt(TestCase):
                     [(c.name, c.image_url, c.qty) for c in known], [("Carta do cliente", "", 3)]
                 )
 
+    def test_a_cache_row_decides_the_name_even_when_it_holds_no_picture(self):
+        """The row's name (the one searched by) wins over the API's, picture or not"""
+        self.scryfall.get_legalities.return_value = {
+            "forest": MagicCard(api_id="forest", name="Forest", legalities={"modern": "legal"})
+        }
+        self.cards_repo.get_many.return_value = {
+            "forest": _row(CardGame.MAGIC, "forest", "Floresta", "")
+        }
+
+        known = self.sut.verify(
+            _tournament(game=CardGame.MAGIC, card_format=CardFormat.MAGIC_MODERN),
+            [self._forged("forest")],
+        )
+
+        self.assertEqual((known[0].name, known[0].image_url), ("Floresta", ""))
+
     def test_an_address_of_ours_is_dropped_too_when_the_server_has_no_picture(self):
         """The local address of a picture is no picture either, where the card is unknown"""
         known = self.sut.verify(
