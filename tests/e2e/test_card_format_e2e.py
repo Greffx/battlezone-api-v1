@@ -570,6 +570,80 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["cardFormat"], "magic_modern")
 
+    def _organizer_decklist(self, registration_id: int):
+        """The organizer's read of the list of one registration."""
+        return self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}"
+            f"/registrations/{registration_id}/decklist",
+            headers=self.organizer,
+        )
+
+    def _sent_at_in_the_listing(self, registration_id: int):
+        """decklistSubmittedAt of one row of the organizer listing."""
+        rows = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations",
+            headers=self.organizer,
+        ).json()
+
+        return next(row for row in rows if row["id"] == registration_id)["decklistSubmittedAt"]
+
+    def test_a_revived_registration_owes_its_list_again_and_nobody_sees_the_old_one(self):
+        """D1: send, cancel, change the format, come back. The list it had is a draft:
+        the format is free, the organizer sees no send and no cards, a draft saved
+        with a picture of another host never reaches the organizer, the send outside
+        the format is a 409 and the valid one confirms"""
+        url = self._owing("magic", "magic_standard")
+        sent = self._submit(url, [{**FOREST, "qty": 60}])
+        self.assertEqual(sent.status_code, 200, sent.text)
+        registration_id = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        ).json()["id"]
+        self.assertIsNotNone(self._sent_at_in_the_listing(registration_id))
+
+        gone = self.client.delete(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        self.assertEqual(gone.status_code, 204, gone.text)
+        changed = self._organizer_put(cardFormat="magic_modern")
+        self.assertEqual(changed.status_code, 200, changed.text)
+
+        self.seat_player()
+
+        self.assertEqual(self._status(), "requires_decklist")
+        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
+        self.assertIsNone(self._sent_at_in_the_listing(registration_id))
+        hidden = self._organizer_decklist(registration_id)
+        self.assertEqual(hidden.status_code, 404, hidden.text)
+        self.assertEqual(hidden.json()["resultData"]["reason"], "decklist_not_sent")
+        mine = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist", headers=self.player
+        ).json()
+        self.assertIsNone(mine["submittedAt"])
+        self.assertEqual(mine["cards"][0]["apiId"], FOREST["apiId"])
+
+        draft = self.client.put(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist",
+            json={"cards": [{**FOREST, "qty": 60, "imageUrl": FORGED_IMAGE, "name": "Forjada"}]},
+            headers=self.player,
+        )
+        self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertEqual(self._organizer_decklist(registration_id).status_code, 404)
+        self.assertIsNone(self._sent_at_in_the_listing(registration_id))
+        self.assertIs(self._organizer_read()["cardFormatLocked"], False)
+
+        refused = self._submit(url, [{**OKO, "qty": 1}, {**FOREST, "qty": 59}])
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "decklist_out_of_format")
+        self.assertEqual(self._status(), "requires_decklist")
+
+        valid = self._submit(url, [{**FOREST, "qty": 60}])
+        self.assertEqual(valid.status_code, 200, valid.text)
+        self.assertEqual(self._status(), "confirmed")
+        self.assertIs(self._organizer_read()["cardFormatLocked"], True)
+        shown = self._organizer_decklist(registration_id).json()["cards"][0]
+        self.assertNotEqual(shown["imageUrl"], FORGED_IMAGE)
+        self.assertNotEqual(shown["name"], "Forjada")
+
     def test_a_draft_alone_does_not_lock_the_format(self):
         """Only a list SENT locks: a saved draft leaves the format free"""
         self._owing("magic", "magic_standard")
