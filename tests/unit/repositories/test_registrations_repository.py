@@ -754,4 +754,4 @@ class TestRegistrationQueriesCarryTheFormat(TestCase):
         """The column the repository reads as tournament_card_format"""
         for query in (LIST_REGISTRATIONS_BY_PLAYER, LIST_PLAYED_REGISTRATIONS_BY_PLAYER):
             with self.subTest(query=query[:50]):
-                self.assertIn("t.card_format AS tournament_card_format", query)
+                self.assertIn("t.card_format AS tournament_card_format,", query)
