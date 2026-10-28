@@ -454,7 +454,8 @@ class TestRegistrationsRepository(RepositoryTestCase):
         """Only submitted_at, only the registration asked: the cards stay as a draft"""
         self.assertIn("SET submitted_at = NULL", CLEAR_DECKLIST_SUBMISSION)
         self.assertIn("WHERE registration_id = %(registration_id)s", CLEAR_DECKLIST_SUBMISSION)
-        self.assertNotIn("cards", CLEAR_DECKLIST_SUBMISSION)
+        for kept in ("cards", "client_saved_at", "updated_at"):
+            self.assertNotIn(kept, CLEAR_DECKLIST_SUBMISSION)
 
     def test_a_failed_clearing_undoes_the_revival(self):
         """Both statements or none: the revival rolls back with it"""
