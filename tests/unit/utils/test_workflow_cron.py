@@ -1,0 +1,132 @@
+"""
+@module: test_workflow_cron
+
+The step of the deploy that puts the catalog job in the crontab of the server
+(BP-61), run for real with a fake `crontab`: the text tested is the text of the
+workflow, taken out of it.
+"""
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest import TestCase, skipIf
+
+WORKFLOW = Path(__file__).resolve().parents[3] / ".github/workflows/workflow.yml"
+STEP = "- name: Instalar o cron do catálogo de Pokémon (via EC2)"
+GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
+MARK = "# battlezone-pokemon-catalog"
+
+# A crontab that keeps its text in a file, and fails on demand.
+FAKE_CRONTAB = """#!/bin/bash
+STORE="$FAKE_CRON_DIR/store"
+if [ "$1" = "-l" ]; then
+  if [ "$FAKE_CRON_MODE" = "broken" ]; then
+    echo "crontab: temporary failure in name resolution" >&2
+    exit 1
+  fi
+  if [ -f "$STORE" ]; then cat "$STORE"; else echo "no crontab for ubuntu" >&2; exit 1; fi
+else
+  cp "$1" "$STORE"
+  echo installed >> "$FAKE_CRON_DIR/installs"
+fi
+"""
+
+
+def _bash():
+    """The bash to run the step with: Git's on Windows (the other one there is WSL)."""
+    if os.name == "nt":
+        return str(GIT_BASH) if GIT_BASH.exists() else None
+
+    return shutil.which("bash")
+
+
+def _script() -> str:
+    """The shell the step sends to the server, as written in the workflow."""
+    text = WORKFLOW.read_text(encoding="utf-8").replace("\r\n", "\n")
+    body = text.split(STEP)[1].split("<< 'SCRIPT'\n")[1].split("\n          SCRIPT")[0]
+
+    return "\n".join(line[10:] for line in body.split("\n")) + "\n"
+
+
+@skipIf(_bash() is None, "needs bash")
+class TestCatalogCronStep(TestCase):
+    """The shell of the step 'Instalar o cron do catálogo de Pokémon'"""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="bp61-cron-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        (self.dir / "bin").mkdir()
+        fake = self.dir / "bin/crontab"
+        fake.write_text(FAKE_CRONTAB, encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+        self.store = self.dir / "store"
+        self.installs = self.dir / "installs"
+
+    def _run(self, mode: str = "ok") -> subprocess.CompletedProcess:
+        """Run the step once, the way `ssh ec2 "bash -s"` does: the script on stdin."""
+        env = {
+            **os.environ,
+            "APP": (self.dir / "app").as_posix(),
+            "FAKE_CRON_DIR": self.dir.as_posix(),
+            "FAKE_CRON_MODE": mode,
+            "PATH": f"{(self.dir / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
+        }
+
+        return subprocess.run(
+            [_bash(), "-s"], input=_script(), env=env, capture_output=True, text=True,
+            encoding="utf-8", timeout=60, check=False,
+        )
+
+    def _lines(self) -> list:
+        """The crontab as stored."""
+        return self.store.read_text(encoding="utf-8").splitlines()
+
+    def test_with_no_crontab_it_installs_the_job(self):
+        """'no crontab for' is where every server begins"""
+        done = self._run()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = self._lines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith(MARK))
+        self.assertTrue(lines[1].startswith("17 4 * * * "))
+        self.assertTrue(lines[1].endswith(MARK))
+        self.assertIn("sync_pokemon_catalog.py", lines[1])
+        self.assertTrue((self.dir / "app/logs").is_dir())
+
+    def test_it_keeps_the_other_lines_and_is_idempotent(self):
+        """The marked lines go out and come back; the rest stays, blank line and all"""
+        self.store.write_text(
+            "# backup\n0 2 * * * /usr/bin/backup\n\n@reboot /usr/bin/up\n", encoding="utf-8"
+        )
+
+        self.assertEqual(self._run().returncode, 0)
+        first = self._lines()
+        self.assertEqual(self._run().returncode, 0)
+
+        self.assertEqual(self._lines(), first)
+        self.assertEqual(first[:4], ["# backup", "0 2 * * * /usr/bin/backup", "", "@reboot /usr/bin/up"])
+        self.assertEqual(sum(MARK in line for line in first), 2)
+        self.assertEqual(len(first), 6)
+
+    def test_an_empty_crontab_is_not_a_failure_and_gets_no_blank_line(self):
+        """crontab -l that answers nothing, successfully"""
+        self.store.write_text("", encoding="utf-8")
+
+        self.assertEqual(self._run().returncode, 0)
+
+        self.assertEqual(len(self._lines()), 2)
+
+    def test_any_other_failure_of_crontab_l_aborts_without_installing(self):
+        """A transient failure must not become a crontab with only our lines: the
+        others would be erased"""
+        self.store.write_text("0 2 * * * /usr/bin/backup\n", encoding="utf-8")
+
+        done = self._run("broken")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("crontab -l falhou", done.stderr)
+        self.assertFalse(self.installs.exists())
+        self.assertEqual(self._lines(), ["0 2 * * * /usr/bin/backup"])
