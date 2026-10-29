@@ -25,8 +25,8 @@ python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa t
 No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 `.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
 
-- Uma carga completa faz 6 requisições ao TCGdex (as edições do Pocket, 3 páginas de GraphQL em `en` mais a
-  página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
+- Uma carga completa faz 7 requisições ao TCGdex (as edições do Pocket, as datas das edições, 3 páginas de
+  GraphQL em `en` mais a página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
   banco. Deixa uns 35 mil cartas em `card` (21.256 em `en` e 13.907 em `pt` em 29/10/2026).
 - Entram **todas** as cartas, inclusive as que o TCGdex não tem imagem (1.590 em `en` e 652 em `pt`): ficam com
   `image_url = ""`, e o front mostra o quadro com o nome da carta. No `pt`, a imagem do `en` vale quando
@@ -37,14 +37,30 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 - O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
   estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
 - Uma execução por vez: o job pega um `pg_try_advisory_lock`; se não conseguir, registra no log e sai.
-- Um idioma que volta vazio, ou com menos da metade das cartas da carga anterior, não é registrado: o
-  job sai com `1`, o catálogo antigo segue valendo e o dia seguinte tenta de novo. A paginação do `en` só
+- Um idioma que volta com menos que o piso (10.000 cartas em `en`, 5.000 em `pt`, a constante
+  `CATALOG_MIN_SIZE`) ou com menos da metade das cartas da carga anterior não é registrado: o job sai com
+  `1`, o catálogo antigo segue valendo e o dia seguinte tenta de novo. O piso vale também na primeira carga,
+  que não tem anterior para comparar.
+- Cada carta leva em `card.released_on` a data da coleção dela (`sets { id releaseDate }` do TCGdex, cruzado
+  pelo id da coleção; as 220 coleções vêm numa requisição, e se ela falhar o job falha sem registrar nada).
+  O import usa essa data para escolher entre as impressões de um mesmo nome (veja abaixo). Em 29/10/2026 as
+  35.163 cartas têm data.
+- A recarga nunca troca uma imagem boa por vazia nem uma data boa por nula (`COALESCE` no UPSERT de `card`). A paginação do `en` só
   termina na página vazia (no máximo 50 páginas).
 - Se falhar no meio, o que já foi gravado fica, mas o idioma que não terminou não é registrado em
   `card_catalog`. Enquanto algum idioma faltar, a busca de Pokémon volta a usar a API, e a próxima execução
   refaz tudo (é upsert, então rodar de novo não duplica nada).
 - Para ver quando foi a última carga:
   `SELECT * FROM card_catalog;` (o `synced_at` e quantas cartas cada idioma tem).
+
+### Qual impressão o import escolhe
+
+"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato que a busca devolve, o import fica com a
+**que tem imagem**; entre elas, a **de coleção mais recente** (coleção sem data por último); em último caso, a
+primeira da busca. A busca em si não muda. Limite conhecido: só entram na conta as cartas que a busca devolve
+(as 60 primeiras), e a impressão que o jogador queria (uma reimpressão legal no formato, por exemplo) não é
+pesada. Em 29/10/2026 "Pikachu" e "Eevee" caem na 30th Celebration (setembro de 2026, sem marca de regulamento,
+recusadas no Standard e aceitas no Expandido) e "Magikarp" cai na *151*, de marca G.
 
 ### A busca local responde mais que a API (de propósito)
 
