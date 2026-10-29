@@ -54,6 +54,22 @@ def is_image_url(url: Any) -> bool:
     return https_host(url) is not None
 
 
+class CardList(list):
+    """The cards an API answered, and whether they are every card of the term.
+
+    A plain list stands for "not known to be complete": a search the API cut
+    (a page, a limit) must never be taken for the whole answer.
+
+    Args:
+        cards (Iterable[Card]): the cards
+        complete (bool): True when the API answered all of them, not a first page
+    """
+
+    def __init__(self, cards: Iterable[Card] = (), *, complete: bool = False):
+        super().__init__(cards)
+        self.complete = complete
+
+
 def to_cards(
     game: CardGame,
     items: Iterable[Any],

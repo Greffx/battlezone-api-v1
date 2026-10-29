@@ -53,6 +53,30 @@ LANGUAGES = {
 }
 ENGLISH_ONLY = ("en",)
 
+# The games whose API ignores accents in a name search ("relampago" finds
+# "Relâmpago"; checked on each in BP-61), so a term is remembered without them.
+# Riftcodex matches approximately and answers other cards for "jínx" than for
+# "jinx", and TCGdex takes "pokémon" and "pokemon" for different names: those
+# keep the accents in the term.
+ACCENT_BLIND = {CardGame.MAGIC, CardGame.YUGIOH, CardGame.LORCANA, CardGame.ONE_PIECE}
+
+# The games whose API matches a name that contains the term and answers all of
+# them, or says when it cut them: a term that holds a shorter one already
+# searched in full is answered from the database. Riftcodex is out: its search
+# is approximate and answers 10 cards at most.
+CONTAINS_SEARCH = {
+    CardGame.MAGIC,
+    CardGame.YUGIOH,
+    CardGame.LORCANA,
+    CardGame.ONE_PIECE,
+    CardGame.POKEMON,
+}
+
+# The games with a whole catalog in the database (see CardCatalogService).
+CATALOG_GAMES = {CardGame.POKEMON}
+# A catalog this old is still the last truth we have, but is worth a warning.
+CATALOG_WARN_AFTER = timedelta(days=30)
+
 # shortcut: sanity ceilings on one import, far above any deck: the text in
 # UTF-8 bytes, and what it may look up, one search per distinct name and
 # section; raise them if real lists come near.
@@ -110,6 +134,19 @@ def normalize_term(query: str) -> str:
     return query.strip().lower()[:MAX_TERM_LENGTH]
 
 
+def search_key(game: CardGame, term: str) -> str:
+    """How a term is remembered: without accents where the API of the game
+    ignores them, so "relâmpago" and "relampago" are one search.
+
+    Args:
+        game (CardGame): game of the search
+        term (str): normalized term, which is also what the API is asked
+    Returns:
+        str: the term in `card_search`
+    """
+    return fold(term) if game in ACCENT_BLIND else term
+
+
 class CardsService:
     """Cards service class
 
@@ -117,7 +154,9 @@ class CardsService:
     the games: the cards it finds are kept, and the API of a game is only
     called for a term that was not searched in the last 30 days. The term is
     remembered and not only the cards, because holding "Dark Magician" does
-    not mean holding every card named "Dark".
+    not mean holding every card named "Dark". A term holding a shorter one
+    that the API answered in full is not asked either, and a game with its
+    whole catalog stored (Pokémon) is never asked.
     """
 
     def __init__(
@@ -147,6 +186,11 @@ class CardsService:
         rule: only cards whose name or English name contains the term, the
         ones that start with it first, then by English name; cut at 60 last.
 
+        The database alone answers a game whose catalog is stored in every
+        language, a term searched in the last 30 days, and a term that holds a
+        shorter one the API answered in full in the last 30 days (see
+        `CONTAINS_SEARCH`); the API answers the rest.
+
         Args:
             game (CardGame): game of the tournament
             query (str): term as the player typed it
@@ -158,15 +202,26 @@ class CardsService:
                 the other languages found nothing
         """
         term = normalize_term(query)
+        key = search_key(game, term)
         langs = LANGUAGES.get(game, ENGLISH_ONLY)
         moment = datetime_utils.now()
-        searched = {lang: self._repo.get_searched_at(game, term, lang) for lang in langs}
-        fresh = {
-            lang
-            for lang, searched_at in searched.items()
-            if searched_at and moment - searched_at < SEARCH_FRESH_FOR
-        }
-        asked = self._ask_apis(game, term, [lang for lang in langs if lang not in fresh])
+
+        if self._has_catalog(game, langs, moment):
+            searched, stored = {}, set(langs)
+        else:
+            searched = {lang: self._repo.get_searched_at(game, key, lang) for lang in langs}
+            fresh = {
+                lang
+                for lang, searched_at in searched.items()
+                if searched_at and moment - searched_at < SEARCH_FRESH_FOR
+            }
+            stored = fresh | {
+                lang
+                for lang in langs
+                if lang not in fresh and self._held_by_shorter_term(game, key, lang, moment)
+            }
+
+        asked = self._ask_apis(game, term, [lang for lang in langs if lang not in stored])
         answers = []
         failure = None
 
@@ -174,13 +229,13 @@ class CardsService:
         # only the HTTP calls of the clients ran in the pool.
         for lang in langs:
             try:
-                if lang in fresh:
+                if lang in stored:
                     answers.append(self._repo.list_by_name(game, term, lang))
                 else:
                     answers.append(
                         self._settle(
                             game,
-                            term,
+                            key,
                             lang,
                             asked=asked[lang],
                             searched_at=searched[lang],
@@ -211,6 +266,56 @@ class CardsService:
 
         return found[:SEARCH_LIMIT]
 
+    def _has_catalog(self, game: CardGame, langs: tuple, moment: datetime) -> bool:
+        """Whether the whole catalog of the game is in the database, in every
+        language the game is searched in
+
+        A catalog past 30 days still answers, as the last truth there is, and
+        is logged as a warning: the job is not running.
+
+        Args:
+            game (CardGame): game of the search
+            langs (tuple): languages the game is searched in
+            moment (datetime): now
+        Returns:
+            bool: True when the search is to be answered from the database alone
+        """
+        if game not in CATALOG_GAMES:
+            return False
+
+        synced = self._repo.get_catalog(game)
+
+        if not all(lang in synced for lang in langs):
+            return False
+
+        oldest = min(synced[lang] for lang in langs)
+
+        if moment - oldest > CATALOG_WARN_AFTER:
+            logger.warning("The %s catalog was last synchronized on %s.", game, oldest)
+
+        return True
+
+    def _held_by_shorter_term(
+        self, game: CardGame, key: str, lang: str, moment: datetime
+    ) -> bool:
+        """Whether a shorter term inside this one was searched in full, lately
+
+        Every card whose name contains the term contains that shorter term
+        too, so the cards of the term are all stored already. Only for a game
+        whose API matches a name that contains the term.
+
+        Args:
+            game (CardGame): game of the search
+            key (str): the term as it is remembered
+            lang (str): language of the search
+            moment (datetime): now
+        Returns:
+            bool: True when the database can answer the term
+        """
+        return game in CONTAINS_SEARCH and self._repo.has_complete_search_contained(
+            game, key, lang, since=moment - SEARCH_FRESH_FOR
+        )
+
     def _ask_apis(self, game: CardGame, term: str, langs: list[str]) -> dict[str, Future]:
         """Ask the API of the game for the term in these languages, all at once
 
@@ -237,7 +342,7 @@ class CardsService:
     def _settle(
         self,
         game: CardGame,
-        term: str,
+        key: str,
         lang: str,
         *,
         asked: Future,
@@ -249,7 +354,7 @@ class CardsService:
 
         Args:
             game (CardGame): game of the search
-            term (str): normalized term
+            key (str): the term as it is remembered
             lang (str): language of the call
             asked (Future): the finished call to the API
             searched_at (Optional[datetime]): when the term was last searched
@@ -264,20 +369,22 @@ class CardsService:
         try:
             cards = asked.result()
         except API_ERRORS as exc:
-            logger.error("The card API of %s failed for %r (%s): %s", game, term, lang, exc)
+            logger.error("The card API of %s failed for %r (%s): %s", game, key, lang, exc)
 
             # An old answer beats no answer: the term was searched before, so
             # what is stored is what the API said then.
             if searched_at:
-                return self._repo.list_by_name(game, term, lang)
+                return self._repo.list_by_name(game, key, lang)
 
             raise BadGatewayException(
                 "The card search of this game is unavailable. Try again later.",
                 reason="card_api_unavailable",
             ) from exc
 
-        logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, term, lang)
-        self._repo.save_search(game, term, lang, cards, searched_at=moment)
+        logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, key, lang)
+        self._repo.save_search(
+            game, key, lang, cards, searched_at=moment, complete=getattr(cards, "complete", False)
+        )
 
         return cards
 

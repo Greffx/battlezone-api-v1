@@ -15,6 +15,7 @@ from application.domain.models.card_legality import MagicCard
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    CardList,
     Pace,
     chunks,
     to_cards,
@@ -92,7 +93,8 @@ class ScryfallClient:
             query (str): search term
             lang (str): "pt" or "en"
         Returns:
-            list[Card]: cards found, empty when none matches
+            list[Card]: cards found, empty when none matches; complete unless
+                Scryfall has another page of them (175 to a page)
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
@@ -105,15 +107,19 @@ class ScryfallClient:
 
         # No card at all answers 404, which is an answer and not an outage.
         if response.status_code == HTTPStatus.NOT_FOUND:
-            return []
+            return CardList(complete=True)
 
         response.raise_for_status()
+        body = response.json()
 
-        return to_cards(
-            CardGame.MAGIC,
-            response.json()["data"],
-            _translate if lang == "en" else _translate_printed,
-            lang=lang,
+        return CardList(
+            to_cards(
+                CardGame.MAGIC,
+                body["data"],
+                _translate if lang == "en" else _translate_printed,
+                lang=lang,
+            ),
+            complete=not body.get("has_more"),
         )
 
     def get_printing(self, code: str, number: str, lang: str = "en") -> Optional[Card]:

@@ -135,14 +135,63 @@ UPSERT_CARD_SEARCH = """
         game,
         term,
         lang,
-        searched_at
+        searched_at,
+        complete
     )
     VALUES (
         %(game)s,
         %(term)s,
         %(lang)s,
-        %(searched_at)s
+        %(searched_at)s,
+        %(complete)s
     )
     ON CONFLICT (game, term, lang) DO UPDATE SET
-        searched_at = EXCLUDED.searched_at
+        searched_at = EXCLUDED.searched_at,
+        complete = EXCLUDED.complete
 """
+
+# A fresh, complete search of a shorter term that the term holds: every card
+# whose name contains the term contains that term too, so it is stored.
+EXISTS_COMPLETE_SEARCH_CONTAINED = """
+    SELECT
+        1 AS found
+    FROM card_search
+    WHERE game = %(game)s
+      AND lang = %(lang)s
+      AND complete
+      AND searched_at > %(since)s
+      AND term <> %(term)s
+      AND strpos(%(term)s, term) > 0
+    LIMIT 1
+"""
+
+GET_CARD_CATALOG = """
+    SELECT
+        lang,
+        synced_at
+    FROM card_catalog
+    WHERE game = %(game)s
+"""
+
+UPSERT_CARD_CATALOG = """
+    INSERT INTO card_catalog (
+        game,
+        lang,
+        synced_at,
+        cards
+    )
+    VALUES (
+        %(game)s,
+        %(lang)s,
+        %(synced_at)s,
+        %(cards)s
+    )
+    ON CONFLICT (game, lang) DO UPDATE SET
+        synced_at = EXCLUDED.synced_at,
+        cards = EXCLUDED.cards
+"""
+
+# Held by the session of the catalog job, so a second run finds it taken.
+TRY_CATALOG_LOCK = "SELECT pg_try_advisory_lock(%(key)s) AS locked"
+
+RELEASE_CATALOG_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"

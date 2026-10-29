@@ -1,0 +1,192 @@
+"""
+@module: test_tcgdex_catalog
+
+The whole catalog of Pokémon from TCGdex (BP-61): English by GraphQL pages,
+Portuguese by one REST list completed from the English cards.
+"""
+
+from unittest import TestCase
+from unittest.mock import patch
+
+import requests
+
+from application.domain.enums.card_game import CardGame
+from infrastructure.clients import tcgdex_client
+from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
+
+from tests.unit.clients import test_card_clients as samples
+
+_response = samples._response  # pylint: disable=protected-access
+SEND = "infrastructure.clients.tcgdex_client._SESSION"
+
+
+def _en(index: int, **fields) -> dict:
+    """An English card as the GraphQL answers it."""
+    return {
+        "id": f"sv01-{index}",
+        "name": f"Sprigatito {index}",
+        "image": f"https://assets.tcgdex.net/en/sv/sv01/{index}",
+        "category": "Pokemon",
+        "set": {"name": "Scarlet & Violet"},
+        **fields,
+    }
+
+
+class TestIterCatalogEn(TestCase):
+    """TcgdexClient.iter_catalog_en"""
+
+    @patch(f"{SEND}.post")
+    def test_it_pages_until_a_short_page(self, mock_post):
+        """A page of CATALOG_PAGE asks for the next one; a shorter page is the last"""
+        full = [_en(index) for index in range(CATALOG_PAGE)]
+        mock_post.side_effect = [
+            _response(200, {"data": {"cards": full}}),
+            _response(200, {"data": {"cards": [_en(CATALOG_PAGE)]}}),
+        ]
+        english = {}
+
+        pages = list(TcgdexClient().iter_catalog_en(english))
+
+        self.assertEqual([len(page) for page in pages], [CATALOG_PAGE, 1])
+        self.assertEqual(
+            [call.kwargs["json"]["variables"] for call in mock_post.call_args_list],
+            [{"page": 1, "size": CATALOG_PAGE}, {"page": 2, "size": CATALOG_PAGE}],
+        )
+        self.assertEqual(len(english), CATALOG_PAGE + 1)
+
+    @patch(f"{SEND}.post")
+    def test_it_asks_for_the_fields_of_a_card_in_id_order_with_a_long_timeout(self, mock_post):
+        """One GraphQL query holds what a stored card needs; the answer of a page is
+        megabytes, so the timeout is longer than a search's"""
+        mock_post.return_value = _response(200, {"data": {"cards": []}})
+
+        list(TcgdexClient().iter_catalog_en({}))
+
+        query = mock_post.call_args.kwargs["json"]["query"]
+        self.assertIn('filters: { name: "" }', query)
+        self.assertIn("id name image category set { name }", query)
+        self.assertIn('sort: { field: "id", order: "ASC" }', query)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
+        self.assertEqual(mock_post.call_args.args[0], "https://api.tcgdex.net/v2/graphql")
+
+    @patch(f"{SEND}.post")
+    def test_it_translates_like_the_search_and_leaves_pocket_and_no_image_out(self, mock_post):
+        """Same rule as search(): /low.webp, no Pocket card, no card without a picture;
+        but every card is kept in `english`, which completes the Portuguese ones"""
+        pocket = _en(2, id="A1-94", image="https://assets.tcgdex.net/en/tcgp/A1/094")
+        no_image = _en(3, image=None)
+        mock_post.return_value = _response(
+            200, {"data": {"cards": [_en(1), pocket, no_image]}}
+        )
+        english = {}
+
+        (page,) = TcgdexClient().iter_catalog_en(english)
+
+        self.assertEqual(
+            [(card.game, card.lang, card.api_id, card.image_url) for card in page],
+            [(CardGame.POKEMON, "en", "sv01-1", "https://assets.tcgdex.net/en/sv/sv01/1/low.webp")],
+        )
+        self.assertEqual(set(english), {"sv01-1", "A1-94", "sv01-3"})
+
+    @patch(f"{SEND}.post")
+    def test_a_graphql_error_stops_it(self, mock_post):
+        """`data: null` is a ValueError, and nothing after it is requested"""
+        mock_post.return_value = _response(200, {"data": None})
+
+        with self.assertRaises(ValueError):
+            list(TcgdexClient().iter_catalog_en({}))
+
+        self.assertEqual(mock_post.call_count, 1)
+
+    @patch(f"{SEND}.post")
+    def test_it_is_lazy(self, mock_post):
+        """No request is made until the first page is asked for"""
+        iterator = TcgdexClient().iter_catalog_en({})
+
+        mock_post.assert_not_called()
+        self.assertIsNotNone(iterator)
+
+    def test_the_pace_is_the_one_of_the_client(self):
+        """Every request goes through `_send`, so it is spaced like a search"""
+        with patch.object(tcgdex_client, "_PACE") as pace, patch(f"{SEND}.post") as mock_post:
+            mock_post.return_value = _response(200, {"data": {"cards": []}})
+
+            list(TcgdexClient().iter_catalog_en({}))
+
+        pace.wait.assert_called_once()
+
+
+class TestGetCatalogPt(TestCase):
+    """TcgdexClient.get_catalog_pt"""
+
+    @patch(f"{SEND}.get")
+    def test_one_request_completed_from_the_english_cards(self, mock_get):
+        """Name and picture from the list; type, set and English name from the
+        English card of the id; the English picture where Portuguese has none"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "sv01-1", "localId": "1", "name": "Sprigatito PT",
+                 "image": "https://assets.tcgdex.net/pt/sv/sv01/1"},
+                {"id": "sv01-2", "localId": "2", "name": "Floragato PT"},
+            ],
+        )
+        english = {"sv01-1": _en(1), "sv01-2": _en(2, name="Floragato")}
+
+        cards = TcgdexClient().get_catalog_pt(english)
+
+        self.assertEqual(
+            [
+                (c.lang, c.api_id, c.name, c.name_en, c.type, c.set_name, c.image_url)
+                for c in cards
+            ],
+            [
+                ("pt", "sv01-1", "Sprigatito PT", "Sprigatito 1", "Pokemon", "Scarlet & Violet",
+                 "https://assets.tcgdex.net/pt/sv/sv01/1/low.webp"),
+                ("pt", "sv01-2", "Floragato PT", "Floragato", "Pokemon", "Scarlet & Violet",
+                 "https://assets.tcgdex.net/en/sv/sv01/2/low.webp"),
+            ],
+        )
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertEqual(mock_get.call_args.args[0], "https://api.tcgdex.net/v2/pt/cards")
+        self.assertEqual(mock_get.call_args.kwargs["timeout"], 60)
+
+    @patch(f"{SEND}.get")
+    def test_it_leaves_pocket_and_cards_with_no_picture_at_all_out(self, mock_get):
+        """As the search does"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "A1-94", "name": "Pocket", "image": "https://assets.tcgdex.net/pt/tcgp/A"},
+                {"id": "none-1", "name": "Sem imagem"},
+            ],
+        )
+
+        self.assertEqual(TcgdexClient().get_catalog_pt({"none-1": _en(1, image=None)}), [])
+
+    @patch(f"{SEND}.get")
+    def test_a_card_with_no_english_twin_is_kept_with_what_the_list_has(self, mock_get):
+        """No type and no set, as in the search, and no English name"""
+        mock_get.return_value = _response(
+            200, [{"id": "x-1", "name": "Sozinho", "image": "https://assets.tcgdex.net/pt/x/1"}]
+        )
+
+        (card,) = TcgdexClient().get_catalog_pt({})
+
+        self.assertEqual((card.type, card.set_name, card.name_en), ("", "", None))
+
+    @patch(f"{SEND}.get")
+    def test_no_list_is_an_error(self, mock_get):
+        """A 404 would otherwise be a synchronization of zero cards"""
+        mock_get.return_value = _response(404)
+
+        with self.assertRaises(ValueError):
+            TcgdexClient().get_catalog_pt({})
+
+    @patch(f"{SEND}.get")
+    def test_a_failing_api_reaches_the_caller(self, mock_get):
+        """A 500 is a RequestException"""
+        mock_get.return_value = _response(500)
+
+        with self.assertRaises(requests.RequestException):
+            TcgdexClient().get_catalog_pt({})

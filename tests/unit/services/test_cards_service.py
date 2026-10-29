@@ -48,6 +48,7 @@ class _MemoryCards:
     def __init__(self):
         self.cards = {}
         self.searched = {}
+        self.complete = {}
 
     def get_searched_at(self, game, term, lang):
         """When the term was searched in that language."""
@@ -62,11 +63,28 @@ class _MemoryCards:
         ]
         return list(reversed(found))[:limit]
 
-    def save_search(self, game, term, lang, cards, *, searched_at):
+    def save_search(self, game, term, lang, cards, *, searched_at, complete=False):
         """Upsert the cards by (game, api_id, lang) and remember the term."""
         for card in cards:
             self.cards[(game, card.api_id, card.lang)] = card
         self.searched[(game, term, lang)] = searched_at
+        self.complete[(game, term, lang)] = complete
+
+    def has_complete_search_contained(self, game, term, lang, *, since):
+        """A complete search inside the term, made after `since`."""
+        return any(
+            stored_game == game
+            and stored_lang == lang
+            and stored_term != term
+            and stored_term in term
+            and self.complete[(stored_game, stored_term, stored_lang)]
+            and moment > since
+            for (stored_game, stored_term, stored_lang), moment in self.searched.items()
+        )
+
+    def get_catalog(self, game):  # pylint: disable=unused-argument
+        """No catalog is stored."""
+        return {}
 
 
 @patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
@@ -79,6 +97,8 @@ class TestCardsService(TestCase):
         self.sut = CardsService(repo=self.repo, clients={CardGame.LORCANA: self.client})
         self.stored = [_card("1")]
         self.repo.list_by_name.return_value = self.stored
+        self.repo.get_catalog.return_value = {}
+        self.repo.has_complete_search_contained.return_value = False
 
     def test_search_of_a_term_already_searched(self, unused_now):
         """A term searched less than 30 days ago answers from the database and
@@ -105,7 +125,7 @@ class TestCardsService(TestCase):
         self.assertEqual(result, fetched)
         self.client.search.assert_called_once_with("elsa")
         self.repo.save_search.assert_called_once_with(
-            CardGame.LORCANA, "elsa", "en", fetched, searched_at=NOW
+            CardGame.LORCANA, "elsa", "en", fetched, searched_at=NOW, complete=False
         )
         self.repo.list_by_name.assert_not_called()
 
@@ -188,7 +208,7 @@ class TestCardsService(TestCase):
 
         self.assertEqual(self.sut.search(game=CardGame.LORCANA, query="zzqq"), [])
         self.repo.save_search.assert_called_once_with(
-            CardGame.LORCANA, "zzqq", "en", [], searched_at=NOW
+            CardGame.LORCANA, "zzqq", "en", [], searched_at=NOW, complete=False
         )
 
 
@@ -220,6 +240,8 @@ class TestCardsServiceInPortuguese(TestCase):
             clients={CardGame.YUGIOH: self.client, CardGame.MAGIC: self.client},
         )
         self.repo.get_searched_at.return_value = None
+        self.repo.get_catalog.return_value = {}
+        self.repo.has_complete_search_contained.return_value = False
 
     def test_both_languages_are_searched_and_joined(self, unused_now):
         """Portuguese first, then the English cards with no Portuguese twin;
@@ -242,8 +264,8 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual(
             self.repo.save_search.call_args_list,
             [
-                call(CardGame.YUGIOH, "magic", "pt", portuguese, searched_at=NOW),
-                call(CardGame.YUGIOH, "magic", "en", english, searched_at=NOW),
+                call(CardGame.YUGIOH, "magic", "pt", portuguese, searched_at=NOW, complete=False),
+                call(CardGame.YUGIOH, "magic", "en", english, searched_at=NOW, complete=False),
             ],
         )
 
@@ -404,7 +426,7 @@ class TestCardsServiceInPortuguese(TestCase):
 
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="dark"), english)
         self.repo.save_search.assert_called_once_with(
-            CardGame.YUGIOH, "dark", "en", english, searched_at=NOW
+            CardGame.YUGIOH, "dark", "en", english, searched_at=NOW, complete=False
         )
 
     def test_an_english_failure_still_answers_portuguese(self, unused_now):
@@ -527,7 +549,7 @@ class TestCardsServiceInPortuguese(TestCase):
         self._meet_in_the_middle(requests.ConnectionError("down"), english)
         self.assertEqual(self.sut.search(game=CardGame.YUGIOH, query="dark"), english)
         self.repo.save_search.assert_called_once_with(
-            CardGame.YUGIOH, "dark", "en", english, searched_at=NOW
+            CardGame.YUGIOH, "dark", "en", english, searched_at=NOW, complete=False
         )
 
         self._meet_in_the_middle([], requests.HTTPError("500"))
@@ -552,7 +574,7 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual([card.api_id for card in result], ["1", "2"])
         self.repo.list_by_name.assert_called_once_with(CardGame.YUGIOH, "dark magician", "pt")
         self.repo.save_search.assert_called_once_with(
-            CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW
+            CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW, complete=False
         )
 
     def test_a_fresh_language_is_not_asked(self, unused_now):

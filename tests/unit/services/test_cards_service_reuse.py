@@ -1,0 +1,404 @@
+"""
+@module: test_cards_service_reuse
+
+BP-61: the term remembered without accents, a longer term answered from a
+shorter one searched in full, and the Pokémon catalog answering alone.
+"""
+
+from datetime import timedelta
+from unittest import TestCase
+from unittest.mock import MagicMock, call, patch
+
+from application.domain.enums.card_game import CardGame
+from application.services.cards_service import (
+    ACCENT_BLIND,
+    CONTAINS_SEARCH,
+    CardsService,
+    search_key,
+)
+from infrastructure.clients.card_results import CardList
+
+from tests.unit.services import test_cards_service as samples
+
+# pylint: disable=protected-access
+NOW = samples.NOW
+SERVICE = "application.services.cards_service"
+
+
+def _game_card(game: CardGame, api_id: str, name: str, lang: str = "en"):
+    """A card of any game."""
+    return samples._card(api_id, name, lang).model_copy(update={"game": game})
+
+
+def _client(*answers):
+    """A client answering each call with the next list; `complete` on a CardList."""
+    client = MagicMock()
+    client.search.side_effect = list(answers)
+
+    return client
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestSearchKey(TestCase):
+    """The term as it is remembered"""
+
+    def test_the_games_whose_api_ignores_accents_fold_the_term(self, unused_now):
+        """The four checked on the real APIs; the others keep the accents"""
+        self.assertEqual(
+            {game for game in CardGame if search_key(game, "relâmpago") == "relampago"},
+            ACCENT_BLIND,
+        )
+        self.assertEqual(
+            ACCENT_BLIND,
+            {CardGame.MAGIC, CardGame.YUGIOH, CardGame.LORCANA, CardGame.ONE_PIECE},
+        )
+        self.assertEqual(search_key(CardGame.RIFTBOUND, "jínx"), "jínx")
+        self.assertEqual(search_key(CardGame.POKEMON, "pokémon"), "pokémon")
+
+    def test_the_games_that_match_by_contains_are_the_ones_but_riftbound(self, unused_now):
+        """Riftcodex is approximate and cut at 10"""
+        self.assertEqual(CONTAINS_SEARCH, set(CardGame) - {CardGame.RIFTBOUND})
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestAccentlessTerm(TestCase):
+    """item 2: relâmpago and relampago are one search"""
+
+    def setUp(self):
+        self.store = samples._MemoryCards()
+
+    def test_the_accented_term_then_the_plain_one_calls_the_api_once(self, unused_now):
+        """The term goes to the API as the player typed it; the row and the second
+        search use the term without accents"""
+        client = _client(CardList([_game_card(CardGame.LORCANA, "1", "Relâmpago")], complete=True))
+        sut = CardsService(repo=self.store, clients={CardGame.LORCANA: client})
+
+        first = sut.search(CardGame.LORCANA, "  Relâmpago ")
+        second = sut.search(CardGame.LORCANA, "relampago")
+
+        self.assertEqual(second, first)
+        client.search.assert_called_once_with("relâmpago")
+        self.assertEqual(list(self.store.searched), [(CardGame.LORCANA, "relampago", "en")])
+
+    def test_the_plain_term_then_the_accented_one_calls_the_api_once(self, unused_now):
+        """And the other way round: the API got what was typed first"""
+        client = _client(CardList([_game_card(CardGame.MAGIC, "1", "Relâmpago")]), CardList())
+        sut = CardsService(repo=self.store, clients={CardGame.MAGIC: client})
+
+        first = sut.search(CardGame.MAGIC, "relampago")
+        second = sut.search(CardGame.MAGIC, "RELÂMPAGO")
+
+        self.assertEqual(second, first)
+        self.assertEqual(
+            sorted(c.args[0] for c in client.search.call_args_list), ["relampago", "relampago"]
+        )
+        self.assertEqual(client.search.call_count, 2)  # pt and en, one search each
+        self.assertEqual(
+            sorted(self.store.searched),
+            [(CardGame.MAGIC, "relampago", "en"), (CardGame.MAGIC, "relampago", "pt")],
+        )
+
+    def test_a_game_that_does_not_ignore_accents_keeps_them_in_the_term(self, unused_now):
+        """Riftbound: jínx and jinx are two searches, each asked and each kept"""
+        client = _client(CardList(), CardList())
+        sut = CardsService(repo=self.store, clients={CardGame.RIFTBOUND: client})
+
+        sut.search(CardGame.RIFTBOUND, "jínx")
+        sut.search(CardGame.RIFTBOUND, "jinx")
+
+        self.assertEqual(client.search.call_args_list, [call("jínx"), call("jinx")])
+        self.assertEqual(
+            sorted(term for (_, term, _) in self.store.searched), ["jinx", "jínx"]
+        )
+
+    def test_pokemon_before_the_catalog_keeps_them_too(self, unused_now):
+        """TCGdex takes pokémon and pokemon for different names"""
+        client = _client(CardList(), CardList(), CardList(), CardList())
+        sut = CardsService(repo=self.store, clients={CardGame.POKEMON: client})
+
+        sut.search(CardGame.POKEMON, "pokémon")
+        sut.search(CardGame.POKEMON, "pokemon")
+
+        self.assertEqual(client.search.call_count, 4)
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestLongerTermFromAShorterOne(TestCase):
+    """item 3: drag then dragap"""
+
+    def setUp(self):
+        self.store = samples._MemoryCards()
+
+    def _service(self, game, answer):
+        """A service for one game whose API answers once, in English only."""
+        client = _client(answer)
+        self.store.get_catalog = MagicMock(return_value={})
+
+        return CardsService(repo=self.store, clients={game: client}), client
+
+    def _dragons(self, game=CardGame.LORCANA, **kwargs):
+        """Two cards that hold 'dragap'... and one that holds only 'drag'."""
+        return CardList(
+            [
+                _game_card(game, "1", "Dragaporte"),
+                _game_card(game, "2", "Dragapo Branco"),
+                _game_card(game, "3", "Dragon Fire"),
+            ],
+            **kwargs,
+        )
+
+    def test_after_a_complete_search_the_longer_term_does_not_call_the_api(self, unused_now):
+        """dragap is answered from what drag stored, with the rule of the search, and
+        writes no row of its own"""
+        sut, client = self._service(CardGame.LORCANA, self._dragons(complete=True))
+        sut.search(CardGame.LORCANA, "drag")
+        client.search.reset_mock()
+
+        result = sut.search(CardGame.LORCANA, "dragap")
+
+        self.assertEqual([card.api_id for card in result], ["2", "1"])
+        client.search.assert_not_called()
+        self.assertEqual(list(self.store.searched), [(CardGame.LORCANA, "drag", "en")])
+
+    def test_after_an_incomplete_search_the_api_is_called(self, unused_now):
+        """drag was cut: dragap may have cards drag never brought"""
+        client = _client(self._dragons(), CardList([_game_card(CardGame.LORCANA, "9", "Dragapo")]))
+        self.store.get_catalog = MagicMock(return_value={})
+        sut = CardsService(repo=self.store, clients={CardGame.LORCANA: client})
+        sut.search(CardGame.LORCANA, "drag")
+
+        result = sut.search(CardGame.LORCANA, "dragap")
+
+        self.assertEqual(client.search.call_args_list, [call("drag"), call("dragap")])
+        self.assertIn("9", [card.api_id for card in result])
+        self.assertIn((CardGame.LORCANA, "dragap", "en"), self.store.searched)
+
+    def test_a_game_with_the_reuse_off_calls_the_api(self, unused_now):
+        """Riftbound is never reused, whatever was said complete"""
+        client = _client(
+            self._dragons(CardGame.RIFTBOUND, complete=True), CardList(), CardList()
+        )
+        self.store.get_catalog = MagicMock(return_value={})
+        sut = CardsService(repo=self.store, clients={CardGame.RIFTBOUND: client})
+        sut.search(CardGame.RIFTBOUND, "drag")
+
+        sut.search(CardGame.RIFTBOUND, "dragap")
+
+        self.assertEqual(client.search.call_args_list, [call("drag"), call("dragap")])
+
+    def test_a_term_that_does_not_hold_the_shorter_one_calls_the_api(self, unused_now):
+        """'drag' is not inside 'dgarap', nor 'dro'"""
+        client = _client(
+            self._dragons(complete=True), CardList(), CardList()
+        )
+        self.store.get_catalog = MagicMock(return_value={})
+        sut = CardsService(repo=self.store, clients={CardGame.LORCANA: client})
+        sut.search(CardGame.LORCANA, "drag")
+
+        sut.search(CardGame.LORCANA, "dgarap")
+        sut.search(CardGame.LORCANA, "dro")
+
+        self.assertEqual(client.search.call_count, 3)
+
+    def test_a_shorter_search_older_than_30_days_does_not_count(self, unused_now):
+        """The shorter term is itself a stale answer"""
+        sut, client = self._service(CardGame.LORCANA, self._dragons(complete=True))
+        sut.search(CardGame.LORCANA, "drag")
+        self.store.searched[(CardGame.LORCANA, "drag", "en")] = NOW - timedelta(days=30)
+        client.search.side_effect = [CardList()]
+
+        sut.search(CardGame.LORCANA, "dragap")
+
+        self.assertEqual(client.search.call_count, 2)
+
+    def test_the_reuse_is_by_language(self, unused_now):
+        """A complete Portuguese search of drag does not stand for the English one"""
+        client = MagicMock()
+        client.search.side_effect = lambda term, lang="en": CardList(
+            [_game_card(CardGame.YUGIOH, "1", "Dragaporte", "pt")] if lang == "pt" else [],
+            complete=lang == "pt",
+        )
+        self.store.get_catalog = MagicMock(return_value={})
+        sut = CardsService(repo=self.store, clients={CardGame.YUGIOH: client})
+        sut.search(CardGame.YUGIOH, "drag")
+        client.search.reset_mock()
+
+        result = sut.search(CardGame.YUGIOH, "dragap")
+
+        # Portuguese from the database; English, never complete here, asked.
+        self.assertEqual(client.search.call_args_list, [call("dragap")])
+        self.assertEqual([card.api_id for card in result], ["1"])
+
+    def test_the_reuse_also_happens_with_the_accent_folded_key(self, unused_now):
+        """dragão complete, then dragão x: the keys are compared without accents"""
+        sut, client = self._service(
+            CardGame.LORCANA,
+            CardList([_game_card(CardGame.LORCANA, "1", "Dragão Azul")], complete=True),
+        )
+        sut.search(CardGame.LORCANA, "dragão")
+        client.search.reset_mock()
+
+        result = sut.search(CardGame.LORCANA, "DRAGAO a")
+
+        client.search.assert_not_called()
+        self.assertEqual([card.api_id for card in result], ["1"])
+
+    def test_the_flag_the_client_gave_is_stored(self, unused_now):
+        """True from a CardList, False from a plain list"""
+        repo = MagicMock()
+        repo.get_searched_at.return_value = None
+        repo.get_catalog.return_value = {}
+        repo.has_complete_search_contained.return_value = False
+        client = _client(CardList([], complete=True), [])
+        sut = CardsService(repo=repo, clients={CardGame.LORCANA: client})
+
+        sut.search(CardGame.LORCANA, "elsa")
+        sut.search(CardGame.LORCANA, "olaf")
+
+        self.assertEqual(
+            [c.kwargs["complete"] for c in repo.save_search.call_args_list], [True, False]
+        )
+
+    def test_the_repository_is_asked_with_a_30_day_window_and_the_key(self, unused_now):
+        """For each language that has no fresh answer of its own"""
+        repo = MagicMock()
+        repo.get_searched_at.return_value = None
+        repo.get_catalog.return_value = {}
+        repo.has_complete_search_contained.return_value = True
+        repo.list_by_name.return_value = []
+        sut = CardsService(repo=repo, clients={CardGame.YUGIOH: MagicMock()})
+
+        sut.search(CardGame.YUGIOH, "Dragão")
+
+        self.assertEqual(
+            repo.has_complete_search_contained.call_args_list,
+            [
+                call(CardGame.YUGIOH, "dragao", "pt", since=NOW - timedelta(days=30)),
+                call(CardGame.YUGIOH, "dragao", "en", since=NOW - timedelta(days=30)),
+            ],
+        )
+
+    def test_a_fresh_term_does_not_ask_for_a_shorter_one(self, unused_now):
+        """It already answers from the database"""
+        repo = MagicMock()
+        repo.get_searched_at.return_value = NOW - timedelta(days=1)
+        repo.get_catalog.return_value = {}
+        repo.list_by_name.return_value = []
+        sut = CardsService(repo=repo, clients={CardGame.LORCANA: MagicMock()})
+
+        sut.search(CardGame.LORCANA, "elsa")
+
+        repo.has_complete_search_contained.assert_not_called()
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestPokemonFromTheCatalog(TestCase):
+    """item 1: the search of Pokémon is local once the catalog is complete"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.client = MagicMock()
+        self.sut = CardsService(repo=self.repo, clients={CardGame.POKEMON: self.client})
+        self.repo.get_catalog.return_value = {"pt": NOW - timedelta(days=3), "en": NOW}
+        self.pikachu_pt = _game_card(CardGame.POKEMON, "base1-58", "Pikachu", "pt")
+        self.raichu_en = _game_card(CardGame.POKEMON, "base1-14", "Raichu", "en")
+        self.pikachu_en = _game_card(CardGame.POKEMON, "base1-58", "Pikachu", "en")
+
+    def test_the_search_is_answered_by_the_database_alone(self, unused_now):
+        """No API, no card_search read or written; the same rule as ever: pt first
+        for the same card, those that start with the term first, cut at 60"""
+        self.repo.list_by_name.side_effect = lambda game, term, lang: {
+            "pt": [self.pikachu_pt],
+            "en": [self.raichu_en, self.pikachu_en],
+        }[lang]
+
+        result = self.sut.search(CardGame.POKEMON, "  Pika ")
+
+        self.assertEqual(result, [self.pikachu_pt])
+        self.assertEqual(
+            self.repo.list_by_name.call_args_list,
+            [call(CardGame.POKEMON, "pika", "pt"), call(CardGame.POKEMON, "pika", "en")],
+        )
+        self.client.search.assert_not_called()
+        self.repo.get_searched_at.assert_not_called()
+        self.repo.save_search.assert_not_called()
+        self.repo.has_complete_search_contained.assert_not_called()
+
+    def test_the_answer_is_cut_at_60_after_the_ranking(self, unused_now):
+        """70 matches in English only: 60 come back"""
+        cards = [_game_card(CardGame.POKEMON, f"x-{i:02}", f"Pikachu {i:02}") for i in range(70)]
+        self.repo.list_by_name.side_effect = lambda game, term, lang: [] if lang == "pt" else cards
+
+        result = self.sut.search(CardGame.POKEMON, "pikachu")
+
+        self.assertEqual(result, cards[:60])
+
+    def test_a_catalog_in_one_language_only_is_not_a_catalog(self, unused_now):
+        """Portuguese missing: the search goes to the API as before"""
+        self.repo.get_catalog.return_value = {"en": NOW}
+        self.repo.get_searched_at.return_value = None
+        self.repo.has_complete_search_contained.return_value = False
+        self.client.search.return_value = CardList()
+
+        self.sut.search(CardGame.POKEMON, "pikachu")
+
+        self.assertEqual(self.client.search.call_count, 2)
+        self.assertEqual(self.repo.save_search.call_count, 2)
+
+    def test_no_catalog_is_the_search_of_always(self, unused_now):
+        """Nothing synchronized yet: the API, the term remembered"""
+        self.repo.get_catalog.return_value = {}
+        self.repo.get_searched_at.return_value = None
+        self.repo.has_complete_search_contained.return_value = False
+        self.client.search.return_value = CardList([self.pikachu_en], complete=True)
+
+        result = self.sut.search(CardGame.POKEMON, "pikachu")
+
+        self.assertEqual(result, [self.pikachu_en])
+        self.assertEqual(self.client.search.call_count, 2)
+        self.assertEqual(self.repo.save_search.call_count, 2)
+
+    def test_a_catalog_older_than_30_days_still_answers_with_a_warning(self, unused_now):
+        """It is the last truth there is; the log says the job is not running"""
+        self.repo.get_catalog.return_value = {
+            "pt": NOW - timedelta(days=31),
+            "en": NOW - timedelta(days=1),
+        }
+        self.repo.list_by_name.return_value = []
+
+        with self.assertLogs(SERVICE, "WARNING") as logs:
+            self.sut.search(CardGame.POKEMON, "pikachu")
+
+        self.assertIn("last synchronized", logs.output[0])
+        self.client.search.assert_not_called()
+
+    def test_a_catalog_of_30_days_exactly_does_not_warn(self, unused_now):
+        """The warning starts past 30 days"""
+        self.repo.get_catalog.return_value = {"pt": NOW - timedelta(days=30), "en": NOW}
+        self.repo.list_by_name.return_value = []
+
+        with self.assertNoLogs(SERVICE, "WARNING"):
+            self.sut.search(CardGame.POKEMON, "pikachu")
+
+    def test_other_games_never_read_the_catalog(self, unused_now):
+        """One query less for the games that have none"""
+        repo = MagicMock()
+        repo.get_searched_at.return_value = NOW
+        repo.list_by_name.return_value = []
+        sut = CardsService(repo=repo, clients={CardGame.LORCANA: MagicMock()})
+
+        sut.search(CardGame.LORCANA, "elsa")
+
+        repo.get_catalog.assert_not_called()
+
+    def test_the_import_of_pokemon_does_not_call_the_api_for_names(self, unused_now):
+        """import_list goes through search(), so a name is found in the database"""
+        self.repo.list_by_name.side_effect = lambda game, term, lang: {
+            "pt": [self.pikachu_pt],
+            "en": [],
+        }[lang]
+
+        result = self.sut.import_list(CardGame.POKEMON, "4 Pikachu")
+
+        self.assertEqual([(card.api_id, card.qty) for card in result.cards], [("base1-58", 4)])
+        self.client.search.assert_not_called()

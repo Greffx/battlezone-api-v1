@@ -7,14 +7,19 @@ from datetime import datetime
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import ACCENTED, PLAIN, Card
 from infrastructure.db.queries.card_queries import (
+    EXISTS_COMPLETE_SEARCH_CONTAINED,
     GET_CARD,
+    GET_CARD_CATALOG,
     GET_CARD_SEARCH,
     GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
+    RELEASE_CATALOG_LOCK,
+    TRY_CATALOG_LOCK,
     UPSERT_CARD,
+    UPSERT_CARD_CATALOG,
     UPSERT_CARD_SEARCH,
 )
-from infrastructure.repositories.cards_repository import CardsRepository
+from infrastructure.repositories.cards_repository import CATALOG_LOCK_KEY, CardsRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
 from tests.unit.unit_support import RepositoryTestCase
@@ -174,6 +179,7 @@ class TestCardsRepository(RepositoryTestCase):
             "pt",
             [_card("s1", lang="pt", name_en="Shock EN"), _card("s2", lang="pt")],
             searched_at=SEARCHED_AT,
+            complete=True,
         )
 
         self.assertEqual(self._queries(), [UPSERT_CARD, UPSERT_CARD, UPSERT_CARD_SEARCH])
@@ -193,10 +199,125 @@ class TestCardsRepository(RepositoryTestCase):
         )
         self.assertEqual(
             self._executed(UPSERT_CARD_SEARCH),
-            [{"game": "magic", "term": "shock", "lang": "pt", "searched_at": SEARCHED_AT}],
+            [
+                {
+                    "game": "magic",
+                    "term": "shock",
+                    "lang": "pt",
+                    "searched_at": SEARCHED_AT,
+                    "complete": True,
+                }
+            ],
         )
         self._conn_mock.commit.assert_called_once()
         self._conn_mock.rollback.assert_not_called()
+
+    def test_save_search_is_not_complete_unless_told(self):
+        """Whether the API answered everything is never assumed"""
+        self.sut.save_search(CardGame.MAGIC, "shock", "en", [], searched_at=SEARCHED_AT)
+
+        self.assertFalse(self._executed(UPSERT_CARD_SEARCH)[0]["complete"])
+        self.assertIn("complete = EXCLUDED.complete", UPSERT_CARD_SEARCH)
+
+    def test_has_complete_search_contained(self):
+        """A complete, fresh search of a term inside this one, in the language"""
+        since = datetime(2026, 9, 23, 12, 0)
+        self._cursor_mock.fetchone.side_effect = [{"found": 1}, None]
+
+        self.assertTrue(self.sut.has_complete_search_contained(
+            CardGame.MAGIC, "dragap", "pt", since=since
+        ))
+        self.assertFalse(self.sut.has_complete_search_contained(
+            CardGame.MAGIC, "dragap", "pt", since=since
+        ))
+        self.assertEqual(
+            self._executed(EXISTS_COMPLETE_SEARCH_CONTAINED)[0],
+            {"game": "magic", "term": "dragap", "lang": "pt", "since": since},
+        )
+        # The term inside is a plain substring (no LIKE wildcards to escape),
+        # complete, fresh, never the term itself.
+        for clause in (
+            "AND complete",
+            "searched_at > %(since)s",
+            "term <> %(term)s",
+            "strpos(%(term)s, term) > 0",
+        ):
+            self.assertIn(clause, EXISTS_COMPLETE_SEARCH_CONTAINED)
+
+    def test_has_complete_search_contained_when_the_query_fails(self):
+        """A database error becomes a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.has_complete_search_contained(
+                CardGame.MAGIC, "dragap", "pt", since=SEARCHED_AT
+            )
+
+    def test_get_catalog_by_language_and_ends_the_transaction(self):
+        """The moment of each language; the read commits, so no transaction is
+        left open while the job calls an API"""
+        self._cursor_mock.fetchall.return_value = [
+            {"lang": "en", "synced_at": SEARCHED_AT},
+            {"lang": "pt", "synced_at": SEARCHED_AT},
+        ]
+
+        self.assertEqual(
+            self.sut.get_catalog(CardGame.POKEMON), {"en": SEARCHED_AT, "pt": SEARCHED_AT}
+        )
+        self.assertEqual(self._executed(GET_CARD_CATALOG), [{"game": "pokemon"}])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_get_catalog_when_the_query_fails(self):
+        """The error is wrapped, and the failed transaction is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_catalog(CardGame.POKEMON)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_mark_catalog_synced_upserts_one_row_per_game_and_language(self):
+        """One row per (game, lang), overwritten by the next synchronization"""
+        self.sut.mark_catalog_synced(CardGame.POKEMON, "pt", 13500, synced_at=SEARCHED_AT)
+
+        self.assertEqual(
+            self._executed(UPSERT_CARD_CATALOG),
+            [{"game": "pokemon", "lang": "pt", "synced_at": SEARCHED_AT, "cards": 13500}],
+        )
+        self.assertIn("ON CONFLICT (game, lang) DO UPDATE", UPSERT_CARD_CATALOG)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_mark_catalog_synced_when_the_write_fails(self):
+        """A failed write rolls back and raises"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.mark_catalog_synced(CardGame.POKEMON, "pt", 1, synced_at=SEARCHED_AT)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_the_catalog_lock_is_taken_and_released_and_each_commits(self):
+        """pg_try_advisory_lock answers whether it was taken; neither call leaves
+        a transaction open"""
+        self._cursor_mock.fetchone.side_effect = [{"locked": True}, {"locked": False}]
+
+        self.assertTrue(self.sut.try_lock_catalog())
+        self.assertFalse(self.sut.try_lock_catalog())
+        self.sut.unlock_catalog()
+
+        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEY}] * 2)
+        self.assertEqual(self._executed(RELEASE_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEY}])
+        self.assertEqual(self._conn_mock.commit.call_count, 3)
+
+    def test_the_catalog_lock_when_the_query_fails(self):
+        """Both calls wrap the error and roll back"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        for call in (self.sut.try_lock_catalog, self.sut.unlock_catalog):
+            with self.subTest(call=call.__name__), self.assertRaises(RepositoryException):
+                call()
+
+        self.assertEqual(self._conn_mock.rollback.call_count, 2)
 
     def test_upsert_does_not_duplicate(self):
         """The writes update on the unique keys instead of inserting a second row"""

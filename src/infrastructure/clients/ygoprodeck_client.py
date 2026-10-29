@@ -14,6 +14,7 @@ from infrastructure.clients.card_results import (
     API_ERRORS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    CardList,
     Pace,
     chunks,
     to_cards,
@@ -28,6 +29,8 @@ MIN_INTERVAL_SECONDS = 0.1
 _PACE = Pace(MIN_INTERVAL_SECONDS)
 # The ids one banlist request carries, to keep the address short.
 BANLIST_BATCH = 50
+# The cards one search answers; a search that fills it may have more.
+PAGE_SIZE = 60
 
 
 def _get(url: str, **kwargs) -> requests.Response:
@@ -77,11 +80,12 @@ class YgoprodeckClient:
         the English name beside it, so "Dark Magician" shows "Mago Negro".
 
         Returns:
-            list[Card]: up to 60 cards, empty when none matches
+            list[Card]: up to 60 cards, empty when none matches; complete only
+                when the API had no more than it answered
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
-        params = {"fname": query, "num": 60, "offset": 0}
+        params = {"fname": query, "num": PAGE_SIZE, "offset": 0}
 
         if lang != "en":
             params["language"] = lang
@@ -94,23 +98,32 @@ class YgoprodeckClient:
 
         # No card at all answers 400, which is an answer and not an outage.
         if response.status_code == HTTPStatus.BAD_REQUEST:
-            return []
+            return CardList(complete=True)
 
         response.raise_for_status()
 
-        cards = to_cards(CardGame.YUGIOH, response.json()["data"], _translate, lang=lang)
+        items = response.json()["data"]
+        cards = CardList(
+            to_cards(CardGame.YUGIOH, items, _translate, lang=lang),
+            complete=len(items) < PAGE_SIZE,
+        )
 
         if lang != "en" or not cards:
             return cards
 
         names = self._portuguese_names([card.api_id for card in cards])
 
-        return [
-            card.model_copy(update={"name": names[card.api_id], "name_en": card.name, "lang": "pt"})
-            if names.get(card.api_id)
-            else card
-            for card in cards
-        ]
+        return CardList(
+            (
+                card.model_copy(
+                    update={"name": names[card.api_id], "name_en": card.name, "lang": "pt"}
+                )
+                if names.get(card.api_id)
+                else card
+                for card in cards
+            ),
+            complete=cards.complete,
+        )
 
     def get_banlist(self, ids: list[str]) -> dict[str, YugiohCard]:
         """The English name and the TCG banlist status of cards, by id.

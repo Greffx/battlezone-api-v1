@@ -10,16 +10,24 @@ from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.db.queries.card_queries import (
     GET_CARD,
+    EXISTS_COMPLETE_SEARCH_CONTAINED,
+    GET_CARD_CATALOG,
     GET_CARD_SEARCH,
     GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
+    RELEASE_CATALOG_LOCK,
+    TRY_CATALOG_LOCK,
     UPSERT_CARD,
+    UPSERT_CARD_CATALOG,
     UPSERT_CARD_SEARCH,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
 logger = logging.getLogger(__name__)
+
+# The key of the advisory lock of the catalog job: 61 for the task, 1 for the Pokemon job.
+CATALOG_LOCK_KEY = 610001
 
 
 def _escape_like(term: str) -> str:
@@ -104,6 +112,34 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while reading card search: {exc}") from exc
 
+    def has_complete_search_contained(
+        self, game: CardGame, term: str, lang: str, *, since: datetime
+    ) -> bool:
+        """Whether a shorter term that this one holds was searched completely
+
+        Args:
+            game (CardGame): game of the search
+            term (str): the key of the term, as `get_searched_at` takes it
+            lang (str): language of the search
+            since (datetime): the oldest moment a search still counts from
+        Returns:
+            bool: True when some other term inside this one has a complete
+                search made after `since`
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    EXISTS_COMPLETE_SEARCH_CONTAINED,
+                    {"game": game.value, "term": term, "lang": lang, "since": since},
+                )
+
+                return cur.fetchone() is not None
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card search: {exc}") from exc
+
     def list_by_name(
         self, game: CardGame, term: str, lang: str, *, limit: Optional[int] = None
     ) -> list[Card]:
@@ -145,6 +181,7 @@ class CardsRepository:
         cards: list[Card],
         *,
         searched_at: datetime,
+        complete: bool = False,
     ) -> None:
         """Store what the API answered for a term, and remember the term
 
@@ -152,11 +189,12 @@ class CardsRepository:
 
         Args:
             game (CardGame): game of the search
-            term (str): normalized term
+            term (str): the key of the term
             lang (str): language of the search
             cards (list[Card]): cards the API answered, upserted by
                 (game, api_id, lang)
             searched_at (datetime): moment of the search, also the fetch moment
+            complete (bool): whether the API answered every card of the term
         Raises:
             RepositoryException: when a write fails
         """
@@ -170,6 +208,7 @@ class CardsRepository:
                         "term": term,
                         "lang": lang,
                         "searched_at": searched_at,
+                        "complete": complete,
                     },
                 )
                 self._conn.commit()
@@ -196,6 +235,98 @@ class CardsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while saving cards: {exc}") from exc
+
+    def get_catalog(self, game: CardGame) -> dict[str, datetime]:
+        """When each language of a game's catalog was last synchronized to the end
+
+        The transaction ends here: the catalog job holds its connection through
+        long HTTP calls, and an open one would hold a snapshot all that time.
+
+        Args:
+            game (CardGame): game of the catalog
+        Returns:
+            dict[str, datetime]: moment by language; a language never
+                synchronized is missing
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_CARD_CATALOG, {"game": game.value})
+                synced = {row["lang"]: row["synced_at"] for row in cur.fetchall()}
+
+            self._conn.commit()
+
+            return synced
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card catalog: {exc}") from exc
+
+    def mark_catalog_synced(
+        self, game: CardGame, lang: str, cards: int, *, synced_at: datetime
+    ) -> None:
+        """Record that a language of a game's catalog was synchronized to the end
+
+        Args:
+            game (CardGame): game of the catalog
+            lang (str): language that finished
+            cards (int): how many cards it stored
+            synced_at (datetime): moment the synchronization started
+        Raises:
+            RepositoryException: when the write fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    UPSERT_CARD_CATALOG,
+                    {"game": game.value, "lang": lang, "synced_at": synced_at, "cards": cards},
+                )
+            self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while saving card catalog: {exc}") from exc
+
+    def try_lock_catalog(self) -> bool:
+        """Take the lock of the catalog job, if nobody holds it
+
+        The lock belongs to this connection until `unlock_catalog` or until the
+        connection closes, and survives the commits in between.
+
+        Returns:
+            bool: True when taken, False when another run holds it
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(TRY_CATALOG_LOCK, {"key": CATALOG_LOCK_KEY})
+                locked = cur.fetchone()["locked"]
+
+            self._conn.commit()
+
+            return locked
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while locking card catalog: {exc}") from exc
+
+    def unlock_catalog(self) -> None:
+        """Let go of the lock of the catalog job
+
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(RELEASE_CATALOG_LOCK, {"key": CATALOG_LOCK_KEY})
+
+            self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while unlocking card catalog: {exc}") from exc
 
     @staticmethod
     def _upsert_cards(cur, game: CardGame, cards: list[Card], *, fetched_at: datetime) -> None:
