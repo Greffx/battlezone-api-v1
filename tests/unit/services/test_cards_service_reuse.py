@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, call, patch
 
 from application.domain.enums.card_game import CardGame
+from utils import datetime_utils
 from application.services.cards_service import (
     ACCENT_BLIND,
     CONTAINS_SEARCH,
@@ -554,14 +555,67 @@ class TestImportOfAnAmbiguousName(TestCase):
             "first",
         )
 
-    def test_a_picture_still_comes_before_the_mark(self):
-        """The newest mark with no picture loses to an older one with a picture"""
-        self.assertEqual(
-            self._imported(
+    def test_the_newest_mark_wins_even_with_no_picture(self):
+        """J with no picture against G with one: the J (the screen shows its name)"""
+        for order in ((0, 1), (1, 0)):
+            prints = [
                 self._print("blank-j", picture=False, mark="J"),
                 self._print("picture-g", mark="G"),
+            ]
+
+            with self.subTest(order=order):
+                self.assertEqual(self._imported(*(prints[i] for i in order)), "blank-j")
+
+    def test_with_the_same_mark_the_one_with_a_picture_wins_over_a_newer_one_without(self):
+        """H of 2023 with a picture against H of 2025 without"""
+        self.assertEqual(
+            self._imported(
+                self._print("blank-new", picture=False, mark="H", day=date(2025, 1, 1)),
+                self._print("picture-old", mark="H", day=date(2023, 1, 1)),
             ),
-            "picture-g",
+            "picture-old",
+        )
+
+    def test_with_the_same_mark_and_picture_the_newest_edition_wins(self):
+        """And with the same mark, the same year and different months, the newest month"""
+        self.assertEqual(
+            self._imported(
+                self._print("old", mark="H", day=date(2023, 1, 1)),
+                self._print("new", mark="H", day=date(2024, 6, 1)),
+            ),
+            "new",
+        )
+        for order in ((0, 1), (1, 0)):
+            prints = [
+                self._print("jan", mark="H", day=date(2024, 1, 5)),
+                self._print("nov", mark="H", day=date(2024, 11, 8)),
+            ]
+
+            with self.subTest(order=order):
+                self.assertEqual(self._imported(*(prints[i] for i in order)), "nov")
+
+    def test_a_mark_that_is_not_a_letter_is_no_mark_and_raises_nothing(self):
+        """"None", a sharp s, a digit, a symbol: all as a card with none, behind any letter"""
+        for junk in ("None", "ß", "12", "★", "ABCDEFG", ""):
+            with self.subTest(mark=junk):
+                self.assertEqual(
+                    self._imported(
+                        self._print("junk", mark=junk, day=date(2026, 1, 1)),
+                        self._print("letter-d", mark="D", day=date(2010, 1, 1)),
+                    ),
+                    "letter-d",
+                )
+                self.assertEqual(
+                    self._imported(
+                        self._print("junk", mark=junk), self._print("none-later")
+                    ),
+                    "junk",
+                )
+
+    def test_a_lower_case_mark_counts_as_its_capital(self):
+        """TCGdex has a `j`: it is the J, and beats the I"""
+        self.assertEqual(
+            self._imported(self._print("i", mark="I"), self._print("j", mark="j")), "j"
         )
 
     def test_the_print_with_a_picture_wins_over_the_one_without(self):
@@ -655,10 +709,16 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
             update={"regulation_mark": mark}
         )
 
-    def _imported(self, searched: list, stored: dict) -> str:
-        """The id taken, the search answering `searched` and the database `stored` by language."""
+    def _imported(self, searched: list, stored: dict, catalog: bool = True) -> str:
+        """The id taken, the search answering `searched` and the database `stored` by language
+        (it respects the limit it is asked for, as the query does)."""
         repo = MagicMock()
-        repo.list_by_name.side_effect = lambda game, term, lang, **_: stored.get(lang, [])
+        repo.get_catalog.return_value = (
+            {"pt": datetime_utils.now(), "en": datetime_utils.now()} if catalog else {}
+        )
+        repo.list_by_name.side_effect = lambda game, term, lang, limit=None: stored.get(lang, [])[
+            :limit
+        ]
         sut = CardsService(repo=repo, clients={})
 
         with patch.object(sut, "search", return_value=searched):
@@ -690,6 +750,7 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         )
 
         sut_repo = MagicMock()
+        sut_repo.get_catalog.return_value = {"pt": datetime_utils.now(), "en": datetime_utils.now()}
         sut_repo.list_by_name.side_effect = lambda game, term, lang, **_: (
             [portuguese] if lang == "pt" else [self._card("z-new", "J")]
         )
@@ -701,6 +762,28 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         self.assertEqual(
             (result.cards[0].api_id, result.cards[0].name), ("z-new", "Pikachu BR")
         )
+
+    def test_the_reading_has_no_limit_so_a_print_past_the_sixtieth_is_found(self):
+        """75 prints and the best is the 71st: a read that cut at 60 would never see it"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
+        everything = [self._card(f"b-{i:02}", "F") for i in range(70)] + [self._card("z", "J")]
+
+        taken = self._imported(searched, {"en": everything})
+
+        self.assertEqual(taken, "z")
+        self.assertTrue(
+            all(c.kwargs.get("limit") is None for c in self.repo.list_by_name.call_args_list)
+        )
+
+    def test_a_pokemon_without_the_catalog_makes_no_extra_query(self):
+        """Full search, but no card_catalog: only the catalog is read, never the cards"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
+
+        taken = self._imported(searched, {"en": [self._card("z", "J")]}, catalog=False)
+
+        self.assertEqual(taken, "a-00")
+        self.repo.list_by_name.assert_not_called()
+        self.repo.get_catalog.assert_called_once()
 
     def test_a_search_that_is_not_full_is_not_read_again(self):
         """59 cards hold every print: no second query"""

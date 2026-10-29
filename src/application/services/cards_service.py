@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card, fold
+from application.domain.models.card import Card, fold, normalize_regulation_mark
 from application.domain.models.deck_rules import DECK_RULES, SECTION_NOT_IN_GAME_REASON
 from application.domain.models.decklist import DecklistCard
 from application.domain.models.decklist_import import (
@@ -150,12 +150,15 @@ def is_plain_term(key: str) -> bool:
 
 
 def _import_preference(card: Card) -> tuple:
-    """What an import prefers among the prints of a name, smallest first: with a picture,
-    then the newest regulation mark (a card with none last), then the newest edition (one
-    with no date last). Ties keep the order of the search (min returns the first)."""
+    """What an import prefers among the prints of a name, smallest first: the newest
+    regulation mark (a card with none last), then one with a picture, then the newest
+    edition (one with no date last). Ties keep the order of the search (min returns the
+    first)."""
+    mark = normalize_regulation_mark(card.regulation_mark)
+
     return (
+        -ord(mark) if mark else 1,
         not card.image_url,
-        -ord(card.regulation_mark[0].upper()) if card.regulation_mark else 1,
         -card.released_on.toordinal() if card.released_on else 1,
     )
 
@@ -648,16 +651,15 @@ class CardsService:
     ) -> Optional[Card]:
         """The card of the search named exactly this, None when there is none.
 
-        Of the cards with that name: one with a picture before one without (the catalog
-        keeps the cards TCGdex has no picture of, and they sort first for a name like
-        "Pikachu"); then the one with the newest regulation mark, which is the one that
-        plays in the Standard in force (a card with no mark last); then the one whose
-        edition came out last, an edition with no date after the dated ones; then the
-        first, in the order of the search. The print of 1999 is rarely the one a player
-        means.
+        Of the cards with that name: the one with the newest regulation mark, which is
+        the one that plays in the Standard in force (a card with no mark last), even with
+        no picture (the screen shows its name); then one with a picture before one
+        without; then the one whose edition came out last, an edition with no date after
+        the dated ones; then the first, in the order of the search. The print of 1999 is
+        rarely the one a player means.
 
-        When the search is full (60 cards) and the game has its catalog, the prints are
-        read again from the database without the cut: the search orders by id, and the
+        When the search is full (60 cards) and the game has its catalog complete, the prints
+        are read again from the database without the cut: the search orders by id, and the
         newest prints of a name with more than 60 of them (Pikachu) come after the cut.
 
         shortcut: the print the player meant (a legal reprint, a card of another mark) is
@@ -681,7 +683,11 @@ class CardsService:
             cards = self.search(game, name)
             named = [card for card in cards if card.is_named(name)]
 
-            if len(cards) >= SEARCH_LIMIT and game in CATALOG_GAMES:
+            if (
+                len(cards) >= SEARCH_LIMIT
+                and game in CATALOG_GAMES
+                and self._has_catalog(game, LANGUAGES.get(game, ENGLISH_ONLY), datetime_utils.now())
+            ):
                 named = self._all_named(game, name)
 
             found[key] = min(named, key=_import_preference, default=None)
