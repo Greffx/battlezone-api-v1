@@ -25,6 +25,8 @@ python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa t
 No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 `.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
 
+- Cada carta leva também a marca de regulamento (`card.regulation_mark`), que vem na mesma consulta GraphQL;
+  em 29/10/2026 ficaram sem marca 12.963 das 21.256 cartas em `en`. A recarga nunca troca uma marca boa por nula.
 - Uma carga completa faz 7 requisições ao TCGdex (as edições do Pocket, as datas das edições, 3 páginas de
   GraphQL em `en` mais a página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
   banco. Deixa uns 35 mil cartas em `card` (21.256 em `en` e 13.907 em `pt` em 29/10/2026).
@@ -55,12 +57,28 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 
 ### Qual impressão o import escolhe
 
-"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato que a busca devolve, o import fica com a
-**que tem imagem**; entre elas, a **de coleção mais recente** (coleção sem data por último); em último caso, a
-primeira da busca. A busca em si não muda. Limite conhecido: só entram na conta as cartas que a busca devolve
-(as 60 primeiras), e a impressão que o jogador queria (uma reimpressão legal no formato, por exemplo) não é
-pesada. Em 29/10/2026 "Pikachu" e "Eevee" caem na 30th Celebration (setembro de 2026, sem marca de regulamento,
-recusadas no Standard e aceitas no Expandido) e "Magikarp" cai na *151*, de marca G.
+"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato, o import fica com a **que tem imagem**;
+entre elas, a de **marca de regulamento mais nova** (G < H < I < J; a carta sem marca fica por último), que é a
+que vale no Standard em vigor; depois a de **coleção mais recente** (coleção sem data por último); em último
+caso, a primeira da busca. Não há lista fixa de marcas legais. A busca em si não muda. Quando a busca vem cheia
+(60 cartas) o import relê do banco todas as impressões do nome, porque a busca ordena por id e as impressões novas
+de um nome com mais de 60 ficam depois do corte. Limite conhecido: a impressão que o jogador queria (uma
+reimpressão legal no formato do torneio, por exemplo) não é pesada, só a marca mais nova. Em 29/10/2026 o import
+escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074` (H) para "Eevee", `me02.5-020` (J) para "Charmander" e
+`sv03.5-129` (G) para "Magikarp". Os três primeiros jogam no Standard; "Magikarp" não tem impressão legal hoje
+(a mais nova com imagem é de marca G, e o TCGdex não conhece reimpressão legal do nome), então a lista com ele
+é recusada no Standard e aceita no Expandido.
+
+### "Mostrar mais" na busca
+
+`GET /cards/search` aceita `offset` (inteiro, de 0 a 600, padrão 0; fora disso é 422) e devolve a mesma lista de
+até 60 cartas de sempre, a partir da `offset`-ésima. A página é uma fatia da mesma resposta (mesma regra de
+casamento, mesma ordem, português primeiro): com o catálogo de Pokémon cada idioma é lido até `offset + 60` e o
+corte vem depois da junção ("pikachu" tem 227 cartas, em páginas de 60, 60, 60 e 47, sem nenhuma chamada ao
+TCGdex). Nos outros jogos a primeira página vai à API como sempre e as seguintes saem do banco, do que o termo
+guardou, sem chamar a API: onde a API cortou a resposta (o Scryfall pagina de 175 em 175, a lista `pt` do TCGdex
+para em 60) o "mostrar mais" só mostra o que veio. A ordem de uma página 0 que veio direto da API pode diferir um
+pouco da do banco, que também guarda as cartas de outras buscas.
 
 ### A busca local responde mais que a API (de propósito)
 
