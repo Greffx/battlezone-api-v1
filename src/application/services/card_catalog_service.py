@@ -24,11 +24,15 @@ CATALOG_MAX_AGE = timedelta(days=15)
 CATALOG_LANGUAGES = ("en", "pt")
 # The cards in one commit.
 LOT_SIZE = 1000
+# The fewest cards a language may come with, whatever was stored before: the first load
+# has nothing to be compared with, and a TCGdex answering 50 cards is not a catalog.
+# The real one has 21256 in English and 13907 in Portuguese (29/10/2026).
+CATALOG_MIN_SIZE = {"en": 10_000, "pt": 5_000}
 
 
 class CatalogTooSmallError(Exception):
-    """A language came back empty, or with less than half of what was stored last time:
-    a TCGdex that answered 200 and nothing else is no catalog, and it is not recorded."""
+    """A language came back under its floor, or with less than half of what was stored last
+    time: a TCGdex that answered 200 and little else is no catalog, and it is not recorded."""
 
 
 class CardCatalogService:
@@ -150,8 +154,9 @@ class CardCatalogService:
         Returns:
             int: how many cards were stored
         Raises:
-            CatalogTooSmallError: nothing came, or less than half of `before`; what was
-                stored stays, the language is not recorded and the old record stands
+            CatalogTooSmallError: fewer than the floor of the language
+                (`CATALOG_MIN_SIZE`) or than half of `before`; what was stored stays, the
+                language is not recorded and the old record stands
         """
         total = 0
 
@@ -162,9 +167,10 @@ class CardCatalogService:
 
             logger.info("Pokemon catalog (%s): %d cards stored.", lang, total)
 
-        if total == 0 or total * 2 < before:
+        if total < max(CATALOG_MIN_SIZE[lang], before / 2):
             raise CatalogTooSmallError(
-                f"The {lang} catalog came with {total} cards against {before} before."
+                f"The {lang} catalog came with {total} cards, against {before} before "
+                f"and a floor of {CATALOG_MIN_SIZE[lang]}."
             )
 
         self._repo.mark_catalog_synced(CardGame.POKEMON, lang, total, synced_at=moment)

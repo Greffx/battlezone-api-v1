@@ -13,6 +13,7 @@ from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
 from application.services.card_catalog_service import (
     CATALOG_MAX_AGE,
+    CATALOG_MIN_SIZE,
     LOT_SIZE,
     CardCatalogService,
     CatalogTooSmallError,
@@ -79,6 +80,10 @@ class TestCardCatalogService(TestCase):
         self.repo.get_catalog_sizes.return_value = {}
         self.client = _FakeTcgdex()
         self.sut = CardCatalogService(repo=self.repo, client=self.client)
+        # A catalog of a few cards stands for the real one: the floor is its own tests'.
+        patcher = patch.dict(CATALOG_MIN_SIZE, {"en": 1, "pt": 1})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_it_stores_both_languages_and_records_each_when_it_is_done(self, unused_now):
         """English first, then Portuguese completed from it; each language is
@@ -326,3 +331,76 @@ class TestCardCatalogService(TestCase):
             self.sut.sync()
 
         self.assertIn("Another catalog synchronization is running", logs.output[0])
+
+
+@patch("application.services.card_catalog_service.datetime_utils.now", return_value=NOW)
+class TestCatalogFloor(TestCase):
+    """The fewest cards a language may come with, first load or not"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.repo.try_lock_catalog.return_value = True
+        self.repo.get_catalog.return_value = {}
+        self.repo.get_catalog_sizes.return_value = {}
+
+    def _sync(self, english: int, portuguese: int) -> CardCatalogService:
+        """A run whose TCGdex has these many cards in each language."""
+        client = _FakeTcgdex(
+            pages=[[_card(f"e{i}") for i in range(english)]],
+            portuguese=[_card(f"p{i}", "pt") for i in range(portuguese)],
+        )
+
+        return CardCatalogService(repo=self.repo, client=client).sync()
+
+    def _recorded(self) -> list:
+        """The languages recorded as complete, in order."""
+        return [c.args[1] for c in self.repo.mark_catalog_synced.call_args_list]
+
+    def test_the_floors_are_the_numbers_of_the_contract(self, unused_now):
+        """10000 in English and 5000 in Portuguese, under the 21256 and 13907 of the real one"""
+        self.assertEqual(CATALOG_MIN_SIZE, {"en": 10_000, "pt": 5_000})
+
+    def test_a_first_load_of_50_cards_is_refused(self, unused_now):
+        """Nothing stored before to compare with: the floor is all there is"""
+        with self.assertRaises(CatalogTooSmallError):
+            self._sync(50, 5_000)
+
+        self.assertEqual(self._recorded(), [])
+        self.repo.unlock_catalog.assert_called_once()
+
+    def test_english_over_the_floor_and_three_in_portuguese_records_only_english(
+        self, unused_now
+    ):
+        """The language that came right stays recorded, the other does not"""
+        with self.assertRaises(CatalogTooSmallError):
+            self._sync(10_000, 3)
+
+        self.assertEqual(self._recorded(), ["en"])
+
+    def test_exactly_the_floor_passes_and_one_under_does_not(self, unused_now):
+        """In each language, with the floors made small"""
+        with patch.dict(CATALOG_MIN_SIZE, {"en": 4, "pt": 2}):
+            self.assertEqual(self._sync(4, 2), CatalogSyncOutcome.SYNCED)
+            self.assertEqual(self._recorded(), ["en", "pt"])
+
+            for english, portuguese, recorded in ((3, 2, []), (4, 1, ["en"])):
+                with self.subTest(english=english, portuguese=portuguese):
+                    self.repo.reset_mock()
+                    self.repo.try_lock_catalog.return_value = True
+                    self.repo.get_catalog.return_value = {}
+                    self.repo.get_catalog_sizes.return_value = {}
+
+                    with self.assertRaises(CatalogTooSmallError):
+                        self._sync(english, portuguese)
+
+                    self.assertEqual(self._recorded(), recorded)
+
+    def test_the_line_is_the_greater_of_the_floor_and_half_of_before(self, unused_now):
+        """Floor 4: 4 of 6 stored before passes (half is 3); 4 of 10 does not (half is 5)"""
+        with patch.dict(CATALOG_MIN_SIZE, {"en": 4, "pt": 1}):
+            self.repo.get_catalog_sizes.return_value = {"en": 6}
+            self.assertEqual(self._sync(4, 2), CatalogSyncOutcome.SYNCED)
+
+            self.repo.get_catalog_sizes.return_value = {"en": 10}
+            with self.assertRaises(CatalogTooSmallError):
+                self._sync(4, 2)
