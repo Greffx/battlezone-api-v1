@@ -263,7 +263,8 @@ class TestSendingACardWithNoPictureE2E(E2ETestCase):
         """Put aside what the cache holds of the card and of the term, and give it back."""
         columns = "game, api_id, name, image_url, type, set_name, lang, name_en, fetched_at"
         cards = catalog._run(  # pylint: disable=protected-access
-            f"SELECT {columns} FROM card WHERE game = 'pokemon' AND api_id = %(id)s",
+            f"SELECT {columns}, released_on FROM card "
+            "WHERE game = 'pokemon' AND api_id = %(id)s",
             {"id": self.CARD_ID}, fetch=True,
         )
         searches = catalog._run(  # pylint: disable=protected-access
@@ -309,8 +310,9 @@ class TestSendingACardWithNoPictureE2E(E2ETestCase):
 
         for row in cards:
             catalog._run(  # pylint: disable=protected-access
-                f"INSERT INTO card ({columns}) VALUES (%(game)s, %(api_id)s, %(name)s, "
-                "%(image_url)s, %(type)s, %(set_name)s, %(lang)s, %(name_en)s, %(fetched_at)s)",
+                f"INSERT INTO card ({columns}, released_on) VALUES (%(game)s, %(api_id)s, "
+                "%(name)s, %(image_url)s, %(type)s, %(set_name)s, %(lang)s, %(name_en)s, "
+                "%(fetched_at)s, %(released_on)s)",
                 row,
             )
 
