@@ -26,6 +26,11 @@ CATALOG_LANGUAGES = ("en", "pt")
 LOT_SIZE = 1000
 
 
+class CatalogTooSmallError(Exception):
+    """A language came back empty, or with less than half of what was stored last time:
+    a TCGdex that answered 200 and nothing else is no catalog, and it is not recorded."""
+
+
 class CardCatalogService:
     """Card catalog service class
 
@@ -107,10 +112,15 @@ class CardCatalogService:
         logger.info("Pokemon catalog synchronization started.")
         english: dict = {}
         totals = {}
+        before = self._repo.get_catalog_sizes(CardGame.POKEMON)
 
         try:
-            totals["en"] = self._store("en", self._client.iter_catalog_en(english), moment)
-            totals["pt"] = self._store("pt", [self._client.get_catalog_pt(english)], moment)
+            totals["en"] = self._store(
+                "en", self._client.iter_catalog_en(english), moment, before.get("en", 0)
+            )
+            totals["pt"] = self._store(
+                "pt", [self._client.get_catalog_pt(english)], moment, before.get("pt", 0)
+            )
         except Exception:
             logger.exception(
                 "Pokemon catalog synchronization failed after %.1f s with %s stored.",
@@ -126,7 +136,9 @@ class CardCatalogService:
             ", ".join(f"{lang} {total}" for lang, total in totals.items()),
         )
 
-    def _store(self, lang: str, pages: Iterable[list[Card]], moment: datetime) -> int:
+    def _store(
+        self, lang: str, pages: Iterable[list[Card]], moment: datetime, before: int
+    ) -> int:
         """Store the cards of one language lot by lot, then record it as done.
 
         Args:
@@ -134,8 +146,12 @@ class CardCatalogService:
             pages (Iterable[list[Card]]): the cards as the client yields them;
                 the API is called while this is iterated
             moment (datetime): the moment of the run
+            before (int): the cards the last complete synchronization stored, 0 if none
         Returns:
             int: how many cards were stored
+        Raises:
+            CatalogTooSmallError: nothing came, or less than half of `before`; what was
+                stored stays, the language is not recorded and the old record stands
         """
         total = 0
 
@@ -145,6 +161,11 @@ class CardCatalogService:
                 total += len(lot)
 
             logger.info("Pokemon catalog (%s): %d cards stored.", lang, total)
+
+        if total == 0 or total * 2 < before:
+            raise CatalogTooSmallError(
+                f"The {lang} catalog came with {total} cards against {before} before."
+            )
 
         self._repo.mark_catalog_synced(CardGame.POKEMON, lang, total, synced_at=moment)
 

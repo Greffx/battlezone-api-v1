@@ -42,6 +42,9 @@ CATALOG_QUERY = """query ($page: Int!, $size: Int!) {
 }"""
 # A page of the catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
+# The whole catalog is three pages; a server that ignores `page`, or answers
+# pages that never end, is stopped here instead of looping with the lock held.
+MAX_CATALOG_PAGES = 50
 
 # Kept alive between calls: an import asks for one card at a time, and a new
 # TLS connection per call costs four times the call itself.
@@ -241,7 +244,9 @@ class TcgdexClient:
         """Every English card of the game, one GraphQL page at a time
 
         The pocket cards stay out, as in the search. A page is requested only
-        when the caller asks for the next one.
+        when the caller asks for the next one, and the last one is the empty
+        page: a short page is no sign of the end, since TCGdex may cut the size
+        of a page.
 
         Args:
             english (dict): filled with every card TCGdex answered, by id, as it
@@ -250,15 +255,17 @@ class TcgdexClient:
             list[Card]: the cards of a page, in the order of the id
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the answer carries no data (a GraphQL error)
+            ValueError: the answer carries no data (a GraphQL error), or the
+                pages do not end within MAX_CATALOG_PAGES
         """
-        page = 1
-
-        while True:
+        for page in range(1, MAX_CATALOG_PAGES + 1):
             cards = self._graphql(
                 {"query": CATALOG_QUERY, "variables": {"page": page, "size": CATALOG_PAGE}},
                 timeout=CATALOG_TIMEOUT_SECONDS,
             )["cards"]
+
+            if not cards:
+                return
 
             english.update({card["id"]: card for card in cards})
 
@@ -268,10 +275,7 @@ class TcgdexClient:
                 _translate,
             )
 
-            if len(cards) < CATALOG_PAGE:
-                return
-
-            page += 1
+        raise ValueError(f"TCGdex catalog goes on after {MAX_CATALOG_PAGES} pages.")
 
     def get_catalog_pt(self, english: dict) -> list[Card]:
         """Every Portuguese card of the game, in one request

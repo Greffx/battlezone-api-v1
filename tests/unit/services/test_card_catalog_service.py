@@ -15,6 +15,7 @@ from application.services.card_catalog_service import (
     CATALOG_MAX_AGE,
     LOT_SIZE,
     CardCatalogService,
+    CatalogTooSmallError,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -75,6 +76,7 @@ class TestCardCatalogService(TestCase):
         self.repo = MagicMock()
         self.repo.try_lock_catalog.return_value = True
         self.repo.get_catalog.return_value = {}
+        self.repo.get_catalog_sizes.return_value = {}
         self.client = _FakeTcgdex()
         self.sut = CardCatalogService(repo=self.repo, client=self.client)
 
@@ -228,6 +230,39 @@ class TestCardCatalogService(TestCase):
 
         self.assertIn("failed", logs.output[0])
         self.assertIn("ConnectionError", logs.output[0])
+
+    def test_a_language_that_comes_empty_is_not_recorded(self, unused_now):
+        """TCGdex answering 200 and no card is no catalog: the error reaches the
+        caller (exit 1), nothing is recorded, and the lock is released"""
+        for pages, portuguese, lang in (([[]], None, "en"), (None, [], "pt")):
+            with self.subTest(lang=lang):
+                self.repo.reset_mock()
+                self.repo.try_lock_catalog.return_value = True
+                self.repo.get_catalog_sizes.return_value = {}
+                self.client = _FakeTcgdex(pages=pages, portuguese=portuguese)
+                self.sut = CardCatalogService(repo=self.repo, client=self.client)
+
+                with self.assertRaises(CatalogTooSmallError):
+                    self.sut.sync()
+
+                recorded = [c.args[1] for c in self.repo.mark_catalog_synced.call_args_list]
+                self.assertEqual(recorded, [] if lang == "en" else ["en"])
+                self.repo.unlock_catalog.assert_called_once()
+
+    def test_a_language_cut_to_less_than_half_is_not_recorded(self, unused_now):
+        """3 cards against 20000 stored before: the old record stands; 10000 of
+        20000, which is half, is recorded"""
+        self.repo.get_catalog_sizes.return_value = {"en": 20000, "pt": 2}
+        self.client.pages = [[_card("a"), _card("b"), _card("c")]]
+
+        with self.assertRaises(CatalogTooSmallError):
+            self.sut.sync()
+
+        self.repo.mark_catalog_synced.assert_not_called()
+
+        self.repo.get_catalog_sizes.return_value = {"en": 6, "pt": 4}
+        self.assertEqual(self.sut.sync(), CatalogSyncOutcome.SYNCED)
+        self.assertEqual(self.repo.mark_catalog_synced.call_count, 2)
 
     def test_the_busy_run_is_logged(self, unused_now):
         """It says why it left"""

@@ -173,6 +173,14 @@ GET_CARD_CATALOG = """
     WHERE game = %(game)s
 """
 
+GET_CARD_CATALOG_SIZES = """
+    SELECT
+        lang,
+        cards
+    FROM card_catalog
+    WHERE game = %(game)s
+"""
+
 UPSERT_CARD_CATALOG = """
     INSERT INTO card_catalog (
         game,

@@ -12,7 +12,7 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from infrastructure.clients import tcgdex_client
-from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
+from infrastructure.clients.tcgdex_client import CATALOG_PAGE, MAX_CATALOG_PAGES, TcgdexClient
 
 from tests.unit.clients import test_card_clients as samples
 
@@ -36,12 +36,14 @@ class TestIterCatalogEn(TestCase):
     """TcgdexClient.iter_catalog_en"""
 
     @patch(f"{SEND}.post")
-    def test_it_pages_until_a_short_page(self, mock_post):
-        """A page of CATALOG_PAGE asks for the next one; a shorter page is the last"""
+    def test_it_pages_until_the_empty_page(self, mock_post):
+        """A short page is not the end: the next one is asked for, and the empty
+        one stops it"""
         full = [_en(index) for index in range(CATALOG_PAGE)]
         mock_post.side_effect = [
             _response(200, {"data": {"cards": full}}),
             _response(200, {"data": {"cards": [_en(CATALOG_PAGE)]}}),
+            _response(200, {"data": {"cards": []}}),
         ]
         english = {}
 
@@ -50,9 +52,39 @@ class TestIterCatalogEn(TestCase):
         self.assertEqual([len(page) for page in pages], [CATALOG_PAGE, 1])
         self.assertEqual(
             [call.kwargs["json"]["variables"] for call in mock_post.call_args_list],
-            [{"page": 1, "size": CATALOG_PAGE}, {"page": 2, "size": CATALOG_PAGE}],
+            [{"page": number, "size": CATALOG_PAGE} for number in (1, 2, 3)],
         )
         self.assertEqual(len(english), CATALOG_PAGE + 1)
+
+    @patch(f"{SEND}.post")
+    def test_a_server_that_cuts_the_page_size_still_gives_everything(self, mock_post):
+        """TCGdex answering 5000 to a page of 10000: all 12000 cards come, in 3
+        pages and the empty one"""
+        everything = [_en(index) for index in range(12000)]
+
+        def graphql(url, json=None, **_):  # pylint: disable=redefined-outer-name
+            page = json["variables"]["page"]
+            return _response(200, {"data": {"cards": everything[(page - 1) * 5000 : page * 5000]}})
+
+        mock_post.side_effect = graphql
+        english = {}
+
+        pages = list(TcgdexClient().iter_catalog_en(english))
+
+        self.assertEqual(sum(len(page) for page in pages), 12000)
+        self.assertEqual(len(english), 12000)
+        self.assertEqual(mock_post.call_count, 4)
+
+    @patch(f"{SEND}.post")
+    def test_a_server_that_ignores_the_page_hits_the_ceiling(self, mock_post):
+        """The same cards forever: ValueError after MAX_CATALOG_PAGES requests, not
+        a loop with the lock held"""
+        mock_post.return_value = _response(200, {"data": {"cards": [_en(1)]}})
+
+        with self.assertRaises(ValueError):
+            list(TcgdexClient().iter_catalog_en({}))
+
+        self.assertEqual(mock_post.call_count, MAX_CATALOG_PAGES)
 
     @patch(f"{SEND}.post")
     def test_it_asks_for_the_fields_of_a_card_in_id_order_with_a_long_timeout(self, mock_post):
@@ -76,9 +108,10 @@ class TestIterCatalogEn(TestCase):
         but every card is kept in `english`, which completes the Portuguese ones"""
         pocket = _en(2, id="A1-94", image="https://assets.tcgdex.net/en/tcgp/A1/094")
         no_image = _en(3, image=None)
-        mock_post.return_value = _response(
-            200, {"data": {"cards": [_en(1), pocket, no_image]}}
-        )
+        mock_post.side_effect = [
+            _response(200, {"data": {"cards": [_en(1), pocket, no_image]}}),
+            _response(200, {"data": {"cards": []}}),
+        ]
         english = {}
 
         (page,) = TcgdexClient().iter_catalog_en(english)

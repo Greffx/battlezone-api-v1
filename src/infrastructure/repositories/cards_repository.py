@@ -12,6 +12,7 @@ from infrastructure.db.queries.card_queries import (
     GET_CARD,
     EXISTS_COMPLETE_SEARCH_CONTAINED,
     GET_CARD_CATALOG,
+    GET_CARD_CATALOG_SIZES,
     GET_CARD_SEARCH,
     GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
@@ -258,6 +259,31 @@ class CardsRepository:
             self._conn.commit()
 
             return synced
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading card catalog: {exc}") from exc
+
+    def get_catalog_sizes(self, game: CardGame) -> dict[str, int]:
+        """How many cards each language of a game's catalog held when last synchronized
+
+        Ends the transaction, like `get_catalog`.
+
+        Args:
+            game (CardGame): game of the catalog
+        Returns:
+            dict[str, int]: cards by language; a language never synchronized is missing
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_CARD_CATALOG_SIZES, {"game": game.value})
+                sizes = {row["lang"]: row["cards"] for row in cur.fetchall()}
+
+            self._conn.commit()
+
+            return sizes
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)

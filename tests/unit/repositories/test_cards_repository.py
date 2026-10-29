@@ -10,6 +10,7 @@ from infrastructure.db.queries.card_queries import (
     EXISTS_COMPLETE_SEARCH_CONTAINED,
     GET_CARD,
     GET_CARD_CATALOG,
+    GET_CARD_CATALOG_SIZES,
     GET_CARD_SEARCH,
     GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
@@ -266,6 +267,28 @@ class TestCardsRepository(RepositoryTestCase):
         )
         self.assertEqual(self._executed(GET_CARD_CATALOG), [{"game": "pokemon"}])
         self._conn_mock.commit.assert_called_once()
+
+    def test_get_catalog_sizes_by_language_and_ends_the_transaction(self):
+        """The cards each language held at the last complete synchronization"""
+        self._cursor_mock.fetchall.return_value = [
+            {"lang": "en", "cards": 19666},
+            {"lang": "pt", "cards": 13255},
+        ]
+
+        self.assertEqual(
+            self.sut.get_catalog_sizes(CardGame.POKEMON), {"en": 19666, "pt": 13255}
+        )
+        self.assertEqual(self._executed(GET_CARD_CATALOG_SIZES), [{"game": "pokemon"}])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_get_catalog_sizes_when_the_query_fails(self):
+        """The error is wrapped, and the failed transaction is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_catalog_sizes(CardGame.POKEMON)
+
+        self._conn_mock.rollback.assert_called_once()
 
     def test_get_catalog_when_the_query_fails(self):
         """The error is wrapped, and the failed transaction is rolled back"""
