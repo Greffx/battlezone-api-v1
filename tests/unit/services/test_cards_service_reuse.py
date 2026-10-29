@@ -671,7 +671,8 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
     def test_a_full_search_is_read_again_without_the_cut_and_the_newest_mark_wins(self):
         """60 old prints in the search; the print with the newest mark is past the cut"""
         searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
-        everything = [*searched, self._card("z-new", "J")]
+        # A print of another name, newer than all, is not the card named.
+        everything = [*searched, self._card("z-new", "J"), self._card("v-new", "K", "Pikachu V")]
 
         taken = self._imported(searched, {"en": everything})
 
@@ -684,7 +685,9 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
     def test_the_portuguese_row_is_the_one_kept_for_a_card_in_both_languages(self):
         """Pt first, like the search: the same card in both languages is the Portuguese one"""
         searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
-        portuguese = self._card("z-new", "J").model_copy(update={"lang": "pt"})
+        portuguese = self._card("z-new", "J").model_copy(
+            update={"lang": "pt", "name": "Pikachu BR", "name_en": "Pikachu"}
+        )
 
         sut_repo = MagicMock()
         sut_repo.list_by_name.side_effect = lambda game, term, lang, **_: (
@@ -695,7 +698,9 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         with patch.object(sut, "search", return_value=searched):
             result = sut.import_list(CardGame.POKEMON, "1 Pikachu")
 
-        self.assertEqual(result.cards[0].api_id, "z-new")
+        self.assertEqual(
+            (result.cards[0].api_id, result.cards[0].name), ("z-new", "Pikachu BR")
+        )
 
     def test_a_search_that_is_not_full_is_not_read_again(self):
         """59 cards hold every print: no second query"""
