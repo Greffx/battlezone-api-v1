@@ -370,5 +370,6 @@ class CardsRepository:
                     "lang": card.lang,
                     "name_en": card.name_en,
                     "fetched_at": fetched_at,
+                    "released_on": card.released_on,
                 },
             )

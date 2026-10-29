@@ -50,4 +50,17 @@
     </rollback>
   </changeSet>
 
+  <!-- When the edition of a card came out, for the import to take the most recent print of a
+       name. Filled by the Pokémon catalog job, from the editions of TCGdex; null in the other
+       games and in whatever the APIs stored. -->
+  <changeSet id="051-card-released-on" author="matheus">
+    <addColumn tableName="card">
+      <column name="released_on" type="DATE"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="card" columnName="released_on"/>
+    </rollback>
+  </changeSet>
+
 </databaseChangeLog>

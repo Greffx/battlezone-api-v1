@@ -2,7 +2,7 @@
 @module: test_cards_repository
 """
 
-from datetime import datetime
+from datetime import date, datetime
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import ACCENTED, PLAIN, Card
@@ -196,6 +196,7 @@ class TestCardsRepository(RepositoryTestCase):
                 "lang": "pt",
                 "name_en": "Shock EN",
                 "fetched_at": SEARCHED_AT,
+                "released_on": None,
             },
         )
         self.assertEqual(
@@ -341,6 +342,27 @@ class TestCardsRepository(RepositoryTestCase):
                 call()
 
         self.assertEqual(self._conn_mock.rollback.call_count, 2)
+
+    def test_a_card_is_saved_with_the_day_of_its_edition(self):
+        """released_on goes to the row as the card has it"""
+        card = _card("s1").model_copy(update={"released_on": date(2024, 11, 8)})
+
+        self.sut.save_cards(CardGame.POKEMON, [card], fetched_at=SEARCHED_AT)
+
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["released_on"], date(2024, 11, 8))
+
+    def test_a_load_with_no_picture_or_no_day_never_wipes_a_good_one(self):
+        """The upsert keeps the stored picture and the stored day when the new row has
+        an empty address or a null; anything else replaces them"""
+        self.assertIn(
+            "image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), card.image_url)", UPSERT_CARD
+        )
+        self.assertIn(
+            "released_on = COALESCE(EXCLUDED.released_on, card.released_on)", UPSERT_CARD
+        )
+        # The name, the type and the set are the new load's, as ever.
+        self.assertIn("name = EXCLUDED.name,", UPSERT_CARD)
+        self.assertIn("set_name = EXCLUDED.set_name,", UPSERT_CARD)
 
     def test_upsert_does_not_duplicate(self):
         """The writes update on the unique keys instead of inserting a second row"""

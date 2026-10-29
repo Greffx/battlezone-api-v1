@@ -2,7 +2,7 @@
 @module: card domain
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from pydantic import BaseModel
@@ -49,6 +49,9 @@ class Card(BaseModel):
     # gives it: the APIs match a Portuguese search by the English name too.
     name_en: Optional[str] = None
     fetched_at: Optional[datetime] = None
+    # When the edition of the card came out: known for the Pokémon catalog, None for
+    # what the APIs answer and for the other games.
+    released_on: Optional[date] = None
 
     def _names(self) -> tuple[str, str]:
         """Both names, folded."""

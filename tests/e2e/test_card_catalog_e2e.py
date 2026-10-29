@@ -18,7 +18,7 @@ and given back. Skips when there is no Postgres or no changeSet 050.
 import gc
 import re
 import unittest
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -27,7 +27,8 @@ from fastapi.testclient import TestClient
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
-from application.services.card_catalog_service import CardCatalogService
+from application.domain.models.card import Card
+from application.services.card_catalog_service import CATALOG_MIN_SIZE, CardCatalogService
 from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
 from infrastructure.repositories.cards_repository import CardsRepository
 from jobs import sync_pokemon_catalog
@@ -71,22 +72,32 @@ SCRYFALL_GET = "infrastructure.clients.scryfall_client.requests.get"
 YGO_GET = "infrastructure.clients.ygoprodeck_client.requests.get"
 OPTCG_GET = "infrastructure.clients.optcg_client.requests.get"
 
+FIRST = {"id": "bp61-s1", "name": "bp61 First"}
+POCKET = {"id": "bp61-pocket", "name": "bp61 Pocket"}
 EN_CARDS = [
     {"id": "bp61-s1-1", "name": "bp61-Pikachu", "category": "Pokemon",
-     "image": "https://assets.tcgdex.net/en/bp61/s1/1", "set": {"name": "bp61 First"}},
+     "image": "https://assets.tcgdex.net/en/bp61/s1/1", "set": FIRST},
     {"id": "bp61-s1-2", "name": "Wild bp61-Pikachu", "category": "Pokemon",
-     "image": "https://assets.tcgdex.net/en/bp61/s1/2", "set": {"name": "bp61 First"}},
+     "image": "https://assets.tcgdex.net/en/bp61/s1/2", "set": FIRST},
     {"id": "bp61-s1-3", "name": "bp61-Pikachu V", "category": "Pokemon",
-     "image": "https://assets.tcgdex.net/en/bp61/s1/3", "set": {"name": "bp61 First"}},
+     "image": "https://assets.tcgdex.net/en/bp61/s1/3", "set": FIRST},
     {"id": "bp61-s1-4", "name": "bp61-Raichu", "category": "Pokemon",
-     "image": "https://assets.tcgdex.net/en/bp61/s1/4", "set": {"name": "bp61 First"}},
+     "image": "https://assets.tcgdex.net/en/bp61/s1/4", "set": FIRST},
     {"id": "bp61-s2-1", "name": "bp61-Pikachu Pocket", "category": "Pokemon",
-     "image": "https://assets.tcgdex.net/en/tcgp/bp61/1", "set": {"name": "bp61 Pocket"}},
+     "image": "https://assets.tcgdex.net/en/tcgp/bp61/1", "set": POCKET},
     {"id": "bp61-s2-2", "name": "bp61-Pikachu Blank", "category": "Pokemon",
      "image": None, "set": {"id": "bp61-s2", "name": "bp61 Second"}},
     {"id": "bp61-p-1", "name": "bp61-Pikachu Pocket Blank", "category": "Pokemon",
      "image": None, "set": {"id": "bp61-pocket", "name": "bp61 Pocket Edition"}},
 ]
+# The day each edition of the fake came out, as the GraphQL of the editions says it; the
+# edition `bp61-s2` has none.
+EDITIONS = {
+    "bp61-s1": "2024-11-08",
+    "bp61-s2": None,
+    "bp61-set": "2020-02-07",
+    "bp61-pocket": "2024-10-30",
+}
 # What TCGdex says is Pocket: the cards of these editions are out, picture or not.
 POCKET_SERIE = {"id": "tcgp", "sets": [{"id": "bp61-pocket"}]}
 PT_CARDS = [
@@ -103,7 +114,11 @@ def _json(body, status: int = 200) -> MagicMock:
     response = MagicMock()
     response.status_code = status
     response.json.return_value = body
-    response.raise_for_status.return_value = None
+
+    if status >= 400:
+        response.raise_for_status.side_effect = requests.HTTPError(str(status))
+    else:
+        response.raise_for_status.return_value = None
 
     return response
 
@@ -120,11 +135,14 @@ class FakeTcgdex:
     def __init__(
         self,
         on_request=None,
+        *,
         fail_in_portuguese: bool = False,
         empty: bool = False,
         english=None,
         portuguese=None,
+        editions="ok",
     ):
+        self.editions = editions
         self.empty = empty
         self.english = EN_CARDS if english is None else english
         self.portuguese = PT_CARDS if portuguese is None else portuguese
@@ -137,6 +155,16 @@ class FakeTcgdex:
         self._record("POST", url)
         variables = (json or {}).get("variables") or {}
         query = json["query"]
+
+        if query.strip().startswith("{ sets"):
+            if self.editions == "404":
+                return _json({}, 404)
+
+            return _json(
+                {"data": {"sets": [] if self.editions == "empty" else [
+                    {"id": key, "releaseDate": day} for key, day in EDITIONS.items()
+                ]}}
+            )
 
         if "page" in variables:
             ordered = [] if self.empty else sorted(self.english, key=lambda card: card["id"])
@@ -248,6 +276,10 @@ class _CatalogCase(TestCase):
         _purge()
         self.addCleanup(_purge)
         self._put_the_catalog_aside()
+        # A catalog of a few cards stands for the real one; the floor is for its own tests.
+        floors = patch.dict(CATALOG_MIN_SIZE, {"en": 1, "pt": 1})
+        floors.start()
+        self.addCleanup(floors.stop)
 
     def _put_the_catalog_aside(self) -> None:
         """Take the catalog rows of Pokémon out, and give them back at the end."""
@@ -345,9 +377,99 @@ class TestCatalogJobE2E(_CatalogCase):
         # The cards each sync stored, the same after two runs.
         self.assertEqual(catalog, {"en": 5, "pt": 2})
 
+    def test_the_day_of_the_edition_is_stored_and_the_failing_editions_stop_the_run(self):
+        """released_on is the day of the edition, in both languages (the Portuguese card
+        takes it from its English twin), null for an edition with none; with the editions
+        failing, answering 404 or nothing, the run fails before it writes a card and
+        records nothing"""
+        self._sync(FakeTcgdex())
+        rows = _run(
+            "SELECT lang, api_id, released_on FROM card WHERE game = 'pokemon' "
+            "AND left(api_id, 5) = 'bp61-' ORDER BY lang, api_id", fetch=True,
+        )
+
+        self.assertEqual(
+            [(r["lang"], r["api_id"], str(r["released_on"])) for r in rows],
+            [("en", "bp61-s1-1", "2024-11-08"), ("en", "bp61-s1-2", "2024-11-08"),
+             ("en", "bp61-s1-3", "2024-11-08"), ("en", "bp61-s1-4", "2024-11-08"),
+             ("en", "bp61-s2-2", "None"),
+             ("pt", "bp61-s1-1", "2024-11-08"), ("pt", "bp61-s1-3", "2024-11-08")],
+        )
+        _run("DELETE FROM card WHERE left(api_id, 5) = 'bp61-'")
+        _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
+
+        for editions in ("404", "empty"):
+            with self.subTest(editions=editions):
+                with self.assertRaises((requests.HTTPError, ValueError)):
+                    self._sync(FakeTcgdex(editions=editions))
+
+                self.assertEqual(self._catalog(), {})
+                self.assertEqual(self._stored("en"), [])
+
+    def test_a_first_load_of_30_cards_is_refused_by_the_floor(self):
+        """Nothing stored before, 30 cards: exit 1 and no card_catalog row; the cards that
+        came stay (the writes are upserts)"""
+        post, get = FakeTcgdex().installed()
+        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+
+        with post, get, patch.dict(CATALOG_MIN_SIZE, {"en": 10_000, "pt": 5_000}):
+            with self.assertLogs("jobs.sync_pokemon_catalog", "ERROR"):
+                self.assertEqual(sync_pokemon_catalog.main(["--force"]), 1)
+
+        self.assertEqual(self._catalog(), {})
+
+    def test_a_load_with_no_pictures_never_wipes_the_good_ones(self):
+        """The same cards again with an empty address and no day keep the picture and
+        the day; a new picture replaces the old; a card with none gets one"""
+        repo = CardsRepository(DbUtils.connect())
+        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+        moment = datetime_utils.now()
+
+        def card(api_id, image, day, name="bp61 Carta"):
+            return Card(
+                game=CardGame.POKEMON, api_id=api_id, name=name, image_url=image, type="Pokemon",
+                set_name="bp61", released_on=day,
+            )
+
+        def read():
+            rows = _run(
+                "SELECT api_id, name, image_url, released_on FROM card WHERE game = 'pokemon' "
+                "AND left(api_id, 5) = 'bp61-' ORDER BY api_id", fetch=True,
+            )
+
+            return {r["api_id"]: (r["name"], r["image_url"], str(r["released_on"])) for r in rows}
+
+        good = "https://assets.tcgdex.net/en/bp61/u/1/low.webp"
+        newer = "https://assets.tcgdex.net/en/bp61/u/2/low.webp"
+        day = date(2024, 11, 8)
+        repo.save_cards(
+            CardGame.POKEMON,
+            [card("bp61-u-1", good, day), card("bp61-u-2", good, day), card("bp61-u-3", "", None)],
+            fetched_at=moment,
+        )
+
+        repo.save_cards(
+            CardGame.POKEMON,
+            [
+                card("bp61-u-1", "", None, name="bp61 Carta nova"),
+                card("bp61-u-2", newer, date(2025, 1, 1)),
+                card("bp61-u-3", good, day),
+            ],
+            fetched_at=moment,
+        )
+
+        self.assertEqual(
+            read(),
+            {
+                "bp61-u-1": ("bp61 Carta nova", good, "2024-11-08"),
+                "bp61-u-2": ("bp61 Carta", newer, "2025-01-01"),
+                "bp61-u-3": ("bp61 Carta", good, "2024-11-08"),
+            },
+        )
+
     def test_the_run_uses_few_requests(self):
-        """The editions of Pocket, one GraphQL page for English and the empty one that
-        ends it, and one REST list for Portuguese"""
+        """The editions of Pocket, the days of the editions, one GraphQL page for English
+        and the empty one that ends it, and one REST list for Portuguese: 6 requests"""
         fake = FakeTcgdex()
 
         self._sync(fake)
@@ -355,6 +477,7 @@ class TestCatalogJobE2E(_CatalogCase):
         self.assertEqual(
             fake.requests,
             [("GET", "https://api.tcgdex.net/v2/en/series/tcgp"),
+             ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("GET", "https://api.tcgdex.net/v2/pt/cards")],
@@ -383,9 +506,9 @@ class TestCatalogJobE2E(_CatalogCase):
         finally:
             connection.close()
 
-        # Four requests (the Pocket serie, two pages of English, one list of Portuguese)
-        # and the end.
-        self.assertEqual(states, ["idle"] * 5)
+        # Five requests (the Pocket serie, the editions, two pages of English, one list of
+        # Portuguese) and the end.
+        self.assertEqual(states, ["idle"] * 6)
 
     def test_a_second_run_at_the_same_time_leaves_without_doing_anything(self):
         """While one connection holds the lock the other run leaves at once: no

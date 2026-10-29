@@ -5,6 +5,7 @@ The whole catalog of Pokémon from TCGdex (BP-61): English by GraphQL pages,
 Portuguese by one REST list completed from the English cards.
 """
 
+from datetime import date
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -33,6 +34,8 @@ def _en(index: int, **fields) -> dict:
 
 
 SERIE = {"id": "tcgp", "sets": [{"id": "A1"}, {"id": "B2a"}]}
+# The day each edition of the tests came out: `sv01` has one, the others have none.
+DAYS = {"sv01": date(2023, 3, 31), "B2a": None}
 
 
 class TestIterCatalogEn(TestCase):
@@ -43,6 +46,10 @@ class TestIterCatalogEn(TestCase):
         patcher = patch(f"{SEND}.get", return_value=_response(200, SERIE))
         self.series = patcher.start()
         self.addCleanup(patcher.stop)
+        # The dates of the editions are asked of the GraphQL too: their own tests below.
+        dates = patch.object(TcgdexClient, "_release_dates", return_value=DAYS)
+        dates.start()
+        self.addCleanup(dates.stop)
 
     @patch(f"{SEND}.post")
     def test_it_pages_until_the_empty_page(self, mock_post):
@@ -158,9 +165,40 @@ class TestIterCatalogEn(TestCase):
             _response(200, {"data": {"cards": []}}),
         ]
 
-        (page,) = TcgdexClient().iter_catalog_en({})
+        with self.assertLogs("infrastructure.clients.tcgdex_client", "WARNING") as logs:
+            (page,) = TcgdexClient().iter_catalog_en({})
 
         self.assertEqual([card.api_id for card in page], ["sv01-1"])
+        self.assertIn("en/series/tcgp", logs.output[0])
+        self.assertIn("Pocket cards with no picture will enter", logs.output[0])
+
+    @patch(f"{SEND}.post")
+    def test_a_serie_that_is_there_says_nothing(self, mock_post):
+        """The warning is for the missing serie only"""
+        mock_post.return_value = _response(200, {"data": {"cards": []}})
+
+        with self.assertNoLogs("infrastructure.clients.tcgdex_client", "WARNING"):
+            list(TcgdexClient().iter_catalog_en({}))
+
+    @patch(f"{SEND}.post")
+    def test_every_card_carries_the_day_of_its_edition(self, mock_post):
+        """On the Card and on the raw card kept for the Portuguese list; an edition the
+        table does not know leaves None"""
+        mock_post.side_effect = [
+            _response(
+                200,
+                {"data": {"cards": [_en(1), _en(2, set={"id": "zzz", "name": "x"})]}},
+            ),
+            _response(200, {"data": {"cards": []}}),
+        ]
+        english = {}
+
+        (page,) = TcgdexClient().iter_catalog_en(english)
+
+        self.assertEqual([(c.api_id, c.released_on) for c in page],
+                         [("sv01-1", date(2023, 3, 31)), ("sv01-2", None)])
+        self.assertEqual(english["sv01-1"]["released_on"], date(2023, 3, 31))
+        self.assertIsNone(english["sv01-2"]["released_on"])
 
     @patch(f"{SEND}.post")
     def test_a_graphql_error_stops_it(self, mock_post):
@@ -189,6 +227,77 @@ class TestIterCatalogEn(TestCase):
 
         # The serie of Pocket and the first page.
         self.assertEqual(pace.wait.call_count, 2)
+
+
+class TestReleaseDates(TestCase):
+    """The editions of TCGdex with the day each came out, in one request"""
+
+    def setUp(self):
+        patcher = patch(f"{SEND}.get", return_value=_response(200, {"id": "tcgp", "sets": []}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @patch(f"{SEND}.post")
+    def test_the_editions_are_asked_once_before_the_first_page(self, mock_post):
+        """One request for the 220 editions, the first of the run after the Pocket serie"""
+        mock_post.side_effect = [
+            _response(200, {"data": {"sets": [{"id": "base1", "releaseDate": "1999-01-09"}]}}),
+            _response(200, {"data": {"cards": []}}),
+        ]
+
+        list(TcgdexClient().iter_catalog_en({}))
+
+        queries = [call.kwargs["json"]["query"] for call in mock_post.call_args_list]
+        self.assertEqual(queries[0], "{ sets { id releaseDate } }")
+        self.assertIn("cards(", queries[1])
+        self.assertEqual(mock_post.call_args_list[0].kwargs["timeout"], 60)
+        self.assertEqual(len(queries), 2)
+
+    @patch(f"{SEND}.post")
+    def test_the_days_by_id_and_none_for_an_edition_with_no_date_or_a_odd_one(self, mock_post):
+        """2014xy 2014-05-23, sv08 2024-11-08; null, missing and rubbish are None"""
+        mock_post.return_value = _response(
+            200,
+            {
+                "data": {
+                    "sets": [
+                        {"id": "2014xy", "releaseDate": "2014-05-23"},
+                        {"id": "sv08", "releaseDate": "2024-11-08"},
+                        {"id": "none", "releaseDate": None},
+                        {"id": "missing"},
+                        {"id": "odd", "releaseDate": "soon"},
+                    ]
+                }
+            },
+        )
+
+        self.assertEqual(
+            TcgdexClient()._release_dates(),  # pylint: disable=protected-access
+            {
+                "2014xy": date(2014, 5, 23),
+                "sv08": date(2024, 11, 8),
+                "none": None,
+                "missing": None,
+                "odd": None,
+            },
+        )
+
+    @patch(f"{SEND}.post")
+    def test_no_editions_a_graphql_error_and_a_failing_api_all_stop_the_run(self, mock_post):
+        """The dates are what the import picks the print by: a run without them is no run"""
+        for response, error in (
+            (_response(200, {"data": {"sets": []}}), ValueError),
+            (_response(200, {"data": None}), ValueError),
+            (_response(404), requests.RequestException),
+            (_response(500), requests.RequestException),
+        ):
+            with self.subTest(response=response.status_code):
+                mock_post.return_value = response
+
+                with self.assertRaises(error):
+                    list(TcgdexClient().iter_catalog_en({}))
+
+        self.assertEqual(mock_post.call_args.kwargs["json"]["query"], "{ sets { id releaseDate } }")
 
 
 class TestGetCatalogPt(TestCase):
@@ -248,6 +357,25 @@ class TestGetCatalogPt(TestCase):
         self.assertEqual(
             (card.api_id, card.name, card.image_url, card.type, card.set_name),
             ("none-1", "Sem imagem", "", "Pokemon", "Scarlet & Violet"),
+        )
+
+    @patch(f"{SEND}.get")
+    def test_the_day_comes_from_the_english_twin(self, mock_get):
+        """A Portuguese card is of the edition of its English card; with no twin, none"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "sv01-1", "name": "Um", "image": "https://assets.tcgdex.net/pt/x/1"},
+                {"id": "x-9", "name": "Dois", "image": "https://assets.tcgdex.net/pt/x/9"},
+            ],
+        )
+        english = {"sv01-1": {**_en(1), "released_on": date(2023, 3, 31)}}
+
+        cards = TcgdexClient().get_catalog_pt(english)
+
+        self.assertEqual(
+            [(c.api_id, c.released_on) for c in cards],
+            [("sv01-1", date(2023, 3, 31)), ("x-9", None)],
         )
 
     @patch(f"{SEND}.get")
