@@ -57,17 +57,26 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 
 ### Qual impressão o import escolhe
 
-"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato, o import fica com a **que tem imagem**;
-entre elas, a de **marca de regulamento mais nova** (G < H < I < J; a carta sem marca fica por último), que é a
-que vale no Standard em vigor; depois a de **coleção mais recente** (coleção sem data por último); em último
-caso, a primeira da busca. Não há lista fixa de marcas legais. A busca em si não muda. Quando a busca vem cheia
-(60 cartas) o import relê do banco todas as impressões do nome, porque a busca ordena por id e as impressões novas
-de um nome com mais de 60 ficam depois do corte. Limite conhecido: a impressão que o jogador queria (uma
-reimpressão legal no formato do torneio, por exemplo) não é pesada, só a marca mais nova. Em 29/10/2026 o import
-escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074` (H) para "Eevee", `me02.5-020` (J) para "Charmander" e
-`sv03.5-129` (G) para "Magikarp". Os três primeiros jogam no Standard; "Magikarp" não tem impressão legal hoje
-(a mais nova com imagem é de marca G, e o TCGdex não conhece reimpressão legal do nome), então a lista com ele
-é recusada no Standard e aceita no Expandido.
+"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato, o import fica com a de **marca de
+regulamento mais nova** (A a Z; a carta sem marca fica por último), que é a que vale no Standard em vigor,
+**mesmo sem imagem** (a tela mostra o nome); com a mesma marca, a **que tem imagem**; depois a de **coleção
+mais recente** (coleção sem data por último, e entre datas vale o dia, não só o ano); em último caso, a primeira
+da busca. A marca é uma letra A-Z: o TCGdex manda "None" para carta sem marca, e qualquer valor que não seja
+exatamente uma letra (inclusive "ABCDEFG" ou "ß") vira NULL, no job e na escolha, sem nunca derrubar a carta.
+Não há lista fixa de marcas legais. A busca em si não muda. Quando a busca vem cheia (60 cartas) e o catálogo
+do jogo está completo, o import relê do banco todas as impressões do nome, porque a busca ordena por id e as
+impressões novas de um nome com mais de 60 ficam depois do corte (sem catálogo, não há releitura). Limite
+conhecido: a impressão que o jogador queria (uma reimpressão legal no formato do torneio, por exemplo) não é
+pesada, só a marca mais nova. Em 29/10/2026 o import escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074`
+(H) para "Eevee", `me02.5-020` (J) para "Charmander", `sv03.5-129` (G) para "Magikarp", `mep-037` (J, sem
+imagem) para "Bulbasaur", `me03-050` (J) para "Gengar", `me03-063` (J) para "Snorlax", `sv04.5-174` (G) para
+"Lucario" e `mep-039` (J, sem imagem) para "Squirtle". "Magikarp" e "Lucario" ficam em G, a marca mais nova que o
+catálogo tem para o nome, que não é legal no Standard em vigor: a lista com eles é recusada no Standard e
+aceita no Expandido.
+
+Uma decklist guardada com uma carta sem imagem (`imageUrl` vazio) mostra, ao ser **lida** (rascunho, enviada ou
+salva), a imagem que o catálogo tem hoje para a carta, se tiver; só a resposta muda, o banco continua com o
+endereço vazio.
 
 ### "Mostrar mais" na busca
 
