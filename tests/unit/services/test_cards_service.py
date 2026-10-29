@@ -111,7 +111,9 @@ class TestCardsService(TestCase):
         self.client.search.assert_not_called()
         self.repo.save_search.assert_not_called()
         # Every match of the language: the cut comes only after the join.
-        self.repo.list_by_name.assert_called_once_with(CardGame.LORCANA, "elsa", "en")
+        self.repo.list_by_name.assert_called_once_with(
+            CardGame.LORCANA, "elsa", "en", limit=None
+        )
 
     def test_search_of_a_new_term(self, unused_now):
         """A term never searched calls the API, stores the cards and the term, and
@@ -413,8 +415,8 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual(
             self.repo.list_by_name.call_args_list,
             [
-                call(CardGame.YUGIOH, "dark magician", "pt"),
-                call(CardGame.YUGIOH, "dark magician", "en"),
+                call(CardGame.YUGIOH, "dark magician", "pt", limit=None),
+                call(CardGame.YUGIOH, "dark magician", "en", limit=None),
             ],
         )
         self.client.search.assert_not_called()

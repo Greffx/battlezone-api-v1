@@ -14,6 +14,7 @@ from application.services.cards_service import (
     ACCENT_BLIND,
     CONTAINS_SEARCH,
     CardsService,
+    is_plain_term,
     search_key,
 )
 from infrastructure.clients.card_results import CardList
@@ -259,6 +260,44 @@ class TestLongerTermFromAShorterOne(TestCase):
             [c.kwargs["complete"] for c in repo.save_search.call_args_list], [True, False]
         )
 
+    def test_only_a_plain_term_is_stored_as_complete(self, unused_now):
+        """Lorcana: 'mouse -' is read by Lorcast as a negation and finds nothing, so
+        it is never 'every card that holds it'; 'mouse' is. Any game, any character
+        but letters, digits, space and apostrophe"""
+        repo = MagicMock()
+        repo.get_searched_at.return_value = None
+        repo.get_catalog.return_value = {}
+        repo.has_complete_search_contained.return_value = False
+        client = MagicMock()
+        client.search.return_value = CardList([], complete=True)
+        sut = CardsService(repo=repo, clients={CardGame.LORCANA: client})
+
+        for term, expected in (
+            ("mouse", True),
+            ("mouse -", False),
+            ("- brave", False),
+            ("mickey mouse - brave", False),
+            ("dragão", True),
+            ("o'brien", True),
+            ("lim-dul", False),
+            ("a:b", False),
+            ("a_b", False),
+            ("(x)", False),
+        ):
+            with self.subTest(term=term):
+                repo.save_search.reset_mock()
+
+                sut.search(CardGame.LORCANA, term)
+
+                self.assertEqual(repo.save_search.call_args.kwargs["complete"], expected)
+
+    def test_is_plain_term(self, unused_now):
+        """Letters of any language, digits, spaces and apostrophes"""
+        self.assertTrue(is_plain_term("pokémon center 2'"))
+        for term in ("a-b", "a_b", "a.b", "a%", "a\b", '"a"', "a+b"):
+            with self.subTest(term=term):
+                self.assertFalse(is_plain_term(term))
+
     def test_the_repository_is_asked_with_a_30_day_window_and_the_key(self, unused_now):
         """For each language that has no fresh answer of its own"""
         repo = MagicMock()
@@ -307,7 +346,7 @@ class TestPokemonFromTheCatalog(TestCase):
     def test_the_search_is_answered_by_the_database_alone(self, unused_now):
         """No API, no card_search read or written; the same rule as ever: pt first
         for the same card, those that start with the term first, cut at 60"""
-        self.repo.list_by_name.side_effect = lambda game, term, lang: {
+        self.repo.list_by_name.side_effect = lambda game, term, lang, limit: {
             "pt": [self.pikachu_pt],
             "en": [self.raichu_en, self.pikachu_en],
         }[lang]
@@ -317,7 +356,10 @@ class TestPokemonFromTheCatalog(TestCase):
         self.assertEqual(result, [self.pikachu_pt])
         self.assertEqual(
             self.repo.list_by_name.call_args_list,
-            [call(CardGame.POKEMON, "pika", "pt"), call(CardGame.POKEMON, "pika", "en")],
+            [
+                call(CardGame.POKEMON, "pika", "pt", limit=60),
+                call(CardGame.POKEMON, "pika", "en", limit=60),
+            ],
         )
         self.client.search.assert_not_called()
         self.repo.get_searched_at.assert_not_called()
@@ -327,7 +369,9 @@ class TestPokemonFromTheCatalog(TestCase):
     def test_the_answer_is_cut_at_60_after_the_ranking(self, unused_now):
         """70 matches in English only: 60 come back"""
         cards = [_game_card(CardGame.POKEMON, f"x-{i:02}", f"Pikachu {i:02}") for i in range(70)]
-        self.repo.list_by_name.side_effect = lambda game, term, lang: [] if lang == "pt" else cards
+        self.repo.list_by_name.side_effect = (
+            lambda game, term, lang, limit: [] if lang == "pt" else cards[:limit]
+        )
 
         result = self.sut.search(CardGame.POKEMON, "pikachu")
 
@@ -393,7 +437,7 @@ class TestPokemonFromTheCatalog(TestCase):
 
     def test_the_import_of_pokemon_does_not_call_the_api_for_names(self, unused_now):
         """import_list goes through search(), so a name is found in the database"""
-        self.repo.list_by_name.side_effect = lambda game, term, lang: {
+        self.repo.list_by_name.side_effect = lambda game, term, lang, limit: {
             "pt": [self.pikachu_pt],
             "en": [],
         }[lang]

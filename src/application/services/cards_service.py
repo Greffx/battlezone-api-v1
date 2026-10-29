@@ -134,6 +134,21 @@ def normalize_term(query: str) -> str:
     return query.strip().lower()[:MAX_TERM_LENGTH]
 
 
+def is_plain_term(key: str) -> bool:
+    """Whether a term is only letters, digits, spaces and apostrophes.
+
+    Any other character may be syntax to an API (Lorcast reads a loose "-" as a
+    negation), and a search that was read as another one is not "every card whose
+    name contains the term".
+
+    Args:
+        key (str): the term as it is remembered
+    Returns:
+        bool: True when nothing in it can be taken for syntax
+    """
+    return all(char.isalnum() or char in " '" for char in key)
+
+
 def search_key(game: CardGame, term: str) -> str:
     """How a term is remembered: without accents where the API of the game
     ignores them, so "relâmpago" and "relampago" are one search.
@@ -206,8 +221,13 @@ class CardsService:
         langs = LANGUAGES.get(game, ENGLISH_ONLY)
         moment = datetime_utils.now()
 
+        # On the catalog (Pokémon: the same card is the same api_id) the first 60 of
+        # each language are all that can reach the answer. The other lists are not
+        # cut before the join: Magic joins by English name, so one card is many rows.
+        limit = None
+
         if self._has_catalog(game, langs, moment):
-            searched, stored = {}, set(langs)
+            searched, stored, limit = {}, set(langs), SEARCH_LIMIT
         else:
             searched = {lang: self._repo.get_searched_at(game, key, lang) for lang in langs}
             fresh = {
@@ -230,7 +250,7 @@ class CardsService:
         for lang in langs:
             try:
                 if lang in stored:
-                    answers.append(self._repo.list_by_name(game, term, lang))
+                    answers.append(self._repo.list_by_name(game, term, lang, limit=limit))
                 else:
                     answers.append(
                         self._settle(
@@ -382,9 +402,8 @@ class CardsService:
             ) from exc
 
         logger.info("Storing %d %s cards for the term %r (%s).", len(cards), game, key, lang)
-        self._repo.save_search(
-            game, key, lang, cards, searched_at=moment, complete=getattr(cards, "complete", False)
-        )
+        complete = getattr(cards, "complete", False) and is_plain_term(key)
+        self._repo.save_search(game, key, lang, cards, searched_at=moment, complete=complete)
 
         return cards
 
