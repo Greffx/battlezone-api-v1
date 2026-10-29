@@ -63,4 +63,17 @@
     </rollback>
   </changeSet>
 
+  <!-- The regulation mark printed on a Pokémon card (G, H, I...): the newest letter is the
+       Standard in force, so the import takes the print of a name with the newest one. Filled
+       by the catalog job; null where the card has none, and in the other games. -->
+  <changeSet id="052-card-regulation-mark" author="matheus">
+    <addColumn tableName="card">
+      <column name="regulation_mark" type="VARCHAR(5)"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="card" columnName="regulation_mark"/>
+    </rollback>
+  </changeSet>
+
 </databaseChangeLog>

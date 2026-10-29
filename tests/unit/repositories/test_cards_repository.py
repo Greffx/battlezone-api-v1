@@ -197,6 +197,7 @@ class TestCardsRepository(RepositoryTestCase):
                 "name_en": "Shock EN",
                 "fetched_at": SEARCHED_AT,
                 "released_on": None,
+                "regulation_mark": None,
             },
         )
         self.assertEqual(
@@ -356,6 +357,19 @@ class TestCardsRepository(RepositoryTestCase):
         self.sut.save_cards(CardGame.POKEMON, [card], fetched_at=SEARCHED_AT)
 
         self.assertEqual(self._executed(UPSERT_CARD)[0]["released_on"], date(2024, 11, 8))
+
+    def test_the_regulation_mark_goes_to_the_row_and_never_wipes_a_good_one(self):
+        """Saved as the card has it; a null in the new load keeps the stored letter"""
+        card = _card("s1").model_copy(update={"regulation_mark": "H"})
+
+        self.sut.save_cards(CardGame.POKEMON, [card], fetched_at=SEARCHED_AT)
+
+        self.assertEqual(self._executed(UPSERT_CARD)[0]["regulation_mark"], "H")
+        self.assertIn(
+            "regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)",
+            UPSERT_CARD,
+        )
+        self.assertIn("regulation_mark\n    FROM card", LIST_CARDS_BY_NAME)
 
     def test_a_load_with_no_picture_or_no_day_never_wipes_a_good_one(self):
         """The upsert keeps the stored picture and the stored day when the new row has

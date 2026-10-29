@@ -493,12 +493,75 @@ class TestImportOfAnAmbiguousName(TestCase):
         return result.cards[0].api_id
 
     @staticmethod
-    def _print(api_id: str, *, picture: bool = True, day=None, name: str = "Pikachu"):
-        """A print of a name, with or without picture and with a day or none."""
+    def _print(
+        api_id: str, *, picture: bool = True, day=None, mark=None, name: str = "Pikachu"
+    ):
+        """A print of a name, with or without picture, with a day and a mark or none."""
         card = _game_card(CardGame.POKEMON, api_id, name)
 
         return card.model_copy(
-            update={"image_url": card.image_url if picture else "", "released_on": day}
+            update={
+                "image_url": card.image_url if picture else "",
+                "released_on": day,
+                "regulation_mark": mark,
+            }
+        )
+
+    def test_the_newest_regulation_mark_wins_over_the_newest_day(self):
+        """H of 2023 against G of 2026: the mark is what plays in the Standard in force"""
+        self.assertEqual(
+            self._imported(
+                self._print("g-new", mark="G", day=date(2026, 9, 16)),
+                self._print("h-old", mark="H", day=date(2023, 1, 1)),
+            ),
+            "h-old",
+        )
+
+    def test_a_card_with_no_mark_comes_after_any_mark(self):
+        """The 30th Celebration has none: even the oldest mark is before it"""
+        for order in ((0, 1), (1, 0)):
+            prints = [
+                self._print("none", day=date(2026, 9, 16)),
+                self._print("mark-d", mark="D", day=date(2010, 1, 1)),
+            ]
+
+            with self.subTest(order=order):
+                self.assertEqual(self._imported(*(prints[i] for i in order)), "mark-d")
+
+    def test_the_marks_go_by_the_order_of_the_letters(self):
+        """G, H, I and J: the J, whichever stands first; a lower case letter counts the same"""
+        marks = ("H", "J", "G", "i")
+        prints = [self._print(f"p-{mark}", mark=mark) for mark in marks]
+
+        for shift in range(len(prints)):
+            with self.subTest(shift=shift):
+                self.assertEqual(self._imported(*(prints[shift:] + prints[:shift])), "p-J")
+
+    def test_the_same_mark_goes_by_the_newest_day_then_by_the_search(self):
+        """Within a mark, the day of the edition; then the first of the search"""
+        self.assertEqual(
+            self._imported(
+                self._print("old", mark="H", day=date(2023, 1, 1)),
+                self._print("new", mark="H", day=date(2024, 1, 1)),
+            ),
+            "new",
+        )
+        self.assertEqual(
+            self._imported(
+                self._print("first", mark="H", day=date(2024, 1, 1)),
+                self._print("second", mark="H", day=date(2024, 1, 1)),
+            ),
+            "first",
+        )
+
+    def test_a_picture_still_comes_before_the_mark(self):
+        """The newest mark with no picture loses to an older one with a picture"""
+        self.assertEqual(
+            self._imported(
+                self._print("blank-j", picture=False, mark="J"),
+                self._print("picture-g", mark="G"),
+            ),
+            "picture-g",
         )
 
     def test_the_print_with_a_picture_wins_over_the_one_without(self):
@@ -579,3 +642,78 @@ class TestImportOfAnAmbiguousName(TestCase):
             result = sut.import_list(CardGame.POKEMON, "1 Pikachu")
 
         self.assertEqual([line.name for line in result.not_found], ["Pikachu"])
+
+
+class TestImportOfANameWithMoreThanASearch(TestCase):
+    """A name with more than 60 prints (Pikachu): the search is full and orders by id, so
+    the newest prints are past its cut; an import reads them all from the database"""
+
+    @staticmethod
+    def _card(api_id: str, mark=None, name: str = "Pikachu"):
+        """A print of the name with a picture."""
+        return _game_card(CardGame.POKEMON, api_id, name).model_copy(
+            update={"regulation_mark": mark}
+        )
+
+    def _imported(self, searched: list, stored: dict) -> str:
+        """The id taken, the search answering `searched` and the database `stored` by language."""
+        repo = MagicMock()
+        repo.list_by_name.side_effect = lambda game, term, lang, **_: stored.get(lang, [])
+        sut = CardsService(repo=repo, clients={})
+
+        with patch.object(sut, "search", return_value=searched):
+            result = sut.import_list(CardGame.POKEMON, "1 Pikachu")
+
+        self.repo = repo
+
+        return result.cards[0].api_id
+
+    def test_a_full_search_is_read_again_without_the_cut_and_the_newest_mark_wins(self):
+        """60 old prints in the search; the print with the newest mark is past the cut"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
+        everything = [*searched, self._card("z-new", "J")]
+
+        taken = self._imported(searched, {"en": everything})
+
+        self.assertEqual(taken, "z-new")
+        self.assertEqual(
+            [c.args[1:] for c in self.repo.list_by_name.call_args_list],
+            [("pikachu", "pt"), ("pikachu", "en")],
+        )
+
+    def test_the_portuguese_row_is_the_one_kept_for_a_card_in_both_languages(self):
+        """Pt first, like the search: the same card in both languages is the Portuguese one"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
+        portuguese = self._card("z-new", "J").model_copy(update={"lang": "pt"})
+
+        sut_repo = MagicMock()
+        sut_repo.list_by_name.side_effect = lambda game, term, lang, **_: (
+            [portuguese] if lang == "pt" else [self._card("z-new", "J")]
+        )
+        sut = CardsService(repo=sut_repo, clients={})
+
+        with patch.object(sut, "search", return_value=searched):
+            result = sut.import_list(CardGame.POKEMON, "1 Pikachu")
+
+        self.assertEqual(result.cards[0].api_id, "z-new")
+
+    def test_a_search_that_is_not_full_is_not_read_again(self):
+        """59 cards hold every print: no second query"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(59)]
+
+        self._imported(searched, {"en": [self._card("z-new", "J")]})
+
+        self.repo.list_by_name.assert_not_called()
+
+    def test_a_game_with_no_catalog_is_not_read_again(self):
+        """Only the games in CATALOG_GAMES: Magic keeps what the search answered"""
+        repo = MagicMock()
+        sut = CardsService(repo=repo, clients={})
+        searched = [
+            _game_card(CardGame.MAGIC, f"m-{i:02}", "Forest") for i in range(60)
+        ]
+
+        with patch.object(sut, "search", return_value=searched):
+            sut.import_list(CardGame.MAGIC, "1 Forest")
+
+        repo.list_by_name.assert_not_called()

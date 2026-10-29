@@ -52,6 +52,9 @@ class Card(BaseModel):
     # When the edition of the card came out: known for the Pokémon catalog, None for
     # what the APIs answer and for the other games.
     released_on: Optional[date] = None
+    # The letter on the card that says which Standard it plays in (G, H, I...): known for
+    # the Pokémon catalog; None for the cards with none, the APIs' answers and other games.
+    regulation_mark: Optional[str] = None
 
     def _names(self) -> tuple[str, str]:
         """Both names, folded."""

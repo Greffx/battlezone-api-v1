@@ -368,21 +368,26 @@ class TestSendingACardWithNoPictureE2E(E2ETestCase):
 
 
 @unittest.skipUnless(_has_decklist(), "needs a live database with changeSet 036 applied")
-class TestAnAmbiguousNameTakesThePrintingWithAPictureE2E(E2ETestCase):
-    """"1 Pikachu" is the print with a picture, not the first promo with none (BP-61,
-    Emenda 3): the card the player meant is one that is sent without a refusal.
+class TestAnAmbiguousNameTakesThePrintingThatPlaysE2E(E2ETestCase):
+    """"1 Pikachu" is the print with a picture and the newest regulation mark, not the first
+    promo with none (BP-61, Emenda 3): the card the player meant is one that is sent in the
+    Standard without a refusal.
 
     Real TCGdex and the real catalog, as the other tests that send a list; a database
     without the catalog asks TCGdex, which leaves the cards with no picture out.
     """
 
     NAMES = ("Pikachu", "Eevee", "Charmander", "Magikarp")
+    # No print of Magikarp plays in the Standard of 29/10/2026 (its newest mark is G, which
+    # has rotated, and TCGdex knows no legal reprint of the name): the other three do.
+    PLAYED = ("Pikachu", "Eevee", "Charmander")
 
-    def test_the_four_names_come_with_a_picture_and_the_list_is_sent_without_a_409(self):
-        """Import by the names, send to an Expanded tournament with 44 Dreepy: 200 and
-        the registration confirms"""
+    def test_the_four_names_come_with_the_newest_mark_and_the_ones_that_play_are_sent(self):
+        """Import by the names: each is the print with a picture and the newest mark the
+        catalog has for the name; the three that have a legal print are sent to a
+        Standard tournament with 48 Dreepy: 200 and the registration confirms"""
         self.tournament_id = self.open_tournament(
-            name="bp61 nome ambiguo", game="pokemon", cardFormat="pokemon_expanded",
+            name="bp61 nome ambiguo", game="pokemon", cardFormat="pokemon_standard",
             requiresDecklist=True,
         )
         self.seat_player()
@@ -396,26 +401,33 @@ class TestAnAmbiguousNameTakesThePrintingWithAPictureE2E(E2ETestCase):
         cards = imported.json()["cards"]
         self.assertEqual(len(cards), 4)
         self.assertTrue(all(card["imageUrl"] for card in cards), cards)
-        # Recent prints, not the base set of 1999 nor the promos of 2014 and 2016.
-        days = catalog._run(  # pylint: disable=protected-access
-            "SELECT api_id, released_on FROM card WHERE game = 'pokemon' AND lang = 'en' "
-            "AND api_id = ANY(%(ids)s)",
-            {"ids": [card["apiId"] for card in cards]}, fetch=True,
-        )
-        self.assertEqual(len(days), 4)
-        self.assertTrue(
-            all(day["released_on"] and day["released_on"].year >= 2020 for day in days), days
-        )
+        # Never the base set of 1999 nor the promos of 2014 and 2016.
         self.assertFalse(
             any(card["apiId"].startswith(("base", "2014xy", "2016xy")) for card in cards)
         )
+        chosen = {}
+
+        for card in cards:
+            [row] = catalog._run(  # pylint: disable=protected-access
+                "SELECT name, regulation_mark, (SELECT max(upper(regulation_mark)) FROM card "
+                "WHERE game = 'pokemon' AND lang = 'en' AND name = c.name AND image_url <> '') "
+                "AS newest FROM card c WHERE game = 'pokemon' AND lang = 'en' "
+                "AND api_id = %(id)s",
+                {"id": card["apiId"]}, fetch=True,
+            )
+            chosen[row["name"]] = (card["apiId"], row["regulation_mark"])
+            self.assertEqual(row["regulation_mark"].upper(), row["newest"], row)
+
+        print("bp61 chosen:", chosen)
+        played = [card for card in cards if card["name"] in self.PLAYED]
+        self.assertEqual(len(played), 3)
         dreepy = {
-            "apiId": "sv06-128", "name": "Dreepy", "imageUrl": "", "section": "main", "qty": 44,
+            "apiId": "sv06-128", "name": "Dreepy", "imageUrl": "", "section": "main", "qty": 48,
         }
 
         sent = self.client.post(
             f"/tournaments/{self.tournament_id}/registrations/me/decklist/submit",
-            json={"cards": [*cards, dreepy]}, headers=self.player,
+            json={"cards": [*played, dreepy]}, headers=self.player,
         )
 
         self.assertEqual(sent.status_code, 200, sent.text)

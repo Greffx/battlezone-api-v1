@@ -112,7 +112,7 @@ class TestIterCatalogEn(TestCase):
 
         query = mock_post.call_args.kwargs["json"]["query"]
         self.assertIn('filters: { name: "" }', query)
-        self.assertIn("id name image category set { id name }", query)
+        self.assertIn("id name image category regulationMark set { id name }", query)
         self.assertIn('sort: { field: "id", order: "ASC" }', query)
         self.assertTrue(query.rstrip().endswith("}"))
         self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
@@ -199,6 +199,31 @@ class TestIterCatalogEn(TestCase):
                          [("sv01-1", date(2023, 3, 31)), ("sv01-2", None)])
         self.assertEqual(english["sv01-1"]["released_on"], date(2023, 3, 31))
         self.assertIsNone(english["sv01-2"]["released_on"])
+
+    @patch(f"{SEND}.post")
+    def test_the_regulation_mark_comes_with_the_card_and_none_when_it_has_none(self, mock_post):
+        """From the same query: the letter, and None for a card with no mark or an empty one"""
+        mock_post.side_effect = [
+            _response(
+                200,
+                {
+                    "data": {
+                        "cards": [
+                            _en(1, regulationMark="H"),
+                            _en(2),
+                            _en(3, regulationMark=""),
+                            _en(4, regulationMark=None),
+                        ]
+                    }
+                },
+            ),
+            _response(200, {"data": {"cards": []}}),
+        ]
+
+        (page,) = TcgdexClient().iter_catalog_en({})
+
+        self.assertEqual([c.regulation_mark for c in page], ["H", None, None, None])
+        self.assertEqual(mock_post.call_count, 2)  # the editions are patched: pages only
 
     @patch(f"{SEND}.post")
     def test_a_graphql_error_stops_it(self, mock_post):
@@ -358,6 +383,23 @@ class TestGetCatalogPt(TestCase):
             (card.api_id, card.name, card.image_url, card.type, card.set_name),
             ("none-1", "Sem imagem", "", "Pokemon", "Scarlet & Violet"),
         )
+
+    @patch(f"{SEND}.get")
+    def test_the_regulation_mark_comes_from_the_english_twin(self, mock_get):
+        """A Portuguese card plays with the mark of its English card; with no twin, none"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "sv01-1", "name": "Um", "image": "https://assets.tcgdex.net/pt/x/1"},
+                {"id": "sv01-2", "name": "Dois", "image": "https://assets.tcgdex.net/pt/x/2"},
+                {"id": "x-9", "name": "Tres", "image": "https://assets.tcgdex.net/pt/x/9"},
+            ],
+        )
+        english = {"sv01-1": {**_en(1), "regulationMark": "G"}, "sv01-2": _en(2)}
+
+        cards = TcgdexClient().get_catalog_pt(english)
+
+        self.assertEqual([c.regulation_mark for c in cards], ["G", None, None])
 
     @patch(f"{SEND}.get")
     def test_the_day_comes_from_the_english_twin(self, mock_get):

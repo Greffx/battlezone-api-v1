@@ -42,7 +42,7 @@ CATALOG_QUERY = """query ($page: Int!, $size: Int!) {
     filters: { name: "" }
     pagination: { page: $page, itemsPerPage: $size }
     sort: { field: "id", order: "ASC" }
-  ) { id name image category set { id name } }
+  ) { id name image category regulationMark set { id name } }
 }"""
 # The editions of Pokémon TCG Pocket, a phone game whose cards never reach a table. A
 # Pocket card with a picture says so in the address; one with none is told by its edition.
@@ -345,7 +345,11 @@ class TcgdexClient:
             yield to_cards(
                 CardGame.POKEMON,
                 kept,
-                lambda card: {**_translate(card), "released_on": card["released_on"]},
+                lambda card: {
+                    **_translate(card),
+                    "released_on": card["released_on"],
+                    "regulation_mark": card.get("regulationMark") or None,
+                },
                 allow_no_image=True,
             )
 
@@ -383,6 +387,7 @@ class TcgdexClient:
             lambda card: {
                 **_translate_brief(card, english.get(card["id"]) or {}),
                 "released_on": (english.get(card["id"]) or {}).get("released_on"),
+                "regulation_mark": (english.get(card["id"]) or {}).get("regulationMark") or None,
             },
             lang="pt",
             allow_no_image=True,

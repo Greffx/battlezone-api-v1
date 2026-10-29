@@ -151,9 +151,13 @@ def is_plain_term(key: str) -> bool:
 
 def _import_preference(card: Card) -> tuple:
     """What an import prefers among the prints of a name, smallest first: with a picture,
-    then the newest edition, an edition with no date last. Ties keep the order of the search
-    (min returns the first)."""
-    return (not card.image_url, -card.released_on.toordinal() if card.released_on else 1)
+    then the newest regulation mark (a card with none last), then the newest edition (one
+    with no date last). Ties keep the order of the search (min returns the first)."""
+    return (
+        not card.image_url,
+        -ord(card.regulation_mark[0].upper()) if card.regulation_mark else 1,
+        -card.released_on.toordinal() if card.released_on else 1,
+    )
 
 
 def search_key(game: CardGame, term: str) -> str:
@@ -633,14 +637,19 @@ class CardsService:
 
         Of the cards with that name: one with a picture before one without (the catalog
         keeps the cards TCGdex has no picture of, and they sort first for a name like
-        "Pikachu"); then the one whose edition came out last, the cards of an edition with
-        no date after the dated ones; then the first, in the order of the search. The
-        print of 1999 is rarely the one a player means.
+        "Pikachu"); then the one with the newest regulation mark, which is the one that
+        plays in the Standard in force (a card with no mark last); then the one whose
+        edition came out last, an edition with no date after the dated ones; then the
+        first, in the order of the search. The print of 1999 is rarely the one a player
+        means.
 
-        shortcut: only the cards of the search are looked at (60, the ones whose name
-        starts with the term first); a name with more printings than that, or the print
-        the player meant (a legal reprint, a mark), is not weighed. Weigh the printing
-        by the format when a list asks for it.
+        When the search is full (60 cards) and the game has its catalog, the prints are
+        read again from the database without the cut: the search orders by id, and the
+        newest prints of a name with more than 60 of them (Pikachu) come after the cut.
+
+        shortcut: the print the player meant (a legal reprint, a card of another mark) is
+        not weighed, only the newest mark; weigh the printing by the format of the
+        tournament when a list asks for it.
 
         Args:
             game (CardGame): game of the deck
@@ -656,10 +665,34 @@ class CardsService:
             return None
 
         if key not in found:
-            named = [card for card in self.search(game, name) if card.is_named(name)]
+            cards = self.search(game, name)
+            named = [card for card in cards if card.is_named(name)]
+
+            if len(cards) >= SEARCH_LIMIT and game in CATALOG_GAMES:
+                named = self._all_named(game, name)
+
             found[key] = min(named, key=_import_preference, default=None)
 
         return found[key]
+
+    def _all_named(self, game: CardGame, name: str) -> list[Card]:
+        """Every card of the database named exactly this, with no cut, the Portuguese row
+        first where a card is stored in both languages.
+
+        Args:
+            game (CardGame): game of the deck
+            name (str): name to look up
+        Returns:
+            list[Card]: the cards, in the order of the query of each language
+        """
+        term = normalize_term(name)
+        joined = {}
+
+        for lang in LANGUAGES.get(game, ENGLISH_ONLY):
+            for card in self._repo.list_by_name(game, term, lang):
+                joined.setdefault(same_card(game, card), card)
+
+        return [card for card in joined.values() if card.is_named(name)]
 
     @staticmethod
     def _add(

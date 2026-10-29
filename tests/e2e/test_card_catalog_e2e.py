@@ -75,7 +75,7 @@ OPTCG_GET = "infrastructure.clients.optcg_client.requests.get"
 FIRST = {"id": "bp61-s1", "name": "bp61 First"}
 POCKET = {"id": "bp61-pocket", "name": "bp61 Pocket"}
 EN_CARDS = [
-    {"id": "bp61-s1-1", "name": "bp61-Pikachu", "category": "Pokemon",
+    {"id": "bp61-s1-1", "name": "bp61-Pikachu", "category": "Pokemon", "regulationMark": "G",
      "image": "https://assets.tcgdex.net/en/bp61/s1/1", "set": FIRST},
     {"id": "bp61-s1-2", "name": "Wild bp61-Pikachu", "category": "Pokemon",
      "image": "https://assets.tcgdex.net/en/bp61/s1/2", "set": FIRST},
@@ -377,6 +377,28 @@ class TestCatalogJobE2E(_CatalogCase):
         # The cards each sync stored, the same after two runs.
         self.assertEqual(catalog, {"en": 5, "pt": 2})
 
+    def test_the_regulation_mark_is_stored_in_both_languages_and_a_reload_keeps_it(self):
+        """The letter comes with the card (and to the Portuguese one from its twin), null
+        for a card with none; the same cards again with no mark keep the stored one"""
+        self._sync(FakeTcgdex())
+
+        def marks():
+            rows = _run(
+                "SELECT lang, api_id, regulation_mark FROM card WHERE game = 'pokemon' "
+                "AND left(api_id, 5) = 'bp61-' AND api_id IN ('bp61-s1-1', 'bp61-s1-2') "
+                "ORDER BY lang, api_id", fetch=True,
+            )
+
+            return [(r["lang"], r["api_id"], r["regulation_mark"]) for r in rows]
+
+        expected = [("en", "bp61-s1-1", "G"), ("en", "bp61-s1-2", None), ("pt", "bp61-s1-1", "G")]
+        self.assertEqual(marks(), expected)
+
+        no_mark = [{**card, "regulationMark": None} for card in EN_CARDS]
+        self._sync(FakeTcgdex(english=no_mark))
+
+        self.assertEqual(marks(), expected)
+
     def test_the_day_of_the_edition_is_stored_and_the_failing_editions_stop_the_run(self):
         """released_on is the day of the edition, in both languages (the Portuguese card
         takes it from its English twin), null for an edition with none; with the editions
@@ -425,26 +447,36 @@ class TestCatalogJobE2E(_CatalogCase):
         self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
         moment = datetime_utils.now()
 
-        def card(api_id, image, day, name="bp61 Carta"):
+        def card(api_id, image, day, name="bp61 Carta", mark=None):
             return Card(
                 game=CardGame.POKEMON, api_id=api_id, name=name, image_url=image, type="Pokemon",
-                set_name="bp61", released_on=day,
+                set_name="bp61", released_on=day, regulation_mark=mark,
             )
 
         def read():
             rows = _run(
-                "SELECT api_id, name, image_url, released_on FROM card WHERE game = 'pokemon' "
-                "AND left(api_id, 5) = 'bp61-' ORDER BY api_id", fetch=True,
+                "SELECT api_id, name, image_url, released_on, regulation_mark FROM card "
+                "WHERE game = 'pokemon' AND left(api_id, 5) = 'bp61-' ORDER BY api_id",
+                fetch=True,
             )
 
-            return {r["api_id"]: (r["name"], r["image_url"], str(r["released_on"])) for r in rows}
+            return {
+                r["api_id"]: (
+                    r["name"], r["image_url"], str(r["released_on"]), r["regulation_mark"]
+                )
+                for r in rows
+            }
 
         good = "https://assets.tcgdex.net/en/bp61/u/1/low.webp"
         newer = "https://assets.tcgdex.net/en/bp61/u/2/low.webp"
         day = date(2024, 11, 8)
         repo.save_cards(
             CardGame.POKEMON,
-            [card("bp61-u-1", good, day), card("bp61-u-2", good, day), card("bp61-u-3", "", None)],
+            [
+                card("bp61-u-1", good, day, mark="G"),
+                card("bp61-u-2", good, day, mark="G"),
+                card("bp61-u-3", "", None),
+            ],
             fetched_at=moment,
         )
 
@@ -452,8 +484,8 @@ class TestCatalogJobE2E(_CatalogCase):
             CardGame.POKEMON,
             [
                 card("bp61-u-1", "", None, name="bp61 Carta nova"),
-                card("bp61-u-2", newer, date(2025, 1, 1)),
-                card("bp61-u-3", good, day),
+                card("bp61-u-2", newer, date(2025, 1, 1), mark="J"),
+                card("bp61-u-3", good, day, mark="H"),
             ],
             fetched_at=moment,
         )
@@ -461,9 +493,9 @@ class TestCatalogJobE2E(_CatalogCase):
         self.assertEqual(
             read(),
             {
-                "bp61-u-1": ("bp61 Carta nova", good, "2024-11-08"),
-                "bp61-u-2": ("bp61 Carta", newer, "2025-01-01"),
-                "bp61-u-3": ("bp61 Carta", good, "2024-11-08"),
+                "bp61-u-1": ("bp61 Carta nova", good, "2024-11-08", "G"),
+                "bp61-u-2": ("bp61 Carta", newer, "2025-01-01", "J"),
+                "bp61-u-3": ("bp61 Carta", good, "2024-11-08", "H"),
             },
         )
 

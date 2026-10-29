@@ -79,7 +79,8 @@ LIST_CARDS_BY_NAME = f"""
         lang,
         name_en,
         fetched_at,
-        released_on
+        released_on,
+        regulation_mark
     FROM card
     WHERE game = %(game)s
       AND lang = %(lang)s
@@ -110,7 +111,8 @@ UPSERT_CARD = """
         lang,
         name_en,
         fetched_at,
-        released_on
+        released_on,
+        regulation_mark
     )
     VALUES (
         %(game)s,
@@ -122,7 +124,8 @@ UPSERT_CARD = """
         %(lang)s,
         %(name_en)s,
         %(fetched_at)s,
-        %(released_on)s
+        %(released_on)s,
+        %(regulation_mark)s
     )
     ON CONFLICT (game, api_id, lang) DO UPDATE SET
         name = EXCLUDED.name,
@@ -131,7 +134,8 @@ UPSERT_CARD = """
         type = EXCLUDED.type,
         set_name = EXCLUDED.set_name,
         fetched_at = EXCLUDED.fetched_at,
-        released_on = COALESCE(EXCLUDED.released_on, card.released_on)
+        released_on = COALESCE(EXCLUDED.released_on, card.released_on),
+        regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)
 """
 
 UPSERT_CARD_SEARCH = """
