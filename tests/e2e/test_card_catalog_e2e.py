@@ -83,8 +83,12 @@ EN_CARDS = [
     {"id": "bp61-s2-1", "name": "bp61-Pikachu Pocket", "category": "Pokemon",
      "image": "https://assets.tcgdex.net/en/tcgp/bp61/1", "set": {"name": "bp61 Pocket"}},
     {"id": "bp61-s2-2", "name": "bp61-Pikachu Blank", "category": "Pokemon",
-     "image": None, "set": {"name": "bp61 Second"}},
+     "image": None, "set": {"id": "bp61-s2", "name": "bp61 Second"}},
+    {"id": "bp61-p-1", "name": "bp61-Pikachu Pocket Blank", "category": "Pokemon",
+     "image": None, "set": {"id": "bp61-pocket", "name": "bp61 Pocket Edition"}},
 ]
+# What TCGdex says is Pocket: the cards of these editions are out, picture or not.
+POCKET_SERIE = {"id": "tcgp", "sets": [{"id": "bp61-pocket"}]}
 PT_CARDS = [
     {"id": "bp61-s1-1", "localId": "1", "name": "bp61-Pikachu PT",
      "image": "https://assets.tcgdex.net/pt/bp61/s1/1"},
@@ -113,8 +117,17 @@ class FakeTcgdex:
     look at the database in the middle of the HTTP.
     """
 
-    def __init__(self, on_request=None, fail_in_portuguese: bool = False, empty: bool = False):
+    def __init__(
+        self,
+        on_request=None,
+        fail_in_portuguese: bool = False,
+        empty: bool = False,
+        english=None,
+        portuguese=None,
+    ):
         self.empty = empty
+        self.english = EN_CARDS if english is None else english
+        self.portuguese = PT_CARDS if portuguese is None else portuguese
         self.requests = []
         self.on_request = on_request
         self.fail_in_portuguese = fail_in_portuguese
@@ -126,7 +139,7 @@ class FakeTcgdex:
         query = json["query"]
 
         if "page" in variables:
-            ordered = [] if self.empty else sorted(EN_CARDS, key=lambda card: card["id"])
+            ordered = [] if self.empty else sorted(self.english, key=lambda card: card["id"])
             start = (variables["page"] - 1) * variables["size"]
 
             return _json({"data": {"cards": ordered[start : start + variables["size"]]}})
@@ -134,16 +147,21 @@ class FakeTcgdex:
         if "name" in variables:
             term = variables["name"].lower()
 
-            return _json({"data": {"cards": [c for c in EN_CARDS if term in c["name"].lower()]}})
+            return _json(
+                {"data": {"cards": [c for c in self.english if term in c["name"].lower()]}}
+            )
 
         ids = re.findall(r'c(\d+): card\(id: "([^"]+)"\)', query)
-        by_id = {card["id"]: card for card in EN_CARDS}
+        by_id = {card["id"]: card for card in self.english}
 
         return _json({"data": {f"c{index}": by_id.get(card_id) for index, card_id in ids}})
 
     def get(self, url, params=None, **_):
         """The REST lists."""
         self._record("GET", url)
+
+        if url.endswith("/en/series/tcgp"):
+            return _json(POCKET_SERIE)
 
         if self.fail_in_portuguese:
             raise requests.ConnectionError("TCGdex went away")
@@ -154,7 +172,7 @@ class FakeTcgdex:
         term = ((params or {}).get("name") or "").lower()
 
         return _json(
-            [] if self.empty else [c for c in PT_CARDS if term in c["name"].lower()]
+            [] if self.empty else [c for c in self.portuguese if term in c["name"].lower()]
         )
 
     def _record(self, method: str, url: str) -> None:
@@ -305,7 +323,8 @@ class TestCatalogJobE2E(_CatalogCase):
         self.assertEqual(first, second)
         english, portuguese, catalog = first
         self.assertEqual(
-            [c["api_id"] for c in english], ["bp61-s1-1", "bp61-s1-2", "bp61-s1-3", "bp61-s1-4"]
+            [c["api_id"] for c in english],
+            ["bp61-s1-1", "bp61-s1-2", "bp61-s1-3", "bp61-s1-4", "bp61-s2-2"],
         )
         self.assertEqual([c["api_id"] for c in portuguese], ["bp61-s1-1", "bp61-s1-3"])
         self.assertEqual(
@@ -324,18 +343,19 @@ class TestCatalogJobE2E(_CatalogCase):
             portuguese[1]["image_url"], "https://assets.tcgdex.net/en/bp61/s1/3/low.webp"
         )
         # The cards each sync stored, the same after two runs.
-        self.assertEqual(catalog, {"en": 4, "pt": 2})
+        self.assertEqual(catalog, {"en": 5, "pt": 2})
 
     def test_the_run_uses_few_requests(self):
-        """One GraphQL page for English and the empty one that ends it, and one REST
-        list for Portuguese"""
+        """The editions of Pocket, one GraphQL page for English and the empty one that
+        ends it, and one REST list for Portuguese"""
         fake = FakeTcgdex()
 
         self._sync(fake)
 
         self.assertEqual(
             fake.requests,
-            [("POST", "https://api.tcgdex.net/v2/graphql"),
+            [("GET", "https://api.tcgdex.net/v2/en/series/tcgp"),
+             ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("GET", "https://api.tcgdex.net/v2/pt/cards")],
         )
@@ -363,8 +383,9 @@ class TestCatalogJobE2E(_CatalogCase):
         finally:
             connection.close()
 
-        # Three requests (two pages of English, one list of Portuguese) and the end.
-        self.assertEqual(states, ["idle"] * 4)
+        # Four requests (the Pocket serie, two pages of English, one list of Portuguese)
+        # and the end.
+        self.assertEqual(states, ["idle"] * 5)
 
     def test_a_second_run_at_the_same_time_leaves_without_doing_anything(self):
         """While one connection holds the lock the other run leaves at once: no
@@ -392,7 +413,7 @@ class TestCatalogJobE2E(_CatalogCase):
         with self.assertRaises(requests.ConnectionError):
             self._sync(FakeTcgdex(fail_in_portuguese=True))
 
-        self.assertEqual(len(self._stored("en")), 4)
+        self.assertEqual(len(self._stored("en")), 5)
         self.assertEqual(set(self._catalog()), {"en"})
         self.assertEqual(self._stored("pt"), [])
 
@@ -500,8 +521,9 @@ class TestPokemonSearchE2E(_CatalogCase):
     """GET /cards/search?game=pokemon, from the API and from the catalog"""
 
     def test_the_catalog_answers_what_the_api_answered_without_a_request(self):
-        """The same cards in the same order with the same fields; the second time
-        TCGdex is not called, and card_search is not written"""
+        """The same cards in the same order with the same fields, plus the card with no
+        picture that the search of the API leaves out and the catalog keeps; the second
+        time TCGdex is not called, and card_search is not written"""
         api = FakeTcgdex()
         post, get = api.installed()
 
@@ -524,10 +546,16 @@ class TestPokemonSearchE2E(_CatalogCase):
             from_catalog = self._search("pokemon", "BP61-PIKA ")
 
         self.assertEqual(from_catalog.status_code, 200, from_catalog.text)
-        self.assertEqual(from_catalog.json(), from_api.json())
+        with_picture = [card for card in from_catalog.json() if card["imageUrl"]]
+        self.assertEqual(with_picture, from_api.json())
         self.assertEqual(
-            [card["name"] for card in from_catalog.json()],
-            ["bp61-Pikachu PT", "bp61-Pikachu V PT", "Wild bp61-Pikachu"],
+            [(card["name"], card["imageUrl"] == "") for card in from_catalog.json()],
+            [
+                ("bp61-Pikachu PT", False),
+                ("bp61-Pikachu Blank", True),
+                ("bp61-Pikachu V PT", False),
+                ("Wild bp61-Pikachu", False),
+            ],
         )
         self.assertEqual(
             _count("SELECT count(*) AS total FROM card_search WHERE left(term, 5) = 'bp61-' "
@@ -580,7 +608,7 @@ class TestPokemonSearchE2E(_CatalogCase):
             response = self._search("pokemon", "bp61-pika")
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(len(response.json()), 3)
+        self.assertEqual(len(response.json()), 4)
         self.assertIn("last synchronized", logs.output[0])
 
 

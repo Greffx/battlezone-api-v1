@@ -104,7 +104,8 @@ class _CacheGuard:
             cur.execute(
                 "SELECT game, term, lang FROM card_search WHERE game = %(game)s AND complete "
                 "AND NOT term = ANY(%(terms)s) "
-                "AND EXISTS (SELECT 1 FROM unnest(%(terms)s::text[]) AS t WHERE strpos(t, term) > 0)",
+                "AND EXISTS "
+                "(SELECT 1 FROM unnest(%(terms)s::text[]) AS t WHERE strpos(t, term) > 0)",
                 {"game": self._game, "terms": self._terms},
             )
             self._demoted = cur.fetchall()
