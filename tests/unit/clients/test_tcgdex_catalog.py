@@ -223,6 +223,26 @@ class TestIterCatalogEn(TestCase):
         (page,) = TcgdexClient().iter_catalog_en({})
 
         self.assertEqual([c.regulation_mark for c in page], ["H", None, None, None])
+
+    @patch(f"{SEND}.post")
+    def test_a_mark_that_is_not_one_letter_is_none_and_the_card_stays(self, mock_post):
+        """"None", "ABCDEFG", a sharp s: no mark, and no card lost; a lower case letter is
+        the capital"""
+        junk = ["None", "ABCDEFG", "ß", "★", "12", "g"]
+        mock_post.side_effect = [
+            _response(
+                200,
+                {"data": {"cards": [_en(i, regulationMark=mark) for i, mark in enumerate(junk)]}},
+            ),
+            _response(200, {"data": {"cards": []}}),
+        ]
+        english = {}
+
+        (page,) = TcgdexClient().iter_catalog_en(english)
+
+        self.assertEqual(len(page), 6)
+        self.assertEqual([c.regulation_mark for c in page], [None, None, None, None, None, "G"])
+
         self.assertEqual(mock_post.call_count, 2)  # the editions are patched: pages only
 
     @patch(f"{SEND}.post")
@@ -383,6 +403,25 @@ class TestGetCatalogPt(TestCase):
             (card.api_id, card.name, card.image_url, card.type, card.set_name),
             ("none-1", "Sem imagem", "", "Pokemon", "Scarlet & Violet"),
         )
+
+    @patch(f"{SEND}.get")
+    def test_the_portuguese_card_takes_the_clean_mark_of_its_twin(self, mock_get):
+        """A twin with "None" gives none; one with "h" gives H"""
+        mock_get.return_value = _response(
+            200,
+            [
+                {"id": "sv01-1", "name": "Um", "image": "https://assets.tcgdex.net/pt/x/1"},
+                {"id": "sv01-2", "name": "Dois", "image": "https://assets.tcgdex.net/pt/x/2"},
+            ],
+        )
+        english = {
+            "sv01-1": {**_en(1), "regulationMark": "None"},
+            "sv01-2": {**_en(2), "regulationMark": "h"},
+        }
+
+        cards = TcgdexClient().get_catalog_pt(english)
+
+        self.assertEqual([c.regulation_mark for c in cards], [None, "H"])
 
     @patch(f"{SEND}.get")
     def test_the_regulation_mark_comes_from_the_english_twin(self, mock_get):

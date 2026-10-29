@@ -13,7 +13,7 @@ import requests
 from pydantic import BaseModel
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card, fold
+from application.domain.models.card import Card, fold, normalize_regulation_mark
 from application.domain.models.card_legality import PokemonPrinting
 from infrastructure.clients.card_results import (
     HEADERS,
@@ -348,7 +348,7 @@ class TcgdexClient:
                 lambda card: {
                     **_translate(card),
                     "released_on": card["released_on"],
-                    "regulation_mark": card.get("regulationMark") or None,
+                    "regulation_mark": normalize_regulation_mark(card.get("regulationMark")),
                 },
                 allow_no_image=True,
             )
@@ -387,7 +387,9 @@ class TcgdexClient:
             lambda card: {
                 **_translate_brief(card, english.get(card["id"]) or {}),
                 "released_on": (english.get(card["id"]) or {}).get("released_on"),
-                "regulation_mark": (english.get(card["id"]) or {}).get("regulationMark") or None,
+                "regulation_mark": normalize_regulation_mark(
+                    (english.get(card["id"]) or {}).get("regulationMark")
+                ),
             },
             lang="pt",
             allow_no_image=True,

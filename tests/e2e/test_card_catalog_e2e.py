@@ -412,6 +412,29 @@ class TestCatalogJobE2E(_CatalogCase):
 
         self.assertEqual(marks(), expected)
 
+    def test_a_mark_that_is_not_one_letter_is_stored_as_null_and_the_job_exits_with_0(self):
+        """"ABCDEFG" (it would not fit the column) and "None" are no mark and no card is lost;
+        "h" is the H; the job answers 0 and records both languages"""
+        marked = [
+            {**card, "regulationMark": mark}
+            for card, mark in zip(EN_CARDS[:4], ("ABCDEFG", "None", "h", None))
+        ]
+        post, get = FakeTcgdex(english=marked).installed()
+        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+
+        with post, get:
+            self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+
+        rows = _run(
+            "SELECT api_id, regulation_mark FROM card WHERE game = 'pokemon' AND lang = 'en' "
+            "AND left(api_id, 5) = 'bp61-' ORDER BY api_id", fetch=True,
+        )
+        self.assertEqual(
+            [(r["api_id"], r["regulation_mark"]) for r in rows],
+            [("bp61-s1-1", None), ("bp61-s1-2", None), ("bp61-s1-3", "H"), ("bp61-s1-4", None)],
+        )
+        self.assertEqual(set(self._catalog()), {"en", "pt"})
+
     def test_the_day_of_the_edition_is_stored_and_the_failing_editions_stop_the_run(self):
         """released_on is the day of the edition, in both languages (the Portuguese card
         takes it from its English twin), null for an edition with none; with the editions
