@@ -215,6 +215,10 @@ TEST ──▶ MIGRATION ──▶ DEPLOY
 - **TEST**: lint (pylint), testes unitários, e2e, cobertura.
 - **MIGRATION**: SSH na EC2 → `git pull` → roda `run_migrations.py update` (as migrations precisam rodar **na EC2** porque o RDS é privado — o runner do GitHub não alcança).
 - **DEPLOY** (`needs: MIGRATION`): SSH na EC2 → `git pull` → instala deps → `systemctl restart fastapi`.
+  O último passo instala, no crontab do `ubuntu`, o job que baixa o catálogo de cartas de Pokémon
+  (`src/jobs/sync_pokemon_catalog.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
+  trabalha se a última carga tem 15 dias ou mais). A linha é marcada com `# battlezone-pokemon-catalog`
+  e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
 
 Fail-safe: se o MIGRATION falhar, o DEPLOY não roda (a API não reinicia com schema quebrado).
 
