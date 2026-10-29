@@ -280,6 +280,42 @@ class TestCardImagesService(TestCase):
         )
         self.assertEqual(decklist.cards[0].image_url, API_URL)
 
+    def test_a_card_saved_with_no_picture_takes_the_one_the_catalog_has_now(self):
+        """Only in the answer: the list stored keeps its empty address. The card the catalog
+        has no picture of either, or has not at all, stays empty; the others are not asked"""
+        self.cards_repo.get_many.return_value = {
+            "1": _card("1", image_url="https://images.ygoprodeck.com/new/1.jpg"),
+            "2": _card("2", image_url=""),
+        }
+        decklist = Decklist(
+            registration_id=50,
+            cards=[_deck_card("1", ""), _deck_card("2", ""), _deck_card("3", ""), _deck_card("4")],
+        )
+
+        result = self.sut.localize(CardGame.YUGIOH, decklist)
+
+        self.assertEqual(
+            [card.image_url for card in result.cards],
+            ["https://images.ygoprodeck.com/new/1.jpg", "", "", API_URL],
+        )
+        self.cards_repo.get_many.assert_called_once_with(CardGame.YUGIOH, ["1", "2", "3"])
+        self.assertEqual([card.image_url for card in decklist.cards], ["", "", "", API_URL])
+
+    def test_a_list_with_every_picture_asks_the_database_nothing(self):
+        """No query, no connection opened for a read that has nothing to fill"""
+        self.sut.localize(CardGame.YUGIOH, Decklist(registration_id=50, cards=[_deck_card("1")]))
+
+        self.cards_repo.get_many.assert_not_called()
+
+    def test_the_picture_of_the_catalog_gives_way_to_the_stored_file(self):
+        """Our address wins where the file exists, as for any card"""
+        self._store("1")
+        self.cards_repo.get_many.return_value = {"1": _card("1")}
+
+        result = self.sut.localize_cards(CardGame.YUGIOH, [_deck_card("1", "")])
+
+        self.assertEqual([card.image_url for card in result], ["/cards/yugioh/1/image"])
+
     def test_restore_puts_the_address_of_the_api_back(self):
         """Our address sent back by the screen is stored as the API one"""
         cards = [_deck_card("46986414", "/cards/yugioh/46986414/image"), _deck_card("2")]

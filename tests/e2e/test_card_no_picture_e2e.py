@@ -431,3 +431,124 @@ class TestAnAmbiguousNameTakesThePrintingThatPlaysE2E(E2ETestCase):
         )
 
         self.assertEqual(sent.status_code, 200, sent.text)
+
+    def test_squirtle_takes_the_newest_mark_with_no_picture_and_is_sent_to_the_standard(self):
+        """The newest mark comes before the picture: "1 Squirtle" is mep-039 (J, a promo with
+        no picture, shown by its name), and the list goes to a Standard tournament: 200"""
+        self.tournament_id = self.open_tournament(
+            name="bp61 squirtle", game="pokemon", cardFormat="pokemon_standard",
+            requiresDecklist=True,
+        )
+        self.seat_player()
+        imported = self.client.post(
+            "/cards/import", json={"game": "pokemon", "text": "4 Squirtle"}, headers=self.player
+        )
+        self.assertEqual(imported.status_code, 200, imported.text)
+        [card] = imported.json()["cards"]
+        self.assertEqual((card["apiId"], card["imageUrl"]), ("mep-039", ""))
+        dreepy = {
+            "apiId": "sv06-128", "name": "Dreepy", "imageUrl": "", "section": "main", "qty": 56,
+        }
+
+        sent = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist/submit",
+            json={"cards": [card, dreepy]}, headers=self.player,
+        )
+
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+
+@unittest.skipUnless(_has_decklist(), "needs a live database with changeSet 036 applied")
+class TestAPictureThatArrivesLaterE2E(E2ETestCase):
+    """A list saved with a card that had no picture shows the picture the catalog has now,
+    in the draft, the sent list and the saved decklist, and the stored list stays as it was
+    (BP-61, Emenda 5).
+
+    Lorcana, whose lists are not checked against an API, and a card of the test."""
+
+    API_ID = "bp61-b2-1"
+    LATER = "https://cards.lorcast.io/card/digital/small/bp61-b2-1.avif"
+    CARD = {
+        "apiId": API_ID, "name": "bp61 Later", "imageUrl": "", "section": "main", "qty": 60,
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self._clean)
+        self._clean()
+        catalog._run(  # pylint: disable=protected-access
+            "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, fetched_at) "
+            "VALUES ('lorcana', %(id)s, 'bp61 Later', '', 'Character', 'bp61', 'en', %(at)s)",
+            {"id": self.API_ID, "at": catalog.datetime_utils.now()},
+        )
+
+    def _clean(self) -> None:
+        """Delete what the test wrote, by the literal prefix."""
+        catalog._run(  # pylint: disable=protected-access
+            "DELETE FROM card WHERE game = 'lorcana' AND left(api_id, 5) = 'bp61-'"
+        )
+        catalog._run(  # pylint: disable=protected-access
+            "DELETE FROM saved_decklist WHERE left(name, 5) = 'bp61 '"
+        )
+
+    def _images(self, response) -> list:
+        """The addresses of the cards of an answer."""
+        self.assertEqual(response.status_code, 200, response.text)
+
+        return [card["imageUrl"] for card in response.json()["cards"]]
+
+    def test_the_three_readings_bring_the_picture_and_the_database_keeps_the_empty_address(self):
+        """Draft, sent and saved, read before and after the card gets its picture"""
+        self.tournament_id = self.open_tournament(
+            name="bp61 imagem depois", game="lorcana", requiresDecklist=True
+        )
+        self.seat_player()
+        mine = f"/tournaments/{self.tournament_id}/registrations/me"
+        draft = self.client.put(
+            f"{mine}/decklist", json={"cards": [self.CARD]}, headers=self.player
+        )
+        self.assertEqual(self._images(draft), [""])
+        registration = self.client.get(mine, headers=self.player).json()["id"]
+        sent = self.client.post(f"{mine}/decklist/submit", headers=self.player)
+        self.assertEqual(self._images(sent), [""])
+        created = self.client.post(
+            "/players/me/decklists", json={"name": "bp61 depois", "game": "lorcana"},
+            headers=self.player,
+        )
+        saved_id = created.json()["id"]
+        saved = self.client.put(
+            f"/players/me/decklists/{saved_id}",
+            json={"cards": [self.CARD], "savedAt": 2000}, headers=self.player,
+        )
+        self.assertEqual(self._images(saved), [""])
+        reading = {
+            "draft or sent": lambda: self.client.get(f"{mine}/decklist", headers=self.player),
+            "organizer": lambda: self.client.get(
+                f"/organizers/me/tournaments/{self.tournament_id}/registrations/{registration}"
+                "/decklist", headers=self.organizer,
+            ),
+            "saved": lambda: self.client.get(
+                f"/players/me/decklists/{saved_id}", headers=self.player
+            ),
+        }
+
+        for name, read in reading.items():
+            self.assertEqual(self._images(read()), [""], name)
+
+        catalog._run(  # pylint: disable=protected-access
+            "UPDATE card SET image_url = %(url)s WHERE game = 'lorcana' AND api_id = %(id)s",
+            {"url": self.LATER, "id": self.API_ID},
+        )
+
+        for name, read in reading.items():
+            self.assertEqual(self._images(read()), [self.LATER], name)
+
+        stored = catalog._run(  # pylint: disable=protected-access
+            "SELECT cards FROM decklist WHERE registration_id = %(id)s", {"id": registration},
+            fetch=True,
+        )
+        kept = catalog._run(  # pylint: disable=protected-access
+            "SELECT cards FROM saved_decklist WHERE id = %(id)s", {"id": saved_id}, fetch=True,
+        )
+        self.assertEqual([card["imageUrl"] for card in stored[0]["cards"]], [""])
+        self.assertEqual([card["imageUrl"] for card in kept[0]["cards"]], [""])
