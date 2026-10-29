@@ -394,6 +394,19 @@ class TestCatalogJobE2E(_CatalogCase):
         expected = [("en", "bp61-s1-1", "G"), ("en", "bp61-s1-2", None), ("pt", "bp61-s1-1", "G")]
         self.assertEqual(marks(), expected)
 
+        # What the import weighs comes back from the query by name: the mark and the day.
+        repo = CardsRepository(DbUtils.connect())
+        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+        listed = {
+            card.api_id: card
+            for card in repo.list_by_name(CardGame.POKEMON, "bp61-pikachu", "en")
+        }
+        self.assertEqual(
+            (listed["bp61-s1-1"].regulation_mark, str(listed["bp61-s1-1"].released_on)),
+            ("G", "2024-11-08"),
+        )
+        self.assertIsNone(listed["bp61-s1-2"].regulation_mark)
+
         no_mark = [{**card, "regulationMark": None} for card in EN_CARDS]
         self._sync(FakeTcgdex(english=no_mark))
 
