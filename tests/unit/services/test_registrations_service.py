@@ -4,11 +4,14 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import requests
 
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
@@ -25,15 +28,17 @@ from application.domain.models.registration import Registration
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from application.services.registrations_service import RegistrationsService
-from utils.datetime_utils import now
+from utils.datetime_utils import APP_TIMEZONE, now
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     NotFoundException,
 )
 
 MAX_PLAYERS = 32
 TOURNAMENT_ID = 30
+PAYMENT_ID = "123"
 
 USER = User(id=1, name="Gilson", email="gilson@email.com", phone="555199999999", status=True)
 ORGANIZER = Organizer(id=7, user_id=1, name="Loja Ferro", email="loja@example.com")
@@ -83,6 +88,18 @@ def _registration(**overrides) -> Registration:
     }
     data.update(overrides)
     return Registration(**data)
+
+
+def _payment(**overrides) -> dict:
+    """An approved payment of the total due of the default tournament (R$ 42,80)."""
+    data = {
+        "id": 123,
+        "status": "approved",
+        "external_reference": "ref-1",
+        "transaction_amount": 42.8,
+    }
+    data.update(overrides)
+    return data
 
 
 def _player_registration(**overrides) -> PlayerRegistration:
@@ -153,6 +170,8 @@ class TestRegistrationsService(TestCase):
         self.organizers_service = MagicMock()
         self.notifications_service = MagicMock()
         self.resend_client = MagicMock()
+        self.payment_accounts_service = MagicMock()
+        self.mercado_pago_client = MagicMock()
         self.tasks = MagicMock()
 
         self.tournaments_service.require_tournament.return_value = _tournament()
@@ -173,6 +192,24 @@ class TestRegistrationsService(TestCase):
             lambda **_: self.repo.get_by_player_and_tournament.return_value
         )
         self.resend_client.send_waitlist_seat_email.return_value = "resend-id"
+        self.payment_accounts_service.require_access_token.return_value = "STORE-token"
+        self.payment_accounts_service.refund.return_value = True
+        self.mercado_pago_client.create_registration_preference.return_value = {
+            "init_point": "https://mercadopago.test/checkout"
+        }
+        self.repo.mark_paid.side_effect = (
+            lambda registration_id, status, payment_id: _registration(
+                id=registration_id, status=status, payment_id=payment_id
+            )
+        )
+        self.repo.set_payment_reference.side_effect = (
+            lambda registration_id, payment_reference: _registration(
+                id=registration_id,
+                status=RegistrationStatus.HELD,
+                held_until=now() + timedelta(minutes=5),
+                payment_reference=payment_reference,
+            )
+        )
 
         self.sut = RegistrationsService(
             repo=self.repo,
@@ -181,6 +218,8 @@ class TestRegistrationsService(TestCase):
             organizers_service=self.organizers_service,
             notifications_service=self.notifications_service,
             resend_client=self.resend_client,
+            payment_accounts_service=self.payment_accounts_service,
+            mercado_pago_client=self.mercado_pago_client,
         )
 
     @staticmethod
@@ -672,8 +711,42 @@ class TestRegistrationsService(TestCase):
         claimed = self.repo.claim_seat.call_args.kwargs
         self.assertEqual(claimed["registration_id"], 50)
         self.assertEqual(claimed["max_players"], MAX_PLAYERS)
+        self.assertEqual(claimed["status"], RegistrationStatus.HELD)
         # Fifteen minutes to finish, counted from the moment of the claim.
         self.assertEqual(claimed["held_until"] - claimed["now"], timedelta(minutes=15))
+
+    def test_claim_seat_in_a_free_tournament_confirms(self):
+        """Nothing to pay, so the seat is confirmed at once and never held"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.WAITLISTED
+        )
+        self.repo.claim_seat.return_value = _registration()
+
+        self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+
+        claimed = self.repo.claim_seat.call_args.kwargs
+        self.assertEqual(claimed["status"], RegistrationStatus.CONFIRMED)
+        self.assertIsNone(claimed["held_until"])
+        self.assertEqual(claimed["max_players"], MAX_PLAYERS)
+
+    def test_claim_seat_in_a_free_tournament_with_a_decklist(self):
+        """A free seat of a decklist tournament lands requiring the list"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            entry_fee=0, requires_decklist=True
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.WAITLISTED
+        )
+        self.repo.claim_seat.return_value = _registration(
+            status=RegistrationStatus.REQUIRES_DECKLIST
+        )
+
+        self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+
+        claimed = self.repo.claim_seat.call_args.kwargs
+        self.assertEqual(claimed["status"], RegistrationStatus.REQUIRES_DECKLIST)
+        self.assertIsNone(claimed["held_until"])
 
     def test_claim_seat_inside_the_decklist_deadline_is_refused(self):
         """The seat a list owed let go in the last ten minutes is not for sale,
@@ -716,23 +789,497 @@ class TestRegistrationsService(TestCase):
 
         self.repo.claim_seat.assert_not_called()
 
-    def test_confirm_inside_the_hold(self):
-        """Confirming in time clears the deadline and notifies the player"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
-        )
+    def _pay_by_webhook(self, registration: Registration):
+        """Deliver an approved payment of the store for this registration.
 
-        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+        The registration is what the reference finds and, unless a test says
+        otherwise, what the lock reads again.
+        """
+        self.repo.get_by_player_and_tournament.return_value = registration
+        self.repo.get_by_payment_reference.return_value = registration
+        self.mercado_pago_client.get_payment.return_value = _payment()
+
+        return self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+    def test_confirm_inside_the_hold(self):
+        """Paying a hold in time clears the deadline and notifies the player"""
+        result = self._pay_by_webhook(
+            _registration(status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5))
+        )
 
         self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
         self.assertIsNone(result.held_until)
-        self.assertEqual(
-            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CONFIRMED
+        self.repo.mark_paid.assert_called_once_with(
+            registration_id=50, status=RegistrationStatus.CONFIRMED, payment_id=PAYMENT_ID
         )
         self.assertEqual(
             self.notifications_service.notify.call_args.kwargs["notification_type"],
             NotificationType.REGISTRATION_CONFIRMED,
         )
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_confirm_a_hold_of_a_tournament_that_demands_a_decklist(self):
+        """A seat from the queue owes the list after paying, like any other"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True
+        )
+
+        result = self._pay_by_webhook(
+            _registration(status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5))
+        )
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_inside_the_deadline(self):
+        """Paying in time confirms the seat when no decklist is asked"""
+        result = self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() + timedelta(minutes=5),
+            )
+        )
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.assertEqual(result.payment_id, PAYMENT_ID)
+        self.mercado_pago_client.get_payment.assert_called_once_with(
+            payment_id=PAYMENT_ID, access_token="STORE-token"
+        )
+        self.payment_accounts_service.require_access_token.assert_called_once_with(
+            company_id=10
+        )
+        self.repo.get_by_payment_reference.assert_called_once_with(payment_reference="ref-1")
+
+    def test_pay_inside_the_deadline_of_a_tournament_that_demands_a_decklist(self):
+        """Paying in time is not confirmed yet: the decklist is still owed"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True
+        )
+
+        result = self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() + timedelta(minutes=5),
+            )
+        )
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.assertIsNone(result.held_until)
+        self.assertEqual(
+            self.repo.mark_paid.call_args.kwargs["status"], RegistrationStatus.REQUIRES_DECKLIST
+        )
+        self.notifications_service.notify.assert_not_called()
+
+    def test_pay_locks_before_reading_the_tournament(self):
+        """The status of the tournament is read again once its row is locked,
+        so the start cannot run in between the read and the write"""
+        order = MagicMock()
+        order.attach_mock(self.repo.lock_for_payment, "lock")
+        order.attach_mock(self.tournaments_service.require_tournament, "read_tournament")
+        order.attach_mock(self.repo.mark_paid, "write")
+        order.attach_mock(self.repo.release, "release")
+
+        self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() + timedelta(minutes=5),
+            )
+        )
+
+        self.assertEqual(
+            [call[0] for call in order.mock_calls],
+            ["read_tournament", "lock", "read_tournament", "write", "release"],
+        )
+        self.assertEqual(
+            self.repo.lock_for_payment.call_args.kwargs,
+            {"registration_id": 50, "tournament_id": TOURNAMENT_ID},
+        )
+
+    def test_confirm_survives_a_failing_notice(self):
+        """The confirmation stands even when the bell is down"""
+        self.notifications_service.notify.side_effect = Exception("bell is down")
+
+        result = self._pay_by_webhook(
+            _registration(status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5))
+        )
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+
+    def test_webhook_twice_applies_the_payment_once(self):
+        """A resent notification finds the payment under the lock and changes nothing"""
+        result = self._pay_by_webhook(
+            _registration(status=RegistrationStatus.CONFIRMED, payment_id=PAYMENT_ID)
+        )
+
+        self.assertEqual(result.payment_id, PAYMENT_ID)
+        self.repo.mark_paid.assert_not_called()
+        self.repo.update_status.assert_not_called()
+        self.payment_accounts_service.refund.assert_not_called()
+        self.repo.set_refund.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_webhook_twice_racing_finds_the_payment_under_the_lock(self):
+        """Two deliveries at once: the second reads the paid row under the lock"""
+        self.repo.lock_for_payment.side_effect = None
+        self.repo.lock_for_payment.return_value = _registration(
+            status=RegistrationStatus.CONFIRMED, payment_id=PAYMENT_ID
+        )
+
+        self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() + timedelta(minutes=5),
+            )
+        )
+
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_webhook_payment_after_the_hold_expired_is_refunded(self):
+        """A payment the seat cannot take any more is refunded at once"""
+        result = self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() - timedelta(seconds=1),
+            )
+        )
+
+        self.assertIsNone(result)
+        self.repo.update_status.assert_called_once_with(
+            registration_id=50, status=RegistrationStatus.CANCELLED
+        )
+        self.payment_accounts_service.refund.assert_called_once_with(
+            company_id=10, payment_id=PAYMENT_ID, idempotency_key=f"refund-{PAYMENT_ID}"
+        )
+        self.repo.set_refund.assert_called_once_with(
+            registration_id=50, payment_id=PAYMENT_ID, refund_status=RefundStatus.REFUNDED
+        )
+        self.repo.mark_paid.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_webhook_payment_of_a_cancelled_or_started_tournament_is_refunded(self):
+        """A tournament that will not happen, or already did, sends the money back"""
+        for tournament_status in (
+            TournamentStatus.CANCELLED,
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+        ):
+            with self.subTest(tournament=tournament_status):
+                self.payment_accounts_service.refund.reset_mock()
+                self.repo.set_refund.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    status=tournament_status
+                )
+
+                self._pay_by_webhook(
+                    _registration(
+                        status=RegistrationStatus.AWAITING_PAYMENT,
+                        held_until=now() + timedelta(minutes=5),
+                    )
+                )
+
+                self.payment_accounts_service.refund.assert_called_once()
+                self.assertEqual(
+                    self.repo.set_refund.call_args.kwargs["refund_status"],
+                    RefundStatus.REFUNDED,
+                )
+
+        self.repo.mark_paid.assert_not_called()
+
+    def test_webhook_refund_that_fails_is_marked_failed(self):
+        """A refund the gateway refuses marks the registration for a person to resolve"""
+        self.payment_accounts_service.refund.return_value = False
+
+        self._pay_by_webhook(
+            _registration(status=RegistrationStatus.HELD, held_until=now() - timedelta(seconds=1))
+        )
+
+        self.repo.set_refund.assert_called_once_with(
+            registration_id=50, payment_id=PAYMENT_ID, refund_status=RefundStatus.FAILED
+        )
+
+    def test_webhook_second_payment_of_a_paid_seat_is_refunded(self):
+        """Paying a seat already paid with another payment refunds the new one"""
+        self._pay_by_webhook(
+            _registration(status=RegistrationStatus.CONFIRMED, payment_id="999")
+        )
+
+        self.payment_accounts_service.refund.assert_called_once_with(
+            company_id=10, payment_id=PAYMENT_ID, idempotency_key=f"refund-{PAYMENT_ID}"
+        )
+        self.repo.mark_paid.assert_not_called()
+
+    def test_webhook_payment_not_approved_changes_nothing(self):
+        """A pending or rejected payment is only acknowledged"""
+        self.mercado_pago_client.get_payment.return_value = _payment(status="pending")
+
+        self.assertIsNone(self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID))
+
+        self.repo.get_by_payment_reference.assert_not_called()
+        self.repo.lock_for_payment.assert_not_called()
+
+    def test_webhook_unknown_payment_changes_nothing(self):
+        """A payment the gateway does not know answers 200 with no effect"""
+        response = MagicMock()
+        response.status_code = 404
+        self.mercado_pago_client.get_payment.side_effect = requests.HTTPError(
+            "404", response=response
+        )
+
+        self.assertIsNone(self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID))
+
+        self.repo.get_by_payment_reference.assert_not_called()
+
+    def test_webhook_gateway_unavailable(self):
+        """Any other gateway error is a 503, so the notification is resent"""
+        for error in (
+            requests.HTTPError("500", response=MagicMock(status_code=500)),
+            requests.ConnectionError("down"),
+        ):
+            with self.subTest(error=error):
+                self.mercado_pago_client.get_payment.side_effect = error
+
+                with self.assertRaises(ExternalServiceException):
+                    self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+        self.repo.get_by_payment_reference.assert_not_called()
+
+    def test_webhook_payment_matching_no_registration_is_refunded(self):
+        """A payment of a stale checkout pays no seat, so it goes back with the store token"""
+        self.mercado_pago_client.get_payment.return_value = _payment(
+            external_reference="stale-ref"
+        )
+        self.repo.get_by_payment_reference.return_value = None
+
+        self.assertIsNone(self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID))
+
+        self.payment_accounts_service.refund.assert_called_once_with(
+            company_id=10, payment_id=PAYMENT_ID, idempotency_key=f"refund-{PAYMENT_ID}"
+        )
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.set_refund.assert_not_called()
+
+    def test_webhook_payment_of_the_wrong_amount_is_refunded(self):
+        """A payment that is not the total due seats nobody and goes back"""
+        for amount in (42.79, 42.81, 40.0, None):
+            with self.subTest(amount=amount):
+                self.payment_accounts_service.refund.reset_mock()
+                self.repo.set_refund.reset_mock()
+                registration = _registration(
+                    status=RegistrationStatus.AWAITING_PAYMENT,
+                    held_until=now() + timedelta(minutes=5),
+                )
+                self.repo.get_by_payment_reference.return_value = registration
+                self.mercado_pago_client.get_payment.return_value = _payment(
+                    transaction_amount=amount
+                )
+
+                result = self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+                self.assertIsNone(result)
+                self.payment_accounts_service.refund.assert_called_once_with(
+                    company_id=10, payment_id=PAYMENT_ID,
+                    idempotency_key=f"refund-{PAYMENT_ID}",
+                )
+                self.repo.set_refund.assert_called_once_with(
+                    registration_id=50, payment_id=PAYMENT_ID,
+                    refund_status=RefundStatus.REFUNDED,
+                )
+
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.mark_paid.assert_not_called()
+
+    def test_webhook_payment_of_the_exact_amount_seats_the_player(self):
+        """Entry fee plus 7% to the cent: R$ 10,00 is paid with R$ 10,70"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=1000)
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT, held_until=now() + timedelta(minutes=5)
+        )
+        self.repo.get_by_player_and_tournament.return_value = registration
+        self.repo.get_by_payment_reference.return_value = registration
+        self.mercado_pago_client.get_payment.return_value = _payment(transaction_amount=10.7)
+
+        result = self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_webhook_payment_whose_float_falls_short_of_the_cent_seats_the_player(self):
+        """R$ 19,99 is 1998.9999... cents as a float: rounded, not truncated, it pays"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=1868)
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT, held_until=now() + timedelta(minutes=5)
+        )
+        self.repo.get_by_player_and_tournament.return_value = registration
+        self.repo.get_by_payment_reference.return_value = registration
+        self.mercado_pago_client.get_payment.return_value = _payment(transaction_amount=19.99)
+
+        result = self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        self.repo.mark_paid.assert_called_once_with(
+            registration_id=50, status=RegistrationStatus.CONFIRMED, payment_id=PAYMENT_ID
+        )
+        self.payment_accounts_service.refund.assert_not_called()
+        self.repo.set_refund.assert_not_called()
+
+    def test_webhook_payment_of_another_store_changes_nothing(self):
+        """The company in the query has to host the tournament of the registration"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            company=_tournament().company.model_copy(update={"id": 99})
+        )
+
+        result = self._pay_by_webhook(
+            _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=now() + timedelta(minutes=5),
+            )
+        )
+
+        self.assertIsNone(result)
+        self.repo.lock_for_payment.assert_not_called()
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_webhook_store_without_an_account(self):
+        """Resending cannot bring the account back: logged and answered as handled"""
+        self.payment_accounts_service.require_access_token.side_effect = ConflictException(
+            "This store has no Mercado Pago account connected.",
+            reason="payment_account_missing",
+        )
+
+        self.assertIsNone(self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID))
+
+        self.mercado_pago_client.get_payment.assert_not_called()
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_webhook_store_token_renewal_gateway_down(self):
+        """A gateway outage while renewing the token is still a 503"""
+        self.payment_accounts_service.require_access_token.side_effect = (
+            ExternalServiceException("The payment gateway is unavailable. Try again later.")
+        )
+
+        with self.assertRaises(ExternalServiceException):
+            self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+    def _checkout(self):
+        """Open the checkout of the logged-in player."""
+        return self.sut.create_checkout(USER, tournament_id=TOURNAMENT_ID)
+
+    def test_checkout_creates_the_split_preference(self):
+        """The player pays entry fee plus service fee; the fee is the platform's"""
+        held_until = now() + timedelta(minutes=5)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT, held_until=held_until
+        )
+        self.repo.set_payment_reference.side_effect = (
+            lambda registration_id, payment_reference: _registration(
+                id=registration_id,
+                status=RegistrationStatus.AWAITING_PAYMENT,
+                held_until=held_until,
+                payment_reference=payment_reference,
+            )
+        )
+
+        with patch(
+            "application.services.registrations_service.ApiConfig"
+        ) as config:
+            config.mercado_pago_notification_url.return_value = "https://api.test/webhooks/mp"
+            config.app_link.return_value = "https://app.test"
+            url = self._checkout()
+
+        self.assertEqual(url, "https://mercadopago.test/checkout")
+        reference = self.repo.set_payment_reference.call_args.kwargs["payment_reference"]
+        self.assertEqual(len(reference), 36)
+        self.mercado_pago_client.create_registration_preference.assert_called_once_with(
+            access_token="STORE-token",
+            title="Inscrição - Cup do Bairro",
+            unit_price=42.8,
+            marketplace_fee=2.8,
+            external_reference=reference,
+            back_url="https://app.test/campeonatos/30/pagamento",
+            notification_url="https://api.test/webhooks/mp?company_id=10",
+            expiration_date_to=held_until.replace(tzinfo=APP_TIMEZONE),
+        )
+        self.repo.release.assert_called_once()
+        self.repo.update_status.assert_not_called()
+
+    def test_checkout_of_a_free_tournament_answers_409(self):
+        """A free tournament has nothing to pay: no account, no gateway, no write"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._checkout()
+
+        self.assertEqual(refusal.exception.error_message, "This tournament takes no payment.")
+        self.payment_accounts_service.require_access_token.assert_not_called()
+        self.mercado_pago_client.create_registration_preference.assert_not_called()
+        self.repo.set_payment_reference.assert_not_called()
+
+    def test_checkout_gives_a_new_reference_every_time(self):
+        """Each checkout stores a reference of its own"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+
+        self._checkout()
+        self._checkout()
+
+        first, second = [
+            call.kwargs["payment_reference"]
+            for call in self.repo.set_payment_reference.call_args_list
+        ]
+        self.assertNotEqual(first, second)
+
+    def test_checkout_without_a_notification_url(self):
+        """Without the variable the gateway uses the url on its panel"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+
+        with patch(
+            "application.services.registrations_service.ApiConfig"
+        ) as config:
+            config.mercado_pago_notification_url.return_value = None
+            config.app_link.return_value = "https://app.test"
+            self._checkout()
+
+        self.assertIsNone(
+            self.mercado_pago_client.create_registration_preference.call_args.kwargs[
+                "notification_url"
+            ]
+        )
+
+    def test_checkout_store_without_an_account(self):
+        """A store with no account answers 409 before anything is written"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+        self.payment_accounts_service.require_access_token.side_effect = ConflictException(
+            "This store has no Mercado Pago account connected.",
+            reason="payment_account_missing",
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._checkout()
+
+        self.assertEqual(refusal.exception.reason, "payment_account_missing")
+        self.repo.lock_for_payment.assert_not_called()
+        self.mercado_pago_client.create_registration_preference.assert_not_called()
+
+    def test_checkout_gateway_unavailable(self):
+        """A gateway outage is a 503"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+        self.mercado_pago_client.create_registration_preference.side_effect = (
+            requests.ConnectionError("down")
+        )
+
+        with self.assertRaises(ExternalServiceException):
+            self._checkout()
 
     def test_confirm_after_the_hold_expired(self):
         """An expired hold answers 409 and puts the player back in the queue"""
@@ -741,81 +1288,31 @@ class TestRegistrationsService(TestCase):
         )
 
         with self.assertRaises(ConflictException):
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.assertEqual(
             self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.WAITLISTED
         )
-        self.notifications_service.notify.assert_not_called()
-
-    def test_confirm_a_hold_of_a_tournament_that_demands_a_decklist(self):
-        """A seat from the queue owes the list after paying, like any other"""
-        self.tournaments_service.require_tournament.return_value = _tournament(
-            requires_decklist=True
-        )
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
-        )
-
-        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
-        self.notifications_service.notify.assert_not_called()
-
-    def test_pay_inside_the_deadline(self):
-        """Paying in time confirms the seat when no decklist is asked"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.AWAITING_PAYMENT,
-            held_until=now() + timedelta(minutes=5),
-        )
-
-        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
-        self.assertIsNone(result.held_until)
-        self.assertEqual(
-            self.notifications_service.notify.call_args.kwargs["notification_type"],
-            NotificationType.REGISTRATION_CONFIRMED,
-        )
-
-    def test_pay_inside_the_deadline_of_a_tournament_that_demands_a_decklist(self):
-        """Paying in time is not confirmed yet: the decklist is still owed"""
-        self.tournaments_service.require_tournament.return_value = _tournament(
-            requires_decklist=True
-        )
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.AWAITING_PAYMENT,
-            held_until=now() + timedelta(minutes=5),
-        )
-
-        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
-        self.assertIsNone(result.held_until)
-        self.assertEqual(
-            self.repo.update_status.call_args.kwargs["status"],
-            RegistrationStatus.REQUIRES_DECKLIST,
-        )
-        self.notifications_service.notify.assert_not_called()
+        self.mercado_pago_client.create_registration_preference.assert_not_called()
 
     def test_pay_after_the_deadline(self):
-        """A late payment answers 409 and cancels the registration"""
+        """A late checkout answers 409 and cancels the registration"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT,
             held_until=now() - timedelta(seconds=1),
         )
 
         with self.assertRaises(ConflictException) as refusal:
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.assertIn("payment deadline", str(refusal.exception.error_message))
         self.repo.update_status.assert_called_once_with(
             registration_id=50, status=RegistrationStatus.CANCELLED
         )
-        self.notifications_service.notify.assert_not_called()
+        self.repo.set_payment_reference.assert_not_called()
 
     def test_pay_after_the_tournament_started(self):
-        """The refund already ran, so a late payment is refused and cancelled"""
+        """The refund already ran, so a late checkout is refused and cancelled"""
         for tournament_status in (TournamentStatus.IN_PROGRESS, TournamentStatus.FINISHED):
             for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
                 with self.subTest(tournament=tournament_status, registration=status):
@@ -828,16 +1325,14 @@ class TestRegistrationsService(TestCase):
                     )
 
                     with self.assertRaises(ConflictException) as refusal:
-                        self.sut.confirm_own_registration(
-                            USER, tournament_id=TOURNAMENT_ID
-                        )
+                        self._checkout()
 
                     self.assertIn("already started", str(refusal.exception.error_message))
                     self.repo.update_status.assert_called_once_with(
                         registration_id=50, status=RegistrationStatus.CANCELLED
                     )
 
-        self.notifications_service.notify.assert_not_called()
+        self.mercado_pago_client.create_registration_preference.assert_not_called()
 
     def test_pay_in_a_cancelled_tournament(self):
         """A tournament that will not happen takes no payment, and the seat goes"""
@@ -853,14 +1348,12 @@ class TestRegistrationsService(TestCase):
                 )
 
                 with self.assertRaises(ConflictException) as refusal:
-                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+                    self._checkout()
 
                 self.assertIn("was cancelled", str(refusal.exception.error_message))
                 self.repo.update_status.assert_called_once_with(
                     registration_id=50, status=RegistrationStatus.CANCELLED
                 )
-
-        self.notifications_service.notify.assert_not_called()
 
     def test_pay_inside_the_decklist_deadline_is_refused(self):
         """Paying with no time left to send the list cancels the registration"""
@@ -879,59 +1372,33 @@ class TestRegistrationsService(TestCase):
                 )
 
                 with self.assertRaises(ConflictException) as refusal:
-                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+                    self._checkout()
 
                 self.assertIn("decklist deadline", str(refusal.exception.error_message))
                 self.repo.update_status.assert_called_once_with(
                     registration_id=50, status=RegistrationStatus.CANCELLED
                 )
 
-        self.notifications_service.notify.assert_not_called()
-
-    def test_pay_locks_before_reading_the_tournament(self):
-        """The status of the tournament is read only once its row is locked,
-        so the start cannot run in between the read and the write"""
-        order = MagicMock()
-        order.attach_mock(self.repo.lock_for_payment, "lock")
-        order.attach_mock(self.tournaments_service.require_tournament, "read_tournament")
-        order.attach_mock(self.repo.update_status, "write")
-        order.attach_mock(self.repo.release, "release")
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.AWAITING_PAYMENT,
-            held_until=now() + timedelta(minutes=5),
-        )
-
-        self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(
-            [call[0] for call in order.mock_calls],
-            ["lock", "read_tournament", "write", "release"],
-        )
-        self.assertEqual(
-            self.repo.lock_for_payment.call_args.kwargs,
-            {"registration_id": 50, "tournament_id": TOURNAMENT_ID},
-        )
-
     def test_pay_when_the_tournament_started_under_the_lock(self):
         """The start won the race: the tournament read after the lock is under
-        way, so the payment is refused, whatever the first read said"""
-        self.tournaments_service.require_tournament.return_value = _tournament(
-            status=TournamentStatus.IN_PROGRESS, requires_decklist=True
-        )
+        way, so the checkout is refused, whatever the first read said"""
+        self.tournaments_service.require_tournament.side_effect = [
+            _tournament(),
+            _tournament(status=TournamentStatus.IN_PROGRESS, requires_decklist=True),
+        ]
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT,
             held_until=now() + timedelta(minutes=5),
         )
 
         with self.assertRaises(ConflictException) as refusal:
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.assertIn("already started", str(refusal.exception.error_message))
         self.repo.update_status.assert_called_once_with(
             registration_id=50, status=RegistrationStatus.CANCELLED
         )
         self.repo.release.assert_called_once()
-        self.notifications_service.notify.assert_not_called()
 
     def test_pay_after_the_start_cancelled_the_registration(self):
         """The start cancels whoever had not paid; paying then names the start"""
@@ -943,14 +1410,14 @@ class TestRegistrationsService(TestCase):
         )
 
         with self.assertRaises(ConflictException) as refusal:
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.assertIn("already started", str(refusal.exception.error_message))
         self.repo.update_status.assert_not_called()
         self.repo.release.assert_called_once()
 
     def test_pay_reads_the_registration_again_under_the_lock(self):
-        """Two payments of the same seat: the second one finds it paid"""
+        """Somebody paid in between: the lock finds the seat paid"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT,
             held_until=now() + timedelta(minutes=5),
@@ -961,7 +1428,7 @@ class TestRegistrationsService(TestCase):
         )
 
         with self.assertRaises(ConflictException):
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.repo.update_status.assert_not_called()
         self.repo.release.assert_called_once()
@@ -979,31 +1446,27 @@ class TestRegistrationsService(TestCase):
                 )
 
                 with self.assertRaises(ConflictException):
-                    self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+                    self._checkout()
 
         self.repo.update_status.assert_not_called()
 
     def test_confirm_without_a_hold(self):
-        """Only a held seat can be confirmed"""
+        """Only a held seat can be paid"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.WAITLISTED
         )
 
         with self.assertRaises(ConflictException):
-            self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
+            self._checkout()
 
         self.repo.update_status.assert_not_called()
 
-    def test_confirm_survives_a_failing_notice(self):
-        """The confirmation stands even when the bell is down"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
-        )
-        self.notifications_service.notify.side_effect = Exception("bell is down")
+    def test_checkout_without_a_registration(self):
+        """A player who never signed up has nothing to pay"""
+        self.repo.get_by_player_and_tournament.return_value = None
 
-        result = self.sut.confirm_own_registration(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        with self.assertRaises(NotFoundException):
+            self._checkout()
 
     def test_list_tournament_registrations_goes_through_the_ownership_check(self):
         """The organizer only reads the registrations of their own tournament"""
@@ -1124,6 +1587,8 @@ class TestBatchCheckIn(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
         )
 
     def _check_in(self, *registration_ids: int):

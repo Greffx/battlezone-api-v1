@@ -27,6 +27,9 @@ _REGISTRATION_COLUMNS = """
         r.held_until,
         r.waitlist_notified_at,
         r.waitlist_email_id,
+        r.payment_reference,
+        r.payment_id,
+        r.refund_status,
 
         p.id AS player_id,
         p.user_id AS player_user_id,
@@ -368,8 +371,59 @@ REACTIVATE_REGISTRATION = """
         registered_at = %(registered_at)s,
         held_until = %(held_until)s,
         waitlist_notified_at = NULL,
-        waitlist_email_id = NULL
+        waitlist_email_id = NULL,
+        payment_reference = NULL,
+        payment_id = NULL,
+        refund_status = NULL
     WHERE id = %(id)s
+"""
+
+# How the webhook finds the registration an approved payment is for.
+GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """
+    WHERE r.payment_reference = %(payment_reference)s
+"""
+
+# Written by each checkout: a new reference per preference.
+SET_REGISTRATION_PAYMENT_REFERENCE = """
+    UPDATE registration
+    SET payment_reference = %(payment_reference)s
+    WHERE id = %(id)s
+"""
+
+# The seat and the payment that paid it land in one statement, so a resent
+# notification always finds the payment id next to the paid status.
+CONFIRM_REGISTRATION_PAYMENT = """
+    UPDATE registration
+    SET
+        status = %(status)s,
+        held_until = NULL,
+        payment_id = %(payment_id)s,
+        refund_status = NULL
+    WHERE id = %(id)s
+"""
+
+# The guard keeps a row that already holds another payment pointing at it: a
+# second payment of the same seat is refunded without hiding the first one
+# from the refunds of a cancellation.
+SET_REGISTRATION_REFUND = """
+    UPDATE registration
+    SET
+        payment_id = %(payment_id)s,
+        refund_status = %(refund_status)s
+    WHERE id = %(id)s
+      AND (payment_id IS NULL OR payment_id = %(payment_id)s)
+"""
+
+# What cancelling a tournament still owes back: paid, not refunded yet, and
+# still holding the seat. A player who cancelled their own paid seat gets
+# nothing back, and cancelling the tournament touches no registration status,
+# so the status read here is the one the player left.
+LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + f"""
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.payment_id IS NOT NULL
+      AND r.refund_status IS NULL
+      AND (r.status IN {ACTIVE_REGISTRATION_STATUSES} OR r.status = 'requires_decklist')
+    ORDER BY r.registered_at, r.id
 """
 
 # Written when the organizer closes the tournament, inside the transaction

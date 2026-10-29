@@ -2,7 +2,7 @@
 @module: test_subscriptions_controller
 """
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from api.controllers import subscriptions_controller
@@ -13,7 +13,10 @@ from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from main import app
-from utils.exceptions.common_exceptions import SubscriptionException
+from utils.exceptions.common_exceptions import (
+    ExternalServiceException,
+    SubscriptionException,
+)
 
 from tests.unit.unit_support import ApiTestCase
 
@@ -66,7 +69,7 @@ class TestSubscriptionsController(ApiTestCase):
                 created_at=datetime(2026, 1, 1),
                 payment_reference=None,
             ),
-            "checkout": None,
+            "checkout_url": None,
         }
 
         response = self.client.post(
@@ -163,3 +166,53 @@ class TestSubscriptionsController(ApiTestCase):
         response = self.client.get("/subscriptions/me")
 
         self.assertEqual(response.status_code, 401)
+
+    @patch("api.controllers.subscriptions_controller.OrganizersService")
+    @patch("api.controllers.subscriptions_controller.SubscriptionsService")
+    def test_create_subscription_paid_plan_returns_checkout_url(
+        self, mock_subscriptions_service, mock_organizers_service
+    ):
+        """POST /subscriptions on a paid plan answers the checkout url, pending"""
+        organizer = Organizer.model_validate(self.organizer)
+        checkout_url = "https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-1"
+        mock_organizers_service.return_value.require_profile.return_value = organizer
+        mock_subscriptions_service.return_value.create_subscription.return_value = {
+            "subscription": Subscription(
+                id=1,
+                organizer=organizer,
+                plan=Plan.model_validate(self.plan),
+                status=SubscriptionStatus.PENDING,
+                started_at=datetime(2026, 1, 1),
+                expires_at=datetime(2026, 1, 31),
+                created_at=datetime(2026, 1, 1),
+                payment_reference="ref-1",
+            ),
+            "checkout_url": checkout_url,
+        }
+
+        response = self.client.post("/subscriptions", json={"planId": 2})
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["checkoutUrl"], checkout_url)
+        self.assertEqual(response.json()["subscription"]["status"], "pending")
+        mock_subscriptions_service.return_value.create_subscription.assert_called_once_with(
+            organizer=organizer,
+            plan_id=2,
+        )
+
+    @patch("api.controllers.subscriptions_controller.OrganizersService")
+    @patch("api.controllers.subscriptions_controller.SubscriptionsService")
+    def test_create_subscription_gateway_unavailable_returns_503(
+        self, mock_subscriptions_service, mock_organizers_service
+    ):
+        """POST /subscriptions answers 503 when the payment gateway is down"""
+        mock_organizers_service.return_value.require_profile.return_value = (
+            Organizer.model_validate(self.organizer)
+        )
+        mock_subscriptions_service.return_value.create_subscription.side_effect = (
+            ExternalServiceException("The payment gateway is unavailable. Try again later.")
+        )
+
+        response = self.client.post("/subscriptions", json={"planId": 2})
+
+        self.assertEqual(response.status_code, 503)

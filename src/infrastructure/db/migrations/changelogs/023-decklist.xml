@@ -50,7 +50,7 @@
        checked-in or cancelled registration, so nothing else goes, and the
        drafts (no send date) stay. Only data: nothing to give back on a
        rollback, and the player fills the list in again. -->
-  <changeSet id="046-delete-stale-sent-decklists" author="matheus">
+  <changeSet id="048-delete-stale-sent-decklists" author="matheus">
     <delete tableName="decklist">
       <where>submitted_at IS NOT NULL
         AND registration_id IN (

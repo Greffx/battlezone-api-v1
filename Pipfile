@@ -17,6 +17,7 @@ resend = "~=2.43"
 python-multipart = "*"
 tzdata = "*"
 requests = "*"
+cryptography = "*"
 
 [dev-packages]
 pylint = "~=4.0"

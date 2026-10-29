@@ -90,6 +90,8 @@ class TestRegistrationsCardImages(TestCase):
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
             decklist_format_service=self.format_service,
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
             card_images_service=self.card_images,
         )
 
@@ -186,6 +188,8 @@ class TestRegistrationsCardImages(TestCase):
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
             decklist_format_service=self.format_service,
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
             card_images_service=CardImagesService(
                 media_dir=folder, cards_repo=cards_repo, image_client=image_client
             ),

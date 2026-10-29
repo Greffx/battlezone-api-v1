@@ -154,7 +154,8 @@ def put_tournament(
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
         ConflictException: 409 when the tournament is no longer editable, or the
-            card format or the game changes after the registrations opened
+            card format changes after a decklist was sent, or the game changes
+            after the tournament was published
         UnprocessableException: 422 `card_format_not_in_game` when the card format
             is not one of the game
         TournamentException: 400 when the dates or the structure are inconsistent,

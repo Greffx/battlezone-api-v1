@@ -120,6 +120,8 @@ class TestRegistrationsDecklist(TestCase):
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
             decklist_format_service=self.format_service,
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
             card_images_service=_no_stored_pictures(self),
         )
 
@@ -903,6 +905,8 @@ class TestOrganizerReadsTheDecklist(TestCase):
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
             decklist_format_service=self.format_service,
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=MagicMock(),
             card_images_service=_no_stored_pictures(self),
         )
 

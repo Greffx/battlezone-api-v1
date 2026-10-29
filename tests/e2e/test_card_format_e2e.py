@@ -7,7 +7,7 @@ decklist sent being checked against it with the cards the real APIs know
 (TCGdex, Scryfall, YGOPRODeck). Real app, real database, real card APIs.
 
 Tournaments are named with the literal prefix `bp58-` and deleted by id.
-Skips when there is no Postgres or the database has not got changeSet 044.
+Skips when there is no Postgres or the database has not got changeSet 046.
 """
 
 import gc
@@ -35,7 +35,7 @@ IMAGE = "https://images.ygoprodeck.com/images/cards_small/89631139.jpg"
 
 
 def _has_card_format() -> bool:
-    """Whether the tournament table has the card_format column (changeSet 044)."""
+    """Whether the tournament table has the card_format column (changeSet 046)."""
     if not database_available() or not table_exists("tournament"):
         return False
 
@@ -120,7 +120,7 @@ class _ReleasingClient(TestClient):
         return response
 
 
-@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 044 applied")
+@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 046 applied")
 class TestCardFormatE2E(E2ETestCase):
     """The card format on the tournament routes"""
 
@@ -280,7 +280,7 @@ class TestCardFormatE2E(E2ETestCase):
         self.assertEqual(same.json()["cardFormat"], "magic_standard")
 
 
-@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 044 applied")
+@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 046 applied")
 class TestDecklistFormatE2E(E2ETestCase):
     """POST /tournaments/{id}/registrations/me/decklist/submit, checked against the format"""
 
@@ -804,7 +804,7 @@ class TestDecklistFormatE2E(E2ETestCase):
         self.assertEqual(sent.status_code, 200, sent.text)
 
 
-@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 044 applied")
+@unittest.skipUnless(_has_card_format(), "needs a live database with changeSet 046 applied")
 class TestFormatChangeRaceE2E(E2ETestCase):
     """B3: the edit and the send meet at the row of the tournament"""
 

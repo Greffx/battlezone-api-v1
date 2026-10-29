@@ -8,6 +8,7 @@ from api.schemas.registration_response_schemas import (
     PlayerRegistrationListResponse,
     PlayerRegistrationResponse,
     RegistrationBatchCheckInResponse,
+    RegistrationCheckoutResponse,
     RegistrationDecklistResponse,
     RegistrationResponse,
     RegistrationTournamentResponse,
@@ -158,3 +159,14 @@ def to_player_registration_list_response(
             for player_registration in player_registrations
         ]
     )
+
+
+def to_checkout_response(checkout_url: str) -> RegistrationCheckoutResponse:
+    """Map the checkout url to its response.
+
+    Args:
+        checkout_url (str): Mercado Pago checkout url
+    Returns:
+        RegistrationCheckoutResponse: the url
+    """
+    return RegistrationCheckoutResponse(checkout_url=checkout_url)

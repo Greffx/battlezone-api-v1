@@ -1,0 +1,141 @@
+"""
+@module: test_company_payment_accounts_repository
+"""
+
+from datetime import datetime
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+from application.domain.models.payment_account import PaymentAccount
+from infrastructure.db.queries.company_payment_account_queries import (
+    CREATE_COMPANY_PAYMENT_ACCOUNT,
+    GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID,
+    GET_COMPANY_PAYMENT_ACCOUNT_BY_ID,
+    UPDATE_COMPANY_PAYMENT_ACCOUNT_TOKENS,
+)
+from infrastructure.repositories.company_payment_accounts_repository import (
+    CompanyPaymentAccountsRepository,
+)
+from utils import token_cipher
+from utils.exceptions.common_exceptions import RepositoryException
+
+from tests.unit.unit_support import RepositoryTestCase
+
+KEY = Fernet.generate_key().decode()
+WHEN = datetime(2026, 10, 1, 10)
+
+
+def _account() -> PaymentAccount:
+    """Build an account with plain tokens."""
+    return PaymentAccount(
+        id=1,
+        company_id=10,
+        mp_user_id=123456,
+        access_token="APP_USR-plain",
+        refresh_token="TG-plain",
+        expires_at=datetime(2027, 4, 1),
+        created_at=WHEN,
+        updated_at=WHEN,
+    )
+
+
+@patch("utils.token_cipher.ApiConfig.mercado_pago_token_key", return_value=KEY)
+class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
+    """Tests for CompanyPaymentAccountsRepository"""
+
+    repository = CompanyPaymentAccountsRepository
+
+    @staticmethod
+    def _row(**overrides) -> dict:
+        """A stored row, with the tokens encrypted the way the table holds them."""
+        row = {
+            "id": 1,
+            "company_id": 10,
+            "mp_user_id": 123456,
+            "access_token": token_cipher.encrypt("APP_USR-plain"),
+            "refresh_token": token_cipher.encrypt("TG-plain"),
+            "expires_at": datetime(2027, 4, 1),
+            "created_at": WHEN,
+            "updated_at": WHEN,
+        }
+        row.update(overrides)
+        return row
+
+    def test_save_encrypts_the_tokens_and_commits(self, _key):
+        """The table never receives a plain token"""
+        self._cursor_mock.fetchone.side_effect = [{"id": 1}, self._row()]
+
+        result = self.sut.save(_account())
+
+        params = self._executed(CREATE_COMPANY_PAYMENT_ACCOUNT)[0]
+        self.assertNotEqual(params["access_token"], "APP_USR-plain")
+        self.assertNotEqual(params["refresh_token"], "TG-plain")
+        self.assertEqual(token_cipher.decrypt(params["access_token"]), "APP_USR-plain")
+        self.assertEqual(token_cipher.decrypt(params["refresh_token"]), "TG-plain")
+        self.assertEqual(params["company_id"], 10)
+        self.assertEqual(params["mp_user_id"], 123456)
+        self.assertEqual(
+            self._queries(), [CREATE_COMPANY_PAYMENT_ACCOUNT, GET_COMPANY_PAYMENT_ACCOUNT_BY_ID]
+        )
+        self.assertEqual(result.access_token, "APP_USR-plain")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_save_replaces_the_row_of_the_same_store(self, _key):
+        """Connecting again is an upsert on the store"""
+        self.assertIn("ON CONFLICT (company_id) DO UPDATE", CREATE_COMPANY_PAYMENT_ACCOUNT)
+
+    def test_save_rolls_back_on_error(self, _key):
+        """A failing write is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.save(_account())
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_update_tokens_encrypts_and_commits(self, _key):
+        """The renewal stores the new tokens encrypted"""
+        self._cursor_mock.fetchone.return_value = self._row()
+
+        self.sut.update_tokens(_account())
+
+        params = self._executed(UPDATE_COMPANY_PAYMENT_ACCOUNT_TOKENS)[0]
+        self.assertEqual(params["id"], 1)
+        self.assertEqual(token_cipher.decrypt(params["access_token"]), "APP_USR-plain")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_update_tokens_rolls_back_on_error(self, _key):
+        """A failing write is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.update_tokens(_account())
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_get_by_company_id_decrypts_the_tokens(self, _key):
+        """What is read back carries the plain tokens"""
+        self._cursor_mock.fetchone.return_value = self._row()
+
+        result = self.sut.get_by_company_id(company_id=10)
+
+        self.assertEqual(result.access_token, "APP_USR-plain")
+        self.assertEqual(result.refresh_token, "TG-plain")
+        self.assertEqual(
+            self._executed(GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID), [{"company_id": 10}]
+        )
+
+    def test_get_by_company_id_not_found(self, _key):
+        """A store that never connected answers None"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_by_company_id(company_id=10))
+
+    def test_get_by_company_id_error(self, _key):
+        """A failing read surfaces as a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_by_company_id(company_id=10)

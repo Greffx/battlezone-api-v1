@@ -68,6 +68,9 @@ jobs:
       # engole o resto do script, e o passo termina "verde" sem ter rodado tudo.
       # O código é atualizado aqui, antes das migrations, para que elas sejam as
       # do código que vai subir, e não as do deploy anterior.
+      # A API para antes das migrations: as conexões dela seguram as tabelas, e
+      # um ALTER TABLE numa tabela em uso estoura o lock timeout. Se a migration
+      # falhar, o trap religa a API; se passar, o DEPLOY reinicia.
       - name: Atualizar código e rodar migrations (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
@@ -79,6 +82,8 @@ jobs:
             pip install pipenv < /dev/null
             pipenv install --deploy --ignore-pipfile < /dev/null
             set -a; . ./.env; set +a
+            sudo systemctl stop fastapi < /dev/null
+            trap 'sudo systemctl start fastapi < /dev/null' ERR
             python src/infrastructure/db/migrations/run_migrations.py update < /dev/null
           }
           SCRIPT

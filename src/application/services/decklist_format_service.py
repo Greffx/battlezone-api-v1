@@ -44,9 +44,9 @@ class DecklistFormatService:
     games with an API, what the client wrote in those two fields is never kept
     nor answered, because the check looks at the id only. Lorcana, One Piece
     and Riftbound have no API that says what is legal, so their lists pass: the
-    format only informs there. Their names come from the cache where it has the card; where it has
-    not, the name the client sent is kept (nothing knows better, and the card
-    is not refused), and the picture is dropped.
+    format only informs there. Their names come from the cache where it has the
+    card; where it has not, the name the client sent is kept (nothing knows
+    better, and the card is not refused), and the picture is dropped.
     """
 
     def __init__(

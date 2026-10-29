@@ -8,14 +8,14 @@
   <!-- The format of cards a tournament is played in (Standard, Expanded,
        Commander...), which the decklist a player sends is checked against.
        It is a term of the offer like the entry fee: decided when the
-       tournament is set up and locked once the registrations open.
+       tournament is set up and locked after the first decklist is sent.
 
        The value is the code of the format, prefixed by its game
        (pokemon_standard), so a format can never be read for another game.
        The tournaments that already exist take the default format of their
        game, which is what they were being played in; only then does the
        column turn NOT NULL. -->
-  <changeSet id="044-tournament-card-format" author="matheus">
+  <changeSet id="046-tournament-card-format" author="matheus">
     <addColumn tableName="tournament">
       <column name="card_format" type="VARCHAR(30)"/>
     </addColumn>

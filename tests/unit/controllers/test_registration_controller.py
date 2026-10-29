@@ -16,6 +16,7 @@ from application.domain.models.user import User
 from main import app
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     NotFoundException,
     UnprocessableException,
@@ -87,7 +88,7 @@ class TestRegistrationController(ApiTestCase):
             self.client.get("/tournaments/30/registrations/me", headers=headers),
             self.client.delete("/tournaments/30/registrations/me", headers=headers),
             self.client.post("/tournaments/30/registrations/me/claim", headers=headers),
-            self.client.post("/tournaments/30/registrations/me/confirm", headers=headers),
+            self.client.post("/tournaments/30/registrations/me/checkout", headers=headers),
             self.client.get("/tournaments/30/registrations/me/decklist", headers=headers),
             self.client.put(
                 "/tournaments/30/registrations/me/decklist",
@@ -280,32 +281,67 @@ class TestRegistrationController(ApiTestCase):
         self.assertIn("waitlist", response.json()["resultData"]["description"])
 
     @patch("api.controllers.registration_controller.RegistrationsService")
-    def test_confirm_my_registration_success(self, mock_service_cls):
-        """Confirming answers the registration without a deadline"""
-        mock_service = service_mock(mock_service_cls, confirm_own_registration=_registration())
-
-        response = self.client.post("/tournaments/30/registrations/me/confirm")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["status"], "confirmed")
-        self.assertIsNone(response.json()["heldUntil"])
-        mock_service.confirm_own_registration.assert_called_once_with(
-            LOGGED_USER, tournament_id=30
+    def test_post_my_checkout_success(self, mock_service_cls):
+        """Opening the checkout answers the url the screen sends the player to"""
+        mock_service = service_mock(
+            mock_service_cls, create_checkout="https://mercadopago.test/checkout"
         )
 
+        response = self.client.post("/tournaments/30/registrations/me/checkout")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"checkoutUrl": "https://mercadopago.test/checkout"})
+        mock_service.create_checkout.assert_called_once_with(LOGGED_USER, tournament_id=30)
+
     @patch("api.controllers.registration_controller.RegistrationsService")
-    def test_confirm_my_registration_after_the_hold_expired(self, mock_service_cls):
+    def test_post_my_checkout_after_the_hold_expired(self, mock_service_cls):
         """An expired hold answers 409"""
         service_mock(
             mock_service_cls,
-            confirm_own_registration=ConflictException(
+            create_checkout=ConflictException(
                 "The hold expired and you are back on the waitlist."
             ),
         )
 
-        response = self.client.post("/tournaments/30/registrations/me/confirm")
+        response = self.client.post("/tournaments/30/registrations/me/checkout")
 
         self.assertEqual(response.status_code, 409)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_post_my_checkout_without_a_payment_account(self, mock_service_cls):
+        """A store with no Mercado Pago account answers 409 with its reason"""
+        service_mock(
+            mock_service_cls,
+            create_checkout=ConflictException(
+                "This store has no Mercado Pago account connected.",
+                reason="payment_account_missing",
+            ),
+        )
+
+        response = self.client.post("/tournaments/30/registrations/me/checkout")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["resultData"]["reason"], "payment_account_missing")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_post_my_checkout_gateway_unavailable(self, mock_service_cls):
+        """A gateway outage answers 503"""
+        service_mock(
+            mock_service_cls,
+            create_checkout=ExternalServiceException(
+                "The payment gateway is unavailable. Try again later."
+            ),
+        )
+
+        response = self.client.post("/tournaments/30/registrations/me/checkout")
+
+        self.assertEqual(response.status_code, 503)
+
+    def test_the_simulated_confirm_route_is_gone(self):
+        """The route that confirmed a paid seat without a payment no longer exists"""
+        response = self.client.post("/tournaments/30/registrations/me/confirm")
+
+        self.assertEqual(response.status_code, 404)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_get_my_decklist_success(self, mock_service_cls):

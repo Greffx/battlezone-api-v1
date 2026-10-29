@@ -161,7 +161,7 @@
        with no card for 30 days, so a card never fetched by another search
        stayed unfindable. They go, and are asked again. Only cache: nothing
        to give back on a rollback. -->
-  <changeSet id="045-lorcana-dash-terms" author="matheus">
+  <changeSet id="047-lorcana-dash-terms" author="matheus">
     <delete tableName="card_search">
       <where>game = 'lorcana' AND term LIKE '% - %'</where>
     </delete>
