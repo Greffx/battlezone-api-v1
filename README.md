@@ -30,6 +30,9 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 - O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
   estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
 - Uma execução por vez: o job pega um `pg_try_advisory_lock`; se não conseguir, registra no log e sai.
+- Um idioma que volta vazio, ou com menos da metade das cartas da carga anterior, não é registrado: o
+  job sai com `1`, o catálogo antigo segue valendo e o dia seguinte tenta de novo. A paginação do `en` só
+  termina na página vazia (no máximo 50 páginas).
 - Se falhar no meio, o que já foi gravado fica, mas o idioma que não terminou não é registrado em
   `card_catalog`. Enquanto algum idioma faltar, a busca de Pokémon volta a usar a API, e a próxima execução
   refaz tudo (é upsert, então rodar de novo não duplica nada).
