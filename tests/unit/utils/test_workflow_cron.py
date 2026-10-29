@@ -94,6 +94,10 @@ class TestCatalogCronStep(TestCase):
         self.assertTrue(lines[1].startswith("17 4 * * * "))
         self.assertTrue(lines[1].endswith(MARK))
         self.assertIn("sync_pokemon_catalog.py", lines[1])
+        # The same venv and the same .env as the API, and a log of its own.
+        self.assertIn("&& set -a && . ./.env && set +a && ", lines[1])
+        self.assertIn("/venv/bin/python src/jobs/sync_pokemon_catalog.py", lines[1])
+        self.assertIn("/logs/catalog.log 2>&1", lines[1])
         self.assertTrue((self.dir / "app/logs").is_dir())
 
     def test_a_second_run_with_only_our_lines_in_the_crontab_installs_the_same(self):

@@ -424,6 +424,35 @@ class TestPokemonFromTheCatalog(TestCase):
         with self.assertNoLogs(SERVICE, "WARNING"):
             self.sut.search(CardGame.POKEMON, "pikachu")
 
+    def test_a_catalog_in_portuguese_only_is_not_a_catalog(self, unused_now):
+        """English missing, as well as Portuguese missing"""
+        self.repo.get_catalog.return_value = {"pt": NOW}
+        self.repo.get_searched_at.return_value = None
+        self.repo.has_complete_search_contained.return_value = False
+        self.client.search.return_value = CardList()
+
+        self.sut.search(CardGame.POKEMON, "pikachu")
+
+        self.assertEqual(self.client.search.call_count, 2)
+        self.repo.get_catalog.assert_called_with(CardGame.POKEMON)
+
+    def test_a_game_with_no_job_goes_to_the_api_whatever_the_catalog_table_says(
+        self, unused_now
+    ):
+        """Only the games in CATALOG_GAMES answer from the catalog"""
+        repo = MagicMock()
+        repo.get_catalog.return_value = {"pt": NOW, "en": NOW}
+        repo.get_searched_at.return_value = None
+        repo.has_complete_search_contained.return_value = False
+        client = MagicMock()
+        client.search.return_value = CardList()
+        sut = CardsService(repo=repo, clients={CardGame.MAGIC: client})
+
+        sut.search(CardGame.MAGIC, "lightning")
+
+        self.assertEqual(client.search.call_count, 2)
+        repo.get_catalog.assert_not_called()
+
     def test_other_games_never_read_the_catalog(self, unused_now):
         """One query less for the games that have none"""
         repo = MagicMock()

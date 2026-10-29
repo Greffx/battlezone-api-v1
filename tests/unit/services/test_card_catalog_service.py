@@ -264,6 +264,41 @@ class TestCardCatalogService(TestCase):
         self.assertEqual(self.sut.sync(), CatalogSyncOutcome.SYNCED)
         self.assertEqual(self.repo.mark_catalog_synced.call_count, 2)
 
+    def test_the_line_is_half_and_not_a_third(self, unused_now):
+        """4 cards against 10 stored before is under half and refused (the line is not
+        a third); against 8, exactly half, and against 7, it is recorded"""
+        self.client.pages = [[_card("a"), _card("b"), _card("c"), _card("d")]]
+
+        for before, refused in ((10, True), (8, False), (7, False)):
+            with self.subTest(before=before):
+                self.repo.reset_mock()
+                self.repo.try_lock_catalog.return_value = True
+                self.repo.get_catalog.return_value = {}
+                self.repo.get_catalog_sizes.return_value = {"en": before, "pt": 1}
+
+                if refused:
+                    with self.assertRaises(CatalogTooSmallError):
+                        self.sut.sync()
+                else:
+                    self.sut.sync()
+
+                self.assertEqual(
+                    [c.args[1] for c in self.repo.mark_catalog_synced.call_args_list],
+                    [] if refused else ["en", "pt"],
+                )
+
+    def test_the_catalog_read_is_the_one_of_pokemon(self, unused_now):
+        """What was stored before, and when, are asked of this game"""
+        self.sut.sync()
+
+        self.repo.get_catalog.assert_called_with(CardGame.POKEMON)
+        self.repo.get_catalog_sizes.assert_called_with(CardGame.POKEMON)
+
+    def test_a_lot_is_a_thousand_cards(self, unused_now):
+        """A commit holds a thousand cards, so a failure loses little and no
+        transaction grows with the catalog"""
+        self.assertEqual(LOT_SIZE, 1000)
+
     def test_the_busy_run_is_logged(self, unused_now):
         """It says why it left"""
         self.repo.try_lock_catalog.return_value = False

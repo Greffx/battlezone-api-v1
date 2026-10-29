@@ -203,7 +203,7 @@ def _purge() -> None:
         listed = [(row["game"], row["key"], row["total"]) for row in rows]
         print(f"bp61 cleanup, {table}: {listed}")
         _run(f"DELETE FROM {table} WHERE left({column}, 5) = %(prefix)s", {"prefix": prefix})
-    _run("DELETE FROM card_catalog WHERE lang = 'bp61'")
+    _run("DELETE FROM card_catalog WHERE left(lang, 4) = 'bp61'")
 
 
 def _count(sql: str, params: dict = None) -> int:
@@ -447,7 +447,8 @@ class TestCatalogJobE2E(_CatalogCase):
 
     def test_marking_a_language_again_updates_the_row_of_that_game_only(self):
         """The upsert of card_catalog on the real table: the second mark moves
-        synced_at and cards, keeps one row, and another game's row is another row"""
+        synced_at and cards, keeps one row, and another game's row is another row
+        that the reads of this game do not see"""
         repo = CardsRepository(DbUtils.connect())
         self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
         first = datetime_utils.now() - timedelta(days=20)
@@ -456,14 +457,14 @@ class TestCatalogJobE2E(_CatalogCase):
         repo.mark_catalog_synced(CardGame.POKEMON, "bp61", 10, synced_at=first)
         self.assertEqual(repo.get_catalog(CardGame.POKEMON), {"bp61": first})
         repo.mark_catalog_synced(CardGame.POKEMON, "bp61", 25, synced_at=second)
-        repo.mark_catalog_synced(CardGame.LORCANA, "bp61", 7, synced_at=first)
+        repo.mark_catalog_synced(CardGame.LORCANA, "bp61b", 7, synced_at=first)
 
         self.assertEqual(repo.get_catalog(CardGame.POKEMON), {"bp61": second})
         self.assertEqual(repo.get_catalog_sizes(CardGame.POKEMON), {"bp61": 25})
-        self.assertEqual(repo.get_catalog(CardGame.LORCANA), {"bp61": first})
-        self.assertEqual(repo.get_catalog_sizes(CardGame.LORCANA), {"bp61": 7})
+        self.assertEqual(repo.get_catalog(CardGame.LORCANA), {"bp61b": first})
+        self.assertEqual(repo.get_catalog_sizes(CardGame.LORCANA), {"bp61b": 7})
         self.assertEqual(
-            _count("SELECT count(*) AS total FROM card_catalog WHERE lang = 'bp61'"), 2
+            _count("SELECT count(*) AS total FROM card_catalog WHERE left(lang, 4) = 'bp61'"), 2
         )
 
     def test_the_command_line_runs_it_and_a_busy_run_exits_quietly(self):
