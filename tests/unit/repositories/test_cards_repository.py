@@ -282,6 +282,12 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertEqual(self._executed(GET_CARD_CATALOG_SIZES), [{"game": "pokemon"}])
         self._conn_mock.commit.assert_called_once()
 
+    def test_the_sizes_are_of_the_game_and_of_every_language(self):
+        """One game, whatever the language: the job compares each language with its own"""
+        self.assertIn("WHERE game = %(game)s", GET_CARD_CATALOG_SIZES)
+        self.assertNotIn("lang <>", GET_CARD_CATALOG_SIZES)
+        self.assertNotIn("lang =", GET_CARD_CATALOG_SIZES)
+
     def test_get_catalog_sizes_when_the_query_fails(self):
         """The error is wrapped, and the failed transaction is rolled back"""
         self._cursor_mock.execute.side_effect = Exception("boom")

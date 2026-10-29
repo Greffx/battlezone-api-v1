@@ -34,7 +34,7 @@ class TestToCardsWithNoPicture(TestCase):
     ITEMS = [
         {"id": "1", "image": ""},
         {"id": "2", "image": "https://assets.tcgdex.net/x/low.webp"},
-        {"id": "3", "image": "http://assets.tcgdex.net/x/low.webp"},
+        {"id": "3", "image": "http://x"},
         {"id": "4", "image": "javascript:alert(1)"},
     ]
 

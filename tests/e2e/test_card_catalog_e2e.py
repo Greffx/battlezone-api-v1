@@ -605,6 +605,12 @@ class TestCatalogJobE2E(_CatalogCase):
 
         self.assertEqual(repo.get_catalog(CardGame.POKEMON), {"bp61": second})
         self.assertEqual(repo.get_catalog_sizes(CardGame.POKEMON), {"bp61": 25})
+        # The sizes cover every language of the game, Portuguese too.
+        repo.mark_catalog_synced(CardGame.POKEMON, "pt", 33, synced_at=second)
+        repo.mark_catalog_synced(CardGame.POKEMON, "en", 44, synced_at=second)
+        self.assertEqual(
+            repo.get_catalog_sizes(CardGame.POKEMON), {"bp61": 25, "en": 44, "pt": 33}
+        )
         self.assertEqual(repo.get_catalog(CardGame.LORCANA), {"bp61b": first})
         self.assertEqual(repo.get_catalog_sizes(CardGame.LORCANA), {"bp61b": 7})
         self.assertEqual(

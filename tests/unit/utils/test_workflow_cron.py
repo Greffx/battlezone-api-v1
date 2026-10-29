@@ -26,6 +26,10 @@ if [ "$1" = "-l" ]; then
     echo "crontab: temporary failure in name resolution" >&2
     exit 1
   fi
+  if [ "$FAKE_CRON_MODE" = "tricky" ]; then
+    echo "crontab: cannot read the spool (no crontab for ubuntu was found yet)" >&2
+    exit 1
+  fi
   if [ -f "$STORE" ]; then cat "$STORE"; else echo "no crontab for ubuntu" >&2; exit 1; fi
 else
   cp "$1" "$STORE"
@@ -136,6 +140,25 @@ class TestCatalogCronStep(TestCase):
         self.assertEqual(self._run().returncode, 0)
 
         self.assertEqual(len(self._lines()), 2)
+
+    def test_a_failure_that_only_mentions_no_crontab_still_aborts(self):
+        """Only a message that begins with 'no crontab for' means there is none yet"""
+        self.store.write_text("0 2 * * * /usr/bin/backup\n", encoding="utf-8")
+
+        done = self._run("tricky")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(self.installs.exists())
+        self.assertEqual(self._lines(), ["0 2 * * * /usr/bin/backup"])
+
+    def test_a_step_that_fails_before_the_crontab_stops_there(self):
+        """set -e: with the folder of the logs impossible to make, nothing is installed"""
+        (self.dir / "app").write_text("not a folder", encoding="utf-8")
+
+        done = self._run()
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(self.installs.exists())
 
     def test_any_other_failure_of_crontab_l_aborts_without_installing(self):
         """A transient failure must not become a crontab with only our lines: the

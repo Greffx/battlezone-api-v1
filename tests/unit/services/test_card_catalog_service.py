@@ -395,6 +395,20 @@ class TestCatalogFloor(TestCase):
 
                     self.assertEqual(self._recorded(), recorded)
 
+    def test_each_language_is_held_to_the_size_it_had_before(self, unused_now):
+        """English 4 of 6 stored before is fine; Portuguese 4 of 20 is over the floor (2) and
+        under half of what it was: only English is recorded, with the total it came with"""
+        with patch.dict(CATALOG_MIN_SIZE, {"en": 2, "pt": 2}):
+            self.repo.get_catalog_sizes.return_value = {"en": 6, "pt": 20}
+
+            with self.assertRaises(CatalogTooSmallError):
+                self._sync(4, 4)
+
+        self.assertEqual(
+            self.repo.mark_catalog_synced.call_args_list,
+            [call(CardGame.POKEMON, "en", 4, synced_at=NOW)],
+        )
+
     def test_the_line_is_the_greater_of_the_floor_and_half_of_before(self, unused_now):
         """Floor 4: 4 of 6 stored before passes (half is 3); 4 of 10 does not (half is 5)"""
         with patch.dict(CATALOG_MIN_SIZE, {"en": 4, "pt": 1}):
