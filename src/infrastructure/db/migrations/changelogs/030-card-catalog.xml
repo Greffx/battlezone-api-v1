@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The whole catalog of a game kept in `card`, one row per game and
+       language, written only when a synchronization of that language ran to
+       the end. A game with a row for every language it is searched in answers
+       from the database alone. `cards` is how many cards the last
+       synchronization stored. -->
+  <changeSet id="049-create-card-catalog" author="matheus">
+    <createTable tableName="card_catalog">
+      <column name="game" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="lang" type="VARCHAR(5)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="synced_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="cards" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addPrimaryKey tableName="card_catalog"
+      columnNames="game, lang"
+      constraintName="pk_card_catalog"/>
+
+    <rollback>
+      <dropTable tableName="card_catalog"/>
+    </rollback>
+  </changeSet>
+
+  <!-- Whether the API answered every card of the term, and not only the first
+       page or the first 60: only a complete search can answer a longer term
+       that contains it. Every search stored before this is unknown, so false. -->
+  <changeSet id="050-card-search-complete" author="matheus">
+    <addColumn tableName="card_search">
+      <column name="complete" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="card_search" columnName="complete"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
