@@ -25,8 +25,15 @@ python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa t
 No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 `.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
 
-- Uma carga completa faz 5 requisições ao TCGdex (3 páginas de GraphQL em `en`, mais a página vazia que encerra, e 1 lista REST em `pt`) e leva
-  cerca de 30 segundos, quase todos gravando no banco. Deixa uns 33 mil cartas em `card`.
+- Uma carga completa faz 6 requisições ao TCGdex (as edições do Pocket, 3 páginas de GraphQL em `en` mais a
+  página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
+  banco. Deixa uns 35 mil cartas em `card` (21.256 em `en` e 13.907 em `pt` em 29/10/2026).
+- Entram **todas** as cartas, inclusive as que o TCGdex não tem imagem (1.590 em `en` e 652 em `pt`): ficam com
+  `image_url = ""`, e o front mostra o quadro com o nome da carta. No `pt`, a imagem do `en` vale quando
+  existe. O download de imagens em segundo plano e o envio da decklist tratam o endereço vazio sem erro.
+  As cartas do Pokémon TCG Pocket (um jogo de celular) ficam de fora, pela imagem ou, quando não têm
+  imagem, pela edição (série `tcgp` do TCGdex). Só o catálogo guarda carta sem imagem: a busca pela API,
+  que vale enquanto não há catálogo, e a dos outros jogos continuam descartando.
 - O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
   estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
 - Uma execução por vez: o job pega um `pg_try_advisory_lock`; se não conseguir, registra no log e sai.
@@ -38,6 +45,25 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
   refaz tudo (é upsert, então rodar de novo não duplica nada).
 - Para ver quando foi a última carga:
   `SELECT * FROM card_catalog;` (o `synced_at` e quantas cartas cada idioma tem).
+
+### A busca local responde mais que a API (de propósito)
+
+Com o catálogo completo, `GET /cards/search?game=pokemon` não chama o TCGdex e em três casos devolve **mais** que
+a busca pela API devolvia. É melhoria decidida, e cada caso está fixado por um e2e
+(`tests/e2e/test_card_no_picture_e2e.py`) para ninguém "consertar" de volta:
+
+1. **Português acima de 60.** A API lia só as 60 primeiras cartas da lista em `pt` e completava com o inglês;
+   o catálogo ordena todas as cartas em `pt`. Com 70 cartas que casam, a melhor da ordenação (que a API
+   deixava em inglês) vem com o nome em português.
+2. **A linha em português de uma carta que casa só pelo nome em inglês.** "dark" acha o Sino Sombrio
+   (*Dark Bell*): a API procurava "dark" nos nomes em português, não achava, e devolvia a linha em inglês; o
+   catálogo devolve a linha em português, que guarda o nome em inglês ao lado.
+3. **Termo sem acento.** O TCGdex trata "pokémon" e "pokemon" como nomes diferentes (a API devolvia 0 para
+   "pokemon" e para "flabebe"); o catálogo compara sem acento e sem diferenciar maiúsculas, como já fazia com
+   as buscas guardadas. "flabebe" acha 11 cartas e "pokemon" acha 60.
+
+O resultado nunca traz menos que o da API para os mesmos termos, só mais; a ordem e os campos seguem a mesma
+regra (quem começa com o termo primeiro, depois o nome em inglês, cortado em 60).
 
 ### Em produção
 
