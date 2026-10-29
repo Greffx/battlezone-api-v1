@@ -301,6 +301,22 @@ class TestCardImagesService(TestCase):
         self.cards_repo.get_many.assert_called_once_with(CardGame.YUGIOH, ["1", "2", "3"])
         self.assertEqual([card.image_url for card in decklist.cards], ["", "", "", API_URL])
 
+    def test_a_card_that_has_a_picture_keeps_it_even_when_the_same_card_is_blank_elsewhere(self):
+        """The same card in the main deck (with its picture) and in the side (blank): only the
+        blank one takes the catalog's"""
+        self.cards_repo.get_many.return_value = {
+            "1": _card("1", image_url="https://images.ygoprodeck.com/new/1.jpg")
+        }
+
+        result = self.sut.localize_cards(
+            CardGame.YUGIOH, [_deck_card("1"), _deck_card("1", "")]
+        )
+
+        self.assertEqual(
+            [card.image_url for card in result],
+            [API_URL, "https://images.ygoprodeck.com/new/1.jpg"],
+        )
+
     def test_a_list_with_every_picture_asks_the_database_nothing(self):
         """No query, no connection opened for a read that has nothing to fill"""
         self.sut.localize(CardGame.YUGIOH, Decklist(registration_id=50, cards=[_deck_card("1")]))

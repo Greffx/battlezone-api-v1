@@ -709,12 +709,15 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
             update={"regulation_mark": mark}
         )
 
-    def _imported(self, searched: list, stored: dict, catalog: bool = True) -> str:
+    def _imported(self, searched: list, stored: dict, catalog=True) -> str:
         """The id taken, the search answering `searched` and the database `stored` by language
-        (it respects the limit it is asked for, as the query does)."""
+        (it respects the limit it is asked for, as the query does). `catalog` is True for both
+        languages synced, False for none, or the card_catalog rows themselves."""
         repo = MagicMock()
         repo.get_catalog.return_value = (
-            {"pt": datetime_utils.now(), "en": datetime_utils.now()} if catalog else {}
+            catalog
+            if isinstance(catalog, dict)
+            else {"pt": datetime_utils.now(), "en": datetime_utils.now()} if catalog else {}
         )
         repo.list_by_name.side_effect = lambda game, term, lang, limit=None: stored.get(lang, [])[
             :limit
@@ -784,6 +787,17 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         self.assertEqual(taken, "a-00")
         self.repo.list_by_name.assert_not_called()
         self.repo.get_catalog.assert_called_once()
+
+    def test_a_catalog_with_only_one_language_is_not_complete_so_nothing_is_read_again(self):
+        """Pokémon is searched in Portuguese and English: an English row alone is no catalog"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
+
+        taken = self._imported(
+            searched, {"en": [self._card("z", "J")]}, catalog={"en": datetime_utils.now()}
+        )
+
+        self.assertEqual(taken, "a-00")
+        self.repo.list_by_name.assert_not_called()
 
     def test_a_search_that_is_not_full_is_not_read_again(self):
         """59 cards hold every print: no second query"""
