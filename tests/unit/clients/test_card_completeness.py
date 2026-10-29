@@ -165,6 +165,28 @@ class TestTcgdexCompleteness(TestCase):
 
                 self.assertEqual(_complete(cards), expected)
 
+    @patch("infrastructure.clients.tcgdex_client._SESSION.post")
+    @patch("infrastructure.clients.tcgdex_client._SESSION.get")
+    def test_pocket_cards_do_not_count_toward_the_60(self, mock_get, mock_post):
+        """60 cards and 5 of Pocket: the Pocket ones are no card of this game, so
+        nothing of the 60 was cut"""
+        briefs = [
+            {"id": f"x-{index}", "name": f"Pikachu {index}",
+             "image": "https://assets.tcgdex.net/pt/x"}
+            for index in range(TRANSLATED_LIMIT)
+        ] + [
+            {"id": f"A1-{index}", "name": f"Pikachu {index}",
+             "image": "https://assets.tcgdex.net/pt/tcgp/A1"}
+            for index in range(5)
+        ]
+        mock_get.return_value = _response(200, briefs)
+        mock_post.return_value = _response(200, {"data": {}})
+
+        cards = TcgdexClient().search("pikachu", lang="pt")
+
+        self.assertEqual(len(cards), TRANSLATED_LIMIT)
+        self.assertTrue(_complete(cards))
+
     @patch("infrastructure.clients.tcgdex_client._SESSION.get")
     def test_portuguese_with_no_card_is_complete(self, mock_get):
         """Nothing found is the whole answer"""

@@ -66,6 +66,7 @@ class TestIterCatalogEn(TestCase):
         self.assertIn('filters: { name: "" }', query)
         self.assertIn("id name image category set { name }", query)
         self.assertIn('sort: { field: "id", order: "ASC" }', query)
+        self.assertTrue(query.rstrip().endswith("}"))
         self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
         self.assertEqual(mock_post.call_args.args[0], "https://api.tcgdex.net/v2/graphql")
 
@@ -180,7 +181,7 @@ class TestGetCatalogPt(TestCase):
         """A 404 would otherwise be a synchronization of zero cards"""
         mock_get.return_value = _response(404)
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "no Portuguese catalog"):
             TcgdexClient().get_catalog_pt({})
 
     @patch(f"{SEND}.get")

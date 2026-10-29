@@ -146,6 +146,7 @@ class TestCardCatalogService(TestCase):
 
     def test_fifteen_days_or_more_in_any_language_is_due(self, unused_now):
         """Exactly 15 days is due, in either language"""
+        self.assertEqual(CATALOG_MAX_AGE, timedelta(days=15))
         recent = NOW - timedelta(days=1)
         old = NOW - CATALOG_MAX_AGE
         for synced in ({"en": old, "pt": recent}, {"en": recent, "pt": old}):

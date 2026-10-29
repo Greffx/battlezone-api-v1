@@ -2,6 +2,10 @@
 @module: test_sync_pokemon_catalog
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -62,6 +66,22 @@ class TestSyncPokemonCatalogJob(TestCase):
 
         self.assertIn("boom", logs.output[0])
         mock_connect.return_value.close.assert_called_once()
+
+    def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused):
+        """As cron runs it: the file path, from any folder, finding the packages of
+        src by itself (--help stops before the database)"""
+        root = Path(__file__).resolve().parents[3]
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+
+        done = subprocess.run(
+            [sys.executable, str(root / "src/jobs/sync_pokemon_catalog.py"), "--help"],
+            cwd=root.parent, env=env, capture_output=True, text=True, timeout=60, check=False,
+        )
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--force", done.stdout)
+        self.assertIn("Synchronize the Pok", done.stdout)
+        self.assertIn("synchronize even if the last one is recent", done.stdout)
 
     def test_no_connection_is_nothing_to_close(
         self, mock_connect, mock_service, unused_repository, unused_log
