@@ -717,3 +717,87 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
             sut.import_list(CardGame.MAGIC, "1 Forest")
 
         repo.list_by_name.assert_not_called()
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestPagesOfTheSearch(TestCase):
+    """"Show more": the pages 0, 60 and 120 are slices of one list"""
+
+    @staticmethod
+    def _cards(game: CardGame, count: int, lang: str = "en", prefix: str = "x") -> list:
+        """`count` cards whose names rank in the order of the number."""
+        return [
+            _game_card(game, f"{prefix}-{i:03}", f"Pika {i:03}", lang) for i in range(count)
+        ]
+
+    def test_the_catalog_pages_together_are_the_whole_list_with_no_card_twice(self, unused_now):
+        """Portuguese 100 and English 100 (40 of them twins of the Portuguese): 160 cards;
+        each page asks each language for offset + 60 and the slice is cut after the join"""
+        portuguese = [
+            card.model_copy(update={"name": f"Pika PT {i:03}", "name_en": card.name})
+            for i, card in enumerate(self._cards(CardGame.POKEMON, 100, "pt", "p"))
+        ]
+        twins = [
+            card.model_copy(update={"api_id": portuguese[i].api_id})
+            for i, card in enumerate(self._cards(CardGame.POKEMON, 40))
+        ]
+        english = [*twins, *self._cards(CardGame.POKEMON, 100, "en", "e")[40:]]
+        repo = MagicMock()
+        repo.get_catalog.return_value = {"pt": NOW, "en": NOW}
+        everything = {"pt": portuguese, "en": english}
+        repo.list_by_name.side_effect = lambda game, term, lang, limit=None: (
+            sorted(everything[lang], key=lambda card: card.rank("pika"))[:limit]
+        )
+        sut = CardsService(repo=repo, clients={})
+
+        pages = [sut.search(CardGame.POKEMON, "pika", offset=offset) for offset in (0, 60, 120, 180)]
+
+        self.assertEqual([len(page) for page in pages], [60, 60, 40, 0])
+        ids = [card.api_id for page in pages for card in page]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(ids), 160)
+        self.assertEqual(
+            [call.kwargs["limit"] for call in repo.list_by_name.call_args_list[:2]], [60, 60]
+        )
+        self.assertEqual(
+            [call.kwargs["limit"] for call in repo.list_by_name.call_args_list[2:4]], [120, 120]
+        )
+        # The page 0 is what the search of always answered.
+        self.assertEqual(pages[0], sut.search(CardGame.POKEMON, "pika"))
+        # A card in both languages is the Portuguese one, wherever its page is.
+        twin_ids = {card.api_id for card in twins}
+        self.assertEqual(
+            {card.lang for page in pages for card in page if card.api_id in twin_ids}, {"pt"}
+        )
+
+    def test_the_pages_of_a_game_by_api_ask_the_api_once(self, unused_now):
+        """Lorcana: the page 0 calls Lorcast and stores 150 cards; the pages 60 and 120
+        answer from the database, so together they are the 150, once each"""
+        store = samples._MemoryCards()  # pylint: disable=protected-access
+        client = _client(CardList(self._cards(CardGame.LORCANA, 150), complete=True))
+        sut = CardsService(repo=store, clients={CardGame.LORCANA: client})
+
+        pages = [sut.search(CardGame.LORCANA, "pika", offset=offset) for offset in (0, 60, 120)]
+
+        self.assertEqual(client.search.call_count, 1)
+        self.assertEqual([len(page) for page in pages], [60, 60, 30])
+        ids = [card.api_id for page in pages for card in page]
+        self.assertEqual(len(set(ids)), 150)
+        self.assertEqual(ids, sorted(ids))
+
+    def test_a_next_page_never_calls_the_api_even_for_a_term_never_searched(self, unused_now):
+        """Nothing stored: an empty page, not a call to the API"""
+        client = _client()
+        sut = CardsService(repo=samples._MemoryCards(), clients={CardGame.LORCANA: client})  # pylint: disable=protected-access
+
+        self.assertEqual(sut.search(CardGame.LORCANA, "pika", offset=60), [])
+        client.search.assert_not_called()
+
+    def test_a_page_past_the_end_is_empty_and_not_an_outage(self, unused_now):
+        """The failure of an API only counts when nothing was found at the first page"""
+        store = samples._MemoryCards()  # pylint: disable=protected-access
+        client = _client(CardList(self._cards(CardGame.LORCANA, 10), complete=True))
+        sut = CardsService(repo=store, clients={CardGame.LORCANA: client})
+        sut.search(CardGame.LORCANA, "pika")
+
+        self.assertEqual(sut.search(CardGame.LORCANA, "pika", offset=60), [])

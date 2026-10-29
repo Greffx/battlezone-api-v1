@@ -202,7 +202,7 @@ class CardsService:
             CardGame.RIFTBOUND: RiftcodexClient(),
         }
 
-    def search(self, game: CardGame, query: str) -> list[Card]:
+    def search(self, game: CardGame, query: str, offset: int = 0) -> list[Card]:
         """Search the cards of a game by name
 
         In Portuguese and in English where the game has Portuguese, joined
@@ -217,9 +217,19 @@ class CardsService:
         shorter one the API answered in full in the last 30 days (see
         `CONTAINS_SEARCH`); the API answers the rest.
 
+        The answer is a page of 60 of that list, from `offset` on ("show more" asks
+        for 60, 120...). With the catalog, each language is read up to `offset + 60`
+        and the slice is cut after the join. For the other games the first page goes
+        to the API as ever, and the next ones answer from the database, with what the
+        term stored: where the API cut its answer (Scryfall pages at 175, the
+        Portuguese list of TCGdex stops at 60) "show more" shows only what came, and
+        the order of a page 0 straight from the API can differ a little from the order
+        of the database, which also holds the cards of other searches.
+
         Args:
             game (CardGame): game of the tournament
             query (str): term as the player typed it
+            offset (int): cards of the answer to skip, a multiple of 60 in practice
         Returns:
             list[Card]: up to 60 cards
         Raises:
@@ -232,13 +242,16 @@ class CardsService:
         langs = LANGUAGES.get(game, ENGLISH_ONLY)
         moment = datetime_utils.now()
 
-        # On the catalog (Pokémon: the same card is the same api_id) the first 60 of
-        # each language are all that can reach the answer. The other lists are not
+        # On the catalog (Pokémon: the same card is the same api_id) the first offset + 60 of
+        # each language are all that can reach the page asked for. The other lists are not
         # cut before the join: Magic joins by English name, so one card is many rows.
         limit = None
 
         if self._has_catalog(game, langs, moment):
-            searched, stored, limit = {}, set(langs), SEARCH_LIMIT
+            searched, stored, limit = {}, set(langs), offset + SEARCH_LIMIT
+        elif offset:
+            # A next page never calls the API: the first one stored what it answered.
+            searched, stored = {}, set(langs)
         else:
             searched = {lang: self._repo.get_searched_at(game, key, lang) for lang in langs}
             fresh = {
@@ -295,7 +308,7 @@ class CardsService:
         if failure and not found:
             raise failure
 
-        return found[:SEARCH_LIMIT]
+        return found[offset : offset + SEARCH_LIMIT]
 
     def _has_catalog(self, game: CardGame, langs: tuple, moment: datetime) -> bool:
         """Whether the whole catalog of the game is in the database, in every

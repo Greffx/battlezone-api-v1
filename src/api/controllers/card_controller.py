@@ -30,12 +30,13 @@ def search_cards(search: Annotated[CardSearchRequest, Query()]) -> list[CardResp
     """Search the cards of a game by name, for the deck builder
 
     A term searched in the last 30 days answers from the database; a new one
-    goes to the API of the game and is stored.
+    goes to the API of the game and is stored. The answer is a page of 60 cards:
+    `offset` (0 to 600) skips the cards of the pages before, for "show more".
 
     Args:
-        search (CardSearchRequest): game and term, 3 to 60 characters
+        search (CardSearchRequest): game, term (3 to 60 characters) and offset
     Returns:
-        list[CardResponse]: up to 60 cards
+        list[CardResponse]: up to 60 cards, the ones from the `offset`th on
     Raises:
         BadGatewayException: 502 `card_api_unavailable` when the API of the
             game failed and nothing is stored for the term
@@ -44,7 +45,7 @@ def search_cards(search: Annotated[CardSearchRequest, Query()]) -> list[CardResp
 
     return [
         card_mapper.to_response(card)
-        for card in service.search(game=search.game, query=search.q)
+        for card in service.search(game=search.game, query=search.q, offset=search.offset)
     ]
 
 

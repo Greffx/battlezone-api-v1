@@ -68,7 +68,37 @@ class TestCardController(ApiTestCase):
                 }
             ],
         )
-        service.search.assert_called_once_with(game=CardGame.MAGIC, query="Shock")
+        service.search.assert_called_once_with(game=CardGame.MAGIC, query="Shock", offset=0)
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_search_cards_takes_the_offset_of_the_page(self, mock_service_cls):
+        """0 to 600 is accepted and reaches the service; the answer is still the list"""
+        service = service_mock(mock_service_cls, search=[CARD])
+
+        for offset in (0, 60, 120, 600):
+            with self.subTest(offset=offset):
+                response = self.client.get(
+                    "/cards/search", params={"game": "magic", "q": "shock", "offset": offset}
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(response.json()), 1)
+                self.assertEqual(service.search.call_args.kwargs["offset"], offset)
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_search_cards_refuses_an_offset_out_of_range(self, mock_service_cls):
+        """Under 0, over 600 or not a number is a 422 and no search"""
+        service = service_mock(mock_service_cls, search=[])
+
+        for offset in (-1, 601, 6000, "abc", "1.5"):
+            with self.subTest(offset=offset):
+                response = self.client.get(
+                    "/cards/search", params={"game": "magic", "q": "shock", "offset": offset}
+                )
+
+                self.assertEqual(response.status_code, 422)
+
+        service.search.assert_not_called()
 
     @patch("api.controllers.card_controller.CardsService")
     def test_search_cards_refuses_a_bad_query(self, mock_service_cls):

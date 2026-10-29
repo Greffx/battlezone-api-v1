@@ -4,7 +4,7 @@
 
 from typing import Annotated
 
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
@@ -19,6 +19,8 @@ class CardSearchRequest(ApiModel):
 
     game: CardGame
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=60)]
+    # How many cards of the answer to skip: a page is 60, so "show more" asks for 60, 120...
+    offset: int = Field(default=0, ge=0, le=600)
 
 
 class CardImportRequest(ApiModel):

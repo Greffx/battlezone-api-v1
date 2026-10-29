@@ -972,3 +972,90 @@ class TestTermReuseE2E(_CatalogCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(api.call_count, 3)
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with changeSet 050 applied")
+class TestShowMoreE2E(_CatalogCase):
+    """GET /cards/search?offset=...: the pages of "show more" (BP-61, Emenda 4)"""
+
+    def _page(self, game: str, term: str, offset: int):
+        """One page of the search as the seeded player."""
+        return self.client.get(
+            "/cards/search", params={"game": game, "q": term, "offset": offset},
+            headers=self.player,
+        )
+
+    def test_a_game_by_api_asks_for_the_first_page_only(self):
+        """130 cards from Lorcast: the page 0 calls it once and stores them; the pages 60
+        and 120 answer from the database with no call; together the 130, once each, in the
+        order of the first page"""
+        cards = tuple((f"bp61-l-{i:03}", f"bp61 Dragon {i:03}") for i in range(130))
+
+        with patch(LORCAST_GET, return_value=_lorcast(*cards)) as api:
+            first = self._page("lorcana", "bp61 dragon", 0)
+            self.assertEqual(api.call_count, 1)
+
+        with patch(LORCAST_GET, side_effect=AssertionError("Lorcast was called")):
+            second = self._page("lorcana", "bp61 dragon", 60)
+            third = self._page("lorcana", "bp61 dragon", 120)
+            beyond = self._page("lorcana", "bp61 dragon", 180)
+
+        for response in (first, second, third, beyond):
+            self.assertEqual(response.status_code, 200, response.text)
+
+        ids = [card["apiId"] for page in (first, second, third) for card in page.json()]
+        self.assertEqual([len(page.json()) for page in (first, second, third)], [60, 60, 10])
+        self.assertEqual(beyond.json(), [])
+        self.assertEqual(ids, [cid for cid, _ in cards])
+
+    def test_the_offset_out_of_range_is_a_422(self):
+        """Over 600 or under 0, with the real validation and no search"""
+        for offset in (601, -1):
+            with self.subTest(offset=offset):
+                self.assertEqual(self._page("lorcana", "bp61 dragon", offset).status_code, 422)
+
+        self.assertEqual(self._page("lorcana", "bp61 dragon", 600).status_code, 200)
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with changeSet 050 applied")
+class TestShowMoreOnTheCatalogE2E(TestCase):
+    """"pikachu" in the catalog the job loaded: every page by the database alone"""
+
+    def setUp(self):
+        self.addCleanup(gc.collect)
+        self.client = TestClient(app)
+        self.player = auth_header(PLAYER_EMAIL)
+        rows = _run("SELECT lang FROM card_catalog WHERE game = 'pokemon'", fetch=True)
+
+        if {row["lang"] for row in rows} != {"en", "pt"}:
+            self.skipTest("the Pokémon catalog is not loaded in this database")
+
+    def test_the_pages_of_pikachu_are_every_card_once_with_no_call_to_tcgdex(self):
+        """Offsets 0, 60, 120 and 180: pages of 60 and the rest, each card of the catalog
+        whose name holds the term exactly once, nothing past the end"""
+        expected = _count(
+            "SELECT count(DISTINCT api_id) AS total FROM card WHERE game = 'pokemon' "
+            "AND (lower(name) LIKE '%%pikachu%%' "
+            "OR lower(coalesce(name_en, '')) LIKE '%%pikachu%%')"
+        )
+        pages = []
+
+        with patch(f"{TCGDEX}.post", side_effect=AssertionError("TCGdex was called")), patch(
+            f"{TCGDEX}.get", side_effect=AssertionError("TCGdex was called")
+        ):
+            for offset in (0, 60, 120, 180, 240, 600):
+                response = self.client.get(
+                    "/cards/search",
+                    params={"game": "pokemon", "q": "pikachu", "offset": offset},
+                    headers=self.player,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                pages.append(response.json())
+
+        print("bp61 pikachu:", expected, [len(page) for page in pages])
+        ids = [card["apiId"] for page in pages for card in page]
+        self.assertGreater(expected, 180)
+        self.assertEqual([len(page) for page in pages[:3]], [60, 60, 60])
+        self.assertEqual(len(ids), expected)
+        self.assertEqual(len(set(ids)), expected)
+        self.assertEqual(pages[-1], [])
