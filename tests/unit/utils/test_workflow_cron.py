@@ -89,15 +89,18 @@ class TestCatalogCronStep(TestCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = self._lines()
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].startswith(MARK))
-        self.assertTrue(lines[1].startswith("17 4 * * * "))
-        self.assertTrue(lines[1].endswith(MARK))
-        self.assertIn("sync_pokemon_catalog.py", lines[1])
-        # The same venv and the same .env as the API, and a log of its own.
-        self.assertIn("&& set -a && . ./.env && set +a && ", lines[1])
-        self.assertIn("/venv/bin/python src/jobs/sync_pokemon_catalog.py", lines[1])
-        self.assertIn("/logs/catalog.log 2>&1", lines[1])
+        app = (self.dir / "app").as_posix()
+        # The whole of both lines: nothing may be added to the command (a `--force` would
+        # download the catalog every night), and the same venv and .env as the API are used.
+        self.assertEqual(
+            lines,
+            [
+                f"{MARK}: o job sai na hora se a última carga tem menos de 15 dias",
+                f"17 4 * * * cd {app} && set -a && . ./.env && set +a && "
+                f"{app}/venv/bin/python src/jobs/sync_pokemon_catalog.py "
+                f">> {app}/logs/catalog.log 2>&1 {MARK}",
+            ],
+        )
         self.assertTrue((self.dir / "app/logs").is_dir())
 
     def test_a_second_run_with_only_our_lines_in_the_crontab_installs_the_same(self):
