@@ -1,0 +1,649 @@
+"""
+@module e2e.test_card_catalog_e2e
+
+End-to-end of BP-61 against the real database: the Pokémon catalog job, the
+search answered by it, the term without accent and the longer term answered by
+a shorter one.
+
+No test reaches a card API. TCGdex is a fake behind the `requests` session of
+the real client (a few collections, the GraphQL and the REST lists), and the
+others are patched to a canned answer or to fail, where the route must not call
+them.
+
+Everything it writes starts with `bp61-` and is deleted by that literal prefix,
+listed before it goes. The `card_catalog` rows of the database are put aside
+and given back. Skips when there is no Postgres or no changeSet 050.
+"""
+
+import gc
+import re
+import unittest
+from datetime import timedelta
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+import requests
+from fastapi.testclient import TestClient
+
+from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
+from application.services.card_catalog_service import CardCatalogService
+from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
+from infrastructure.repositories.cards_repository import CardsRepository
+from jobs import sync_pokemon_catalog
+from main import app
+from utils import datetime_utils
+from utils.sql_db_utils import DbUtils
+
+from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
+
+PREFIX = "bp61-"
+
+
+def _has_changeset_050() -> bool:
+    """Whether card_search has the column of changeSet 050."""
+    if not (table_exists("card_search") and table_exists("card_catalog")):
+        return False
+
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT 1 AS found FROM information_schema.columns "
+                "WHERE table_name = 'card_search' AND column_name = 'complete'"
+            )
+
+            return cur.fetchone() is not None
+    finally:
+        connection.close()
+
+
+HAS_CATALOG = _has_changeset_050()
+
+TCGDEX = "infrastructure.clients.tcgdex_client._SESSION"
+LORCAST_GET = "infrastructure.clients.lorcast_client.requests.get"
+RIFTCODEX_GET = "infrastructure.clients.riftcodex_client.requests.get"
+SCRYFALL_GET = "infrastructure.clients.scryfall_client.requests.get"
+
+EN_CARDS = [
+    {"id": "bp61-s1-1", "name": "bp61-Pikachu", "category": "Pokemon",
+     "image": "https://assets.tcgdex.net/en/bp61/s1/1", "set": {"name": "bp61 First"}},
+    {"id": "bp61-s1-2", "name": "Wild bp61-Pikachu", "category": "Pokemon",
+     "image": "https://assets.tcgdex.net/en/bp61/s1/2", "set": {"name": "bp61 First"}},
+    {"id": "bp61-s1-3", "name": "bp61-Pikachu V", "category": "Pokemon",
+     "image": "https://assets.tcgdex.net/en/bp61/s1/3", "set": {"name": "bp61 First"}},
+    {"id": "bp61-s1-4", "name": "bp61-Raichu", "category": "Pokemon",
+     "image": "https://assets.tcgdex.net/en/bp61/s1/4", "set": {"name": "bp61 First"}},
+    {"id": "bp61-s2-1", "name": "bp61-Pikachu Pocket", "category": "Pokemon",
+     "image": "https://assets.tcgdex.net/en/tcgp/bp61/1", "set": {"name": "bp61 Pocket"}},
+    {"id": "bp61-s2-2", "name": "bp61-Pikachu Blank", "category": "Pokemon",
+     "image": None, "set": {"name": "bp61 Second"}},
+]
+PT_CARDS = [
+    {"id": "bp61-s1-1", "localId": "1", "name": "bp61-Pikachu PT",
+     "image": "https://assets.tcgdex.net/pt/bp61/s1/1"},
+    {"id": "bp61-s1-3", "localId": "3", "name": "bp61-Pikachu V PT"},
+    {"id": "bp61-s2-1", "localId": "1", "name": "bp61-Pikachu Pocket PT",
+     "image": "https://assets.tcgdex.net/pt/tcgp/bp61/1"},
+]
+
+
+def _json(body, status: int = 200) -> MagicMock:
+    """A requests response."""
+    response = MagicMock()
+    response.status_code = status
+    response.json.return_value = body
+    response.raise_for_status.return_value = None
+
+    return response
+
+
+class FakeTcgdex:
+    """The TCGdex of a few collections, as the real client talks to it.
+
+    It answers the three GraphQL queries of the client (the search by name, the
+    English twins by id and a page of the catalog) and the REST list of
+    Portuguese, and counts the requests. `on_request` runs before each one, to
+    look at the database in the middle of the HTTP.
+    """
+
+    def __init__(self, on_request=None, fail_in_portuguese: bool = False):
+        self.requests = []
+        self.on_request = on_request
+        self.fail_in_portuguese = fail_in_portuguese
+
+    def post(self, url, json=None, **_):  # pylint: disable=redefined-outer-name
+        """The GraphQL endpoint."""
+        self._record("POST", url)
+        variables = (json or {}).get("variables") or {}
+        query = json["query"]
+
+        if "page" in variables:
+            ordered = sorted(EN_CARDS, key=lambda card: card["id"])
+            start = (variables["page"] - 1) * variables["size"]
+
+            return _json({"data": {"cards": ordered[start : start + variables["size"]]}})
+
+        if "name" in variables:
+            term = variables["name"].lower()
+
+            return _json({"data": {"cards": [c for c in EN_CARDS if term in c["name"].lower()]}})
+
+        ids = re.findall(r'c(\d+): card\(id: "([^"]+)"\)', query)
+        by_id = {card["id"]: card for card in EN_CARDS}
+
+        return _json({"data": {f"c{index}": by_id.get(card_id) for index, card_id in ids}})
+
+    def get(self, url, params=None, **_):
+        """The REST lists."""
+        self._record("GET", url)
+
+        if self.fail_in_portuguese:
+            raise requests.ConnectionError("TCGdex went away")
+
+        if not url.endswith("/pt/cards"):
+            raise AssertionError(f"unexpected {url}")
+
+        term = ((params or {}).get("name") or "").lower()
+
+        return _json([card for card in PT_CARDS if term in card["name"].lower()])
+
+    def _record(self, method: str, url: str) -> None:
+        """Count the request and let the test look at the database."""
+        self.requests.append((method, url))
+
+        if self.on_request:
+            self.on_request()
+
+    def installed(self):
+        """Patches that route the real client's session here."""
+        return (
+            patch(f"{TCGDEX}.post", side_effect=self.post),
+            patch(f"{TCGDEX}.get", side_effect=self.get),
+        )
+
+
+def _run(sql: str, params: dict = None, *, fetch: bool = False):
+    """One statement on a connection of its own, committed."""
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(sql, params or {})
+            rows = cur.fetchall() if fetch else None
+        connection.commit()
+
+        return rows
+    finally:
+        connection.close()
+
+
+def _purge() -> None:
+    """Delete what the tests wrote, by the literal prefix, listing it first."""
+    for table, column in (("card", "api_id"), ("card_search", "term")):
+        rows = _run(
+            f"SELECT game, {column} AS key, count(*) AS total FROM {table} "
+            f"WHERE left({column}, 5) = %(prefix)s GROUP BY game, {column} ORDER BY 1, 2",
+            {"prefix": PREFIX},
+            fetch=True,
+        )
+        listed = [(row["game"], row["key"], row["total"]) for row in rows]
+        print(f"bp61 cleanup, {table}: {listed}")
+        _run(f"DELETE FROM {table} WHERE left({column}, 5) = %(prefix)s", {"prefix": PREFIX})
+
+
+def _count(sql: str, params: dict = None) -> int:
+    """A COUNT(*) AS total query."""
+    return _run(sql, params, fetch=True)[0]["total"]
+
+
+def _backend_state(pid: int) -> str:
+    """What pg_stat_activity says of a backend."""
+    rows = _run(
+        "SELECT state FROM pg_stat_activity WHERE pid = %(pid)s", {"pid": pid}, fetch=True
+    )
+
+    return rows[0]["state"] if rows else "gone"
+
+
+class _CatalogCase(TestCase):
+    """The setup every test of the module shares: no catalog, no leftovers."""
+
+    def setUp(self):
+        self.addCleanup(gc.collect)
+        self.client = TestClient(app)
+        self.player = auth_header(PLAYER_EMAIL)
+        _purge()
+        self.addCleanup(_purge)
+        self._put_the_catalog_aside()
+
+    def _put_the_catalog_aside(self) -> None:
+        """Take the catalog rows of Pokémon out, and give them back at the end."""
+        saved = _run("SELECT * FROM card_catalog WHERE game = 'pokemon'", fetch=True)
+        print("bp61 catalog put aside:", [(row["lang"], row["cards"]) for row in saved])
+        _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
+
+        def give_back():
+            _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
+            for row in saved:
+                _run(
+                    "INSERT INTO card_catalog (game, lang, synced_at, cards) "
+                    "VALUES (%(game)s, %(lang)s, %(synced_at)s, %(cards)s)",
+                    row,
+                )
+
+        self.addCleanup(give_back)
+
+    def _search(self, game: str, term: str):
+        """GET /cards/search as the seeded player."""
+        return self.client.get(
+            "/cards/search", params={"game": game, "q": term}, headers=self.player
+        )
+
+    def _sync(self, fake: FakeTcgdex, *, force: bool = True) -> CatalogSyncOutcome:
+        """Run the job once on its own connection, which it closes."""
+        connection = DbUtils.connect()
+        post, get = fake.installed()
+
+        try:
+            with post, get:
+                return CardCatalogService(
+                    repo=CardsRepository(connection), client=TcgdexClient()
+                ).sync(force=force)
+        finally:
+            connection.close()
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with changeSet 050 applied")
+class TestCatalogJobE2E(_CatalogCase):
+    """CardCatalogService against Postgres"""
+
+    def _stored(self, lang: str) -> list:
+        """The bp61 Pokémon cards of a language, by id."""
+        return _run(
+            "SELECT api_id, name, name_en, image_url, type, set_name FROM card "
+            "WHERE game = 'pokemon' AND lang = %(lang)s AND left(api_id, 5) = %(prefix)s "
+            "ORDER BY api_id",
+            {"lang": lang, "prefix": PREFIX},
+            fetch=True,
+        )
+
+    def _catalog(self) -> dict:
+        """The card_catalog rows of Pokémon: cards by language."""
+        return {
+            row["lang"]: row["cards"]
+            for row in _run(
+                "SELECT lang, cards FROM card_catalog WHERE game = 'pokemon'", fetch=True
+            )
+        }
+
+    def test_it_writes_both_tables_and_is_idempotent(self):
+        """Two runs: the same cards, no duplicate, the same counts. The Pocket card
+        and the card with no picture stay out; the Portuguese one is completed from
+        the English"""
+        fake = FakeTcgdex()
+
+        self.assertEqual(self._sync(fake), CatalogSyncOutcome.SYNCED)
+        first = (self._stored("en"), self._stored("pt"), self._catalog())
+        self.assertEqual(self._sync(fake), CatalogSyncOutcome.SYNCED)
+        second = (self._stored("en"), self._stored("pt"), self._catalog())
+
+        self.assertEqual(first, second)
+        english, portuguese, catalog = first
+        self.assertEqual(
+            [c["api_id"] for c in english], ["bp61-s1-1", "bp61-s1-2", "bp61-s1-3", "bp61-s1-4"]
+        )
+        self.assertEqual([c["api_id"] for c in portuguese], ["bp61-s1-1", "bp61-s1-3"])
+        self.assertEqual(
+            portuguese[0],
+            {
+                "api_id": "bp61-s1-1",
+                "name": "bp61-Pikachu PT",
+                "name_en": "bp61-Pikachu",
+                "image_url": "https://assets.tcgdex.net/pt/bp61/s1/1/low.webp",
+                "type": "Pokemon",
+                "set_name": "bp61 First",
+            },
+        )
+        # No Portuguese picture: the English one fills it in.
+        self.assertEqual(
+            portuguese[1]["image_url"], "https://assets.tcgdex.net/en/bp61/s1/3/low.webp"
+        )
+        # The cards each sync stored, the same after two runs.
+        self.assertEqual(catalog, {"en": 4, "pt": 2})
+
+    def test_the_run_uses_few_requests(self):
+        """One GraphQL page for English and one REST list for Portuguese"""
+        fake = FakeTcgdex()
+
+        self._sync(fake)
+
+        self.assertEqual(
+            fake.requests,
+            [("POST", "https://api.tcgdex.net/v2/graphql"),
+             ("GET", "https://api.tcgdex.net/v2/pt/cards")],
+        )
+        self.assertLess(len(EN_CARDS), CATALOG_PAGE)
+
+    def test_no_connection_is_left_idle_in_transaction(self):
+        """In the middle of every HTTP call and after the run, the connection of
+        the job is idle and not in a transaction"""
+        connection = DbUtils.connect()
+        with connection.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid() AS pid")
+            pid = cur.fetchone()["pid"]
+        connection.commit()
+        states = []
+        fake = FakeTcgdex(on_request=lambda: states.append(_backend_state(pid)))
+        post, get = fake.installed()
+
+        try:
+            with post, get:
+                CardCatalogService(
+                    repo=CardsRepository(connection), client=TcgdexClient()
+                ).sync(force=True)
+
+            states.append(_backend_state(pid))
+        finally:
+            connection.close()
+
+        self.assertEqual(states, ["idle", "idle", "idle"])
+
+    def test_a_second_run_at_the_same_time_leaves_without_doing_anything(self):
+        """While one connection holds the lock the other run leaves at once: no
+        request, no card, no catalog row"""
+        holder = CardsRepository(DbUtils.connect())
+        self.assertTrue(holder.try_lock_catalog())
+        fake = FakeTcgdex()
+
+        try:
+            outcome = self._sync(fake)
+        finally:
+            holder.unlock_catalog()
+            holder._conn.close()  # pylint: disable=protected-access
+
+        self.assertEqual(outcome, CatalogSyncOutcome.BUSY)
+        self.assertEqual(fake.requests, [])
+        self.assertEqual(self._stored("en"), [])
+        self.assertEqual(self._catalog(), {})
+        # Released: the next run goes through.
+        self.assertEqual(self._sync(FakeTcgdex()), CatalogSyncOutcome.SYNCED)
+
+    def test_a_failure_halfway_keeps_what_was_written_and_is_not_complete(self):
+        """English stored and recorded, Portuguese down: the catalog has no
+        Portuguese row, so it is not complete; the next run does all of it again"""
+        with self.assertRaises(requests.ConnectionError):
+            self._sync(FakeTcgdex(fail_in_portuguese=True))
+
+        self.assertEqual(len(self._stored("en")), 4)
+        self.assertEqual(set(self._catalog()), {"en"})
+        self.assertEqual(self._stored("pt"), [])
+
+        self.assertEqual(self._sync(FakeTcgdex()), CatalogSyncOutcome.SYNCED)
+        self.assertEqual(set(self._catalog()), {"en", "pt"})
+        self.assertEqual(len(self._stored("pt")), 2)
+
+    def test_the_15_days_and_the_force(self):
+        """A catalog of 14 days is left alone, one of 15 is downloaded again, and
+        --force downloads a recent one"""
+        self._sync(FakeTcgdex())
+        fake = FakeTcgdex()
+
+        for age, force, outcome in (
+            (timedelta(days=15, minutes=-1), False, CatalogSyncOutcome.UP_TO_DATE),
+            (timedelta(days=15), False, CatalogSyncOutcome.SYNCED),
+            (timedelta(days=1), False, CatalogSyncOutcome.UP_TO_DATE),
+            (timedelta(days=1), True, CatalogSyncOutcome.SYNCED),
+        ):
+            with self.subTest(age=age, force=force):
+                # The Portuguese row has the age; the English one is a day old.
+                for lang, synced in (("pt", age), ("en", timedelta(days=1))):
+                    _run(
+                        "UPDATE card_catalog SET synced_at = %(at)s "
+                        "WHERE game = 'pokemon' AND lang = %(lang)s",
+                        {"at": datetime_utils.now() - synced, "lang": lang},
+                    )
+                fake.requests.clear()
+
+                self.assertEqual(self._sync(fake, force=force), outcome)
+                self.assertEqual(bool(fake.requests), outcome == CatalogSyncOutcome.SYNCED)
+
+    def test_the_command_line_runs_it_and_a_busy_run_exits_quietly(self):
+        """main() on its own connection: 0 when it synchronized, 0 again when
+        another run holds the lock, and nothing is written then"""
+        fake = FakeTcgdex()
+        post, get = fake.installed()
+        # The job sets up the logging of a process of its own: not in the test run.
+        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+
+        with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "INFO"):
+            self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+
+        self.assertEqual(set(self._catalog()), {"en", "pt"})
+        _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
+        holder = CardsRepository(DbUtils.connect())
+        self.assertTrue(holder.try_lock_catalog())
+        fake.requests.clear()
+
+        try:
+            with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "INFO"):
+                self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+        finally:
+            holder.unlock_catalog()
+            holder._conn.close()  # pylint: disable=protected-access
+
+        self.assertEqual(fake.requests, [])
+        self.assertEqual(self._catalog(), {})
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with changeSet 050 applied")
+class TestPokemonSearchE2E(_CatalogCase):
+    """GET /cards/search?game=pokemon, from the API and from the catalog"""
+
+    def test_the_catalog_answers_what_the_api_answered_without_a_request(self):
+        """The same cards in the same order with the same fields; the second time
+        TCGdex is not called, and card_search is not written"""
+        api = FakeTcgdex()
+        post, get = api.installed()
+
+        with post, get:
+            from_api = self._search("pokemon", "bp61-pika")
+
+        self.assertEqual(from_api.status_code, 200, from_api.text)
+        self.assertTrue(api.requests)
+        self.assertEqual(
+            _count("SELECT count(*) AS total FROM card_search WHERE left(term, 5) = 'bp61-' "
+                   "AND game = 'pokemon'"),
+            2,
+        )
+        _run("DELETE FROM card_search WHERE left(term, 5) = 'bp61-'")
+        self._sync(FakeTcgdex())
+
+        with patch(f"{TCGDEX}.post", side_effect=AssertionError("TCGdex was called")), patch(
+            f"{TCGDEX}.get", side_effect=AssertionError("TCGdex was called")
+        ):
+            from_catalog = self._search("pokemon", "BP61-PIKA ")
+
+        self.assertEqual(from_catalog.status_code, 200, from_catalog.text)
+        self.assertEqual(from_catalog.json(), from_api.json())
+        self.assertEqual(
+            [card["name"] for card in from_catalog.json()],
+            ["bp61-Pikachu PT", "bp61-Pikachu V PT", "Wild bp61-Pikachu"],
+        )
+        self.assertEqual(
+            _count("SELECT count(*) AS total FROM card_search WHERE left(term, 5) = 'bp61-' "
+                   "AND game = 'pokemon'"),
+            0,
+        )
+
+    def test_the_import_of_a_name_does_not_call_the_api_either(self):
+        """POST /cards/import finds the Portuguese name in the catalog"""
+        self._sync(FakeTcgdex())
+
+        with patch(f"{TCGDEX}.post", side_effect=AssertionError("TCGdex was called")), patch(
+            f"{TCGDEX}.get", side_effect=AssertionError("TCGdex was called")
+        ):
+            response = self.client.post(
+                "/cards/import",
+                json={"game": "pokemon", "text": "3 bp61-Pikachu PT"},
+                headers=self.player,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [(c["apiId"], c["qty"]) for c in response.json()["cards"]], [("bp61-s1-1", 3)]
+        )
+
+    def test_without_a_catalog_the_api_is_called_as_before(self):
+        """A catalog in one language only is no catalog"""
+        self._sync(FakeTcgdex())
+        _run("DELETE FROM card_catalog WHERE game = 'pokemon' AND lang = 'pt'")
+        api = FakeTcgdex()
+        post, get = api.installed()
+
+        with post, get:
+            response = self._search("pokemon", "bp61-pika")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(api.requests), 3)
+
+    def test_a_catalog_of_40_days_still_answers_and_warns(self):
+        """The job is not running, but the database is the last truth"""
+        self._sync(FakeTcgdex())
+        _run(
+            "UPDATE card_catalog SET synced_at = %(at)s WHERE game = 'pokemon'",
+            {"at": datetime_utils.now() - timedelta(days=40)},
+        )
+
+        with patch(f"{TCGDEX}.post", side_effect=AssertionError("TCGdex was called")), patch(
+            f"{TCGDEX}.get", side_effect=AssertionError("TCGdex was called")
+        ), self.assertLogs("application.services.cards_service", "WARNING") as logs:
+            response = self._search("pokemon", "bp61-pika")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()), 3)
+        self.assertIn("last synchronized", logs.output[0])
+
+
+def _lorcast(*cards: tuple) -> MagicMock:
+    """A Lorcast answer with (id, name) cards."""
+    return _json(
+        {
+            "results": [
+                {
+                    "id": api_id,
+                    "name": name,
+                    "version": None,
+                    "type": ["Character"],
+                    "set": {"name": "bp61 set"},
+                    "image_uris": {"digital": {"small": f"https://cards.lorcast.io/{api_id}.avif"}},
+                }
+                for api_id, name in cards
+            ]
+        }
+    )
+
+
+def _scryfall(has_more: bool, *cards: tuple) -> MagicMock:
+    """A Scryfall answer with (id, name) cards."""
+    return _json(
+        {
+            "has_more": has_more,
+            "data": [
+                {
+                    "id": api_id,
+                    "name": name,
+                    "type_line": "Instant",
+                    "set_name": "bp61 set",
+                    "image_uris": {"normal": f"https://cards.scryfall.io/{api_id}.jpg"},
+                }
+                for api_id, name in cards
+            ],
+        }
+    )
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with changeSet 050 applied")
+class TestTermReuseE2E(_CatalogCase):
+    """Item 2 and 3: the term without accent, and the longer term"""
+
+    def test_the_plain_term_after_the_accented_one_does_not_call_the_api(self):
+        """Lorcana: bp61-relâmpago then bp61-relampago. The API is asked what was
+        typed; one row, without the accent"""
+        with patch(LORCAST_GET, return_value=_lorcast(("bp61-l-1", "bp61-Relâmpago"))) as api:
+            first = self._search("lorcana", "bp61-relâmpago")
+            second = self._search("lorcana", "bp61-relampago")
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(api.call_args.kwargs["params"], {"q": "bp61-relâmpago"})
+        self.assertEqual(
+            [r["term"] for r in _run(
+                "SELECT term FROM card_search WHERE game = 'lorcana' AND left(term, 5) = 'bp61-'",
+                fetch=True,
+            )],
+            ["bp61-relampago"],
+        )
+
+    def test_a_game_that_keeps_the_accent_asks_twice(self):
+        """Riftbound: two terms, two calls, two rows"""
+        with patch(RIFTCODEX_GET, return_value=_json({"items": []})) as api:
+            self._search("riftbound", "bp61-jínx")
+            self._search("riftbound", "bp61-jinx")
+
+        self.assertEqual(api.call_count, 2)
+        self.assertEqual(
+            _count("SELECT count(*) AS total FROM card_search WHERE game = 'riftbound' "
+                   "AND left(term, 5) = 'bp61-'"),
+            2,
+        )
+
+    def test_the_longer_term_after_a_complete_one_does_not_call_the_api(self):
+        """Lorcana answers everything at once: bp61-drag complete, then bp61-dragap
+        comes from the database with the cards that hold it, and writes no row"""
+        cards = (("bp61-l-1", "bp61-Dragaporte"), ("bp61-l-2", "bp61-Dragon Fire"))
+        with patch(LORCAST_GET, return_value=_lorcast(*cards)) as api:
+            self._search("lorcana", "bp61-drag")
+            api.reset_mock()
+
+            response = self._search("lorcana", "bp61-dragap")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([c["name"] for c in response.json()], ["bp61-Dragaporte"])
+        api.assert_not_called()
+        self.assertEqual(
+            [r["complete"] for r in _run(
+                "SELECT term, complete FROM card_search WHERE game = 'lorcana' "
+                "AND left(term, 5) = 'bp61-' ORDER BY term",
+                fetch=True,
+            )],
+            [True],
+        )
+
+    def test_the_longer_term_after_a_cut_one_calls_the_api(self):
+        """Magic, where Scryfall says there is another page: bp61-drag is not complete"""
+        cut = _scryfall(True, ("bp61-m-1", "bp61-Dragaporte"))
+
+        with patch(SCRYFALL_GET, return_value=cut) as api:
+            self._search("magic", "bp61-drag")
+            api.reset_mock()
+
+            self._search("magic", "bp61-dragap")
+
+        self.assertGreaterEqual(api.call_count, 1)
+        self.assertEqual(
+            {r["complete"] for r in _run(
+                "SELECT complete FROM card_search WHERE game = 'magic' AND left(term, 5) = 'bp61-'",
+                fetch=True,
+            )},
+            {False},
+        )
+
+    def test_a_game_with_the_reuse_off_calls_the_api(self):
+        """Riftbound, whatever the first search was"""
+        with patch(RIFTCODEX_GET, return_value=_json({"items": []})) as api:
+            self._search("riftbound", "bp61-drag")
+            self._search("riftbound", "bp61-dragap")
+
+        self.assertEqual(api.call_count, 2)
