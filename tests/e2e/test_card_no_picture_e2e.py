@@ -77,10 +77,12 @@ class TestCardsWithNoPictureE2E(catalog._CatalogCase):  # pylint: disable=protec
             return self.client.request(*request, **kwargs)
 
     def test_the_local_search_finds_the_card_with_no_picture(self):
-        """"grey felt hat" finds Pikachu with Grey Felt Hat, by the English name, with an
-        empty imageUrl; the Pocket card with no picture is not in the catalog at all"""
+        """"grey felt hat bp61" finds Pikachu with Grey Felt Hat bp61, by the English name,
+        with an empty imageUrl; the Pocket card with no picture is not in the catalog at
+        all. (The suffix keeps the real svp-085, which the catalog holds once the job ran,
+        out of the answer.)"""
         response = self._local(
-            "GET", "/cards/search", params={"game": "pokemon", "q": "grey felt hat"},
+            "GET", "/cards/search", params={"game": "pokemon", "q": "grey felt hat bp61"},
             headers=self.player,
         )
 
