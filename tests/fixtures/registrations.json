@@ -40,6 +40,7 @@
     "player_coins": 7,
     "tournament_name": "Cup do Bairro",
     "tournament_game": "yugioh",
+    "tournament_card_format": "yugioh_advanced",
     "tournament_category": "cup",
     "tournament_entry_fee": 4000,
     "tournament_requires_decklist": true,

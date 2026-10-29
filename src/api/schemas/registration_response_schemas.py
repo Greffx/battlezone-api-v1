@@ -83,6 +83,7 @@ class RegistrationTournamentResponse(ApiModel):
     id: int
     name: str
     game: str
+    card_format: str
     category: str
     entry_fee: int
     # Platform share on top of the entry fee, in cents, and the sum the player

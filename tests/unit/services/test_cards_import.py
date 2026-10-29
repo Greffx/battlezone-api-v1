@@ -22,7 +22,9 @@ EXTRA = DecklistSection.EXTRA
 SIDE = DecklistSection.SIDE
 
 
-def _card(api_id: str, name: str, name_en: str = None, game=CardGame.YUGIOH) -> Card:
+def _card(
+    api_id: str, name: str, name_en: str = None, game=CardGame.YUGIOH, card_type: str = "Monster"
+) -> Card:
     """A card as the search answers it."""
     return Card(
         game=game,
@@ -30,7 +32,7 @@ def _card(api_id: str, name: str, name_en: str = None, game=CardGame.YUGIOH) -> 
         name=name,
         name_en=name_en,
         image_url=f"https://images.ygoprodeck.com/{api_id}.jpg",
-        type="Monster",
+        type=card_type,
         set_name="LOB",
     )
 
@@ -449,7 +451,14 @@ class TestCardsImportLimits(TestCase):
         self.search.side_effect = lambda game, term: [_card(term, term, game=game)]
 
     def _refused(self, game: CardGame, text: str) -> dict:
-        """The details of the 422 the list is refused with."""
+        """The details of the 422 the list is refused with, `over` apart: the
+        section, limit and count of the first section over."""
+        details = self._refused_with_over(game, text)
+
+        return {key: value for key, value in details.items() if key != "over"}
+
+    def _refused_with_over(self, game: CardGame, text: str) -> dict:
+        """The whole details of the 422 the list is refused with."""
         with self.assertRaises(UnprocessableException) as ctx:
             self.sut.import_list(game, text)
 
@@ -466,7 +475,7 @@ class TestCardsImportLimits(TestCase):
             (CardGame.YUGIOH, "main", 60),
             (CardGame.YUGIOH, "extra", 15),
             (CardGame.YUGIOH, "side", 15),
-            (CardGame.ONE_PIECE, "main", 51),
+            (CardGame.ONE_PIECE, "main", 50),
             (CardGame.MAGIC, "side", 15),
             (CardGame.RIFTBOUND, "side", 8),
         ):
@@ -571,3 +580,224 @@ class TestCardsImportLimits(TestCase):
         self.assertEqual(
             str(ctx.exception), "The list has 17 cards in extra; a yugioh deck takes at most 15."
         )
+
+    def test_every_section_over_is_named_in_over_and_the_first_one_stays_apart(self):
+        """Main 61 and Extra 16 are both in `over`, in the order of the game;
+        the first keeps section, limit and count at the top; the sentence says both"""
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.YUGIOH, "61 Kuriboh\nExtra\n16 Mago Negro")
+
+        self.assertEqual(
+            ctx.exception.details,
+            {
+                "section": "main",
+                "limit": 60,
+                "count": 61,
+                "over": [
+                    {"section": "main", "limit": 60, "count": 61},
+                    {"section": "extra", "limit": 15, "count": 16},
+                ],
+            },
+        )
+        self.assertEqual(
+            str(ctx.exception),
+            "The list has 61 cards in main; a yugioh deck takes at most 60. "
+            "It also has 16 cards in extra (at most 15).",
+        )
+
+    def test_three_sections_over_are_all_listed(self):
+        """Main, Extra and Side over: three entries"""
+        details = self._refused_with_over(
+            CardGame.YUGIOH, "61 Kuriboh\nExtra\n16 Mago Negro\nSide\n16 Dragao"
+        )
+
+        self.assertEqual([entry["section"] for entry in details["over"]], ["main", "extra", "side"])
+
+    def test_one_section_over_is_a_list_of_one(self):
+        """A single section over still carries `over`, with that one"""
+        details = self._refused_with_over(CardGame.POKEMON, "61 Kuriboh")
+
+        self.assertEqual(details["over"], [{"section": "main", "limit": 60, "count": 61}])
+
+
+class TestCardsImportLeader(TestCase):
+    """CardsService.import_list on One Piece: the Leader is set apart from the Main"""
+
+    def setUp(self):
+        self.printings = MagicMock()
+        self.printings.find.return_value = None
+        self.sut = CardsService(repo=MagicMock(), clients={}, printings=self.printings)
+        patcher = patch.object(CardsService, "search")
+        self.search = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.search.side_effect = lambda game, term: [
+            _card(
+                term,
+                term,
+                game=game,
+                card_type="Leader" if term.startswith("Leader") else "Character",
+            )
+        ]
+
+    def test_the_leader_does_not_count_in_the_fifty_of_the_main(self):
+        """Leader and 50 pass; Leader and 51 do not, and say 51"""
+        ok = self.sut.import_list(CardGame.ONE_PIECE, "1 Leader A\n50 Nami")
+
+        self.assertEqual(sum(card.qty for card in ok.cards), 51)
+
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.ONE_PIECE, "1 Leader A\n51 Nami")
+
+        self.assertEqual(
+            ctx.exception.details,
+            {
+                "section": "main",
+                "limit": 50,
+                "count": 51,
+                "over": [{"section": "main", "limit": 50, "count": 51}],
+            },
+        )
+
+    def test_fifty_two_without_a_leader_is_refused(self):
+        """52 copies and no Leader: refused with 52, as the Main is 50"""
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.ONE_PIECE, "52 Nami")
+
+        self.assertEqual(ctx.exception.details["count"], 52)
+
+    def test_two_leaders_are_refused_as_the_leader_section(self):
+        """Two Leaders, of two cards or two copies of one: section leader, limit 1"""
+        for text in ("1 Leader A\n1 Leader B", "2 Leader A"):
+            with self.subTest(text=text), self.assertRaises(UnprocessableException) as ctx:
+                self.sut.import_list(CardGame.ONE_PIECE, text)
+
+            self.assertEqual(ctx.exception.reason, "import_over_limit")
+            self.assertEqual(
+                ctx.exception.details,
+                {
+                    "section": "leader",
+                    "limit": 1,
+                    "count": 2,
+                    "over": [{"section": "leader", "limit": 1, "count": 2}],
+                },
+            )
+
+    def test_a_main_over_and_two_leaders_are_both_listed(self):
+        """Main 51 and 2 Leaders: two entries, the Main first"""
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.ONE_PIECE, "2 Leader A\n51 Nami")
+
+        self.assertEqual(
+            [entry["section"] for entry in ctx.exception.details["over"]], ["main", "leader"]
+        )
+
+    def test_a_leader_type_of_another_game_is_a_card_like_any_other(self):
+        """Only One Piece sets the Leader apart"""
+        result = self.sut.import_list(CardGame.POKEMON, "2 Leader A")
+
+        self.assertEqual(result.cards[0].qty, 2)
+
+
+class TestCardsImportOnePieceCodes(TestCase):
+    """CardsService.import_list on One Piece: a line with a code takes that printing"""
+
+    def setUp(self):
+        self.printings = MagicMock()
+        self.printings.find.side_effect = lambda game, printing: {
+            "OP01-001": _card("OP01-001", "Roronoa Zoro", game=game, card_type="Leader"),
+            "OP01-016": _card("OP01-016", "Nami", game=game, card_type="Character"),
+        }.get(printing.code)
+        self.sut = CardsService(repo=MagicMock(), clients={}, printings=self.printings)
+        patcher = patch.object(CardsService, "search")
+        self.search = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.search.return_value = []
+
+    def test_an_optcgsim_list_with_a_leader_enters_whole(self):
+        """1xOP01-001 (the Leader) and 4xOP01-016: two cards, copies kept, the code
+        not searched by name"""
+        result = self.sut.import_list(CardGame.ONE_PIECE, "1xOP01-001\n4xOP01-016")
+
+        self.assertEqual(
+            [(card.api_id, card.name, card.qty) for card in result.cards],
+            [("OP01-001", "Roronoa Zoro", 1), ("OP01-016", "Nami", 4)],
+        )
+        self.assertEqual(result.not_found, [])
+        self.search.assert_not_called()
+
+    def test_the_leader_and_fifty_pass_and_fifty_two_does_not(self):
+        """The case of the user: Leader and 50 enter; Leader and 51 is over the Main"""
+        ok = self.sut.import_list(CardGame.ONE_PIECE, "1xOP01-001\n50xOP01-016")
+
+        self.assertEqual(sum(card.qty for card in ok.cards), 51)
+
+        with self.assertRaises(UnprocessableException) as ctx:
+            self.sut.import_list(CardGame.ONE_PIECE, "1xOP01-001\n51xOP01-016")
+
+        self.assertEqual(ctx.exception.details["count"], 51)
+        self.assertEqual(ctx.exception.details["limit"], 50)
+
+    def test_a_name_and_a_code_takes_the_code(self):
+        """A name and a code, 4 Nami OP01-016, is looked up as the printing OP01-016"""
+        result = self.sut.import_list(CardGame.ONE_PIECE, "4 Nami OP01-016")
+
+        self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("OP01-016", 4)])
+        self.printings.find.assert_called_once_with(
+            CardGame.ONE_PIECE, Printing(name="Nami", code="OP01-016", number="")
+        )
+
+    def test_a_code_found_by_nobody_goes_to_not_found(self):
+        """No printing and no name to search: the line is not found"""
+        result = self.sut.import_list(CardGame.ONE_PIECE, "2xOP99-999")
+
+        self.assertEqual(
+            [(line.line, line.name, line.qty) for line in result.not_found], [(1, "OP99-999", 2)]
+        )
+        self.search.assert_not_called()
+
+    def test_a_line_that_is_only_a_code_is_never_searched_by_name(self):
+        """B6: a made-up code costs one printing lookup, not three lists by name"""
+        self.sut.import_list(
+            CardGame.ONE_PIECE, "\n".join(f"1xOP{n:02d}-{n:03d}" for n in range(50, 60))
+        )
+
+        self.search.assert_not_called()
+        self.assertEqual(self.printings.find.call_count, 10)
+
+    def test_a_name_with_a_missing_code_searches_the_name_alone(self):
+        """Nami OP99-999 asks for Nami; the whole line is not a card name"""
+        self.sut.import_list(CardGame.ONE_PIECE, "2 Nami OP99-999")
+
+        self.assertEqual([call.args[1] for call in self.search.call_args_list], ["Nami"])
+
+    def test_other_games_still_search_the_whole_name(self):
+        """The whole name is the last try for a line without a One Piece code"""
+        self.sut.import_list(CardGame.POKEMON, "2 OP99-999")
+
+        self.assertEqual([call.args[1] for call in self.search.call_args_list], ["OP99-999"])
+
+    def test_a_code_found_by_nobody_falls_back_to_its_name(self):
+        """Nami OP99-999: the printing fails, the name Nami is searched"""
+        self.search.side_effect = lambda game, term: (
+            [_card("OP01-016", "Nami", game=game)] if term == "Nami" else []
+        )
+
+        result = self.sut.import_list(CardGame.ONE_PIECE, "2 Nami OP99-999")
+
+        self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("OP01-016", 2)])
+
+    def test_the_same_code_twice_is_looked_up_once_and_added(self):
+        """4xOP01-016 and 1xOP01-016: 5 copies, one lookup"""
+        result = self.sut.import_list(CardGame.ONE_PIECE, "4xOP01-016\n1xOP01-016")
+
+        self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("OP01-016", 5)])
+        self.printings.find.assert_called_once()
+
+    def test_other_games_do_not_read_a_code(self):
+        """A Pokémon list asks the printing of its own kind, never a One Piece code"""
+        self.printings.find.side_effect = None
+        self.printings.find.return_value = None
+
+        self.sut.import_list(CardGame.POKEMON, "4 OP01-016")
+
+        self.printings.find.assert_not_called()

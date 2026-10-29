@@ -4,6 +4,7 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,14 +16,18 @@ from infrastructure.db.queries.player_queries import (
     GET_PLAYER_POSITION,
     RANKED_PLAYERS,
 )
+from infrastructure.db.queries.decklist_queries import DELETE_DECKLIST_BY_REGISTRATION
 from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     COUNT_OCCUPIED_SEATS,
+    GET_REGISTRATION_BY_ID,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
+    LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LOCK_REGISTRATION,
+    REACTIVATE_REGISTRATION,
 )
 from infrastructure.db.queries.shared_fragments import (
     ACTIVE_REGISTRATION_STATUSES,
@@ -428,6 +433,105 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertEqual(params["status"], "awaiting_payment")
         self.assertEqual(params["held_until"], held_until)
 
+    def test_reactivate_deletes_the_decklist_in_the_same_transaction(self):
+        """D1: the registration starts its list over, so the list it had goes, cards and
+        send, between the revival and the read, with one commit"""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        self.sut.reactivate(
+            registration_id=50, status=RegistrationStatus.REQUIRES_DECKLIST, registered_at=NOW
+        )
+
+        self.assertEqual(
+            [call.args[0] for call in self._cursor_mock.execute.call_args_list],
+            [REACTIVATE_REGISTRATION, DELETE_DECKLIST_BY_REGISTRATION, GET_REGISTRATION_BY_ID],
+        )
+        self.assertEqual(
+            self._cursor_mock.execute.call_args_list[1].args[1], {"registration_id": 50}
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_deletion_touches_only_the_list_of_that_registration(self):
+        """One table, one registration: no other list, no other table"""
+        self.assertTrue(DELETE_DECKLIST_BY_REGISTRATION.strip().startswith("DELETE FROM decklist"))
+        self.assertIn(
+            "WHERE registration_id = %(registration_id)s", DELETE_DECKLIST_BY_REGISTRATION
+        )
+        self.assertEqual(
+            " ".join(DELETE_DECKLIST_BY_REGISTRATION.split()),
+            "DELETE FROM decklist WHERE registration_id = %(registration_id)s",
+        )
+        self.assertNotIn("saved_decklist", DELETE_DECKLIST_BY_REGISTRATION)
+
+    def test_a_failed_deletion_undoes_the_revival(self):
+        """E2: only the DELETE fails, the revival before it was already executed: the
+        whole thing rolls back, nothing commits, and the DELETE was really attempted"""
+        attempted = []
+
+        def fail_on_the_deletion(query, *_):
+            attempted.append(query)
+
+            if query is DELETE_DECKLIST_BY_REGISTRATION:
+                raise Exception("boom")  # pylint: disable=broad-exception-raised
+
+        self._cursor_mock.execute.side_effect = fail_on_the_deletion
+
+        with self.assertRaises(RepositoryException):
+            self.sut.reactivate(
+                registration_id=50, status=RegistrationStatus.REQUIRES_DECKLIST, registered_at=NOW
+            )
+
+        self.assertEqual(attempted, [REACTIVATE_REGISTRATION, DELETE_DECKLIST_BY_REGISTRATION])
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_the_deletion_comes_before_the_commit(self):
+        """E2: the DELETE is part of the transaction the commit closes, not a statement
+        after it"""
+        order = MagicMock()
+        order.attach_mock(self._cursor_mock.execute, "execute")
+        order.attach_mock(self._conn_mock.commit, "commit")
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        self.sut.reactivate(
+            registration_id=50, status=RegistrationStatus.REQUIRES_DECKLIST, registered_at=NOW
+        )
+
+        steps = [
+            call.args[0] if call[0] == "execute" else "commit" for call in order.mock_calls
+        ]
+        self.assertIn(DELETE_DECKLIST_BY_REGISTRATION, steps)
+        self.assertLess(steps.index(DELETE_DECKLIST_BY_REGISTRATION), steps.index("commit"))
+        self.assertEqual(steps[-1], "commit")
+
+    def test_every_status_a_registration_comes_back_into_loses_its_list(self):
+        """E3: it owes the list (requires_decklist, awaiting_payment), waits for a seat
+        (waitlisted) or holds one (held): the list goes whichever of them it is revived into"""
+        for status in (
+            RegistrationStatus.REQUIRES_DECKLIST,
+            RegistrationStatus.WAITLISTED,
+            RegistrationStatus.AWAITING_PAYMENT,
+            RegistrationStatus.HELD,
+        ):
+            with self.subTest(status=status.value):
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.fetchone.return_value = self.registration_row
+
+                self.sut.reactivate(registration_id=50, status=status, registered_at=NOW)
+
+                queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+                self.assertEqual(
+                    queries,
+                    [
+                        REACTIVATE_REGISTRATION,
+                        DELETE_DECKLIST_BY_REGISTRATION,
+                        GET_REGISTRATION_BY_ID,
+                    ],
+                )
+                self.assertEqual(
+                    self._cursor_mock.execute.call_args_list[0].args[1]["status"], status.value
+                )
+
     def test_lock_for_payment_locks_the_tournament_then_the_registration(self):
         """Same order as the start and the claim, and nothing committed: the
         locks have to last until the payment is written"""
@@ -648,6 +752,14 @@ class TestTournamentRegistrationsQuery(TestCase):
             LIST_REGISTRATIONS_BY_TOURNAMENT,
         )
 
+    def test_the_date_of_the_send_is_not_shown_for_a_cancelled_registration(self):
+        """E1: the join to the decklist leaves a cancelled registration out, as the
+        lock of the card format does"""
+        self.assertIn(
+            "ON sent.registration_id = r.id\n            AND r.status <> 'cancelled'",
+            LIST_REGISTRATIONS_BY_TOURNAMENT,
+        )
+
     def test_the_ranking_it_joins_still_ignores_a_cancelled_seat(self):
         """A seat given back pays no points anywhere, and that rule travels
         with the fragment: it cannot be dropped here without being dropped
@@ -766,3 +878,13 @@ class TestBatchCheckInRepository(RepositoryTestCase):
         """Nothing to read, and no query to send"""
         self.assertEqual(self.sut.list_by_ids(tournament_id=30, registration_ids=[]), [])
         self._cursor_mock.execute.assert_not_called()
+
+
+class TestRegistrationQueriesCarryTheFormat(TestCase):
+    """The summary of the tournament in Minhas inscricoes and in the public history"""
+
+    def test_both_lists_select_the_card_format_of_the_tournament(self):
+        """The column the repository reads as tournament_card_format"""
+        for query in (LIST_REGISTRATIONS_BY_PLAYER, LIST_PLAYED_REGISTRATIONS_BY_PLAYER):
+            with self.subTest(query=query[:50]):
+                self.assertIn("t.card_format AS tournament_card_format,", query)

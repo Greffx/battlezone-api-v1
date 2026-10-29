@@ -33,4 +33,5 @@
   <include file="changelogs/026-saved-decklist.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/027-card-set.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/028-company-payment-account.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/029-tournament-card-format.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

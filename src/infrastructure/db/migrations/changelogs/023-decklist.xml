@@ -39,4 +39,27 @@
     </rollback>
   </changeSet>
 
+  <!-- A registration that was cancelled and signed up again kept the list it had
+       sent, with its date: it owed the list again and still carried a "sent"
+       one that nobody checked against the format of the tournament, which the
+       organizer could read and which locked the card format. Reviving a
+       registration now deletes its list. This removes the ones left by the old
+       behaviour: the lists with a send date of the registrations that owe the
+       list (requires_decklist, awaiting_payment, held) or wait for a seat
+       (waitlisted). A sent list is only ever legitimate on a confirmed,
+       checked-in or cancelled registration, so nothing else goes, and the
+       drafts (no send date) stay. Only data: nothing to give back on a
+       rollback, and the player fills the list in again. -->
+  <changeSet id="048-delete-stale-sent-decklists" author="matheus">
+    <delete tableName="decklist">
+      <where>submitted_at IS NOT NULL
+        AND registration_id IN (
+          SELECT id FROM registration
+          WHERE status IN ('requires_decklist', 'awaiting_payment', 'held', 'waitlisted')
+        )</where>
+    </delete>
+
+    <rollback/>
+  </changeSet>
+
 </databaseChangeLog>

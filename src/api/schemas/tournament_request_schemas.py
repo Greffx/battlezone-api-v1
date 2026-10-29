@@ -8,6 +8,7 @@ from typing import Optional
 from pydantic import Field, field_validator, model_validator
 
 from api.schemas.common_schemas import ApiModel
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
@@ -145,6 +146,8 @@ class TournamentRequest(ApiModel):
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
+    # Whether it belongs to the game is a rule of the stored game: see the service.
+    card_format: CardFormat
     rounds: Optional[int] = Field(default=None, gt=0, le=20)
     top_cut: Optional[int] = Field(default=None, gt=0)
     max_players: int = Field(ge=2, le=1024)
@@ -180,6 +183,8 @@ class TournamentUpdateRequest(ApiModel):
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None
+    # Omitted keeps the stored one, or the default of the game when the game changes.
+    card_format: Optional[CardFormat] = None
     # An explicit null clears the rounds; omitting the field keeps them.
     rounds: Optional[int] = Field(default=None, gt=0, le=20)
     top_cut: Optional[int] = Field(default=None, gt=0)

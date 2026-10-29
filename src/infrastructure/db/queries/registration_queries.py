@@ -113,7 +113,9 @@ _PLAYER_POSITION_SOURCE = """
 
 # When the list of each registration was sent, for the "Ver decklist" button
 # of the organizer: a LEFT JOIN, since most registrations have none, and only
-# the date, since the cards are read one registration at a time.
+# the date, since the cards are read one registration at a time. A cancelled
+# registration shows none, the same way it does not lock the card format: the
+# player gave the seat up, and the list is not the organizer's to read.
 _DECKLIST_SENT_COLUMN = """,
 
         sent.submitted_at AS decklist_submitted_at"""
@@ -121,6 +123,7 @@ _DECKLIST_SENT_COLUMN = """,
 _DECKLIST_SENT_SOURCE = """
     LEFT JOIN decklist sent
         ON sent.registration_id = r.id
+            AND r.status <> 'cancelled'
 """
 
 # Oldest first, because the queue is read in the order people joined it.
@@ -155,6 +158,7 @@ _TOURNAMENT_SUMMARY_COLUMNS = """,
 
         t.name AS tournament_name,
         t.game AS tournament_game,
+        t.card_format AS tournament_card_format,
         t.category AS tournament_category,
         t.entry_fee AS tournament_entry_fee,
         t.requires_decklist AS tournament_requires_decklist,

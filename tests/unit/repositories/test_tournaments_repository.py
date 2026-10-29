@@ -2,11 +2,13 @@
 @module: test_tournaments_repository
 """
 
+import re
 from datetime import datetime
 from unittest import TestCase
 
 import pytest
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
@@ -19,17 +21,21 @@ from infrastructure.db.queries.registration_queries import SET_REGISTRATION_AWAR
 from infrastructure.db.queries.store_credit_queries import CREATE_STORE_CREDIT_ENTRY
 from infrastructure.db.queries.tournament_queries import (
     COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH,
+    CREATE_TOURNAMENT,
     CREATE_TOURNAMENT_PRIZE,
     DELETE_TOURNAMENT_PRIZES,
     FINISH_TOURNAMENT,
     GET_TOURNAMENT_BY_ID,
+    HAS_SUBMITTED_DECKLIST,
     LIST_OPEN_TOURNAMENTS,
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
+    LIST_TOURNAMENTS_BY_ORGANIZER,
     LOCK_TOURNAMENT,
     CANCEL_UNPAID_REGISTRATIONS,
     REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
+    UPDATE_TOURNAMENT,
 )
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.exceptions.common_exceptions import RepositoryException
@@ -76,6 +82,74 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(result.company.organizer_id, 7)
         self.assertEqual(result.company.address.city, "Porto Alegre")
 
+    def test_decklist_sent_comes_from_the_row(self):
+        """The read query's EXISTS column becomes the flag; a row without it reads as not sent"""
+        self.assertFalse(self._stored().decklist_sent)
+
+        self._cursor_mock.fetchone.return_value = {**self.tournament_row, "decklist_sent": True}
+
+        self.assertTrue(self.sut.get_by_id(tournament_id=30).decklist_sent)
+
+    def test_every_read_asks_whether_a_decklist_was_sent(self):
+        """The shared columns carry the EXISTS over the decklists of the tournament"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, LIST_TOURNAMENTS_BY_ORGANIZER):
+            with self.subTest(query=query[:60]):
+                self.assertIn(") AS decklist_sent,", query)
+                self.assertIn("sent_d.submitted_at IS NOT NULL", query)
+                self.assertIn("sent_r.tournament_id = t.id", query)
+
+    def test_a_cancelled_registration_does_not_lock_the_format_in_either_question(self):
+        """C3: the column of the reads and the question under the lock count live
+        registrations only, and they say it the same way, or the screen and the
+        PUT would disagree"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, HAS_SUBMITTED_DECKLIST):
+            with self.subTest(query=query[:40]):
+                self.assertEqual(query.count("status <> 'cancelled'"), 1)
+                self.assertLess(
+                    query.index("status <> 'cancelled'"),
+                    query.index("submitted_at IS NOT NULL"),
+                )
+
+    def test_the_lock_comes_before_the_question_and_stays_open(self):
+        """B3: LOCK_TOURNAMENT (the lock of a send), then the question, no commit"""
+        self._cursor_mock.fetchone.return_value = {"sent": True}
+
+        answer = self.sut.lock_and_has_submitted_decklist(30)
+
+        self.assertIs(answer, True)
+        self.assertEqual(
+            [call.args for call in self._cursor_mock.execute.call_args_list],
+            [(LOCK_TOURNAMENT, {"id": 30}), (HAS_SUBMITTED_DECKLIST, {"id": 30})],
+        )
+        self._conn_mock.commit.assert_not_called()
+        self._conn_mock.rollback.assert_not_called()
+
+    def test_the_question_asks_for_a_sent_list_of_any_registration_of_the_tournament(self):
+        """submitted_at filled, registration of the tournament, nothing else"""
+        self.assertIn("r.tournament_id = %(id)s", HAS_SUBMITTED_DECKLIST)
+        self.assertIn("d.submitted_at IS NOT NULL", HAS_SUBMITTED_DECKLIST)
+
+    def test_no_list_sent_answers_false(self):
+        """The EXISTS says no"""
+        self._cursor_mock.fetchone.return_value = {"sent": False}
+
+        self.assertIs(self.sut.lock_and_has_submitted_decklist(30), False)
+
+    def test_a_failed_lock_rolls_back_and_is_a_repository_exception(self):
+        """Nothing is left holding the row"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.lock_and_has_submitted_decklist(30)
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_release_rolls_back(self):
+        """Letting the lock go is a rollback"""
+        self.sut.release()
+
+        self._conn_mock.rollback.assert_called_once()
+
     def test_get_by_id_not_found(self):
         """A missing row answers None"""
         self._cursor_mock.fetchone.return_value = None
@@ -121,6 +195,60 @@ class TestTournamentsRepository(RepositoryTestCase):
         self.assertEqual(params["status"], "open")
         self.assertTrue(params["requires_decklist"])
         self._conn_mock.commit.assert_called_once()
+
+    def test_the_card_format_is_read_from_the_row(self):
+        """The column becomes the enum, whatever the game"""
+        self.assertEqual(self._stored().card_format, CardFormat.YUGIOH_ADVANCED)
+
+        self._cursor_mock.fetchone.return_value = {
+            **self.tournament_row,
+            "game": "pokemon",
+            "card_format": "pokemon_expanded",
+        }
+
+        self.assertEqual(
+            self.sut.get_by_id(tournament_id=30).card_format, CardFormat.POKEMON_EXPANDED
+        )
+
+    def test_create_and_update_write_the_card_format(self):
+        """Both statements carry card_format as the text of the enum, and name the column"""
+        tournament = self._stored().model_copy(
+            update={"game": CardGame.POKEMON, "card_format": CardFormat.POKEMON_EXPANDED}
+        )
+
+        for action, query in (("create", CREATE_TOURNAMENT), ("update", UPDATE_TOURNAMENT)):
+            with self.subTest(action=action):
+                self._cursor_mock.reset_mock()
+                self._cursor_mock.fetchone.side_effect = (
+                    [{"id": 30}, self.tournament_row]
+                    if action == "create"
+                    else [self.tournament_row]
+                )
+
+                getattr(self.sut, action)(tournament=tournament)
+
+                executed = self._cursor_mock.execute.call_args_list[0]
+                self.assertEqual(executed.args[0], query)
+                self.assertEqual(executed.args[1]["card_format"], "pokemon_expanded")
+                self.assertIn("%(card_format)s", query)
+                self.assertIn("card_format", query)
+
+    def test_the_insert_has_one_value_for_each_column(self):
+        """The column list and the VALUES list of CREATE_TOURNAMENT are the same length,
+        and every placeholder is a parameter the repository sends"""
+        columns = CREATE_TOURNAMENT.split("(", 1)[1].split(")", 1)[0].split()
+        values = CREATE_TOURNAMENT.split("VALUES", 1)[1]
+        placeholders = re.findall(r"%\((\w+)\)s", values)
+
+        self.assertEqual(len(columns), len(placeholders))
+        self.assertEqual([column.rstrip(",") for column in columns], placeholders[:-1] + ["status"])
+        self.assertIn("card_format", placeholders)
+
+    def test_every_read_selects_the_card_format(self):
+        """The shared column list is what the listing, the detail and the organizer read"""
+        for query in (GET_TOURNAMENT_BY_ID, LIST_OPEN_TOURNAMENTS, LIST_TOURNAMENTS_BY_ORGANIZER):
+            with self.subTest(query=query[:60]):
+                self.assertIn("t.card_format", query)
 
     def test_list_open_sends_filters_and_page(self):
         """Filters travel as plain values and the page becomes limit and offset"""

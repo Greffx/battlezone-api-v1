@@ -592,10 +592,10 @@ class TestTcgdexClient(TestCase):
 
     @patch("infrastructure.clients.tcgdex_client._SESSION.post")
     def test_search_with_a_graphql_error(self, mock_post):
-        """A GraphQL error answers 200 with no data: the caller sees a failure"""
+        """A GraphQL error answers 200 with no data: the caller sees a ValueError (a 502)"""
         mock_post.return_value = _response(200, {"data": None, "errors": [{"message": "x"}]})
 
-        with self.assertRaises(TypeError):
+        with self.assertRaises(ValueError):
             TcgdexClient().search("pikachu")
 
 

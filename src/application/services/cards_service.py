@@ -18,6 +18,7 @@ from application.domain.models.decklist_import import (
     ImportFormatError,
     ImportLine,
     Printing,
+    optcg_printing_of,
     parse_import,
     printing_of,
 )
@@ -60,6 +61,10 @@ IMPORT_TEXT_TOO_LONG_REASON = "import_text_too_long"
 MAX_IMPORT_ENTRIES = 200
 IMPORT_TOO_MANY_CARDS_REASON = "import_too_many_cards"
 IMPORT_OVER_LIMIT_REASON = "import_over_limit"
+# The Leader of One Piece is set apart from the 50 of its Main, and a deck has one.
+LEADER_TYPE = "Leader"
+LEADER_SECTION = "leader"
+LEADER_LIMIT = 1
 # The term column of the cache holds 60 characters; a longer name is searched
 # by its first 60, which still finds it, since the search is by "contains".
 MAX_TERM_LENGTH = 60
@@ -307,8 +312,9 @@ class CardsService:
                 game has not (reason `section_not_in_game`, details `line` of
                 the first such card and `sections`); more than 200 distinct
                 entries (reason `import_too_many_cards`, details `limit`); more
-                copies found in a section than the game takes (reason
-                `import_over_limit`, details `section`, `limit` and `count`)
+                copies found in a section than the game takes, or more than one
+                Leader (reason `import_over_limit`, details `section`, `limit`
+                and `count` of the first, and `over` with every one)
             BadGatewayException: 502 `card_api_unavailable` when the API of the
                 game failed for a name never searched
         """
@@ -343,9 +349,14 @@ class CardsService:
         positions: dict[tuple, int] = {}
 
         printed: dict[tuple, Optional[Card]] = {}
+        leaders: set[str] = set()
 
         for line in lines:
-            printing = printing_of(line.name)
+            printing = (
+                optcg_printing_of(line.name)
+                if game == CardGame.ONE_PIECE
+                else printing_of(line.name)
+            )
             card = self._find_printed(game, printing, printed) if printing else None
 
             # A line that ends in a printing is an export: the name before the
@@ -354,44 +365,81 @@ class CardsService:
             if not card and printing:
                 card = self._find_named(game, printing.name, found)
 
-            if not card:
+            # A One Piece line with a code is a code, never a card name: the
+            # name search would ask three lists for it and find nothing.
+            if not card and not (game == CardGame.ONE_PIECE and printing):
                 card = self._find_named(game, line.name, found)
 
             if not card:
                 result.not_found.append(line)
                 continue
 
+            if game == CardGame.ONE_PIECE and card.type == LEADER_TYPE:
+                leaders.add(card.api_id)
+
             self._add(result.cards, positions, card, line)
 
-        self._require_within_limits(game, result.cards)
+        self._require_within_limits(game, result.cards, leaders)
 
         return result
 
     @staticmethod
-    def _require_within_limits(game: CardGame, cards: list[DecklistCard]) -> None:
+    def _require_within_limits(
+        game: CardGame, cards: list[DecklistCard], leaders: set[str]
+    ) -> None:
         """Refuse an import with more copies in a section than the game takes.
+
+        Every section over is reported, not only the first. The Leader of One
+        Piece does not count in its Main and has a limit of its own.
 
         Args:
             game (CardGame): game of the deck
             cards (list[DecklistCard]): the cards found; what went to not_found
                 is not in it, so it does not count
+            leaders (set[str]): ids of the found cards that are a Leader
         Raises:
             UnprocessableException: reason `import_over_limit`, details
-                `section`, `limit` and `count` of the first section over
+                `section`, `limit` and `count` of the first section over, and
+                `over` with all of them (`section`, `limit`, `count`); the
+                Leaders are the section `leader`
         """
         rules = DECK_RULES[game]
+        over = []
 
         for section in rules.sections:
             limit = rules.maximum(section)
-            count = sum(card.qty for card in cards if card.section == section)
+            count = sum(
+                card.qty
+                for card in cards
+                if card.section == section and card.api_id not in leaders
+            )
 
             if limit is not None and count > limit:
-                raise UnprocessableException(
-                    f"The list has {count} cards in {section.value}; "
-                    f"a {game.value} deck takes at most {limit}.",
-                    reason=IMPORT_OVER_LIMIT_REASON,
-                    details={"section": section.value, "limit": limit, "count": count},
+                over.append({"section": section.value, "limit": limit, "count": count})
+
+        leader_count = sum(card.qty for card in cards if card.api_id in leaders)
+
+        if leader_count > LEADER_LIMIT:
+            over.append({"section": LEADER_SECTION, "limit": LEADER_LIMIT, "count": leader_count})
+
+        if over:
+            first, *others = over
+            message = (
+                f"The list has {first["count"]} cards in {first["section"]}; "
+                f"a {game.value} deck takes at most {first["limit"]}."
+            )
+
+            for other in others:
+                message += (
+                    f" It also has {other["count"]} cards in {other["section"]} "
+                    f"(at most {other["limit"]})."
                 )
+
+            raise UnprocessableException(
+                message,
+                reason=IMPORT_OVER_LIMIT_REASON,
+                details={**first, "over": over},
+            )
 
     @staticmethod
     def _require_import_sections(game: CardGame, lines: list[ImportLine]) -> None:

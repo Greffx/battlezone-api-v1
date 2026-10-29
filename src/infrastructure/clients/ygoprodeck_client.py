@@ -9,11 +9,13 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
+from application.domain.models.card_legality import YugiohCard
 from infrastructure.clients.card_results import (
     API_ERRORS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
+    chunks,
     to_cards,
 )
 
@@ -24,6 +26,8 @@ logger = logging.getLogger(__name__)
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 MIN_INTERVAL_SECONDS = 0.1
 _PACE = Pace(MIN_INTERVAL_SECONDS)
+# The ids one banlist request carries, to keep the address short.
+BANLIST_BATCH = 50
 
 
 def _get(url: str, **kwargs) -> requests.Response:
@@ -107,6 +111,43 @@ class YgoprodeckClient:
             else card
             for card in cards
         ]
+
+    def get_banlist(self, ids: list[str]) -> dict[str, YugiohCard]:
+        """The English name and the TCG banlist status of cards, by id.
+
+        An id of an alternate artwork answers the same card, under both ids.
+
+        Args:
+            ids (list[str]): card ids (passcodes)
+        Returns:
+            dict[str, YugiohCard]: card by id; an id YGOPRODeck has no card of is missing
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer came in a shape it should not
+        """
+        found = {}
+
+        for batch in chunks(ids, BANLIST_BATCH):
+            response = _get(self._base_url, params={"id": ",".join(batch)}, headers=HEADERS)
+
+            # None of the ids is a card: an answer, not an outage.
+            if response.status_code == HTTPStatus.BAD_REQUEST:
+                continue
+
+            response.raise_for_status()
+
+            for card in response.json()["data"]:
+                yugioh = YugiohCard(
+                    api_id=str(card["id"]),
+                    name=card["name"],
+                    ban_tcg=(card.get("banlist_info") or {}).get("ban_tcg"),
+                )
+                found[yugioh.api_id] = yugioh
+
+                for image in card.get("card_images") or []:
+                    found.setdefault(str(image["id"]), yugioh)
+
+        return found
 
     def _portuguese_names(self, ids: list[str]) -> dict[str, str]:
         """The Portuguese names of these cards, in one call.

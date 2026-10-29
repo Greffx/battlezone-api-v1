@@ -18,6 +18,7 @@ _TOURNAMENT_COLUMNS = """
         t.game,
         t.category,
         t.structure,
+        t.card_format,
         t.rounds,
         t.top_cut,
         t.max_players,
@@ -33,6 +34,18 @@ _TOURNAMENT_COLUMNS = """
 
         seats.occupied_seats,
         queue.waitlisted_count,
+        -- Whether any live registration of the tournament sent its decklist: the
+        -- organizer screen locks the card format on it. A cancelled one does
+        -- not count; if it comes back it owes the list again, checked as it is.
+        EXISTS (
+            SELECT 1
+            FROM registration sent_r
+            JOIN decklist sent_d
+                ON sent_d.registration_id = sent_r.id
+            WHERE sent_r.tournament_id = t.id
+              AND sent_r.status <> 'cancelled'
+              AND sent_d.submitted_at IS NOT NULL
+        ) AS decklist_sent,
 
         c.id AS company_id,
         c.organizer_id AS company_organizer_id,
@@ -136,6 +149,7 @@ CREATE_TOURNAMENT = """
         game,
         category,
         structure,
+        card_format,
         rounds,
         top_cut,
         max_players,
@@ -155,6 +169,7 @@ CREATE_TOURNAMENT = """
         %(game)s,
         %(category)s,
         %(structure)s,
+        %(card_format)s,
         %(rounds)s,
         %(top_cut)s,
         %(max_players)s,
@@ -235,6 +250,7 @@ UPDATE_TOURNAMENT = """
         game = %(game)s,
         category = %(category)s,
         structure = %(structure)s,
+        card_format = %(card_format)s,
         rounds = %(rounds)s,
         top_cut = %(top_cut)s,
         max_players = %(max_players)s,
@@ -359,6 +375,22 @@ LOCK_TOURNAMENT = """
     FROM tournament
     WHERE id = %(id)s
     FOR UPDATE
+"""
+
+# The same question (and the same answer, which is why the two statements change
+# together), asked under LOCK_TOURNAMENT by the edit that changes the card
+# format. The send takes that very lock, so a list cannot be sent between this
+# answer and the write that follows it.
+HAS_SUBMITTED_DECKLIST = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM registration r
+        JOIN decklist d
+            ON d.registration_id = r.id
+        WHERE r.tournament_id = %(id)s
+          AND r.status <> 'cancelled'
+          AND d.submitted_at IS NOT NULL
+    ) AS sent
 """
 
 # The prizes live in their own table because a prize carries either an amount

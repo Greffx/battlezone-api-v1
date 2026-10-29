@@ -19,6 +19,7 @@ from application.domain.models.player_registration import (
 )
 from application.domain.models.registration import Registration
 from infrastructure.db.queries.decklist_queries import (
+    DELETE_DECKLIST_BY_REGISTRATION,
     GET_DECKLIST_BY_REGISTRATION,
     SAVE_DECKLIST,
 )
@@ -470,6 +471,9 @@ class RegistrationsRepository:
     ) -> Registration:
         """Bring a cancelled registration, or a payment that ran out of time, back to life
 
+        Its decklist, if it had one, is deleted in the same transaction, cards
+        and send: the player starts the list over, or takes a saved decklist.
+
         Args:
             registration_id (int): registration id
             status (RegistrationStatus): status the player signs up into
@@ -492,6 +496,8 @@ class RegistrationsRepository:
                         "held_until": held_until,
                     },
                 )
+                # Same transaction: the registration owes its list again, from scratch.
+                cur.execute(DELETE_DECKLIST_BY_REGISTRATION, {"registration_id": registration_id})
                 cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
                 row = cur.fetchone()
                 self._conn.commit()
@@ -893,6 +899,7 @@ class RegistrationsRepository:
                 id=row["tournament_id"],
                 name=row["tournament_name"],
                 game=row["tournament_game"],
+                card_format=row["tournament_card_format"],
                 category=row["tournament_category"],
                 entry_fee=row["tournament_entry_fee"],
                 requires_decklist=row["tournament_requires_decklist"],

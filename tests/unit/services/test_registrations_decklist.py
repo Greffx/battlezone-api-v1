@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
@@ -20,8 +21,10 @@ from application.services.registrations_service import (
     DECKLIST_NOT_SENT_REASON,
     DECKLIST_TOO_SMALL_REASON,
     RegistrationsService,
+    VerifiedList,
 )
 from utils.exceptions.common_exceptions import (
+    BadGatewayException,
     ConflictException,
     NotFoundException,
     UnprocessableException,
@@ -106,6 +109,9 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.get_decklist.return_value = None
         self.repo.save_decklist.side_effect = lambda decklist, status=None: decklist
 
+        self.format_service = MagicMock()
+        self.format_service.verify.side_effect = lambda tournament, cards: cards
+
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -113,6 +119,7 @@ class TestRegistrationsDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=self.notifications_service,
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             payment_accounts_service=MagicMock(),
             mercado_pago_client=MagicMock(),
             card_images_service=_no_stored_pictures(self),
@@ -353,20 +360,25 @@ class TestRegistrationsDecklist(TestCase):
 
         self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [CARD])
 
-    def test_write_locks_before_reading_the_tournament(self, unused_now):
-        """The tournament is read only under the lock a payment takes, so the
-        send cannot run between the start and its refund"""
+    def test_a_send_asks_the_cards_before_the_lock_and_reads_the_tournament_again_under_it(
+        self, unused_now
+    ):
+        """Registration, tournament, minimum, APIs, lock, write: the transaction of
+        the first reads ends before the APIs are asked, and the tournament is
+        read again under the lock a payment takes, so the send cannot run between
+        the start and its refund"""
         order = MagicMock()
         order.attach_mock(self.repo.lock_for_payment, "lock")
         order.attach_mock(self.tournaments_service.require_tournament, "read_tournament")
         order.attach_mock(self.repo.save_decklist, "write")
         order.attach_mock(self.repo.release, "release")
+        order.attach_mock(self.format_service.verify, "verify")
 
         self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
         self.assertEqual(
             [call[0] for call in order.mock_calls],
-            ["lock", "read_tournament", "write", "release"],
+            ["read_tournament", "release", "verify", "lock", "read_tournament", "write", "release"],
         )
         self.assertEqual(
             self.repo.lock_for_payment.call_args.kwargs,
@@ -384,7 +396,7 @@ class TestRegistrationsDecklist(TestCase):
             self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
         self.repo.save_decklist.assert_not_called()
-        self.repo.release.assert_called_once()
+        self.assertEqual(self.repo.release.call_count, 2)
 
     def test_submit_of_a_registration_gone_under_the_lock(self, unused_now):
         """The row vanished between the two reads: 404, and the locks are freed"""
@@ -394,7 +406,7 @@ class TestRegistrationsDecklist(TestCase):
         with self.assertRaises(NotFoundException):
             self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
 
-        self.repo.release.assert_called_once()
+        self.assertEqual(self.repo.release.call_count, 2)
 
     def test_submit_without_a_main_deck_is_refused(self, unused_now):
         """Nothing, or only a side deck, is the far end of a small Main: 409
@@ -410,6 +422,199 @@ class TestRegistrationsDecklist(TestCase):
         self.repo.save_decklist.assert_not_called()
         self.notifications_service.notify.assert_not_called()
         self.assertEqual(self.repo.release.call_count, 2)
+
+    def test_submit_checks_the_format_of_the_list_it_sends(self, unused_now):
+        """After the minimum, the tournament and the list go to the format check"""
+        result = self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.verify.assert_called_once_with(
+            self.tournaments_service.require_tournament.return_value, [CARD]
+        )
+        self.assertEqual(result.cards, [CARD])
+
+    def test_submit_of_the_stored_draft_checks_that_draft(self, unused_now):
+        """No body: the cards that are checked are the ones about to be sent"""
+        self.repo.get_decklist.return_value = Decklist(registration_id=50, cards=[CARD])
+
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(self.format_service.verify.call_args.args[1], [CARD])
+
+    def test_a_list_out_of_format_writes_nothing_and_confirms_nobody(self, unused_now):
+        """The 409 of the check goes up as it is; no save, no notice, locks freed"""
+        self.format_service.verify.side_effect = ConflictException(
+            "outside", reason="decklist_out_of_format", details={"format": "x", "cards": []}
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, "decklist_out_of_format")
+        self.repo.save_decklist.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_the_card_api_being_down_writes_nothing(self, unused_now):
+        """502 card_api_unavailable goes up, the registration stays owing the list"""
+        self.format_service.verify.side_effect = BadGatewayException(
+            "down", reason="card_api_unavailable"
+        )
+
+        with self.assertRaises(BadGatewayException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, "card_api_unavailable")
+        self.repo.save_decklist.assert_not_called()
+        self.repo.lock_for_payment.assert_not_called()
+        self.repo.release.assert_called_once()
+
+    def test_a_send_stores_the_list_as_the_server_knows_it(self, unused_now):
+        """B1: what is written and answered is what the check returned (the name
+        and the picture of the server), never the name and the picture the body
+        carried"""
+        forged = CARD.model_copy(
+            update={"name": "Pot of Greed", "image_url": "https://x.test/f.jpg"}
+        )
+        known = CARD.model_copy(
+            update={"name": "Dragão Branco", "image_url": "https://x.test/k.jpg"}
+        )
+        self.format_service.verify.side_effect = None
+        self.format_service.verify.return_value = [known]
+
+        result = self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[forged])
+
+        written = self.repo.save_decklist.call_args.args[0]
+        self.assertEqual(written.cards, [known])
+        self.assertEqual(self.format_service.verify.call_args.args[1], [forged])
+        self.assertEqual(result.cards, [known])
+
+    def test_a_draft_keeps_what_the_screen_sent(self, unused_now):
+        """A draft is not checked, so it is not rewritten either: that happens on the send"""
+        forged = CARD.model_copy(update={"name": "Anything"})
+
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[forged])
+
+        self.assertEqual(self.repo.save_decklist.call_args.args[0].cards, [forged])
+
+    def test_a_tournament_closed_before_the_check_never_asks_the_apis(self, unused_now):
+        """The refusal of a closed tournament is the same as before and comes before any API"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT, status=TournamentStatus.CANCELLED
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_CLOSED_REASON)
+        self.format_service.verify.assert_not_called()
+        self.repo.lock_for_payment.assert_not_called()
+
+    def test_a_list_already_sent_never_asks_the_apis(self, unused_now):
+        """A registration that is not owing the list: the old refusal, no API"""
+        self._owes_a_list(status=RegistrationStatus.CANCELLED)
+
+        with self.assertRaises(ConflictException):
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.verify.assert_not_called()
+        self.repo.lock_for_payment.assert_not_called()
+
+    def test_a_card_in_a_section_the_game_has_not_never_asks_the_apis(self, unused_now):
+        """422 section_not_in_game comes before the API as it came before the lock"""
+        extra = CARD.model_copy(update={"section": DecklistSection.EXTRA})
+        self._in_game(CardGame.MAGIC)
+
+        with self.assertRaises(UnprocessableException):
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[extra])
+
+        self.format_service.verify.assert_not_called()
+
+    def test_a_tournament_that_closes_while_the_apis_answer_is_still_a_409(self, unused_now):
+        """Open when the cards are asked, closed under the lock: the closing wins
+        (decklist_closed), never a 502 nor an out_of_format, and nothing is written"""
+        open_tournament = _tournament(requires_decklist=True, starts_at=STARTS_AT)
+        closed = _tournament(
+            requires_decklist=True, starts_at=STARTS_AT, status=TournamentStatus.CANCELLED
+        )
+        self.tournaments_service.require_tournament.side_effect = [open_tournament, closed]
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_CLOSED_REASON)
+        self.format_service.verify.assert_called_once()
+        self.repo.save_decklist.assert_not_called()
+
+    def test_the_check_made_before_the_lock_stands_when_nothing_changed(self, unused_now):
+        """The same list under the lock: the APIs are asked once, and what is
+        written is the list as the server knows it, which is not the list sent"""
+        self.format_service.verify.side_effect = lambda tournament, cards: [
+            card.model_copy(update={"name": "server"}) for card in cards
+        ]
+
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.verify.assert_called_once()
+        written = self.repo.save_decklist.call_args.args[0]
+        self.assertEqual([card.name for card in written.cards], ["server"])
+
+    def test_a_draft_changed_between_the_check_and_the_lock_is_checked_again(self, unused_now):
+        """Sending the stored draft while it is saved elsewhere: what is written
+        was checked, so the new one goes through the APIs too"""
+        other = CARD.model_copy(update={"api_id": "2"})
+        self.repo.get_decklist.side_effect = [
+            Decklist(registration_id=50, cards=[CARD]),
+            Decklist(registration_id=50, cards=[other]),
+        ]
+        self.format_service.verify.side_effect = lambda tournament, cards: [
+            card.model_copy(update={"name": "checked"}) for card in cards
+        ]
+
+        self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(
+            [call.args[1] for call in self.format_service.verify.call_args_list],
+            [[CARD], [other]],
+        )
+        written = self.repo.save_decklist.call_args.args[0]
+        self.assertEqual([(card.api_id, card.name) for card in written.cards], [("2", "checked")])
+
+    def test_a_check_holds_only_for_its_list_its_game_and_its_format(self, unused_now):
+        """The check made before the lock is reused only when all three are the same"""
+        tournament = _tournament(requires_decklist=True, starts_at=STARTS_AT)
+        covered = VerifiedList(
+            game=tournament.game,
+            card_format=tournament.card_format,
+            source=[CARD],
+            known=[CARD],
+        )
+
+        self.assertTrue(covered.covers(tournament, [CARD]))
+        self.assertFalse(
+            covered.covers(tournament.model_copy(update={"game": CardGame.MAGIC}), [CARD])
+        )
+        self.assertFalse(
+            covered.covers(
+                tournament.model_copy(update={"card_format": CardFormat.MAGIC_MODERN}), [CARD]
+            )
+        )
+        self.assertFalse(covered.covers(tournament, [CARD, SIDE_CARD]))
+        self.assertFalse(covered.covers(tournament, []))
+
+    def test_a_draft_is_never_checked_against_the_format(self, unused_now):
+        """Saving is not sending: a draft with any card is kept, like a short Main"""
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[CARD])
+
+        self.format_service.verify.assert_not_called()
+
+    def test_a_small_main_is_refused_before_the_cards_are_asked(self, unused_now):
+        """decklist_too_small first: no call to an API for a list that cannot be sent"""
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=[SIDE_CARD])
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_TOO_SMALL_REASON)
+        self.format_service.verify.assert_not_called()
 
     def test_submit_of_an_empty_stored_draft_is_refused(self, unused_now):
         """No body and nothing saved: the list sent would be empty"""
@@ -689,6 +894,9 @@ class TestOrganizerReadsTheDecklist(TestCase):
             registration_id=50, cards=[CARD], submitted_at=EARLIER
         )
 
+        self.format_service = MagicMock()
+        self.format_service.verify.side_effect = lambda tournament, cards: cards
+
         self.sut = RegistrationsService(
             repo=self.repo,
             tournaments_service=self.tournaments_service,
@@ -696,6 +904,7 @@ class TestOrganizerReadsTheDecklist(TestCase):
             organizers_service=MagicMock(),
             notifications_service=MagicMock(),
             resend_client=MagicMock(),
+            decklist_format_service=self.format_service,
             payment_accounts_service=MagicMock(),
             mercado_pago_client=MagicMock(),
             card_images_service=_no_stored_pictures(self),
@@ -750,6 +959,28 @@ class TestOrganizerReadsTheDecklist(TestCase):
                 self.assertIsNone(refusal.exception.reason)
 
         self.repo.get_decklist.assert_not_called()
+
+    def test_a_cancelled_registration_has_no_list_for_the_organizer(self, unused_now):
+        """E1: the list was sent before the player gave the seat up: 404
+        decklist_not_sent, and it is not even read"""
+        self.repo.get_by_id.return_value = _registration(status=RegistrationStatus.CANCELLED)
+        self.repo.get_decklist.return_value = Decklist(
+            registration_id=50, cards=[CARD], submitted_at=EARLIER
+        )
+
+        with self.assertRaises(NotFoundException) as refusal:
+            self._read()
+
+        self.assertEqual(refusal.exception.reason, DECKLIST_NOT_SENT_REASON)
+        self.repo.get_decklist.assert_not_called()
+
+    def test_every_other_status_with_a_sent_list_is_read(self, unused_now):
+        """Only cancelled is hidden: confirmed and checked in show their list"""
+        for status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN):
+            with self.subTest(status=status.value):
+                self.repo.get_by_id.return_value = _registration(status=status)
+
+                self.assertEqual(self._read().cards, [CARD])
 
     def test_a_draft_is_not_read(self, unused_now):
         """A list never sent, or no list at all, is 404 decklist_not_sent"""

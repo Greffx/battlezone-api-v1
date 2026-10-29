@@ -9,6 +9,7 @@ from application.domain.models.card import ACCENTED, PLAIN, Card
 from infrastructure.db.queries.card_queries import (
     GET_CARD,
     GET_CARD_SEARCH,
+    GET_CARDS_BY_API_IDS,
     LIST_CARDS_BY_NAME,
     UPSERT_CARD,
     UPSERT_CARD_SEARCH,
@@ -235,3 +236,60 @@ class TestCardsRepository(RepositoryTestCase):
             self.sut.save_cards(CardGame.POKEMON, [_card("s1")], fetched_at=SEARCHED_AT)
 
         self._conn_mock.rollback.assert_called_once()
+
+
+class TestCardsRepositoryGetMany(RepositoryTestCase):
+    """CardsRepository.get_many: the cards of a list in one read"""
+
+    repository = CardsRepository
+
+    @staticmethod
+    def _row(api_id: str, name: str, lang: str) -> dict:
+        """A row of the card table."""
+        return {
+            "id": 1,
+            "game": "magic",
+            "api_id": api_id,
+            "name": name,
+            "image_url": "https://x.test/a.jpg",
+            "type": "Land",
+            "set_name": "Set",
+            "lang": lang,
+            "name_en": None,
+            "fetched_at": None,
+        }
+
+    def test_the_cards_come_by_id_and_the_portuguese_row_wins(self):
+        """The query orders Portuguese first, so the first row of an id is kept"""
+        self._cursor_mock.fetchall.return_value = [
+            self._row("a", "Floresta", "pt"),
+            self._row("a", "Forest", "en"),
+            self._row("b", "Island", "en"),
+        ]
+
+        found = self.sut.get_many(CardGame.MAGIC, ["a", "b", "c"])
+
+        self.assertEqual(
+            {key: card.name for key, card in found.items()}, {"a": "Floresta", "b": "Island"}
+        )
+        params = self._cursor_mock.execute.call_args.args[1]
+        self.assertEqual(params, {"game": "magic", "api_ids": ["a", "b", "c"]})
+
+    def test_the_query_asks_for_the_ids_of_the_game_with_portuguese_first(self):
+        """ANY(ids) in one game, ordered by id and then Portuguese first"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.sut.get_many(CardGame.MAGIC, ["a"])
+
+        query = self._cursor_mock.execute.call_args.args[0]
+        self.assertIs(query, GET_CARDS_BY_API_IDS)
+        self.assertIn("game = %(game)s", query)
+        self.assertIn("api_id = ANY(%(api_ids)s)", query)
+        self.assertIn("ORDER BY api_id, lang = 'pt' DESC", query)
+
+    def test_a_failed_read_is_a_repository_exception(self):
+        """The error is wrapped"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_many(CardGame.MAGIC, ["a"])

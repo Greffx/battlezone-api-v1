@@ -6,7 +6,8 @@ from unittest import TestCase
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
-from application.domain.models.deck_rules import DECK_RULES
+from application.domain.enums.card_format import CardFormat
+from application.domain.models.deck_rules import CARD_FORMATS, DECK_RULES, default_card_format
 
 
 class TestDeckRules(TestCase):
@@ -61,9 +62,66 @@ class TestDeckRules(TestCase):
             {
                 CardGame.POKEMON: (60, None, None),
                 CardGame.YUGIOH: (60, 15, 15),
-                CardGame.ONE_PIECE: (51, None, None),
+                CardGame.ONE_PIECE: (50, None, None),
                 CardGame.MAGIC: (None, None, 15),
                 CardGame.LORCANA: (None, None, None),
                 CardGame.RIFTBOUND: (None, None, 8),
             },
         )
+
+
+class TestCardFormats(TestCase):
+    """The map game -> card formats"""
+
+    def test_every_game_has_formats_and_every_format_one_game(self):
+        """No game is left out, and a format is in the list of exactly one game"""
+        self.assertEqual(set(CARD_FORMATS), set(CardGame))
+
+        listed = [card_format for formats in CARD_FORMATS.values() for card_format in formats]
+
+        self.assertEqual(sorted(listed), sorted(CardFormat))
+
+    def test_the_formats_of_each_game_in_order(self):
+        """The contract table; the first of each game is the default"""
+        self.assertEqual(
+            {
+                game: [card_format.value for card_format in formats]
+                for game, formats in CARD_FORMATS.items()
+            },
+            {
+                CardGame.POKEMON: ["pokemon_standard", "pokemon_expanded"],
+                CardGame.MAGIC: [
+                    "magic_standard",
+                    "magic_pioneer",
+                    "magic_modern",
+                    "magic_legacy",
+                    "magic_commander",
+                ],
+                CardGame.YUGIOH: ["yugioh_advanced"],
+                CardGame.LORCANA: ["lorcana_core"],
+                CardGame.ONE_PIECE: ["one_piece_standard"],
+                CardGame.RIFTBOUND: ["riftbound_standard"],
+            },
+        )
+
+    def test_the_default_is_the_first_format_of_the_game(self):
+        """default_card_format answers the head of the list"""
+        self.assertEqual(
+            {game: default_card_format(game).value for game in CardGame},
+            {
+                CardGame.POKEMON: "pokemon_standard",
+                CardGame.MAGIC: "magic_standard",
+                CardGame.YUGIOH: "yugioh_advanced",
+                CardGame.LORCANA: "lorcana_core",
+                CardGame.ONE_PIECE: "one_piece_standard",
+                CardGame.RIFTBOUND: "riftbound_standard",
+            },
+        )
+
+    def test_a_format_is_prefixed_by_its_game(self):
+        """The prefix is the game, so the column cannot hold a format for another game"""
+        for game, formats in CARD_FORMATS.items():
+            for card_format in formats:
+                with self.subTest(format=card_format.value):
+                    self.assertTrue(card_format.value.startswith(game.value + "_"))
+                    self.assertLessEqual(len(card_format.value), 30)

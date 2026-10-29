@@ -5,6 +5,7 @@
 from datetime import timedelta
 from unittest import TestCase
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
@@ -42,6 +43,7 @@ def _tournament(**overrides) -> Tournament:
         "game": CardGame.YUGIOH,
         "category": TournamentCategory.CUP,
         "structure": TournamentStructure.SWISS,
+        "card_format": CardFormat.YUGIOH_ADVANCED,
         "max_players": 32,
         "starts_at": starts_at,
         "ends_at": starts_at + timedelta(hours=6),

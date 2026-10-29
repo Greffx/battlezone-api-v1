@@ -26,6 +26,7 @@ def _payload(**overrides) -> dict:
         "game": "magic",
         "category": "cup",
         "structure": "swiss",
+        "cardFormat": "magic_standard",
         "maxPlayers": 16,
         "startsAt": datetime(2026, 11, 1, 19, 0),
         "endsAt": datetime(2026, 11, 1, 23, 0),
@@ -165,3 +166,42 @@ class TestTournamentSearchRequest(TestCase):
 
         self.assertEqual(search.radius_km, 10)
         self.assertEqual(search.page_size, 5)
+
+
+class TestTournamentCardFormat(TestCase):
+    """The card format is asked for on create and optional on update"""
+
+    def test_create_needs_the_card_format(self):
+        """A body without it is a 422 at the border"""
+        body = _payload()
+        del body["cardFormat"]
+
+        with self.assertRaises(ValidationError):
+            TournamentRequest(**body)
+
+    def test_create_takes_a_format_in_either_spelling(self):
+        """camelCase from the front, snake_case from a script"""
+        self.assertEqual(TournamentRequest(**_payload()).card_format, "magic_standard")
+        snake = _payload()
+        del snake["cardFormat"]
+
+        self.assertEqual(
+            TournamentRequest(**snake, card_format="magic_modern").card_format, "magic_modern"
+        )
+
+    def test_a_format_that_does_not_exist_is_refused(self):
+        """Not in the enum: refused here, before any game is looked at"""
+        with self.assertRaises(ValidationError):
+            TournamentRequest(**_payload(cardFormat="magic_vintage"))
+
+    def test_update_may_leave_it_out(self):
+        """Omitted is None, which the service reads as keep it"""
+        self.assertIsNone(TournamentUpdateRequest().card_format)
+        self.assertEqual(
+            TournamentUpdateRequest(cardFormat="pokemon_expanded").card_format, "pokemon_expanded"
+        )
+
+    def test_update_refuses_a_format_that_does_not_exist(self):
+        """Same enum on both routes"""
+        with self.assertRaises(ValidationError):
+            TournamentUpdateRequest(cardFormat="chess_blitz")

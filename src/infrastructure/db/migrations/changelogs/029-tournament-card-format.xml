@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The format of cards a tournament is played in (Standard, Expanded,
+       Commander...), which the decklist a player sends is checked against.
+       It is a term of the offer like the entry fee: decided when the
+       tournament is set up and locked after the first decklist is sent.
+
+       The value is the code of the format, prefixed by its game
+       (pokemon_standard), so a format can never be read for another game.
+       The tournaments that already exist take the default format of their
+       game, which is what they were being played in; only then does the
+       column turn NOT NULL. -->
+  <changeSet id="046-tournament-card-format" author="matheus">
+    <addColumn tableName="tournament">
+      <column name="card_format" type="VARCHAR(30)"/>
+    </addColumn>
+
+    <sql>
+      UPDATE tournament
+      SET card_format = CASE game
+        WHEN 'pokemon' THEN 'pokemon_standard'
+        WHEN 'magic' THEN 'magic_standard'
+        WHEN 'yugioh' THEN 'yugioh_advanced'
+        WHEN 'lorcana' THEN 'lorcana_core'
+        WHEN 'one_piece' THEN 'one_piece_standard'
+        WHEN 'riftbound' THEN 'riftbound_standard'
+      END
+    </sql>
+
+    <addNotNullConstraint tableName="tournament"
+      columnName="card_format"
+      columnDataType="VARCHAR(30)"/>
+
+    <rollback>
+      <dropColumn tableName="tournament" columnName="card_format"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

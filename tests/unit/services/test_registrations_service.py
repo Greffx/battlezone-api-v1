@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.refund_status import RefundStatus
@@ -61,6 +62,7 @@ def _tournament(**overrides) -> Tournament:
         "game": CardGame.YUGIOH,
         "category": TournamentCategory.CUP,
         "structure": TournamentStructure.SWISS_TOP_CUT,
+        "card_format": CardFormat.YUGIOH_ADVANCED,
         "rounds": 5,
         "top_cut": 8,
         "max_players": MAX_PLAYERS,
@@ -108,6 +110,7 @@ def _player_registration(**overrides) -> PlayerRegistration:
             id=TOURNAMENT_ID,
             name="Cup do Bairro",
             game=CardGame.YUGIOH,
+            card_format=CardFormat.YUGIOH_ADVANCED,
             category=TournamentCategory.CUP,
             entry_fee=4000,
             starts_at=datetime(2099, 10, 5, 14),

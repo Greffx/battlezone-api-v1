@@ -49,6 +49,13 @@ _HUGE = object()
 _APOSTROPHES = str.maketrans({chr(0x2019): "'", chr(0x2018): "'"})
 # "4 Name", "4x Name", "4 x Name": the count, an optional x, then the name.
 _COUNTED = re.compile(r"(\d+)\s*[xX]?\s+(\S.*)")
+# The code of a One Piece card: the set (OP01, ST01, EB01, PRB01, or P for the
+# promos) and the number in it. OPTCGSim writes it with the count and no
+# space: "1xOP01-001".
+_OPTCG_CODE = r"[A-Z]{1,3}[0-9]{0,2}-[0-9]{3}"
+_COUNTED_CODE = re.compile(rf"([0-9]+)\s*[xX]\s*({_OPTCG_CODE})")
+# A code alone, or a name before it ("Nami OP01-016").
+_OPTCG_PRINTING = re.compile(rf"(?:(.+?)\s+)?({_OPTCG_CODE})")
 # "Pokémon: 6", "Lands: 24": a category with its count and nothing after it,
 # as Pokémon TCG Live and MTG Arena export them.
 _CATEGORY = re.compile(r"([^\d\s][^:]*):\s*\d+")
@@ -96,7 +103,8 @@ class DecklistImport(BaseModel):
 
 class Printing(BaseModel):
     """The printing an exported line names: the card name, the official code
-    of its edition, in capitals, and its number in that edition."""
+    of its edition, in capitals, and its number in that edition. For One Piece
+    the code is the whole card code and there is no number."""
 
     name: str
     code: str
@@ -118,6 +126,21 @@ def printing_of(name: str) -> Optional[Printing]:
         return None
 
     return Printing(name=printed[1], code=printed[2].upper(), number=printed[3])
+
+
+def optcg_printing_of(name: str) -> Optional[Printing]:
+    """The One Piece card code a line names, alone or after the card name.
+
+    Args:
+        name (str): name as the line wrote it
+    Returns:
+        Optional[Printing]: the code as `code` (the number is not apart, since
+            the code is the whole id of the printing) and the name before it,
+            empty when the line is the code alone; None when there is no code
+    """
+    coded = _OPTCG_PRINTING.fullmatch(name)
+
+    return Printing(name=coded[1] or "", code=coded[2], number="") if coded else None
 
 
 def without_printing(name: str) -> Optional[str]:
@@ -206,7 +229,7 @@ def _parse_lines(text: str) -> list[ImportLine]:
         if category:
             continue
 
-        counted = _COUNTED.fullmatch(content)
+        counted = _COUNTED_CODE.fullmatch(content) or _COUNTED.fullmatch(content)
         qty, name = (_count(number, counted[1]), counted[2]) if counted else (1, content)
         lines.append(_line(number, name, qty, section))
 

@@ -7,6 +7,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from api.schemas.tournament_request_schemas import DEFAULT_RADIUS_KM, MAX_RADIUS_KM
+from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
@@ -39,6 +40,7 @@ def _tournament(**overrides) -> Tournament:
         game=CardGame.YUGIOH,
         category=TournamentCategory.CUP,
         structure=TournamentStructure.SWISS_TOP_CUT,
+        card_format=CardFormat.YUGIOH_ADVANCED,
         rounds=5,
         top_cut=8,
         max_players=32,
@@ -54,6 +56,38 @@ def _tournament(**overrides) -> Tournament:
 
 class TestTournamentController(ApiTestCase):
     """Test class for the player side of tournaments"""
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_listing_and_the_detail_carry_the_card_format(self, mock_service_cls):
+        """cardFormat is on the open listing and on one tournament, for the chip"""
+        service_mock(
+            mock_service_cls,
+            list_open=[_tournament()],
+            get_open=_tournament(),
+        )
+
+        listed = self.client.get("/tournaments")
+        detail = self.client.get("/tournaments/30")
+
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["cardFormat"], "yugioh_advanced")
+        self.assertEqual([item["cardFormat"] for item in listed.json()], ["yugioh_advanced"])
+
+    @patch("api.controllers.tournament_controller.TournamentsService")
+    def test_the_players_do_not_read_whether_the_card_format_is_locked(self, mock_service_cls):
+        """cardFormatLocked is for the organizer: neither the listing nor the detail has it"""
+        service_mock(
+            mock_service_cls,
+            list_open=[_tournament(decklist_sent=True)],
+            get_open=_tournament(decklist_sent=True),
+        )
+
+        listed = self.client.get("/tournaments").json()[0]
+        detail = self.client.get("/tournaments/30").json()
+
+        self.assertNotIn("cardFormatLocked", listed)
+        self.assertNotIn("cardFormatLocked", detail)
 
     @patch("api.controllers.tournament_controller.TournamentsService")
     def test_get_open_tournaments_is_public(self, mock_service_cls):
