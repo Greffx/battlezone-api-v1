@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 import requests
 from fastapi.testclient import TestClient
 
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.services.card_catalog_service import CardCatalogService
 from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
@@ -37,6 +38,9 @@ from utils.sql_db_utils import DbUtils
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 PREFIX = "bp61-"
+# A term that is to be stored as complete has only letters, digits and spaces, so the
+# searches of the reuse tests start with "bp61 " and not with the prefix of the ids.
+TERM_PREFIXES = ("bp61-", "bp61 ")
 
 
 def _has_changeset_050() -> bool:
@@ -64,6 +68,8 @@ TCGDEX = "infrastructure.clients.tcgdex_client._SESSION"
 LORCAST_GET = "infrastructure.clients.lorcast_client.requests.get"
 RIFTCODEX_GET = "infrastructure.clients.riftcodex_client.requests.get"
 SCRYFALL_GET = "infrastructure.clients.scryfall_client.requests.get"
+YGO_GET = "infrastructure.clients.ygoprodeck_client.requests.get"
+OPTCG_GET = "infrastructure.clients.optcg_client.requests.get"
 
 EN_CARDS = [
     {"id": "bp61-s1-1", "name": "bp61-Pikachu", "category": "Pokemon",
@@ -107,7 +113,8 @@ class FakeTcgdex:
     look at the database in the middle of the HTTP.
     """
 
-    def __init__(self, on_request=None, fail_in_portuguese: bool = False):
+    def __init__(self, on_request=None, fail_in_portuguese: bool = False, empty: bool = False):
+        self.empty = empty
         self.requests = []
         self.on_request = on_request
         self.fail_in_portuguese = fail_in_portuguese
@@ -119,7 +126,7 @@ class FakeTcgdex:
         query = json["query"]
 
         if "page" in variables:
-            ordered = sorted(EN_CARDS, key=lambda card: card["id"])
+            ordered = [] if self.empty else sorted(EN_CARDS, key=lambda card: card["id"])
             start = (variables["page"] - 1) * variables["size"]
 
             return _json({"data": {"cards": ordered[start : start + variables["size"]]}})
@@ -146,7 +153,9 @@ class FakeTcgdex:
 
         term = ((params or {}).get("name") or "").lower()
 
-        return _json([card for card in PT_CARDS if term in card["name"].lower()])
+        return _json(
+            [] if self.empty else [c for c in PT_CARDS if term in c["name"].lower()]
+        )
 
     def _record(self, method: str, url: str) -> None:
         """Count the request and let the test look at the database."""
@@ -180,16 +189,21 @@ def _run(sql: str, params: dict = None, *, fetch: bool = False):
 
 def _purge() -> None:
     """Delete what the tests wrote, by the literal prefix, listing it first."""
-    for table, column in (("card", "api_id"), ("card_search", "term")):
+    for table, column, prefix in (
+        ("card", "api_id", PREFIX),
+        ("card_search", "term", TERM_PREFIXES[0]),
+        ("card_search", "term", TERM_PREFIXES[1]),
+    ):
         rows = _run(
             f"SELECT game, {column} AS key, count(*) AS total FROM {table} "
             f"WHERE left({column}, 5) = %(prefix)s GROUP BY game, {column} ORDER BY 1, 2",
-            {"prefix": PREFIX},
+            {"prefix": prefix},
             fetch=True,
         )
         listed = [(row["game"], row["key"], row["total"]) for row in rows]
         print(f"bp61 cleanup, {table}: {listed}")
-        _run(f"DELETE FROM {table} WHERE left({column}, 5) = %(prefix)s", {"prefix": PREFIX})
+        _run(f"DELETE FROM {table} WHERE left({column}, 5) = %(prefix)s", {"prefix": prefix})
+    _run("DELETE FROM card_catalog WHERE lang = 'bp61'")
 
 
 def _count(sql: str, params: dict = None) -> int:
@@ -313,7 +327,8 @@ class TestCatalogJobE2E(_CatalogCase):
         self.assertEqual(catalog, {"en": 4, "pt": 2})
 
     def test_the_run_uses_few_requests(self):
-        """One GraphQL page for English and one REST list for Portuguese"""
+        """One GraphQL page for English and the empty one that ends it, and one REST
+        list for Portuguese"""
         fake = FakeTcgdex()
 
         self._sync(fake)
@@ -321,6 +336,7 @@ class TestCatalogJobE2E(_CatalogCase):
         self.assertEqual(
             fake.requests,
             [("POST", "https://api.tcgdex.net/v2/graphql"),
+             ("POST", "https://api.tcgdex.net/v2/graphql"),
              ("GET", "https://api.tcgdex.net/v2/pt/cards")],
         )
         self.assertLess(len(EN_CARDS), CATALOG_PAGE)
@@ -347,7 +363,8 @@ class TestCatalogJobE2E(_CatalogCase):
         finally:
             connection.close()
 
-        self.assertEqual(states, ["idle", "idle", "idle"])
+        # Three requests (two pages of English, one list of Portuguese) and the end.
+        self.assertEqual(states, ["idle"] * 4)
 
     def test_a_second_run_at_the_same_time_leaves_without_doing_anything(self):
         """While one connection holds the lock the other run leaves at once: no
@@ -407,6 +424,47 @@ class TestCatalogJobE2E(_CatalogCase):
 
                 self.assertEqual(self._sync(fake, force=force), outcome)
                 self.assertEqual(bool(fake.requests), outcome == CatalogSyncOutcome.SYNCED)
+
+    def test_an_empty_answer_is_not_recorded_and_the_old_catalog_stands(self):
+        """TCGdex answering 200 with no card: exit 1 from the command line, no new
+        row, and the record of the last good synchronization is not touched"""
+        self._sync(FakeTcgdex())
+        old = datetime_utils.now() - timedelta(days=20)
+        _run("UPDATE card_catalog SET synced_at = %(at)s WHERE game = 'pokemon'", {"at": old})
+        _run("UPDATE card_catalog SET cards = 20000 WHERE game = 'pokemon'")
+        empty = FakeTcgdex(empty=True)
+        post, get = empty.installed()
+        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+
+        with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "ERROR"):
+            self.assertEqual(sync_pokemon_catalog.main([]), 1)
+
+        rows = _run("SELECT lang, cards, synced_at FROM card_catalog ORDER BY lang", fetch=True)
+        self.assertEqual(
+            [(r["lang"], r["cards"], r["synced_at"]) for r in rows],
+            [("en", 20000, old), ("pt", 20000, old)],
+        )
+
+    def test_marking_a_language_again_updates_the_row_of_that_game_only(self):
+        """The upsert of card_catalog on the real table: the second mark moves
+        synced_at and cards, keeps one row, and another game's row is another row"""
+        repo = CardsRepository(DbUtils.connect())
+        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+        first = datetime_utils.now() - timedelta(days=20)
+        second = datetime_utils.now()
+
+        repo.mark_catalog_synced(CardGame.POKEMON, "bp61", 10, synced_at=first)
+        self.assertEqual(repo.get_catalog(CardGame.POKEMON), {"bp61": first})
+        repo.mark_catalog_synced(CardGame.POKEMON, "bp61", 25, synced_at=second)
+        repo.mark_catalog_synced(CardGame.LORCANA, "bp61", 7, synced_at=first)
+
+        self.assertEqual(repo.get_catalog(CardGame.POKEMON), {"bp61": second})
+        self.assertEqual(repo.get_catalog_sizes(CardGame.POKEMON), {"bp61": 25})
+        self.assertEqual(repo.get_catalog(CardGame.LORCANA), {"bp61": first})
+        self.assertEqual(repo.get_catalog_sizes(CardGame.LORCANA), {"bp61": 7})
+        self.assertEqual(
+            _count("SELECT count(*) AS total FROM card_catalog WHERE lang = 'bp61'"), 2
+        )
 
     def test_the_command_line_runs_it_and_a_busy_run_exits_quietly(self):
         """main() on its own connection: 0 when it synchronized, 0 again when
@@ -600,22 +658,22 @@ class TestTermReuseE2E(_CatalogCase):
         )
 
     def test_the_longer_term_after_a_complete_one_does_not_call_the_api(self):
-        """Lorcana answers everything at once: bp61-drag complete, then bp61-dragap
+        """Lorcana answers everything at once: "bp61 drag" complete, then "bp61 dragap"
         comes from the database with the cards that hold it, and writes no row"""
-        cards = (("bp61-l-1", "bp61-Dragaporte"), ("bp61-l-2", "bp61-Dragon Fire"))
+        cards = (("bp61-l-1", "bp61 Dragaporte"), ("bp61-l-2", "bp61 Dragon Fire"))
         with patch(LORCAST_GET, return_value=_lorcast(*cards)) as api:
-            self._search("lorcana", "bp61-drag")
+            self._search("lorcana", "bp61 drag")
             api.reset_mock()
 
-            response = self._search("lorcana", "bp61-dragap")
+            response = self._search("lorcana", "bp61 dragap")
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual([c["name"] for c in response.json()], ["bp61-Dragaporte"])
+        self.assertEqual([c["name"] for c in response.json()], ["bp61 Dragaporte"])
         api.assert_not_called()
         self.assertEqual(
             [r["complete"] for r in _run(
                 "SELECT term, complete FROM card_search WHERE game = 'lorcana' "
-                "AND left(term, 5) = 'bp61-' ORDER BY term",
+                "AND left(term, 5) = 'bp61 ' ORDER BY term",
                 fetch=True,
             )],
             [True],
@@ -623,18 +681,18 @@ class TestTermReuseE2E(_CatalogCase):
 
     def test_the_longer_term_after_a_cut_one_calls_the_api(self):
         """Magic, where Scryfall says there is another page: bp61-drag is not complete"""
-        cut = _scryfall(True, ("bp61-m-1", "bp61-Dragaporte"))
+        cut = _scryfall(True, ("bp61-m-1", "bp61 Dragaporte"))
 
         with patch(SCRYFALL_GET, return_value=cut) as api:
-            self._search("magic", "bp61-drag")
+            self._search("magic", "bp61 drag")
             api.reset_mock()
 
-            self._search("magic", "bp61-dragap")
+            self._search("magic", "bp61 dragap")
 
         self.assertGreaterEqual(api.call_count, 1)
         self.assertEqual(
             {r["complete"] for r in _run(
-                "SELECT complete FROM card_search WHERE game = 'magic' AND left(term, 5) = 'bp61-'",
+                "SELECT complete FROM card_search WHERE game = 'magic' AND left(term, 5) = 'bp61 '",
                 fetch=True,
             )},
             {False},
@@ -643,7 +701,84 @@ class TestTermReuseE2E(_CatalogCase):
     def test_a_game_with_the_reuse_off_calls_the_api(self):
         """Riftbound, whatever the first search was"""
         with patch(RIFTCODEX_GET, return_value=_json({"items": []})) as api:
-            self._search("riftbound", "bp61-drag")
-            self._search("riftbound", "bp61-dragap")
+            self._search("riftbound", "bp61 drag")
+            self._search("riftbound", "bp61 dragap")
 
         self.assertEqual(api.call_count, 2)
+
+    def test_a_term_with_syntax_is_never_stored_as_complete(self):
+        """Lorcast reads the loose dash of "mouse -" as a negation and finds nothing:
+        the empty answer is stored, but not as complete, so "mouse - brave" asks the
+        API and finds its 2 cards, where it would have answered [] for 30 days"""
+        brave = (("bp61-l-1", "bp61 mouse - brave"), ("bp61-l-2", "bp61 mouse - brave too"))
+
+        with patch(LORCAST_GET, return_value=_lorcast()) as api:
+            self._search("lorcana", "bp61 mouse -")
+
+        flags = {
+            r["term"]: r["complete"]
+            for r in _run(
+                "SELECT term, complete FROM card_search WHERE game = 'lorcana' "
+                "AND left(term, 5) = 'bp61 '",
+                fetch=True,
+            )
+        }
+        self.assertEqual(flags, {"bp61 mouse -": False})
+
+        with patch(LORCAST_GET, return_value=_lorcast(*brave)) as api:
+            response = self._search("lorcana", "bp61 mouse - brave")
+
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(
+            [card["apiId"] for card in response.json()], ["bp61-l-1", "bp61-l-2"]
+        )
+
+        with patch(LORCAST_GET, return_value=_lorcast()):
+            self._search("lorcana", "bp61 mouse")
+
+        self.assertTrue(
+            _run(
+                "SELECT complete FROM card_search WHERE game = 'lorcana' "
+                "AND term = 'bp61 mouse'",
+                fetch=True,
+            )[0]["complete"]
+        )
+
+    def _remember(self, game: str, term: str, lang: str) -> None:
+        """A complete search of a term, made yesterday, for the reuse to find."""
+        _run(
+            "INSERT INTO card_search (game, term, lang, searched_at, complete) "
+            "VALUES (%(game)s, %(term)s, %(lang)s, %(at)s, true)",
+            {"game": game, "term": term, "lang": lang,
+             "at": datetime_utils.now() - timedelta(days=1)},
+        )
+
+    def test_a_complete_search_in_one_language_does_not_serve_the_other(self):
+        """Yu-Gi-Oh!: "bp61 drag" complete in English only. "bp61 dragap" is answered
+        in English by the database and asked of the API in Portuguese, and the other
+        way round"""
+        for complete_in, asked in (("en", "pt"), ("pt", "en")):
+            with self.subTest(complete_in=complete_in):
+                _run("DELETE FROM card_search WHERE left(term, 5) = 'bp61 '")
+                self._remember("yugioh", "bp61 drag", complete_in)
+
+                with patch(YGO_GET, return_value=_json({}, 400)) as api:
+                    response = self._search("yugioh", "bp61 dragap")
+
+                self.assertEqual(response.status_code, 200, response.text)
+                languages = [c.kwargs["params"].get("language", "en") for c in api.call_args_list]
+                self.assertEqual(languages, [asked])
+
+    def test_a_complete_search_of_one_game_does_not_serve_another(self):
+        """"bp61 drag" complete in Lorcana answers "bp61 dragap" there from the
+        database and calls the API of One Piece, which has its own"""
+        self._remember("lorcana", "bp61 drag", "en")
+
+        with patch(LORCAST_GET, side_effect=AssertionError("Lorcast was called")):
+            self.assertEqual(self._search("lorcana", "bp61 dragap").status_code, 200)
+
+        with patch(OPTCG_GET, return_value=_json([], 404)) as api:
+            response = self._search("one_piece", "bp61 dragap")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(api.call_count, 3)

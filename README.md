@@ -25,7 +25,7 @@ python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa t
 No Windows (PowerShell), carregue o `.env` do seu jeito e rode
 `.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
 
-- Uma carga completa faz 4 requisições ao TCGdex (3 páginas de GraphQL em `en` e 1 lista REST em `pt`) e leva
+- Uma carga completa faz 5 requisições ao TCGdex (3 páginas de GraphQL em `en`, mais a página vazia que encerra, e 1 lista REST em `pt`) e leva
   cerca de 30 segundos, quase todos gravando no banco. Deixa uns 33 mil cartas em `card`.
 - O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
   estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
