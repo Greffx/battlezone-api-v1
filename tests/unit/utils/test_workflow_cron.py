@@ -96,6 +96,17 @@ class TestCatalogCronStep(TestCase):
         self.assertIn("sync_pokemon_catalog.py", lines[1])
         self.assertTrue((self.dir / "app/logs").is_dir())
 
+    def test_a_second_run_with_only_our_lines_in_the_crontab_installs_the_same(self):
+        """Every line is ours: grep -v prints nothing and exits 1, which must not stop
+        the step"""
+        self.assertEqual(self._run().returncode, 0)
+        first = self._lines()
+
+        done = self._run()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self._lines(), first)
+
     def test_it_keeps_the_other_lines_and_is_idempotent(self):
         """The marked lines go out and come back; the rest stays, blank line and all"""
         self.store.write_text(
