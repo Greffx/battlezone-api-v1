@@ -5,7 +5,7 @@ BP-61: the term remembered without accents, a longer term answered from a
 shorter one searched in full, and the Pokémon catalog answering alone.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, call, patch
 
@@ -475,3 +475,107 @@ class TestPokemonFromTheCatalog(TestCase):
 
         self.assertEqual([(card.api_id, card.qty) for card in result.cards], [("base1-58", 4)])
         self.client.search.assert_not_called()
+
+
+class TestImportOfAnAmbiguousName(TestCase):
+    """An import takes, among the prints of a name: one with a picture, then the newest
+    edition (an undated one last), then the first of the search"""
+
+    def _imported(self, *prints, name="Pikachu") -> str:
+        """The api_id the import of one line takes, the search answering these prints."""
+        sut = CardsService(repo=MagicMock(), clients={})
+
+        with patch.object(sut, "search", return_value=list(prints)):
+            result = sut.import_list(CardGame.POKEMON, f"1 {name}")
+
+        self.assertEqual(result.not_found, [])
+
+        return result.cards[0].api_id
+
+    @staticmethod
+    def _print(api_id: str, *, picture: bool = True, day=None, name: str = "Pikachu"):
+        """A print of a name, with or without picture and with a day or none."""
+        card = _game_card(CardGame.POKEMON, api_id, name)
+
+        return card.model_copy(
+            update={"image_url": card.image_url if picture else "", "released_on": day}
+        )
+
+    def test_the_print_with_a_picture_wins_over_the_one_without(self):
+        """[no picture, picture]: the second, however the days fall"""
+        self.assertEqual(
+            self._imported(
+                self._print("a", picture=False, day=date(2024, 1, 1)),
+                self._print("b", day=date(1999, 1, 9)),
+            ),
+            "b",
+        )
+
+    def test_among_the_ones_with_a_picture_the_newest_wins(self):
+        """1999, 2014 and 2024: the 2024 one, wherever it stands"""
+        for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0)):
+            prints = [
+                self._print("old", day=date(1999, 1, 9)),
+                self._print("mid", day=date(2014, 5, 23)),
+                self._print("new", day=date(2024, 11, 8)),
+            ]
+
+            with self.subTest(order=order):
+                self.assertEqual(self._imported(*(prints[i] for i in order)), "new")
+
+    def test_a_print_with_no_day_goes_last(self):
+        """Dated before undated, even the oldest dated one"""
+        self.assertEqual(
+            self._imported(
+                self._print("none"), self._print("old", day=date(1999, 1, 9)),
+            ),
+            "old",
+        )
+
+    def test_with_no_picture_at_all_the_newest_wins(self):
+        """None has one: the newest edition, undated last"""
+        self.assertEqual(
+            self._imported(
+                self._print("none", picture=False),
+                self._print("old", picture=False, day=date(2014, 5, 23)),
+                self._print("new", picture=False, day=date(2024, 11, 8)),
+            ),
+            "new",
+        )
+
+    def test_a_tie_keeps_the_order_of_the_search(self):
+        """The same day, or no day at all, with a picture or none: the first"""
+        for picture in (True, False):
+            with self.subTest(picture=picture):
+                self.assertEqual(
+                    self._imported(
+                        self._print("first", picture=picture, day=date(2020, 1, 1)),
+                        self._print("second", picture=picture, day=date(2020, 1, 1)),
+                    ),
+                    "first",
+                )
+                self.assertEqual(
+                    self._imported(
+                        self._print("first", picture=picture), self._print("second", picture=picture)
+                    ),
+                    "first",
+                )
+
+    def test_only_the_cards_named_exactly_are_weighed(self):
+        """A newer card of another name never takes the place of the one named"""
+        self.assertEqual(
+            self._imported(
+                self._print("other", day=date(2025, 1, 1), name="Pikachu V"),
+                self._print("exact", day=date(2000, 1, 1)),
+            ),
+            "exact",
+        )
+
+    def test_a_name_with_no_card_is_not_found(self):
+        """Nothing named exactly: the line goes to notFound"""
+        sut = CardsService(repo=MagicMock(), clients={})
+
+        with patch.object(sut, "search", return_value=[self._print("v", name="Pikachu V")]):
+            result = sut.import_list(CardGame.POKEMON, "1 Pikachu")
+
+        self.assertEqual([line.name for line in result.not_found], ["Pikachu"])

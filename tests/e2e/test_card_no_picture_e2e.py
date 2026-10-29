@@ -363,3 +363,57 @@ class TestSendingACardWithNoPictureE2E(E2ETestCase):
         grey = [card for card in read.json()["cards"] if card["apiId"] == self.CARD_ID]
         self.assertEqual([(card["qty"], card["imageUrl"]) for card in grey], [(4, "")])
 
+
+
+@unittest.skipUnless(_has_decklist(), "needs a live database with changeSet 036 applied")
+class TestAnAmbiguousNameTakesThePrintingWithAPictureE2E(E2ETestCase):
+    """"1 Pikachu" is the print with a picture, not the first promo with none (BP-61,
+    Emenda 3): the card the player meant is one that is sent without a refusal.
+
+    Real TCGdex and the real catalog, as the other tests that send a list; a database
+    without the catalog asks TCGdex, which leaves the cards with no picture out.
+    """
+
+    NAMES = ("Pikachu", "Eevee", "Charmander", "Magikarp")
+
+    def test_the_four_names_come_with_a_picture_and_the_list_is_sent_without_a_409(self):
+        """Import by the names, send to an Expanded tournament with 44 Dreepy: 200 and
+        the registration confirms"""
+        self.tournament_id = self.open_tournament(
+            name="bp61 nome ambiguo", game="pokemon", cardFormat="pokemon_expanded",
+            requiresDecklist=True,
+        )
+        self.seat_player()
+        imported = self.client.post(
+            "/cards/import",
+            json={"game": "pokemon", "text": "\n".join(f"4 {name}" for name in self.NAMES)},
+            headers=self.player,
+        )
+        self.assertEqual(imported.status_code, 200, imported.text)
+        self.assertEqual(imported.json()["notFound"], [])
+        cards = imported.json()["cards"]
+        self.assertEqual(len(cards), 4)
+        self.assertTrue(all(card["imageUrl"] for card in cards), cards)
+        # Recent prints, not the base set of 1999 nor the promos of 2014 and 2016.
+        days = catalog._run(  # pylint: disable=protected-access
+            "SELECT api_id, released_on FROM card WHERE game = 'pokemon' AND lang = 'en' "
+            "AND api_id = ANY(%(ids)s)",
+            {"ids": [card["apiId"] for card in cards]}, fetch=True,
+        )
+        self.assertEqual(len(days), 4)
+        self.assertTrue(
+            all(day["released_on"] and day["released_on"].year >= 2020 for day in days), days
+        )
+        self.assertFalse(
+            any(card["apiId"].startswith(("base", "2014xy", "2016xy")) for card in cards)
+        )
+        dreepy = {
+            "apiId": "sv06-128", "name": "Dreepy", "imageUrl": "", "section": "main", "qty": 44,
+        }
+
+        sent = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/decklist/submit",
+            json={"cards": [*cards, dreepy]}, headers=self.player,
+        )
+
+        self.assertEqual(sent.status_code, 200, sent.text)

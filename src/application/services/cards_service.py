@@ -149,6 +149,13 @@ def is_plain_term(key: str) -> bool:
     return all(char.isalnum() or char in " '" for char in key)
 
 
+def _import_preference(card: Card) -> tuple:
+    """What an import prefers among the prints of a name, smallest first: with a picture,
+    then the newest edition, an edition with no date last. Ties keep the order of the search
+    (min returns the first)."""
+    return (not card.image_url, -card.released_on.toordinal() if card.released_on else 1)
+
+
 def search_key(game: CardGame, term: str) -> str:
     """How a term is remembered: without accents where the API of the game
     ignores them, so "relâmpago" and "relampago" are one search.
@@ -622,7 +629,18 @@ class CardsService:
     def _find_named(
         self, game: CardGame, name: str, found: dict[str, Optional[Card]]
     ) -> Optional[Card]:
-        """The first card of the search named exactly this, None when there is none.
+        """The card of the search named exactly this, None when there is none.
+
+        Of the cards with that name: one with a picture before one without (the catalog
+        keeps the cards TCGdex has no picture of, and they sort first for a name like
+        "Pikachu"); then the one whose edition came out last, the cards of an edition with
+        no date after the dated ones; then the first, in the order of the search. The
+        print of 1999 is rarely the one a player means.
+
+        shortcut: only the cards of the search are looked at (60, the ones whose name
+        starts with the term first); a name with more printings than that, or the print
+        the player meant (a legal reprint, a mark), is not weighed. Weigh the printing
+        by the format when a list asks for it.
 
         Args:
             game (CardGame): game of the deck
@@ -638,8 +656,8 @@ class CardsService:
             return None
 
         if key not in found:
-            cards = self.search(game, name)
-            found[key] = next((card for card in cards if card.is_named(name)), None)
+            named = [card for card in self.search(game, name) if card.is_named(name)]
+            found[key] = min(named, key=_import_preference, default=None)
 
         return found[key]
 
