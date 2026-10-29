@@ -109,6 +109,25 @@ class TestCardCatalogService(TestCase):
         self.assertEqual(names[-1], "unlock_catalog")
         self.assertEqual(names.count("unlock_catalog"), 1)
 
+    def test_a_card_with_no_picture_is_stored_like_any_other(self, unused_now):
+        """An empty address goes to the table in both languages, and counts"""
+        blank = _card("blank").model_copy(update={"image_url": ""})
+        blank_pt = _card("blank", "pt").model_copy(update={"image_url": ""})
+        self.client.pages = [[_card("a"), blank]]
+        self.client.portuguese = [blank_pt]
+
+        self.sut.sync()
+
+        stored = [c for call_ in self.repo.save_cards.call_args_list for c in call_.args[1]]
+        self.assertEqual(
+            [(c.api_id, c.lang, c.image_url) for c in stored if c.api_id == "blank"],
+            [("blank", "en", ""), ("blank", "pt", "")],
+        )
+        self.assertEqual(
+            self.repo.mark_catalog_synced.call_args_list[0],
+            call(CardGame.POKEMON, "en", 2, synced_at=NOW),
+        )
+
     def test_a_page_is_stored_in_lots_of_1000(self, unused_now):
         """Each lot is a commit of its own, so a failure loses at most one lot"""
         self.client.pages = [[_card(f"c{index}") for index in range(2 * LOT_SIZE + 1)]]

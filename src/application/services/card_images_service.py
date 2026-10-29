@@ -256,6 +256,10 @@ class CardImagesService:
             logger.info("Card %s %s was never fetched; no image to download.", game, api_id)
             return
 
+        if not card.image_url:
+            logger.info("Card %s %s has no picture; nothing to download.", game, api_id)
+            return
+
         content = self._image_client.download(card.image_url, host=ALLOWED_HOSTS[game])
         extension = detect_extension(content)
 

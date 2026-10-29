@@ -155,6 +155,21 @@ class TestCardImagesService(TestCase):
         self.assertFalse(self.cards.exists())
 
     @patch("infrastructure.clients.card_image_client.requests.get")
+    def test_download_of_a_card_with_no_picture_asks_nothing(self, mock_get):
+        """The catalog keeps cards with an empty address: nothing is requested (with the
+        real client), nothing is stored, and nothing is logged as a failure"""
+        self.cards_repo.get.return_value = _card("1", image_url="")
+        sut = CardImagesService(media_dir=self._folder, cards_repo=self.cards_repo)
+
+        with self.assertLogs("application.services.card_images_service", "INFO") as logs:
+            sut.download_missing(CardGame.YUGIOH, ["1"])
+
+        mock_get.assert_not_called()
+        self.assertFalse((self.cards / "yugioh" / "1.jpg").exists())
+        self.assertTrue(any("has no picture" in line for line in logs.output))
+        self.assertFalse(any("WARNING" in line for line in logs.output))
+
+    @patch("infrastructure.clients.card_image_client.requests.get")
     def test_download_refuses_a_host_the_game_does_not_use(self, mock_get):
         """A card table address on another host is never fetched, with the real client"""
         self.cards_repo.get.return_value = _card(image_url="https://evil.example/a.jpg")

@@ -9,7 +9,8 @@ shorter one it holds was searched in full.
 from unittest import TestCase
 from unittest.mock import patch
 
-from infrastructure.clients.card_results import CardList
+from application.domain.enums.card_game import CardGame
+from infrastructure.clients.card_results import CardList, to_cards
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -25,6 +26,35 @@ _response = samples._response  # pylint: disable=protected-access
 def _complete(cards) -> bool:
     """What the service reads off an answer: a plain list is never complete."""
     return getattr(cards, "complete", False)
+
+
+class TestToCardsWithNoPicture(TestCase):
+    """to_cards: the card with an empty address is the catalog's, not the search's"""
+
+    ITEMS = [
+        {"id": "1", "image": ""},
+        {"id": "2", "image": "https://assets.tcgdex.net/x/low.webp"},
+        {"id": "3", "image": "http://assets.tcgdex.net/x/low.webp"},
+        {"id": "4", "image": "javascript:alert(1)"},
+    ]
+
+    @staticmethod
+    def _translate(item):
+        return {
+            "api_id": item["id"], "name": "N", "image_url": item["image"], "type": "T", "set_name": "S"
+        }
+
+    def test_by_default_a_card_with_no_picture_is_skipped(self):
+        """The search of every game: only a safe https address passes"""
+        cards = to_cards(CardGame.POKEMON, self.ITEMS, self._translate)
+
+        self.assertEqual([card.api_id for card in cards], ["2"])
+
+    def test_the_catalog_keeps_it_but_never_an_address_that_is_not_https(self):
+        """Empty is a card with no picture; http and javascript are still refused"""
+        cards = to_cards(CardGame.POKEMON, self.ITEMS, self._translate, allow_no_image=True)
+
+        self.assertEqual([card.api_id for card in cards], ["1", "2"])
 
 
 class TestCardList(TestCase):

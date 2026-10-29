@@ -76,18 +76,22 @@ def to_cards(
     translate: Callable[[Any], dict],
     *,
     lang: str = "en",
+    allow_no_image: bool = False,
 ) -> list[Card]:
     """Translate the items of an API one by one.
 
     An item with a missing field, no image or an image address that is not
     https is skipped, and the others go on: one bad card must not empty the
-    whole search.
+    whole search. The catalog of a game keeps the card with no picture (an empty
+    address, which the screen shows as its name in a frame), but never one with
+    an address that is not https.
 
     Args:
         game (CardGame): game the API serves
         items (Iterable[Any]): cards as the API sent them
         translate (Callable[[Any], dict]): item to the fields of a Card
         lang (str): language of the names the API answered
+        allow_no_image (bool): keep a card whose image address is empty
     Returns:
         list[Card]: the cards that translated, in the order of the API
     """
@@ -100,7 +104,7 @@ def to_cards(
             logger.info("Skipped a %s card the API sent incomplete: %s", game, exc)
             continue
 
-        if is_image_url(card.image_url):
+        if is_image_url(card.image_url) or (allow_no_image and card.image_url == ""):
             cards.append(card)
 
     return cards

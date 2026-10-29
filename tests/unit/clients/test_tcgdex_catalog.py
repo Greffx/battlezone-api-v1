@@ -27,13 +27,22 @@ def _en(index: int, **fields) -> dict:
         "name": f"Sprigatito {index}",
         "image": f"https://assets.tcgdex.net/en/sv/sv01/{index}",
         "category": "Pokemon",
-        "set": {"name": "Scarlet & Violet"},
+        "set": {"id": "sv01", "name": "Scarlet & Violet"},
         **fields,
     }
 
 
+SERIE = {"id": "tcgp", "sets": [{"id": "A1"}, {"id": "B2a"}]}
+
+
 class TestIterCatalogEn(TestCase):
     """TcgdexClient.iter_catalog_en"""
+
+    def setUp(self):
+        # The editions of Pocket are asked of the REST once, before the first page.
+        patcher = patch(f"{SEND}.get", return_value=_response(200, SERIE))
+        self.series = patcher.start()
+        self.addCleanup(patcher.stop)
 
     @patch(f"{SEND}.post")
     def test_it_pages_until_the_empty_page(self, mock_post):
@@ -96,20 +105,22 @@ class TestIterCatalogEn(TestCase):
 
         query = mock_post.call_args.kwargs["json"]["query"]
         self.assertIn('filters: { name: "" }', query)
-        self.assertIn("id name image category set { name }", query)
+        self.assertIn("id name image category set { id name }", query)
         self.assertIn('sort: { field: "id", order: "ASC" }', query)
         self.assertTrue(query.rstrip().endswith("}"))
         self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
         self.assertEqual(mock_post.call_args.args[0], "https://api.tcgdex.net/v2/graphql")
 
     @patch(f"{SEND}.post")
-    def test_it_translates_like_the_search_and_leaves_pocket_and_no_image_out(self, mock_post):
-        """Same rule as search(): /low.webp, no Pocket card, no card without a picture;
-        but every card is kept in `english`, which completes the Portuguese ones"""
+    def test_it_translates_like_the_search_and_keeps_the_card_with_no_picture(self, mock_post):
+        """/low.webp, no Pocket card (by its picture, or by its edition when it has
+        none), and the card with no picture kept with an empty address; every card
+        is in `english`, the ones of Pocket marked, which completes the Portuguese ones"""
         pocket = _en(2, id="A1-94", image="https://assets.tcgdex.net/en/tcgp/A1/094")
+        pocket_blank = _en(4, id="B2a-1", image=None, set={"id": "B2a", "name": "Pocket"})
         no_image = _en(3, image=None)
         mock_post.side_effect = [
-            _response(200, {"data": {"cards": [_en(1), pocket, no_image]}}),
+            _response(200, {"data": {"cards": [_en(1), pocket, no_image, pocket_blank]}}),
             _response(200, {"data": {"cards": []}}),
         ]
         english = {}
@@ -118,9 +129,38 @@ class TestIterCatalogEn(TestCase):
 
         self.assertEqual(
             [(card.game, card.lang, card.api_id, card.image_url) for card in page],
-            [(CardGame.POKEMON, "en", "sv01-1", "https://assets.tcgdex.net/en/sv/sv01/1/low.webp")],
+            [
+                (CardGame.POKEMON, "en", "sv01-1",
+                 "https://assets.tcgdex.net/en/sv/sv01/1/low.webp"),
+                (CardGame.POKEMON, "en", "sv01-3", ""),
+            ],
         )
-        self.assertEqual(set(english), {"sv01-1", "A1-94", "sv01-3"})
+        self.assertEqual(set(english), {"sv01-1", "A1-94", "sv01-3", "B2a-1"})
+        self.assertEqual(
+            {card_id for card_id, card in english.items() if card.get("pocket")},
+            {"A1-94", "B2a-1"},
+        )
+
+    @patch(f"{SEND}.post")
+    def test_the_editions_of_pocket_are_asked_once_from_the_serie(self, mock_post):
+        """One request before the pages, to the serie of Pocket; no such serie (404)
+        leaves only the picture to tell Pocket by"""
+        mock_post.return_value = _response(200, {"data": {"cards": []}})
+
+        list(TcgdexClient().iter_catalog_en({}))
+
+        self.series.assert_called_once()
+        self.assertEqual(self.series.call_args.args[0], "https://api.tcgdex.net/v2/en/series/tcgp")
+
+        self.series.return_value = _response(404)
+        mock_post.side_effect = [
+            _response(200, {"data": {"cards": [_en(1, set={"id": "B2a", "name": "x"}, image=None)]}}),
+            _response(200, {"data": {"cards": []}}),
+        ]
+
+        (page,) = TcgdexClient().iter_catalog_en({})
+
+        self.assertEqual([card.api_id for card in page], ["sv01-1"])
 
     @patch(f"{SEND}.post")
     def test_a_graphql_error_stops_it(self, mock_post):
@@ -147,7 +187,8 @@ class TestIterCatalogEn(TestCase):
 
             list(TcgdexClient().iter_catalog_en({}))
 
-        pace.wait.assert_called_once()
+        # The serie of Pocket and the first page.
+        self.assertEqual(pace.wait.call_count, 2)
 
 
 class TestGetCatalogPt(TestCase):
@@ -186,17 +227,28 @@ class TestGetCatalogPt(TestCase):
         self.assertEqual(mock_get.call_args.kwargs["timeout"], 60)
 
     @patch(f"{SEND}.get")
-    def test_it_leaves_pocket_and_cards_with_no_picture_at_all_out(self, mock_get):
-        """As the search does"""
+    def test_it_leaves_pocket_out_and_keeps_the_card_with_no_picture_at_all(self, mock_get):
+        """A Pocket picture, or a Pocket twin, is out; a card with a picture in neither
+        language stays, with an empty address and the type and set of its twin"""
         mock_get.return_value = _response(
             200,
             [
                 {"id": "A1-94", "name": "Pocket", "image": "https://assets.tcgdex.net/pt/tcgp/A"},
+                {"id": "B2a-1", "name": "Pocket sem imagem"},
                 {"id": "none-1", "name": "Sem imagem"},
             ],
         )
+        english = {
+            "none-1": _en(1, image=None),
+            "B2a-1": {**_en(2, image=None), "pocket": True},
+        }
 
-        self.assertEqual(TcgdexClient().get_catalog_pt({"none-1": _en(1, image=None)}), [])
+        (card,) = TcgdexClient().get_catalog_pt(english)
+
+        self.assertEqual(
+            (card.api_id, card.name, card.image_url, card.type, card.set_name),
+            ("none-1", "Sem imagem", "", "Pokemon", "Scarlet & Violet"),
+        )
 
     @patch(f"{SEND}.get")
     def test_a_card_with_no_english_twin_is_kept_with_what_the_list_has(self, mock_get):

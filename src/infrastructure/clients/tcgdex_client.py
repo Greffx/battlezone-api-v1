@@ -38,8 +38,11 @@ CATALOG_QUERY = """query ($page: Int!, $size: Int!) {
     filters: { name: "" }
     pagination: { page: $page, itemsPerPage: $size }
     sort: { field: "id", order: "ASC" }
-  ) { id name image category set { name } }
+  ) { id name image category set { id name } }
 }"""
+# The editions of Pokémon TCG Pocket, a phone game whose cards never reach a table. A
+# Pocket card with a picture says so in the address; one with none is told by its edition.
+POCKET_SERIE = "en/series/tcgp"
 # A page of the catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
 # The whole catalog is three pages; a server that ignores `page`, or answers
@@ -95,6 +98,11 @@ LEGALITY_BATCH = 50
 def _is_pocket(image) -> bool:
     """Pokémon TCG Pocket is a phone game: its cards never reach a table."""
     return "/tcgp/" in (image or "")
+
+
+def _of_pocket(card: dict, pocket_sets: set[str]) -> bool:
+    """Whether a card of the GraphQL is of Pokémon TCG Pocket, by its picture or its edition."""
+    return _is_pocket(card.get("image")) or (card.get("set") or {}).get("id") in pocket_sets
 
 
 def _translate(card: dict) -> dict:
@@ -240,17 +248,30 @@ class TcgdexClient:
 
         return {card["id"]: card for card in data.values() if card}
 
+    def _pocket_sets(self) -> set[str]:
+        """The ids of the editions of Pokémon TCG Pocket
+
+        Returns:
+            set[str]: edition ids; empty when TCGdex has no such serie
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        response = self._get(POCKET_SERIE)
+
+        return set() if response is None else {item["id"] for item in response.json()["sets"]}
+
     def iter_catalog_en(self, english: dict) -> Iterator[list[Card]]:
         """Every English card of the game, one GraphQL page at a time
 
-        The pocket cards stay out, as in the search. A page is requested only
-        when the caller asks for the next one, and the last one is the empty
-        page: a short page is no sign of the end, since TCGdex may cut the size
-        of a page.
+        The pocket cards stay out, as in the search; the cards with no picture
+        stay in, with an empty address. A page is requested only when the caller
+        asks for the next one, and the last one is the empty page: a short page
+        is no sign of the end, since TCGdex may cut the size of a page.
 
         Args:
             english (dict): filled with every card TCGdex answered, by id, as it
-                came (the Portuguese catalog is completed from it)
+                came (the Portuguese catalog is completed from it); the ones of
+                Pocket carry `"pocket": True`
         Yields:
             list[Card]: the cards of a page, in the order of the id
         Raises:
@@ -258,6 +279,8 @@ class TcgdexClient:
             ValueError: the answer carries no data (a GraphQL error), or the
                 pages do not end within MAX_CATALOG_PAGES
         """
+        pocket_sets = self._pocket_sets()
+
         for page in range(1, MAX_CATALOG_PAGES + 1):
             cards = self._graphql(
                 {"query": CATALOG_QUERY, "variables": {"page": page, "size": CATALOG_PAGE}},
@@ -267,13 +290,16 @@ class TcgdexClient:
             if not cards:
                 return
 
-            english.update({card["id"]: card for card in cards})
+            kept = []
 
-            yield to_cards(
-                CardGame.POKEMON,
-                [card for card in cards if not _is_pocket(card.get("image"))],
-                _translate,
-            )
+            for card in cards:
+                if _of_pocket(card, pocket_sets):
+                    english[card["id"]] = {**card, "pocket": True}
+                else:
+                    english[card["id"]] = card
+                    kept.append(card)
+
+            yield to_cards(CardGame.POKEMON, kept, _translate, allow_no_image=True)
 
         raise ValueError(f"TCGdex catalog goes on after {MAX_CATALOG_PAGES} pages.")
 
@@ -281,7 +307,9 @@ class TcgdexClient:
         """Every Portuguese card of the game, in one request
 
         The list has only the id, the name and the picture: the rest comes from
-        the English card of the same id, as in the search.
+        the English card of the same id, as in the search, and so does the
+        picture of a card that has none in Portuguese. A card with none in either
+        stays, with an empty address; one whose English card is of Pocket is out.
 
         Args:
             english (dict): the English cards by id, as `iter_catalog_en` filled it
@@ -298,9 +326,15 @@ class TcgdexClient:
 
         return to_cards(
             CardGame.POKEMON,
-            [card for card in response.json() if not _is_pocket(card.get("image"))],
+            [
+                card
+                for card in response.json()
+                if not _is_pocket(card.get("image"))
+                and not (english.get(card["id"]) or {}).get("pocket")
+            ],
             lambda card: _translate_brief(card, english.get(card["id"]) or {}),
             lang="pt",
+            allow_no_image=True,
         )
 
     def _graphql(self, body: dict, *, timeout: int = REQUEST_TIMEOUT_SECONDS) -> dict:
