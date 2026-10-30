@@ -1,0 +1,12 @@
+Vaga liberada
+
+Olá, {nome}!
+
+Abriu uma vaga em {torneio}. Quem garantir primeiro fica com ela.
+
+Abra este endereço no navegador para garantir a sua vaga:
+{link}
+
+Você recebeu este e-mail porque está na lista de espera de {torneio}.
+
+BattleZone, torneios de card game
