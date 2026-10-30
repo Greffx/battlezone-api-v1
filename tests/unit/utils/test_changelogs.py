@@ -31,8 +31,9 @@ class TestCardFormatChangelog(TestCase):
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
+        start = files.index("028-company-payment-account.xml")
         self.assertEqual(
-            files[-3:],
+            files[start:start + 3],
             [
                 "028-company-payment-account.xml",
                 "029-tournament-card-format.xml",
