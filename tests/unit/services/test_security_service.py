@@ -154,3 +154,53 @@ class TestPasswordResetToken(TestCase):
 
             self.assertEqual(caught.exception.error_message, message)
             self.assertEqual(caught.exception.status_code, 400)
+
+
+@patch("application.services.security_service.ApiConfig.jwt_secret_key", return_value=SECRET)
+class TestSocialSignupToken(TestCase):
+    """The ticket of the social signup and its separation from the other tokens"""
+
+    CLAIMS = {
+        "provider": "discord",
+        "subject": "777",
+        "email": "bia@example.com",
+        "name": "Bia",
+        "picture": None,
+    }
+
+    def test_ticket_carries_the_claims_the_purpose_and_30_minutes(self, _secret):
+        """Round trip through the social decoder"""
+        token = SecurityService.create_social_signup_token(self.CLAIMS)
+
+        payload = SecurityService.decode_social_signup_token(token)
+
+        self.assertEqual({key: payload[key] for key in self.CLAIMS}, self.CLAIMS)
+        self.assertEqual(payload["purpose"], "social_signup")
+        left = payload["exp"] - datetime.now(timezone.utc).timestamp()
+        self.assertTrue(29 * 60 < left <= 30 * 60)
+
+    def test_ticket_is_never_a_session(self, _secret):
+        """decode_token, the door of every protected route, refuses it"""
+        token = SecurityService.create_social_signup_token(self.CLAIMS)
+
+        with self.assertRaises(InvalidEmailException):
+            SecurityService.decode_token(token)
+
+    def test_other_tokens_are_not_tickets(self, _secret):
+        """A session, a reset token and garbage do not open the signup"""
+        tokens = (
+            SecurityService.create_json_web_token("bia@example.com", 60),
+            SecurityService.create_password_reset_token("bia@example.com", HASH),
+            "not-a-token",
+        )
+
+        for token in tokens:
+            with self.assertRaises(InvalidEmailException):
+                SecurityService.decode_social_signup_token(token)
+
+    def test_ticket_does_not_open_the_password_reset(self, _secret):
+        """The two purposes are not interchangeable"""
+        token = SecurityService.create_social_signup_token(self.CLAIMS)
+
+        with self.assertRaises(InvalidEmailException):
+            SecurityService.decode_password_reset_token(token)

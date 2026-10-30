@@ -6,7 +6,10 @@
 import pytest
 
 from application.domain.models.user import User
-from infrastructure.db.queries.user_queries import RESET_USER_PASSWORD
+from infrastructure.db.queries.user_queries import (
+    GET_USER_BY_EMAIL_ANY_STATE,
+    RESET_USER_PASSWORD,
+)
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -247,3 +250,29 @@ class TestUsersRepository(RepositoryTestCase):
             self.sut.reset_password(user_id=1, old_password="old", new_password="new")
 
         self._conn_mock.rollback.assert_called_once()
+
+    def test_find_by_email_any_state_is_case_blind_and_includes_deleted(self):
+        """The statement compares lowercase and does not filter deleted accounts"""
+        self._cursor_mock.fetchone.return_value = {**self.user, "deleted_at": None}
+
+        result = self.sut.find_by_email_any_state("ANA@Example.com")
+
+        self.assertEqual(result.id, self.user["id"])
+        self._cursor_mock.execute.assert_called_once_with(
+            GET_USER_BY_EMAIL_ANY_STATE, {"email": "ANA@Example.com"}
+        )
+        self.assertIn("LOWER(email) = LOWER(%(email)s)", GET_USER_BY_EMAIL_ANY_STATE)
+        self.assertNotIn("deleted_at IS NULL", GET_USER_BY_EMAIL_ANY_STATE)
+
+    def test_find_by_email_any_state_unknown_is_none(self):
+        """No row"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.find_by_email_any_state("nobody@example.com"))
+
+    def test_find_by_email_any_state_wraps_database_errors(self):
+        """RepositoryException"""
+        self._cursor_mock.execute.side_effect = RuntimeError("down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.find_by_email_any_state("a@example.com")
