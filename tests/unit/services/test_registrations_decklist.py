@@ -81,11 +81,15 @@ GAME_SECTIONS = {
 def _no_stored_pictures(test: TestCase) -> CardImagesService:
     """Card pictures on an empty folder of the test, never the media folder of
     the machine: a server run from this checkout downloads into that one, and a
-    stored picture would swap the addresses these tests compare."""
+    stored picture would swap the addresses these tests compare. The catalog answers
+    nothing, so no card takes a picture from it (and nothing opens a connection)."""
     folder = TemporaryDirectory()  # pylint: disable=consider-using-with
     test.addCleanup(folder.cleanup)
 
-    return CardImagesService(media_dir=folder.name)
+    catalog = MagicMock()
+    catalog.get_many.return_value = {}
+
+    return CardImagesService(media_dir=folder.name, cards_repo=catalog)
 
 
 @patch("application.services.registrations_service.now", return_value=EARLIER)

@@ -45,6 +45,7 @@ class _CacheGuard:
         self._terms = terms
         self._cards: list[dict] = []
         self._searches: list[dict] = []
+        self._demoted: list[dict] = []
 
     def _run(self, work):
         """Run work(cursor) on a connection of its own and commit."""
@@ -59,6 +60,16 @@ class _CacheGuard:
         finally:
             connection.close()
 
+    @staticmethod
+    def _set_complete(cur, searches: list[dict], complete: bool) -> None:
+        """Set the flag of searches, found by game, term and language."""
+        for search in searches:
+            cur.execute(
+                "UPDATE card_search SET complete = %(complete)s "
+                "WHERE game = %(game)s AND term = %(term)s AND lang = %(lang)s",
+                {**search, "complete": complete},
+            )
+
     def _delete(self, cur) -> None:
         """Delete the rows by equality of game, id and term."""
         cur.execute(
@@ -71,7 +82,12 @@ class _CacheGuard:
         )
 
     def take_out(self) -> None:
-        """Remember the rows, then delete them."""
+        """Remember the rows, then delete them.
+
+        A complete search of a shorter term inside one of the terms would answer it from
+        the database (BP-61) once the cards are gone: those searches are marked as not
+        complete while the test runs, and put back as they were.
+        """
 
         def work(cur):
             cur.execute(
@@ -80,11 +96,20 @@ class _CacheGuard:
             )
             self._cards = cur.fetchall()
             cur.execute(
-                "SELECT game, term, lang, searched_at FROM card_search "
+                "SELECT game, term, lang, searched_at, complete FROM card_search "
                 "WHERE game = %(game)s AND term = ANY(%(terms)s)",
                 {"game": self._game, "terms": self._terms},
             )
             self._searches = cur.fetchall()
+            cur.execute(
+                "SELECT game, term, lang FROM card_search WHERE game = %(game)s AND complete "
+                "AND NOT term = ANY(%(terms)s) "
+                "AND EXISTS "
+                "(SELECT 1 FROM unnest(%(terms)s::text[]) AS t WHERE strpos(t, term) > 0)",
+                {"game": self._game, "terms": self._terms},
+            )
+            self._demoted = cur.fetchall()
+            self._set_complete(cur, self._demoted, False)
             self._delete(cur)
 
         self._run(work)
@@ -105,10 +130,12 @@ class _CacheGuard:
 
             for search in self._searches:
                 cur.execute(
-                    "INSERT INTO card_search (game, term, lang, searched_at) "
-                    "VALUES (%(game)s, %(term)s, %(lang)s, %(searched_at)s)",
+                    "INSERT INTO card_search (game, term, lang, searched_at, complete) "
+                    "VALUES (%(game)s, %(term)s, %(lang)s, %(searched_at)s, %(complete)s)",
                     search,
                 )
+
+            self._set_complete(cur, self._demoted, True)
 
         self._run(work)
 

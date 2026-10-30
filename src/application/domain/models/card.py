@@ -2,8 +2,9 @@
 @module: card domain
 """
 
-from datetime import datetime
-from typing import Optional
+import re
+from datetime import date, datetime
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
@@ -15,6 +16,27 @@ from application.domain.enums.card_game import CardGame
 ACCENTED = "ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ"
 PLAIN = "AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn"
 _FOLD = str.maketrans(ACCENTED, PLAIN)
+
+
+_REGULATION_MARK = re.compile(r"[A-Za-z]")
+
+
+def normalize_regulation_mark(value: Any) -> Optional[str]:
+    """The regulation mark of a card as one capital letter, or None.
+
+    A mark is a single letter (G, H, I...). TCGdex also answers "None" for a card with
+    no mark, and nothing stops it from answering a symbol or a digit one day: whatever
+    is not exactly one ASCII letter is no mark, and never a reason to drop the card.
+
+    Args:
+        value (Any): the mark as the API sent it
+    Returns:
+        Optional[str]: the letter in upper case, None for anything else
+    """
+    if isinstance(value, str) and _REGULATION_MARK.fullmatch(value):
+        return value.upper()
+
+    return None
 
 
 def fold(text: Optional[str]) -> str:
@@ -49,6 +71,12 @@ class Card(BaseModel):
     # gives it: the APIs match a Portuguese search by the English name too.
     name_en: Optional[str] = None
     fetched_at: Optional[datetime] = None
+    # When the edition of the card came out: known for the Pokémon catalog, None for
+    # what the APIs answer and for the other games.
+    released_on: Optional[date] = None
+    # The letter on the card that says which Standard it plays in (G, H, I...): known for
+    # the Pokémon catalog; None for the cards with none, the APIs' answers and other games.
+    regulation_mark: Optional[str] = None
 
     def _names(self) -> tuple[str, str]:
         """Both names, folded."""

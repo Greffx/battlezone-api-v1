@@ -24,14 +24,20 @@ class TestCardFormatChangelog(TestCase):
     def setUp(self):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
-    def test_the_master_includes_it_after_the_card_set(self):
-        """It runs last, after the payment account of the store (028)"""
+    def test_the_master_includes_it_after_the_payment_account(self):
+        """It runs right after the payment account of the store (028); the card
+        catalog (030) comes after it"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(
-            files[-2:], ["028-company-payment-account.xml", "029-tournament-card-format.xml"]
+            files[-3:],
+            [
+                "028-company-payment-account.xml",
+                "029-tournament-card-format.xml",
+                "030-card-catalog.xml",
+            ],
         )
         self.assertIn("025-card-cache.xml", files)
 

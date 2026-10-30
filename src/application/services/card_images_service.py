@@ -190,6 +190,35 @@ class CardImagesService:
             card.model_copy(update={"image_url": local_url(game, card.api_id)})
             if self.stored(game, card.api_id)
             else card
+            for card in self._with_current_pictures(game, cards)
+        ]
+
+    def _with_current_pictures(
+        self, game: CardGame, cards: list[DecklistCard]
+    ) -> list[DecklistCard]:
+        """The cards of a list read, a card saved with no picture taking the one the catalog
+        has now, if it has one
+
+        Only the answer: the list stored keeps its empty address. Nothing is asked of the
+        database when every card has a picture.
+
+        Args:
+            game (CardGame): game of the cards
+            cards (list[DecklistCard]): cards as stored
+        Returns:
+            list[DecklistCard]: copies with the address of the catalog where it was empty
+        """
+        blank = [card.api_id for card in cards if not card.image_url]
+
+        if not blank:
+            return cards
+
+        current = self._repo().get_many(game, blank)
+
+        return [
+            card.model_copy(update={"image_url": current[card.api_id].image_url})
+            if not card.image_url and card.api_id in current and current[card.api_id].image_url
+            else card
             for card in cards
         ]
 
@@ -254,6 +283,10 @@ class CardImagesService:
 
         if not card:
             logger.info("Card %s %s was never fetched; no image to download.", game, api_id)
+            return
+
+        if not card.image_url:
+            logger.info("Card %s %s has no picture; nothing to download.", game, api_id)
             return
 
         content = self._image_client.download(card.image_url, host=ALLOWED_HOSTS[game])

@@ -11,6 +11,7 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    CardList,
     Pace,
     to_cards,
 )
@@ -57,7 +58,7 @@ class LorcastClient:
         Args:
             query (str): search term; the "Name - Version" of an export works
         Returns:
-            list[Card]: cards found
+            list[Card]: cards found; complete, Lorcast answers them all at once
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
@@ -71,4 +72,6 @@ class LorcastClient:
 
         response.raise_for_status()
 
-        return to_cards(CardGame.LORCANA, response.json()["results"], _translate)
+        return CardList(
+            to_cards(CardGame.LORCANA, response.json()["results"], _translate), complete=True
+        )

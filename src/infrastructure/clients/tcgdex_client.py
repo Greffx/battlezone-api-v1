@@ -3,29 +3,58 @@
 """
 
 import json
+import logging
+from datetime import date
 from http import HTTPStatus
-from typing import Optional
+from typing import Iterator, Optional
 from urllib.parse import quote
 
 import requests
 from pydantic import BaseModel
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card, fold
+from application.domain.models.card import Card, fold, normalize_regulation_mark
 from application.domain.models.card_legality import PokemonPrinting
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    CardList,
     Pace,
     chunks,
     to_cards,
 )
+
+logger = logging.getLogger(__name__)
 
 # The REST search of TCGdex answers only id, name and image; the GraphQL on
 # the same host brings the type and the set in the same call.
 QUERY = """query ($name: String!) {
   cards(filters: { name: $name }) { id name image category set { name } }
 }"""
+
+# Every card of the game, a page at a time: TCGdex answers the filter on an empty name
+# with all of them, and takes up to 30000 cards to a page. At 10000 the whole catalog is
+# three answers of about 1.4 MB, the Portuguese list is one, and nothing is cut.
+# shortcut: leans on the empty name matching every card; use the sets if TCGdex stops it.
+CATALOG_PAGE = 10000
+CATALOG_QUERY = """query ($page: Int!, $size: Int!) {
+  cards(
+    filters: { name: "" }
+    pagination: { page: $page, itemsPerPage: $size }
+    sort: { field: "id", order: "ASC" }
+  ) { id name image category regulationMark set { id name } }
+}"""
+# The editions of Pokémon TCG Pocket, a phone game whose cards never reach a table. A
+# Pocket card with a picture says so in the address; one with none is told by its edition.
+POCKET_SERIE = "en/series/tcgp"
+# Every edition with the day it came out, in one request: a card nested in the GraphQL
+# carries no date of its edition, so the dates are matched by the id of the edition.
+EDITIONS_QUERY = "{ sets { id releaseDate } }"
+# A page of the catalog is megabytes, not the few kilobytes of a search.
+CATALOG_TIMEOUT_SECONDS = 60
+# The whole catalog is three pages; a server that ignores `page`, or answers
+# pages that never end, is stopped here instead of looping with the lock held.
+MAX_CATALOG_PAGES = 50
 
 # Kept alive between calls: an import asks for one card at a time, and a new
 # TLS connection per call costs four times the call itself.
@@ -76,6 +105,19 @@ LEGALITY_BATCH = 50
 def _is_pocket(image) -> bool:
     """Pokémon TCG Pocket is a phone game: its cards never reach a table."""
     return "/tcgp/" in (image or "")
+
+
+def _to_date(value) -> Optional[date]:
+    """The day of an edition as TCGdex writes it (2024-11-08), None when it has none or is odd."""
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _of_pocket(card: dict, pocket_sets: set[str]) -> bool:
+    """Whether a card of the GraphQL is of Pokémon TCG Pocket, by its picture or its edition."""
+    return _is_pocket(card.get("image")) or (card.get("set") or {}).get("id") in pocket_sets
 
 
 def _translate(card: dict) -> dict:
@@ -139,7 +181,8 @@ class TcgdexClient:
             query (str): search term
             lang (str): "pt" or "en"
         Returns:
-            list[Card]: cards found, empty when none matches
+            list[Card]: cards found, empty when none matches; complete in English,
+                where TCGdex answers every match, and in Portuguese only up to 60
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
@@ -148,10 +191,13 @@ class TcgdexClient:
 
         cards = self._graphql({"query": QUERY, "variables": {"name": query}})["cards"]
 
-        return to_cards(
-            CardGame.POKEMON,
-            [card for card in cards if not _is_pocket(card.get("image"))],
-            _translate,
+        return CardList(
+            to_cards(
+                CardGame.POKEMON,
+                [card for card in cards if not _is_pocket(card.get("image"))],
+                _translate,
+            ),
+            complete=True,
         )
 
     def _search_translated(self, query: str, lang: str) -> list[Card]:
@@ -178,19 +224,22 @@ class TcgdexClient:
 
         response.raise_for_status()
 
-        briefs = [card for card in response.json() if not _is_pocket(card.get("image"))]
-        briefs = briefs[:TRANSLATED_LIMIT]
+        found = [card for card in response.json() if not _is_pocket(card.get("image"))]
+        briefs = found[:TRANSLATED_LIMIT]
 
         if not briefs:
-            return []
+            return CardList(complete=True)
 
         english = self._english_by_id([card["id"] for card in briefs])
 
-        return to_cards(
-            CardGame.POKEMON,
-            briefs,
-            lambda card: _translate_brief(card, english.get(card["id"]) or {}),
-            lang=lang,
+        return CardList(
+            to_cards(
+                CardGame.POKEMON,
+                briefs,
+                lambda card: _translate_brief(card, english.get(card["id"]) or {}),
+                lang=lang,
+            ),
+            complete=len(found) <= TRANSLATED_LIMIT,
         )
 
     def _english_by_id(self, ids: list[str]) -> dict:
@@ -214,7 +263,139 @@ class TcgdexClient:
 
         return {card["id"]: card for card in data.values() if card}
 
-    def _graphql(self, body: dict) -> dict:
+    def _pocket_sets(self) -> set[str]:
+        """The ids of the editions of Pokémon TCG Pocket
+
+        Returns:
+            set[str]: edition ids; empty, with a warning, when TCGdex has no such serie
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+        """
+        response = self._get(POCKET_SERIE)
+
+        if response is None:
+            logger.warning(
+                "TCGdex has no %s: the Pocket cards with no picture will enter the catalog.",
+                POCKET_SERIE,
+            )
+
+            return set()
+
+        return {item["id"] for item in response.json()["sets"]}
+
+    def _release_dates(self) -> dict[str, Optional[date]]:
+        """The day each edition came out
+
+        Returns:
+            dict[str, Optional[date]]: by id of the edition; None for one with no date
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer carries no data, or no edition at all
+        """
+        editions = self._graphql({"query": EDITIONS_QUERY}, timeout=CATALOG_TIMEOUT_SECONDS)["sets"]
+
+        if not editions:
+            raise ValueError("TCGdex answered no editions.")
+
+        return {item["id"]: _to_date(item.get("releaseDate")) for item in editions}
+
+    def iter_catalog_en(self, english: dict) -> Iterator[list[Card]]:
+        """Every English card of the game, one GraphQL page at a time
+
+        The pocket cards stay out, as in the search; the cards with no picture
+        stay in, with an empty address. A page is requested only when the caller
+        asks for the next one, and the last one is the empty page: a short page
+        is no sign of the end, since TCGdex may cut the size of a page.
+
+        Args:
+            english (dict): filled with every card TCGdex answered, by id, as it
+                came (the Portuguese catalog is completed from it); the ones of
+                Pocket carry `"pocket": True`, and each carries the day its edition
+                came out as `"released_on"` (a date, or None)
+        Yields:
+            list[Card]: the cards of a page, in the order of the id
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer carries no data (a GraphQL error), or the
+                pages do not end within MAX_CATALOG_PAGES
+        """
+        pocket_sets = self._pocket_sets()
+        released = self._release_dates()
+
+        for page in range(1, MAX_CATALOG_PAGES + 1):
+            cards = self._graphql(
+                {"query": CATALOG_QUERY, "variables": {"page": page, "size": CATALOG_PAGE}},
+                timeout=CATALOG_TIMEOUT_SECONDS,
+            )["cards"]
+
+            if not cards:
+                return
+
+            kept = []
+
+            for card in cards:
+                day = released.get((card.get("set") or {}).get("id"))
+
+                if _of_pocket(card, pocket_sets):
+                    english[card["id"]] = {**card, "pocket": True, "released_on": day}
+                else:
+                    english[card["id"]] = {**card, "released_on": day}
+                    kept.append(english[card["id"]])
+
+            yield to_cards(
+                CardGame.POKEMON,
+                kept,
+                lambda card: {
+                    **_translate(card),
+                    "released_on": card["released_on"],
+                    "regulation_mark": normalize_regulation_mark(card.get("regulationMark")),
+                },
+                allow_no_image=True,
+            )
+
+        raise ValueError(f"TCGdex catalog goes on after {MAX_CATALOG_PAGES} pages.")
+
+    def get_catalog_pt(self, english: dict) -> list[Card]:
+        """Every Portuguese card of the game, in one request
+
+        The list has only the id, the name and the picture: the rest comes from
+        the English card of the same id, as in the search, and so does the
+        picture of a card that has none in Portuguese. A card with none in either
+        stays, with an empty address; one whose English card is of Pocket is out.
+
+        Args:
+            english (dict): the English cards by id, as `iter_catalog_en` filled it
+        Returns:
+            list[Card]: the cards, with the Portuguese name and the English one beside
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: TCGdex has no Portuguese list
+        """
+        response = self._get("pt/cards", timeout=CATALOG_TIMEOUT_SECONDS)
+
+        if response is None:
+            raise ValueError("TCGdex has no Portuguese catalog.")
+
+        return to_cards(
+            CardGame.POKEMON,
+            [
+                card
+                for card in response.json()
+                if not _is_pocket(card.get("image"))
+                and not (english.get(card["id"]) or {}).get("pocket")
+            ],
+            lambda card: {
+                **_translate_brief(card, english.get(card["id"]) or {}),
+                "released_on": (english.get(card["id"]) or {}).get("released_on"),
+                "regulation_mark": normalize_regulation_mark(
+                    (english.get(card["id"]) or {}).get("regulationMark")
+                ),
+            },
+            lang="pt",
+            allow_no_image=True,
+        )
+
+    def _graphql(self, body: dict, *, timeout: int = REQUEST_TIMEOUT_SECONDS) -> dict:
         """Run a GraphQL request and answer its `data`.
 
         Raises:
@@ -226,7 +407,7 @@ class TcgdexClient:
             f"{self._base_url}/graphql",
             json=body,
             headers=HEADERS,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
 
         response.raise_for_status()
@@ -370,15 +551,15 @@ class TcgdexClient:
             cards=[(card["id"], card["name"]) for card in item.get("cards") or []],
         )
 
-    def _get(self, path: str) -> Optional[requests.Response]:
+    def _get(
+        self, path: str, *, timeout: int = REQUEST_TIMEOUT_SECONDS
+    ) -> Optional[requests.Response]:
         """GET a path of the REST API, None when it answers 404.
 
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
-        response = _send(
-            "get", f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
-        )
+        response = _send("get", f"{self._base_url}/{path}", headers=HEADERS, timeout=timeout)
 
         if response.status_code == HTTPStatus.NOT_FOUND:
             return None

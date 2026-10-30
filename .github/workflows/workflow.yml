@@ -138,3 +138,34 @@ jobs:
             sleep 5
           done
           echo "A API não respondeu depois de reiniciar"; exit 1
+
+      # Uma linha no crontab do usuário ubuntu, por dia, de madrugada. O job só
+      # baixa o catálogo quando a última sincronização completa de algum idioma
+      # tem 15 dias ou mais (ou não existe), então a primeira carga é na madrugada
+      # seguinte ao deploy e uma falha é refeita no dia seguinte. Idempotente: as
+      # linhas com a marca saem e entram de novo, as outras ficam como estão.
+      - name: Instalar o cron do catálogo de Pokémon (via EC2)
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          {
+            set -e
+            APP=${APP:-/home/ubuntu/projeto/battlezone-api}
+            MARK="# battlezone-pokemon-catalog"
+            mkdir -p "$APP/logs"
+            TMP=$(mktemp)
+            # Sem crontab ainda é o começo; qualquer outra falha do crontab -l aborta
+            # antes de gravar, senão o crontab novo apagaria as outras linhas.
+            if CURRENT=$(crontab -l 2>&1); then
+              [ -z "$CURRENT" ] || printf '%s\n' "$CURRENT" | grep -vF "$MARK" > "$TMP" || true
+            elif ! printf '%s\n' "$CURRENT" | grep -q '^no crontab for '; then
+              echo "crontab -l falhou, nada foi alterado: $CURRENT" >&2
+              rm -f "$TMP"
+              exit 1
+            fi
+            echo "$MARK: o job sai na hora se a última carga tem menos de 15 dias" >> "$TMP"
+            echo "17 4 * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/sync_pokemon_catalog.py >> $APP/logs/catalog.log 2>&1 $MARK" >> "$TMP"
+            crontab "$TMP"
+            rm -f "$TMP"
+            crontab -l
+          }
+          SCRIPT

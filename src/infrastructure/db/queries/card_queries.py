@@ -78,7 +78,9 @@ LIST_CARDS_BY_NAME = f"""
         set_name,
         lang,
         name_en,
-        fetched_at
+        fetched_at,
+        released_on,
+        regulation_mark
     FROM card
     WHERE game = %(game)s
       AND lang = %(lang)s
@@ -108,7 +110,9 @@ UPSERT_CARD = """
         set_name,
         lang,
         name_en,
-        fetched_at
+        fetched_at,
+        released_on,
+        regulation_mark
     )
     VALUES (
         %(game)s,
@@ -119,15 +123,19 @@ UPSERT_CARD = """
         %(set_name)s,
         %(lang)s,
         %(name_en)s,
-        %(fetched_at)s
+        %(fetched_at)s,
+        %(released_on)s,
+        %(regulation_mark)s
     )
     ON CONFLICT (game, api_id, lang) DO UPDATE SET
         name = EXCLUDED.name,
         name_en = EXCLUDED.name_en,
-        image_url = EXCLUDED.image_url,
+        image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), card.image_url),
         type = EXCLUDED.type,
         set_name = EXCLUDED.set_name,
-        fetched_at = EXCLUDED.fetched_at
+        fetched_at = EXCLUDED.fetched_at,
+        released_on = COALESCE(EXCLUDED.released_on, card.released_on),
+        regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)
 """
 
 UPSERT_CARD_SEARCH = """
@@ -135,14 +143,71 @@ UPSERT_CARD_SEARCH = """
         game,
         term,
         lang,
-        searched_at
+        searched_at,
+        complete
     )
     VALUES (
         %(game)s,
         %(term)s,
         %(lang)s,
-        %(searched_at)s
+        %(searched_at)s,
+        %(complete)s
     )
     ON CONFLICT (game, term, lang) DO UPDATE SET
-        searched_at = EXCLUDED.searched_at
+        searched_at = EXCLUDED.searched_at,
+        complete = EXCLUDED.complete
 """
+
+# A fresh, complete search of a shorter term that the term holds: every card
+# whose name contains the term contains that term too, so it is stored.
+EXISTS_COMPLETE_SEARCH_CONTAINED = """
+    SELECT
+        1 AS found
+    FROM card_search
+    WHERE game = %(game)s
+      AND lang = %(lang)s
+      AND complete
+      AND searched_at > %(since)s
+      AND term <> %(term)s
+      AND strpos(%(term)s, term) > 0
+    LIMIT 1
+"""
+
+GET_CARD_CATALOG = """
+    SELECT
+        lang,
+        synced_at
+    FROM card_catalog
+    WHERE game = %(game)s
+"""
+
+GET_CARD_CATALOG_SIZES = """
+    SELECT
+        lang,
+        cards
+    FROM card_catalog
+    WHERE game = %(game)s
+"""
+
+UPSERT_CARD_CATALOG = """
+    INSERT INTO card_catalog (
+        game,
+        lang,
+        synced_at,
+        cards
+    )
+    VALUES (
+        %(game)s,
+        %(lang)s,
+        %(synced_at)s,
+        %(cards)s
+    )
+    ON CONFLICT (game, lang) DO UPDATE SET
+        synced_at = EXCLUDED.synced_at,
+        cards = EXCLUDED.cards
+"""
+
+# Held by the session of the catalog job, so a second run finds it taken.
+TRY_CATALOG_LOCK = "SELECT pg_try_advisory_lock(%(key)s) AS locked"
+
+RELEASE_CATALOG_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"

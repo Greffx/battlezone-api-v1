@@ -1,0 +1,122 @@
+# BattleZone API
+
+Padrões de código e camadas: [CLAUDE.md](CLAUDE.md). Rodar a API, o lint e os testes:
+`pipenv run local-start`, `pipenv run lint`, `pipenv run test-unit` e `pipenv run test-e2e`
+(o e2e precisa do `.env` carregado e de um Postgres migrado; sem isso ele pula em silêncio).
+
+## Catálogo de cartas de Pokémon (job)
+
+A busca de cartas de Pokémon responde só do banco quando o catálogo inteiro está lá, em `pt` e em `en`
+(tabela `card_catalog`, uma linha por jogo e idioma). Quem preenche é o job
+`src/jobs/sync_pokemon_catalog.py`, que baixa tudo do TCGdex (só os endereços das imagens, nunca as
+imagens) e grava em `card` por upsert. Sem catálogo completo a busca continua indo ao TCGdex, como antes.
+
+### Rodar à mão
+
+Da raiz do repositório, com o ambiente da API (venv ativa) e as variáveis do `.env` carregadas
+(`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`):
+
+```bash
+set -a; . ./.env; set +a
+python src/jobs/sync_pokemon_catalog.py            # só sincroniza se a última carga completa de algum idioma tem 15 dias ou mais, ou não existe
+python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa tudo de novo
+```
+
+No Windows (PowerShell), carregue o `.env` do seu jeito e rode
+`.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
+
+- Cada carta leva também a marca de regulamento (`card.regulation_mark`), que vem na mesma consulta GraphQL;
+  em 29/10/2026 ficaram sem marca 12.963 das 21.256 cartas em `en`. A recarga nunca troca uma marca boa por nula.
+- Uma carga completa faz 7 requisições ao TCGdex (as edições do Pocket, as datas das edições, 3 páginas de
+  GraphQL em `en` mais a página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
+  banco. Deixa uns 35 mil cartas em `card` (21.256 em `en` e 13.907 em `pt` em 29/10/2026).
+- Entram **todas** as cartas, inclusive as que o TCGdex não tem imagem (1.590 em `en` e 652 em `pt`): ficam com
+  `image_url = ""`, e o front mostra o quadro com o nome da carta. No `pt`, a imagem do `en` vale quando
+  existe. O download de imagens em segundo plano e o envio da decklist tratam o endereço vazio sem erro.
+  As cartas do Pokémon TCG Pocket (um jogo de celular) ficam de fora, pela imagem ou, quando não têm
+  imagem, pela edição (série `tcgp` do TCGdex). Só o catálogo guarda carta sem imagem: a busca pela API,
+  que vale enquanto não há catálogo, e a dos outros jogos continuam descartando.
+- O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
+  estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
+- Uma execução por vez: o job pega um `pg_try_advisory_lock`; se não conseguir, registra no log e sai.
+- Um idioma que volta com menos que o piso (10.000 cartas em `en`, 5.000 em `pt`, a constante
+  `CATALOG_MIN_SIZE`) ou com menos da metade das cartas da carga anterior não é registrado: o job sai com
+  `1`, o catálogo antigo segue valendo e o dia seguinte tenta de novo. O piso vale também na primeira carga,
+  que não tem anterior para comparar.
+- Cada carta leva em `card.released_on` a data da coleção dela (`sets { id releaseDate }` do TCGdex, cruzado
+  pelo id da coleção; as 220 coleções vêm numa requisição, e se ela falhar o job falha sem registrar nada).
+  O import usa essa data para escolher entre as impressões de um mesmo nome (veja abaixo). Em 29/10/2026 as
+  35.163 cartas têm data.
+- A recarga nunca troca uma imagem boa por vazia nem uma data boa por nula (`COALESCE` no UPSERT de `card`). A paginação do `en` só
+  termina na página vazia (no máximo 50 páginas).
+- Se falhar no meio, o que já foi gravado fica, mas o idioma que não terminou não é registrado em
+  `card_catalog`. Enquanto algum idioma faltar, a busca de Pokémon volta a usar a API, e a próxima execução
+  refaz tudo (é upsert, então rodar de novo não duplica nada).
+- Para ver quando foi a última carga:
+  `SELECT * FROM card_catalog;` (o `synced_at` e quantas cartas cada idioma tem).
+
+### Qual impressão o import escolhe
+
+"1 Pikachu" tem mais de cem impressões. Entre as cartas de nome exato, o import fica com a de **marca de
+regulamento mais nova** (A a Z; a carta sem marca fica por último), que é a que vale no Standard em vigor,
+**mesmo sem imagem** (a tela mostra o nome); com a mesma marca, a **que tem imagem**; depois a de **coleção
+mais recente** (coleção sem data por último, e entre datas vale o dia, não só o ano); em último caso, a primeira
+da busca. A marca é uma letra A-Z: o TCGdex manda "None" para carta sem marca, e qualquer valor que não seja
+exatamente uma letra (inclusive "ABCDEFG" ou "ß") vira NULL, no job e na escolha, sem nunca derrubar a carta.
+Não há lista fixa de marcas legais. A busca em si não muda. Quando a busca vem cheia (60 cartas) e o catálogo
+do jogo está completo, o import relê do banco todas as impressões do nome, porque a busca ordena por id e as
+impressões novas de um nome com mais de 60 ficam depois do corte (sem catálogo, não há releitura). Limite
+conhecido: a impressão que o jogador queria (uma reimpressão legal no formato do torneio, por exemplo) não é
+pesada, só a marca mais nova. Em 29/10/2026 o import escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074`
+(H) para "Eevee", `me02.5-020` (J) para "Charmander", `sv03.5-129` (G) para "Magikarp", `mep-037` (J, sem
+imagem) para "Bulbasaur", `me03-050` (J) para "Gengar", `me03-063` (J) para "Snorlax", `sv04.5-174` (G) para
+"Lucario" e `mep-039` (J, sem imagem) para "Squirtle". "Magikarp" e "Lucario" ficam em G, a marca mais nova que o
+catálogo tem para o nome, que não é legal no Standard em vigor: a lista com eles é recusada no Standard e
+aceita no Expandido.
+
+Uma decklist guardada com uma carta sem imagem (`imageUrl` vazio) mostra, ao ser **lida** (rascunho, enviada ou
+salva), a imagem que o catálogo tem hoje para a carta, se tiver; só a resposta muda, o banco continua com o
+endereço vazio.
+
+### "Mostrar mais" na busca
+
+`GET /cards/search` aceita `offset` (inteiro, de 0 a 600, padrão 0; fora disso é 422) e devolve a mesma lista de
+até 60 cartas de sempre, a partir da `offset`-ésima. A página é uma fatia da mesma resposta (mesma regra de
+casamento, mesma ordem, português primeiro): com o catálogo de Pokémon cada idioma é lido até `offset + 60` e o
+corte vem depois da junção ("pikachu" tem 227 cartas, em páginas de 60, 60, 60 e 47, sem nenhuma chamada ao
+TCGdex). Nos outros jogos a primeira página vai à API como sempre e as seguintes saem do banco, do que o termo
+guardou, sem chamar a API: onde a API cortou a resposta (o Scryfall pagina de 175 em 175, a lista `pt` do TCGdex
+para em 60) o "mostrar mais" só mostra o que veio. A ordem de uma página 0 que veio direto da API pode diferir um
+pouco da do banco, que também guarda as cartas de outras buscas.
+
+### A busca local responde mais que a API (de propósito)
+
+Com o catálogo completo, `GET /cards/search?game=pokemon` não chama o TCGdex e em três casos devolve **mais** que
+a busca pela API devolvia. É melhoria decidida, e cada caso está fixado por um e2e
+(`tests/e2e/test_card_no_picture_e2e.py`) para ninguém "consertar" de volta:
+
+1. **Português acima de 60.** A API lia só as 60 primeiras cartas da lista em `pt` e completava com o inglês;
+   o catálogo ordena todas as cartas em `pt`. Com 70 cartas que casam, a melhor da ordenação (que a API
+   deixava em inglês) vem com o nome em português.
+2. **A linha em português de uma carta que casa só pelo nome em inglês.** "dark" acha o Sino Sombrio
+   (*Dark Bell*): a API procurava "dark" nos nomes em português, não achava, e devolvia a linha em inglês; o
+   catálogo devolve a linha em português, que guarda o nome em inglês ao lado.
+3. **Termo sem acento.** O TCGdex trata "pokémon" e "pokemon" como nomes diferentes (a API devolvia 0 para
+   "pokemon" e para "flabebe"); o catálogo compara sem acento e sem diferenciar maiúsculas, como já fazia com
+   as buscas guardadas. "flabebe" acha 11 cartas e "pokemon" acha 60.
+
+O resultado nunca traz menos que o da API para os mesmos termos, só mais; a ordem e os campos seguem a mesma
+regra (quem começa com o termo primeiro, depois o nome em inglês, cortado em 60).
+
+### Em produção
+
+O deploy (`.github/workflows/workflow.yml`, passo "Instalar o cron do catálogo de Pokémon") instala no
+crontab do usuário `ubuntu` uma linha que roda o job **todo dia às 04:17** do relógio do servidor, com a venv
+e o `.env` da API, gravando em `/home/ubuntu/projeto/battlezone-api/logs/catalog.log`. Como o job só trabalha
+quando a última carga tem 15 dias ou mais, na maioria das madrugadas ele só registra "up to date" e sai. A
+primeira carga acontece na madrugada seguinte ao deploy, e uma falha é refeita no dia seguinte. A linha leva
+o comentário `# battlezone-pokemon-catalog`, e é por ele que o deploy troca a linha sem duplicar e sem tocar
+nas outras.
+
+Para rodar na hora no servidor: `cd /home/ubuntu/projeto/battlezone-api && set -a && . ./.env && set +a &&
+venv/bin/python src/jobs/sync_pokemon_catalog.py --force`.

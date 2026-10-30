@@ -13,6 +13,7 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
+    CardList,
     Pace,
     to_cards,
 )
@@ -55,7 +56,8 @@ class OptcgClient:
         Args:
             query (str): search term
         Returns:
-            list[Card]: cards found, one per printing
+            list[Card]: cards found, one per printing; complete, the three lists
+                answer every match
         Raises:
             requests.RequestException: the API is unreachable or failed
         """
@@ -68,7 +70,7 @@ class OptcgClient:
         # and keeps the place of the first, like the screen did.
         cards = to_cards(CardGame.ONE_PIECE, items, _translate)
 
-        return list({card.api_id: card for card in cards}.values())
+        return CardList({card.api_id: card for card in cards}.values(), complete=True)
 
     def get_card(self, code: str) -> Optional[Card]:
         """One printing by its card code, in the list that has it
