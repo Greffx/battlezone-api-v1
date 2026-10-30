@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+SESSION_EXPIRED_MESSAGE = "Sua sessão venceu. Entre de novo."
+
 
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
@@ -40,7 +42,9 @@ def get_current_user(
     try:
         decoded_token = security.decode_token(token=credentials.credentials)
     except InvalidEmailException as exc:
-        raise UnauthorizedException(exc.error_message) from exc
+        # The screens show this text as it comes; the link text of decode_token would
+        # tell a logged-in person that a "link" expired.
+        raise UnauthorizedException(SESSION_EXPIRED_MESSAGE) from exc
 
     user = UsersRepository().get_by_email(email=decoded_token.get("sub"))
 

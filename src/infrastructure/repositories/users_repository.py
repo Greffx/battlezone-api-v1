@@ -17,6 +17,7 @@ from infrastructure.db.queries.user_queries import (
     ACTIVATE_USER,
     GET_USER_BY_USERNAME,
     EMAIL_EXISTS,
+    RESET_USER_PASSWORD,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
@@ -127,6 +128,39 @@ class UsersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while activating user: {exc}") from exc
+
+    def reset_password(self, user_id: int, old_password: str, new_password: str) -> bool:
+        """Replace the password hash and mark the email as confirmed
+
+        Only writes when the stored hash is still `old_password`, so a reset
+        link used twice at the same time changes the password once.
+
+        Args:
+            user_id (int): user id
+            old_password (str): hash the reset link was minted for
+            new_password (str): new hash
+        Returns:
+            bool: True when the password was replaced
+        Raises:
+            RepositoryException: custom exception while updating the password
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    RESET_USER_PASSWORD,
+                    {
+                        "id": user_id,
+                        "old_password": old_password,
+                        "new_password": new_password,
+                    },
+                )
+                changed = cur.fetchone() is not None
+                self._conn.commit()
+                return changed
+        except Exception as exc:
+            self._conn.rollback()
+            logger.error(exc)
+            raise RepositoryException(f"Error while resetting password: {exc}") from exc
 
     def delete(self, user_id: int) -> bool:
         """Logical deletes a user

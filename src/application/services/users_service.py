@@ -9,6 +9,7 @@ from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
 from application.services.security_service import SecurityService
 from infrastructure.clients.resend_client import ResendClient
+from infrastructure.clients.turnstile_client import TurnstileClient
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import (
     EmailNotVerifiedException,
@@ -27,10 +28,12 @@ class UsersService:
         repo: Optional[UsersRepository] = None,
         security_service: Optional[SecurityService] = None,
         resend_client: Optional[ResendClient] = None,
+        turnstile_client: Optional[TurnstileClient] = None,
     ):
         self._repo = repo or UsersRepository()
         self._security_service = security_service or SecurityService()
         self._resend_client = resend_client or ResendClient()
+        self._turnstile_client = turnstile_client or TurnstileClient()
 
     def create_user(
         self,
@@ -132,19 +135,48 @@ class UsersService:
 
         return True
 
-    def user_login(self, password: str, email: str = None, username: str = None):
+    def verify_captcha(self, captcha_token: Optional[str], remote_ip: Optional[str]) -> None:
+        """Check the captcha of the request. Does nothing when the captcha is off.
+
+        Args:
+            captcha_token (Optional[str]): token of the widget
+            remote_ip (Optional[str]): IP of the request
+        Raises:
+            CaptchaException: token missing or refused (400)
+            ExternalServiceException: Cloudflare unavailable (503)
+        """
+        self._turnstile_client.verify(token=captcha_token, remote_ip=remote_ip)
+
+    def user_login(
+        self,
+        password: str,
+        email: str = None,
+        username: str = None,
+        *,
+        captcha_token: Optional[str] = None,
+        remote_ip: Optional[str] = None,
+    ):
         """User login by email/username and password
+
+        The captcha is checked first, so a request without a valid one never
+        reaches the password hash.
 
         Args:
             email (str): optional email address
             username (str): optional username
             password (str): optional Password
+            captcha_token (Optional[str]): token of the captcha widget
+            remote_ip (Optional[str]): IP of the request
         Returns:
             Optional[str]: Token if login successful, else None
         Raises:
+            CaptchaException: captcha missing or refused
+            ExternalServiceException: captcha could not be checked
             UserException: user not found or wrong password
             EmailNotVerifiedException: right credentials, email not confirmed
         """
+        self.verify_captcha(captcha_token=captcha_token, remote_ip=remote_ip)
+
         logger.info("Logging realizado pelo email.")
         user = None
 
@@ -214,6 +246,72 @@ class UsersService:
             return
 
         self._send_verification_email(email=user.email)
+
+    def send_password_reset_email(self, email: str) -> None:
+        """Send the password reset link to an existing account
+
+        Runs after the response (BackgroundTasks), so the answer takes the
+        same time whether the account exists or not. Never raises: the person
+        already got the same 204 in every case, a failure only reaches the log.
+        The link goes to unconfirmed accounts too, since opening it proves the
+        person owns the email.
+
+        Args:
+            email (str): email typed in the request
+        """
+        try:
+            user = self._repo.get_by_email(email=email)
+
+            if not user:
+                logger.info("Password reset requested for an unknown email.")
+                return
+
+            token = self._security_service.create_password_reset_token(
+                email=user.email, password_hash=user.password
+            )
+            self._resend_client.send_password_reset_email(email=user.email, token=token)
+            logger.info("Password reset email sent.")
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not send the password reset email: %s", exc)
+
+    def reset_password(self, token: str, password: str) -> None:
+        """Set a new password with the token of the reset link
+
+        The link works once without a table: the token carries a fingerprint
+        of the password hash it was minted for, and the update only happens
+        while that hash is still the stored one. It also confirms the email.
+
+        Args:
+            token (str): token of the link
+            password (str): new password
+        Raises:
+            UserException: token invalid, expired, of another purpose, of a deleted
+                account or already used (one message for every case)
+        """
+        invalid_link = UserException("Este link venceu ou já foi usado. Peça um novo.")
+
+        try:
+            payload = self._security_service.decode_password_reset_token(token=token)
+        except InvalidEmailException as exc:
+            raise invalid_link from exc
+
+        user = self._repo.get_by_email(email=payload.get("sub"))
+
+        if not user or not self._security_service.fingerprint_matches(
+            fingerprint=payload.get("pwd"), password_hash=user.password
+        ):
+            raise invalid_link
+
+        changed = self._repo.reset_password(
+            user_id=user.id,
+            old_password=user.password,
+            new_password=self._security_service.hash_password(password),
+        )
+
+        if not changed:
+            raise invalid_link
+
+        logger.info("Password reset successful.")
 
     def _send_verification_email(self, email: str) -> None:
         """Mint the confirmation token and send the email

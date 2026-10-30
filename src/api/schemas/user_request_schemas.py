@@ -28,15 +28,30 @@ class UserRequest(ApiModel):
     email: EmailStr
     account_type: Optional[AccountType] = None
 
-class UserLoginRequest(BaseModel):
+class UserLoginRequest(ApiModel):
     """User login request model"""
 
     email: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    captcha_token: Optional[str] = None
 
 
 class ResendVerificationRequest(BaseModel):
     """Request to resend the email confirmation link"""
 
     email: EmailStr
+
+
+class ForgotPasswordRequest(ApiModel):
+    """Request for the password reset link. The captcha is off without a secret key."""
+
+    email: EmailStr
+    captcha_token: Optional[str] = None
+
+
+class ResetPasswordRequest(ApiModel):
+    """Request to choose a new password with the token of the reset link"""
+
+    token: str
+    password: str = Field(min_length=8)

@@ -79,6 +79,17 @@ class UserException(BaseApiException):
     ):
         super().__init__(error_message, HTTPStatus.BAD_REQUEST)
 
+class CaptchaException(BaseApiException):
+    """
+    CaptchaException class, raised when the captcha is missing or refused
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+    ):
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+
 class UnauthorizedException(BaseApiException):
     """
     UnauthorizedException class

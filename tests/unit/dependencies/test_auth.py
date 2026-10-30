@@ -77,14 +77,15 @@ class TestAuthDependency(TestCase):
 
     def test_expired_or_invalid_token(self):
         """A token that fails to decode answers 401, not the 400 of email confirmation"""
-        for message in ("Expired token.", "Invalid token."):
+        for message in ("Este link venceu. Peça um novo.", "Link inválido. Confira o endereço."):
             self.security.decode_token.side_effect = InvalidEmailException(message)
 
             with self.assertRaises(UnauthorizedException) as ctx:
                 get_current_user(credentials=_credentials("not-a-valid-token"))
 
             self.assertEqual(ctx.exception.status_code, 401)
-            self.assertEqual(ctx.exception.error_message, message)
+            # The link wording of decode_token must not reach a logged-in screen
+            self.assertEqual(ctx.exception.error_message, "Sua sessão venceu. Entre de novo.")
 
     def test_unknown_user(self):
         """A valid token for a deleted account is refused"""

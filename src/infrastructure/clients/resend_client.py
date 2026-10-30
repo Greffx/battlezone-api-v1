@@ -2,7 +2,10 @@
 @module: resend client
 """
 
+import html
 import logging
+import re
+from pathlib import Path
 from typing import Optional
 
 import resend
@@ -10,6 +13,38 @@ import resend
 from utils.config import ApiConfig
 
 logger = logging.getLogger(__name__)
+
+TEMPLATES_DIR = Path(__file__).parent / "email_templates"
+MARKER = re.compile(r"\{(logo_url|link|nome|torneio)\}")
+
+
+def _fill(source: str, values: dict, escape) -> str:
+    """Replace every marker of a template in one pass, escaping each value."""
+    return MARKER.sub(lambda found: escape(values[found.group(1)]), source)
+
+
+def render_email(template: str, **values: str) -> dict:
+    """Fill an email template, in its HTML and in its text version
+
+    Every value is escaped in the HTML, since names of tournaments and players
+    are typed by users. The text version has no markup, so it takes them as
+    they are. Markers are replaced in one pass, so a value that looks like a
+    marker is never filled in again.
+
+    Args:
+        template (str): file name of the template, without extension
+        **values (str): value of each marker the template uses (`link`, `nome`...)
+    Returns:
+        dict: `html` and `text` of the email, ready for the provider
+    """
+    values["logo_url"] = f"{ApiConfig.app_link()}/battlezone-logo.png"
+    rendered = {}
+
+    for kind, extension, escape in (("html", "html", html.escape), ("text", "txt", str)):
+        source = (TEMPLATES_DIR / f"{template}.{extension}").read_text(encoding="utf-8")
+        rendered[kind] = _fill(source, values, escape)
+
+    return rendered
 
 
 class ResendClient:
@@ -31,8 +66,27 @@ class ResendClient:
                 "from": ApiConfig.email_sender(),
                 "to": email,
                 "subject": "Confirme seu cadastro",
-                "html": f"<p>Bem-vindo! Clique no link "
-                f"para confirmar:</p><a href='{link}'>Confirmar Email</a>",
+                **render_email("email-confirmacao", link=link),
+            }
+        )
+
+    @staticmethod
+    def send_password_reset_email(email: str, token: str):
+        """Send the link that lets the person choose a new password
+
+        Args:
+            email (str): email
+            token (str): password reset token, valid for 30 minutes
+        """
+        link = f"{ApiConfig.app_link()}/redefinir-senha?token={token}"
+
+        resend.api_key = ApiConfig.resend_api_key()
+        resend.Emails.send(
+            params={
+                "from": ApiConfig.email_sender(),
+                "to": email,
+                "subject": "Redefinir sua senha",
+                **render_email("email-redefinir-senha", link=link),
             }
         )
 
@@ -56,15 +110,21 @@ class ResendClient:
         """
         link = f"{ApiConfig.app_link()}/tournaments/{tournament_id}"
 
+        # A line break in a header would let the name add headers (Bcc).
+        subject_name = re.sub(r"[\r\n]+", " ", tournament_name)
+
         resend.api_key = ApiConfig.resend_api_key()
         sent = resend.Emails.send(
             params={
                 "from": ApiConfig.email_sender(),
                 "to": email,
-                "subject": f"Vaga liberada em {tournament_name}",
-                "html": f"<p>Olá, {player_name}! Abriu uma vaga em "
-                f"{tournament_name}.</p><p>Quem garantir primeiro fica com ela:"
-                f"</p><a href='{link}'>Garantir minha vaga</a>",
+                "subject": f"Vaga liberada em {subject_name}",
+                **render_email(
+                    "email-vaga-liberada",
+                    link=link,
+                    nome=player_name,
+                    torneio=tournament_name,
+                ),
             }
         )
 
