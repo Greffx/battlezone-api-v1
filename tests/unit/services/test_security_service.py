@@ -129,3 +129,28 @@ class TestPasswordResetToken(TestCase):
         for token in (expired, foreign, "not-a-token"):
             with self.assertRaises(InvalidEmailException):
                 self.sut.decode_password_reset_token(token)
+
+    def test_any_purpose_is_refused_as_a_login_token(self, _secret):
+        """Not only password_reset: a token with purpose "foo" is not a session either"""
+        for purpose in ("foo", "password_reset", "", None):
+            with self.assertRaises(InvalidEmailException):
+                self.sut.decode_token(self._forged(purpose=purpose))
+
+    def test_the_refusals_speak_portuguese(self, _secret):
+        """Expired, invalid and wrong-purpose tokens carry the texts the screens show"""
+        expired = self._forged(exp=datetime.now(timezone.utc) - timedelta(seconds=1))
+        cases = (
+            (expired, "Este link venceu. Peça um novo."),
+            ("not-a-token", "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."),
+            (
+                self._forged(purpose="foo"),
+                "Link inválido. Confira se copiou o endereço inteiro ou peça um novo.",
+            ),
+        )
+
+        for token, message in cases:
+            with self.assertRaises(InvalidEmailException) as caught:
+                self.sut.decode_token(token)
+
+            self.assertEqual(caught.exception.error_message, message)
+            self.assertEqual(caught.exception.status_code, 400)

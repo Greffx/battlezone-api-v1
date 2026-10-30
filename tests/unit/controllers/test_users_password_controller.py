@@ -4,9 +4,11 @@
 POST /users/forgot-password and POST /users/reset-password, with the service mocked.
 """
 
-from unittest.mock import MagicMock
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
 
 from api.controllers import user_controller
+from api.schemas.user_request_schemas import ForgotPasswordRequest
 from utils.exceptions.common_exceptions import (
     CaptchaException,
     ExternalServiceException,
@@ -134,3 +136,28 @@ class TestResetPasswordController(ApiTestCase):
 
         for route in ("/users/forgot-password", "/users/reset-password"):
             self.assertEqual(sorted(paths[route]["post"]["responses"]), ["204", "422"])
+
+
+class TestForgotPasswordIsScheduled(TestCase):
+    """The sending is handed to BackgroundTasks, not run while the response is built"""
+
+    def test_the_sending_is_scheduled_and_not_executed(self):
+        """Called with a recording BackgroundTasks, the handler queues the job and runs nothing"""
+        service = MagicMock()
+        background = MagicMock()
+        request = ForgotPasswordRequest(email="ana@example.com", captcha_token="widget")
+        http_request = MagicMock()
+        http_request.headers = {}
+        http_request.client.host = "203.0.113.7"
+
+        with patch.object(user_controller, "UsersService", return_value=service):
+            response = user_controller.forgot_password(request, http_request, background)
+
+        self.assertEqual(response.status_code, 204)
+        background.add_task.assert_called_once_with(
+            service.send_password_reset_email, email="ana@example.com"
+        )
+        service.send_password_reset_email.assert_not_called()
+        service.verify_captcha.assert_called_once_with(
+            captcha_token="widget", remote_ip="203.0.113.7"
+        )

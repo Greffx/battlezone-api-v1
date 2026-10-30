@@ -110,12 +110,15 @@ class ResendClient:
         """
         link = f"{ApiConfig.app_link()}/tournaments/{tournament_id}"
 
+        # A line break in a header would let the name add headers (Bcc).
+        subject_name = re.sub(r"[\r\n]+", " ", tournament_name)
+
         resend.api_key = ApiConfig.resend_api_key()
         sent = resend.Emails.send(
             params={
                 "from": ApiConfig.email_sender(),
                 "to": email,
-                "subject": f"Vaga liberada em {tournament_name}",
+                "subject": f"Vaga liberada em {subject_name}",
                 **render_email(
                     "email-vaga-liberada",
                     link=link,

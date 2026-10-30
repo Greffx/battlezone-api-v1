@@ -345,3 +345,52 @@ class TestPasswordResetE2E(TestCase):
             self.assertNotIn(CAPTCHA_SECRET, str(dict(answer.headers)))
         self.assertTrue(self.logs.lines)
         self.assertFalse([line for line in self.logs.lines if CAPTCHA_SECRET in line])
+
+    def test_forgot_password_with_the_provider_failing_in_any_way_still_answers_204(self):
+        """Not only RuntimeError: a ValueError from the provider is just as quiet"""
+        for failure in (ValueError("bad payload"), KeyError("id"), OSError("network")):
+            self.mail.send_password_reset_email.side_effect = failure
+
+            answer = self.forgot()
+
+            self.assertEqual((answer.status_code, answer.content), (204, b""))
+
+    def test_a_token_with_any_purpose_is_not_a_login(self):
+        """purpose "foo" is refused by a guarded route (401) and by the confirmation (400)"""
+        self.assertEqual(self.reset(self.reset_token()).status_code, 204)  # confirmed now
+        foo = jwt.encode(
+            {
+                "sub": EMAIL,
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+                "purpose": "foo",
+            },
+            os.environ["JWT_SECRET_KEY"],
+            algorithm="HS256",
+        )
+
+        refused = self.client.get("/notifications/me", headers={"Authorization": f"Bearer {foo}"})
+
+        self.assertEqual(refused.status_code, 401)
+        self.assertEqual(self.client.get("/users/verify", params={"token": foo}).status_code, 400)
+
+    def test_the_refusals_are_in_portuguese(self):
+        """Wrong password, expired token and malformed token carry the new texts"""
+        wrong = self.login("senha-errada-1")
+        self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(wrong.json()["detail"], "E-mail, usuário ou senha incorretos.")
+
+        expired = jwt.encode(
+            {"sub": EMAIL, "exp": datetime.now(timezone.utc) - timedelta(minutes=1)},
+            os.environ["JWT_SECRET_KEY"],
+            algorithm="HS256",
+        )
+        late = self.client.get("/users/verify", params={"token": expired})
+        self.assertEqual(late.status_code, 400)
+        self.assertEqual(
+            late.json()["resultData"]["description"], "Este link venceu. Peça um novo."
+        )
+
+        invalid = "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."
+        garbage = self.client.get("/notifications/me", headers={"Authorization": "Bearer lixo"})
+        self.assertEqual(garbage.status_code, 401)
+        self.assertEqual(garbage.json()["resultData"]["description"], invalid)

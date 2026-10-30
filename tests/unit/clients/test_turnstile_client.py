@@ -134,3 +134,12 @@ class TestTurnstileClient(TestCase):
 
         self.assertNotIn(SECRET, "\n".join(logs.output))
         self.assertNotIn(SECRET, caught.exception.error_message)
+
+    def test_the_check_goes_to_the_literal_cloudflare_address(self):
+        """The address is the Cloudflare siteverify one, not just whatever the constant holds"""
+        TurnstileClient.verify(token="widget-token")
+
+        self.assertEqual(
+            self.post.call_args.args[0],
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        )

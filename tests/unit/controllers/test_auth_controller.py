@@ -78,7 +78,7 @@ class TestAuthController(ApiTestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(
-            response.json()["detail"], "Invalid email/username or password"
+            response.json()["detail"], "E-mail, usuário ou senha incorretos."
         )
         self.mock_service.user_login.assert_called_once_with(
             email="eduardo@example.com",

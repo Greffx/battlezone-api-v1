@@ -12,6 +12,10 @@ from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import InvalidEmailException
 
 PASSWORD_RESET_PURPOSE = "password_reset"
+EXPIRED_LINK_MESSAGE = "Este link venceu. Peça um novo."
+INVALID_LINK_MESSAGE = (
+    "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."
+)
 
 
 class SecurityService:
@@ -124,7 +128,7 @@ class SecurityService:
         payload = SecurityService._decode(token)
 
         if "purpose" in payload:
-            raise InvalidEmailException("Invalid token.")
+            raise InvalidEmailException(INVALID_LINK_MESSAGE)
 
         return payload
 
@@ -142,7 +146,7 @@ class SecurityService:
         payload = SecurityService._decode(token)
 
         if payload.get("purpose") != PASSWORD_RESET_PURPOSE:
-            raise InvalidEmailException("Invalid token.")
+            raise InvalidEmailException(INVALID_LINK_MESSAGE)
 
         return payload
 
@@ -160,6 +164,6 @@ class SecurityService:
         try:
             return jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
         except jwt.ExpiredSignatureError as exc:
-            raise InvalidEmailException("Expired token.") from exc
+            raise InvalidEmailException(EXPIRED_LINK_MESSAGE) from exc
         except jwt.InvalidTokenError as exc:
-            raise InvalidEmailException("Invalid token.") from exc
+            raise InvalidEmailException(INVALID_LINK_MESSAGE) from exc

@@ -151,11 +151,12 @@ class TestUsersServicePassword(TestCase):
         self.resend_client.send_password_reset_email.assert_not_called()
 
     def test_forgot_password_never_raises_when_the_provider_fails(self, _secret):
-        """Resend down is a line in the log: the response was already sent"""
-        self.resend_client.send_password_reset_email.side_effect = RuntimeError("resend is down")
+        """Resend down, in whatever way it fails, is a line in the log"""
+        for failure in (RuntimeError("resend is down"), ValueError("bad payload"), KeyError("x")):
+            self.resend_client.send_password_reset_email.side_effect = failure
 
-        with self.assertLogs("application.services.users_service", "ERROR"):
-            self.sut.send_password_reset_email(email="bp62b@example.com")
+            with self.assertLogs("application.services.users_service", "ERROR"):
+                self.sut.send_password_reset_email(email="bp62b@example.com")
 
     # reset password
 
