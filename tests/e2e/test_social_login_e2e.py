@@ -15,16 +15,19 @@ import logging
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import jwt
 from fastapi.testclient import TestClient
 
 from main import app
 from tests.e2e.e2e_support import database_available
+from utils.config import ApiConfig
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
@@ -363,6 +366,38 @@ class TestSocialLoginE2E(TestCase):
         self.assertEqual(self.where(response), ("/login", {"erroSocial": "cancelado"}))
         self.assertEqual(self.http_calls, [])
 
+    def test_forged_expired_or_foreign_state_never_calls_the_provider(self):
+        """The URL and cookie must carry the same live JWT state minted for this provider."""
+        _, state, _ = self.start("google")
+        _, discord_state, _ = self.start("discord")
+        claims = jwt.decode(state, ApiConfig.jwt_secret_key(), algorithms=["HS256"])
+        expired = jwt.encode(
+            {**claims, "exp": datetime.now(timezone.utc) - timedelta(seconds=1)},
+            ApiConfig.jwt_secret_key(), algorithm="HS256",
+        )
+        foreign = jwt.encode(claims, "other-secret-with-at-least-32-bytes", algorithm="HS256")
+
+        for bad in ("AAAA", expired, foreign, discord_state):
+            with self.subTest(state=bad[:20]):
+                response = self.client.get(
+                    "/auth/google/callback", params={"code": "c", "state": bad},
+                    headers={"Cookie": f"bz_oauth_state={bad}"}, follow_redirects=False,
+                )
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(self.where(response), ("/login", {"erroSocial": "sessao"}))
+        self.assertEqual((self.users(), self.identities(), self.http_calls), ([], [], []))
+
+    def test_non_ascii_state_redirects_instead_of_raising_500(self):
+        """A non-ASCII query compared with an ASCII cookie remains a session error."""
+        response = self.client.get(
+            "/auth/google/callback", params={"code": "c", "state": "é"},
+            headers={"Cookie": "bz_oauth_state=abc"}, follow_redirects=False,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.where(response), ("/login", {"erroSocial": "sessao"}))
+        self.assertEqual(self.http_calls, [])
+
     def test_a_provider_that_fails_is_a_provider_error(self):
         """Network failure: provedor, nothing created"""
         self.provider_down = True
@@ -396,6 +431,45 @@ class TestSocialLoginE2E(TestCase):
                 )
 
         self.assertEqual((self.users(), self.identities()), ([], []))
+
+    def test_google_verified_integer_one_cannot_link_an_account(self):
+        """JSON true is accepted; the integer 1 is not verified and creates no link."""
+        self.register_with_password(f"{PREFIX}ana@example.com")
+        self.profiles["google"]["email_verified"] = 1
+
+        response = self.callback()
+
+        self.assertEqual(self.where(response), ("/login", {"erroSocial": "email_nao_verificado"}))
+        self.assertEqual(self.identities(), [])
+        self.assertFalse(self.users()[0]["status"])
+
+    def test_invalid_provider_profile_is_refused_before_a_ticket(self):
+        """Invalid email or an oversized database value redirects with provedor, never a ticket."""
+        original = self.profiles["google"].copy()
+        for change in ({"email": "not-an-email"}, {"email": "a" * 256 + "@example.com"},
+                       {"sub": "s" * 256}):
+            with self.subTest(change=change):
+                self.profiles["google"] = {**original, **change}
+                response = self.callback()
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(self.where(response), ("/login", {"erroSocial": "provedor"}))
+        self.assertEqual((self.users(), self.identities()), ([], []))
+
+    def test_provider_name_is_capped_and_email_is_normalized_before_signup(self):
+        """Only an email address is stored, and the name inside the ticket is at most 100."""
+        self.profiles["google"].update(
+            email=f"Ana <{PREFIX}ana@Example.com>", name="N" * 1000
+        )
+
+        ticket = self.ticket_of()
+        info = self.client.get("/auth/social/signup", params={"ticket": ticket})
+        created = self.signup(ticket)
+
+        self.assertEqual(info.status_code, 200)
+        self.assertEqual(info.json()["email"], f"{PREFIX}ana@example.com")
+        self.assertEqual(info.json()["name"], "N" * 100)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(self.users()[0]["email"], f"{PREFIX}ana@example.com")
 
     # the first access
 
@@ -598,15 +672,45 @@ class TestSocialLoginE2E(TestCase):
         self.assertTrue(user["status"])
         (identity,) = self.identities()
         self.assertEqual((identity["user_id"], identity["provider"]), (user["id"], "google"))
-        self.assertEqual(identity["email"], f"{PREFIX}LINK@Example.com")
+        self.assertEqual(identity["email"], f"{PREFIX}LINK@example.com")
         exchanged = self.client.post("/auth/social/exchange", json={"code": code})
         self.assertEqual(exchanged.status_code, 200)
         self.assertTrue(self.session_works(exchanged.json()["token"]))
-        # The password keeps working: linking changes nothing else.
+        # The password was chosen before email ownership was proved: it is discarded.
         login = self.client.post(
             "/login", json={"email": email, "password": "senha-da-ana-123"}
         )
-        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.status_code, 401)
+        self.assertEqual(
+            self.client.post("/users/forgot-password", json={"email": email}).status_code, 204
+        )
+        token = self.mail.send_password_reset_email.call_args.kwargs["token"]
+        reset = self.client.post(
+            "/users/reset-password", json={"token": token, "password": "nova-senha-da-vitima"}
+        )
+        self.assertEqual(reset.status_code, 204)
+        new_login = self.client.post(
+            "/login", json={"email": email, "password": "nova-senha-da-vitima"}
+        )
+        self.assertEqual(new_login.status_code, 200, new_login.text)
+        self.assertTrue(self.session_works(new_login.json()["token"]))
+
+    def test_a_verified_email_of_a_confirmed_account_preserves_its_password(self):
+        """The known password of an already-confirmed owner remains valid after linking."""
+        email = f"{PREFIX}confirmed@example.com"
+        self.register_with_password(email)
+        execute("UPDATE users SET status = TRUE WHERE email = %(email)s", email=email)
+        old_hash = self.users()[0]["password"]
+        self.profiles["google"]["email"] = email
+
+        code = self.code_of()
+
+        self.assertEqual(self.users()[0]["password"], old_hash)
+        self.assertEqual(self.exchange(code).status_code, 200)
+        login = self.client.post(
+            "/login", json={"email": email, "password": "senha-da-ana-123"}
+        )
+        self.assertEqual(login.status_code, 200, login.text)
 
     def test_an_unverified_email_never_links(self):
         """The provider did not vouch for the address: error, no identity, no confirmation"""

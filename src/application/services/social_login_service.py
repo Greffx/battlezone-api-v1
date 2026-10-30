@@ -103,7 +103,7 @@ class SocialLoginService:
         if provider not in self._provider_client.enabled_providers():
             raise NotFoundException("Provider not found.")
 
-        state = secrets.token_urlsafe(32)
+        state = self._security.create_oauth_state_token(provider.value)
 
         return self._provider_client.authorization_url(provider, state), state
 
@@ -134,7 +134,14 @@ class SocialLoginService:
         """
         provider = self._parse_provider(provider_name)
 
-        if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+        if not state or not cookie_state or not hmac.compare_digest(
+            state.encode(), cookie_state.encode()
+        ):
+            return SocialCallbackResult(error="sessao")
+
+        try:
+            self._security.decode_oauth_state_token(state, provider.value)
+        except InvalidEmailException:
             return SocialCallbackResult(error="sessao")
 
         if error == "access_denied":
@@ -275,6 +282,8 @@ class SocialLoginService:
             user = self._users.find_by_email_any_state(profile.email)
 
             if user and not user.deleted_at:
+                if not user.status:
+                    user.password = self._security.hash_password(secrets.token_urlsafe(32))
                 self._identities.link(user, profile)
                 logger.info("Social account linked to an existing user.")
 

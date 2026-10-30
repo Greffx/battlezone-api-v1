@@ -274,6 +274,25 @@ comprador de teste. Misturar conta real com contas de teste falha com o código 
 pela API com o token de uma loja de teste falhou com "Unauthorized use of live credentials"
 (código 7); o estorno precisa ser validado em produção.
 
+### Variáveis do login social (BP-63)
+
+Configure no ambiente da API as credenciais dos provedores que deseja habilitar:
+
+| Variável | Uso |
+|---|---|
+| `GOOGLE_CLIENT_ID` | ID do cliente OAuth no Google Cloud Console |
+| `GOOGLE_CLIENT_SECRET` | segredo do cliente OAuth do Google; nunca exposto no front |
+| `DISCORD_CLIENT_ID` | ID do aplicativo no Discord Developer Portal |
+| `DISCORD_CLIENT_SECRET` | segredo OAuth do aplicativo Discord; nunca exposto no front |
+| `API_PUBLIC_URL` | URL pública da API, usada nos retornos; padrão `https://battlezone.net.br` |
+
+Cadastre nos provedores os endereços de retorno `{API_PUBLIC_URL}/auth/google/callback` e
+`{API_PUBLIC_URL}/auth/discord/callback`, substituindo `{API_PUBLIC_URL}` pela URL do ambiente.
+Para desenvolvimento, por exemplo, `http://127.0.0.1:9560/auth/google/callback` e
+`http://127.0.0.1:9560/auth/discord/callback`. O destino final no front continua sendo `APP_LINK`.
+Um provedor só é habilitado quando seu ID e seu segredo estão preenchidos; sem um deles, seu
+botão não aparece. O `JWT_SECRET_KEY` assina também o state OAuth de 10 minutos.
+
 ---
 
 ## 9. Domínio & HTTPS

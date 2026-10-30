@@ -11,13 +11,14 @@ from application.domain.models.social_profile import SocialProfile
 from application.domain.models.user import User
 from infrastructure.db.queries.player_queries import CREATE_PLAYER
 from infrastructure.db.queries.user_identity_queries import (
+    CONFIRM_SOCIAL_USER,
     CONSUME_LOGIN_CODE,
     CREATE_LOGIN_CODE,
     CREATE_USER_IDENTITY,
     DELETE_EXPIRED_LOGIN_CODES,
     GET_USER_BY_IDENTITY,
 )
-from infrastructure.db.queries.user_queries import ACTIVATE_USER, CREATE_USER
+from infrastructure.db.queries.user_queries import CREATE_USER
 from utils.exceptions.common_exceptions import DuplicateRecordException, RepositoryException
 from utils.sql_db_utils import DbUtils
 
@@ -56,7 +57,9 @@ class UserIdentitiesRepository:
         """Link a provider account to an existing user
 
         The provider vouched for the email, so an account still waiting for
-        its confirmation link becomes confirmed in the same transaction.
+        its confirmation link becomes confirmed in the same transaction, with
+        the unknown password hash prepared by the service. A concurrent email
+        confirmation keeps its password instead.
 
         Args:
             user (User): the existing user
@@ -69,7 +72,7 @@ class UserIdentitiesRepository:
             with self._conn.cursor() as cur:
                 cur.execute(CREATE_USER_IDENTITY, self._identity_params(user.id, profile))
                 if not user.status:
-                    cur.execute(ACTIVATE_USER, {"id": user.id})
+                    cur.execute(CONFIRM_SOCIAL_USER, {"id": user.id, "password": user.password})
                 self._conn.commit()
         except errors.UniqueViolation as exc:
             self._conn.rollback()

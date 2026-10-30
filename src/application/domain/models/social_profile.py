@@ -3,7 +3,7 @@
 """
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from application.domain.enums.social_provider import SocialProvider
 
@@ -12,11 +12,23 @@ class SocialProfile(BaseModel):
     """What an identity provider says about the person who just signed in"""
 
     provider: SocialProvider
-    subject: str
-    email: Optional[str] = None
+    subject: str = Field(min_length=1, max_length=255)
+    email: Optional[EmailStr] = Field(default=None, max_length=255)
     email_verified: bool = False
     name: Optional[str] = None
     picture: Optional[str] = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def truncate_name(cls, name: Optional[str]) -> Optional[str]:
+        """Keep the provider name within the signup screen's 100 characters.
+
+        Args:
+            name (Optional[str]): name supplied by the identity provider
+        Returns:
+            Optional[str]: name capped at 100 characters, or None
+        """
+        return name[:100] if isinstance(name, str) else name
 
 
 class SocialCallbackResult(BaseModel):

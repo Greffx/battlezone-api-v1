@@ -9,13 +9,14 @@ from application.domain.models.social_profile import SocialProfile
 from application.domain.models.user import User
 from infrastructure.db.queries.player_queries import CREATE_PLAYER
 from infrastructure.db.queries.user_identity_queries import (
+    CONFIRM_SOCIAL_USER,
     CONSUME_LOGIN_CODE,
     CREATE_LOGIN_CODE,
     CREATE_USER_IDENTITY,
     DELETE_EXPIRED_LOGIN_CODES,
     GET_USER_BY_IDENTITY,
 )
-from infrastructure.db.queries.user_queries import ACTIVATE_USER, CREATE_USER
+from infrastructure.db.queries.user_queries import CREATE_USER
 from infrastructure.repositories.user_identities_repository import UserIdentitiesRepository
 from utils.exceptions.common_exceptions import DuplicateRecordException, RepositoryException
 
@@ -80,12 +81,28 @@ class TestUserIdentitiesRepository(RepositoryTestCase):
         self._conn_mock.commit.assert_called_once()
 
     def test_link_confirms_an_unconfirmed_account_in_the_same_transaction(self):
-        """status false goes to true, with a single commit"""
-        self.sut.link(_user(status=False), PROFILE)
+        """status and the unknown password hash change together, with a single commit."""
+        self.sut.link(_user(status=False, password="unknown-hash"), PROFILE)
 
-        self.assertEqual(self._queries(), [CREATE_USER_IDENTITY, ACTIVATE_USER])
-        self.assertEqual(self._executed(ACTIVATE_USER), [{"id": 7}])
+        self.assertEqual(self._queries(), [CREATE_USER_IDENTITY, CONFIRM_SOCIAL_USER])
+        self.assertEqual(
+            self._executed(CONFIRM_SOCIAL_USER), [{"id": 7, "password": "unknown-hash"}]
+        )
         self._conn_mock.commit.assert_called_once()
+
+    def test_confirmation_failure_rolls_back_the_identity_too(self):
+        """No identity can be committed while leaving the attacker password active."""
+        self._cursor_mock.execute.side_effect = [None, RuntimeError("confirmation failed")]
+
+        with self.assertRaises(RepositoryException):
+            self.sut.link(_user(status=False, password="unknown-hash"), PROFILE)
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_confirmation_does_not_replace_a_password_confirmed_concurrently(self):
+        """A stale unconfirmed model must not override a now-confirmed account."""
+        self.assertIn("AND status = FALSE", CONFIRM_SOCIAL_USER)
 
     def test_link_collision_is_a_duplicate_and_rolls_back(self):
         """Unique violation: nothing is kept, not even the confirmation"""

@@ -26,6 +26,15 @@ CREATE_USER_IDENTITY = """
     RETURNING id
 """
 
+# Do not preserve a password chosen before ownership of the email was proved.
+CONFIRM_SOCIAL_USER = """
+    UPDATE users
+    SET status = TRUE,
+        password = %(password)s
+    WHERE id = %(id)s
+      AND status = FALSE
+"""
+
 CREATE_LOGIN_CODE = """
     INSERT INTO social_login_code (
         code_hash,

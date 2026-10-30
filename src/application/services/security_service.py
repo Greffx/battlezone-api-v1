@@ -3,6 +3,7 @@
 """
 import hashlib
 import hmac
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -13,6 +14,7 @@ from utils.exceptions.common_exceptions import InvalidEmailException
 
 PASSWORD_RESET_PURPOSE = "password_reset"
 SOCIAL_SIGNUP_PURPOSE = "social_signup"
+OAUTH_STATE_PURPOSE = "oauth_state"
 EXPIRED_LINK_MESSAGE = "Este link venceu. Peça um novo."
 INVALID_LINK_MESSAGE = (
     "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."
@@ -111,6 +113,49 @@ class SecurityService:
         }
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def create_oauth_state_token(provider: str) -> str:
+        """Sign the 10 minute state that ties a callback to this browser and provider.
+
+        Args:
+            provider (str): provider whose authorization page the browser will open
+        Returns:
+            str: signed state, also kept in the HttpOnly cookie
+        """
+        payload = {
+            "purpose": OAUTH_STATE_PURPOSE,
+            "provider": provider,
+            "nonce": secrets.token_urlsafe(32),
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
+        }
+
+        return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def decode_oauth_state_token(token: str, provider: str) -> dict:
+        """Check the signature, expiry, purpose and provider of an OAuth state.
+
+        Args:
+            token (str): state echoed by the provider
+            provider (str): provider of the callback
+        Returns:
+            dict: the validated state claims
+        Raises:
+            InvalidEmailException: invalid, expired or not a state for this provider
+        """
+        payload = SecurityService._decode(token)
+
+        if (
+            payload.get("purpose") != OAUTH_STATE_PURPOSE
+            or payload.get("provider") != provider
+            or not isinstance(payload.get("nonce"), str)
+            or not payload["nonce"]
+            or "exp" not in payload
+        ):
+            raise InvalidEmailException(INVALID_LINK_MESSAGE)
+
+        return payload
 
     @staticmethod
     def create_social_signup_token(claims: dict) -> str:

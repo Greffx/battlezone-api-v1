@@ -123,6 +123,11 @@ class TestProvidersAndStart(SocialLoginTestCase):
         self.assertGreaterEqual(len(state), 40)
         self.assertNotEqual(state, other_state)
         self.client.authorization_url.assert_any_call(SocialProvider.GOOGLE, state)
+        claims = SecurityService.decode_oauth_state_token(state, "google")
+        self.assertEqual(claims["purpose"], "oauth_state")
+        self.assertGreaterEqual(len(claims["nonce"]), 40)
+        left = claims["exp"] - datetime.now(timezone.utc).timestamp()
+        self.assertTrue(9 * 60 < left <= 10 * 60)
 
     def test_start_of_an_unknown_provider_is_404(self):
         """Anything but google and discord"""
@@ -148,7 +153,8 @@ class TestCallback(SocialLoginTestCase):
 
     def callback(self, provider="google", **changes):
         """Call the callback with a valid state unless the test changes it."""
-        args = {"code": "c", "state": "s", "cookie_state": "s", "error": None}
+        state = SecurityService.create_oauth_state_token(provider)
+        args = {"code": "c", "state": state, "cookie_state": state, "error": None}
         return self.sut.handle_callback(provider, **{**args, **changes})
 
     def assert_error(self, result, key):
@@ -179,6 +185,36 @@ class TestCallback(SocialLoginTestCase):
     def test_the_state_is_judged_before_the_cancel(self):
         """A forged return is a session error even when it says access_denied"""
         self.assert_error(self.callback(state="forged", error="access_denied"), "sessao")
+
+    def test_matching_client_supplied_values_are_not_a_state(self):
+        """Equal URL and cookie values still need a valid server signature."""
+        self.assert_error(self.callback(state="AAAA", cookie_state="AAAA"), "sessao")
+        self.client.fetch_profile.assert_not_called()
+
+    def test_expired_foreign_and_wrong_purpose_states_never_reach_the_provider(self):
+        """JWT signature, expiry, purpose and provider are checked before any HTTP call."""
+        payload = {
+            "purpose": "oauth_state", "provider": "google", "nonce": "n",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
+        }
+        attempts = (
+            jwt.encode(payload, "other-secret-with-at-least-32-bytes", algorithm="HS256"),
+            jwt.encode({**payload, "exp": datetime.now(timezone.utc) - timedelta(seconds=1)},
+                       SECRET, algorithm="HS256"),
+            SecurityService.create_oauth_state_token("discord"),
+            self.ticket(),
+        )
+        for state in attempts:
+            with self.subTest(state=state[:20]):
+                self.assert_error(self.callback(state=state, cookie_state=state), "sessao")
+        self.client.fetch_profile.assert_not_called()
+
+    def test_non_ascii_state_is_a_session_error(self):
+        """Comparison accepts UTF-8 bytes and never raises for a non-ASCII query."""
+        for cookie in ("abc", "é"):
+            with self.subTest(cookie=cookie):
+                self.assert_error(self.callback(state="é", cookie_state=cookie), "sessao")
+        self.client.fetch_profile.assert_not_called()
 
     def test_access_denied_is_a_cancel(self):
         """The person pressed cancel at the provider"""
@@ -266,16 +302,21 @@ class TestCallback(SocialLoginTestCase):
         self.assertIsNotNone(result.code)
         self.identities.link.assert_called_once_with(existing, _profile())
         self.users.find_by_email_any_state.assert_called_once_with("ana@example.com")
+        self.assertEqual(existing.password, "hash")
 
     def test_existing_unconfirmed_account_is_linked_and_confirmed(self):
-        """status false goes to true: the repository confirms it in the link's transaction"""
-        existing = _user(status=False)
+        """The link's transaction receives an unknown bcrypt hash, not the old password."""
+        existing = _user(status=False, password=SecurityService.hash_password("attacker-password"))
+        old_hash = existing.password
         self.users.find_by_email_any_state.return_value = existing
 
         result = self.callback()
 
         self.assertIsNotNone(result.code)
         self.identities.link.assert_called_once_with(existing, _profile())
+        self.assertNotEqual(existing.password, old_hash)
+        self.assertTrue(existing.password.startswith("$2b$"))
+        self.assertFalse(SecurityService.verify_password("attacker-password", existing.password))
 
     def test_deleted_account_with_the_same_email_keeps_the_email_reserved(self):
         """conta_excluida, no link, no ticket"""
@@ -510,9 +551,11 @@ class TestTicketIsNotASession(SocialLoginTestCase):
         """It is random bytes: decoding it fails like any garbage"""
         self.identities.get_user_by_identity.return_value = _user()
         self.client.fetch_profile.return_value = _profile()
+        state = SecurityService.create_oauth_state_token("google")
         code = self.sut.handle_callback(
-            "google", code="c", state="s", cookie_state="s", error=None
+            "google", code="c", state=state, cookie_state=state, error=None
         ).code
+        self.assertIsNotNone(code)
 
         with self.assertRaises(InvalidEmailException):
             SecurityService.decode_token(code)

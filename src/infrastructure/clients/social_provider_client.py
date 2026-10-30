@@ -166,7 +166,7 @@ class SocialProviderClient:
         """
         if provider == SocialProvider.GOOGLE:
             subject = body.get("sub") or body.get("id")
-            verified = body.get("email_verified") in (True, "true")
+            verified = body.get("email_verified") is True or body.get("email_verified") == "true"
             name = body.get("name")
             picture = body.get("picture")
         else:

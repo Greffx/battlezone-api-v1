@@ -151,6 +151,43 @@ class TestSocialProviderClient(TestCase):
 
             self.assertFalse(profile.email_verified)
 
+    def test_google_verified_accepts_only_true_or_the_exact_string(self):
+        """The integer 1 and other truthy values are not a verified provider email."""
+        self.post.return_value = _answer({"access_token": "tok"})
+        for value, expected in ((True, True), ("true", True), (1, False),
+                                (False, False), ("True", False), ("1", False)):
+            with self.subTest(value=value):
+                self.get.return_value = _answer(
+                    {"sub": "1", "email": "a@example.com", "email_verified": value}
+                )
+                profile = SocialProviderClient.fetch_profile(SocialProvider.GOOGLE, "c")
+                self.assertEqual(profile.email_verified, expected)
+
+    def test_invalid_email_or_oversized_profile_is_a_provider_failure(self):
+        """Reject malformed email and oversized values before a signup ticket exists."""
+        self.post.return_value = _answer({"access_token": "tok"})
+        base = {"sub": "1", "email": "a@example.com", "email_verified": True}
+        for change in ({"email": "not-an-email"}, {"email": "a" * 256 + "@example.com"},
+                       {"sub": "s" * 256}):
+            with self.subTest(change=change):
+                self.get.return_value = _answer({**base, **change})
+                with self.assertRaises(ExternalServiceException):
+                    SocialProviderClient.fetch_profile(SocialProvider.GOOGLE, "c")
+
+    def test_email_is_normalized_and_name_is_cut_before_the_ticket(self):
+        """Normalize email, accept 255-char subjects, and cap name at 100."""
+        self.post.return_value = _answer({"access_token": "tok"})
+        for email in ("  Ana@Example.com  ", "Ana Souza <Ana@Example.com>"):
+            with self.subTest(email=email):
+                self.get.return_value = _answer(
+                    {"sub": "s" * 255, "email": email, "email_verified": True,
+                     "name": "N" * 1000}
+                )
+                profile = SocialProviderClient.fetch_profile(SocialProvider.GOOGLE, "c")
+                self.assertEqual(profile.email, "Ana@example.com")
+                self.assertEqual(profile.name, "N" * 100)
+                self.assertEqual(len(profile.subject), 255)
+
     def test_discord_profile_uses_verified_global_name_and_avatar(self):
         """/users/@me: verified, global_name before username, avatar turned into an address"""
         self.post.return_value = _answer({"access_token": "tok"})
@@ -183,7 +220,9 @@ class TestSocialProviderClient(TestCase):
 
         profile = SocialProviderClient.fetch_profile(SocialProvider.DISCORD, "c")
 
-        self.assertEqual((profile.name, profile.picture, profile.email_verified), ("cee", None, False))
+        self.assertEqual(
+            (profile.name, profile.picture, profile.email_verified), ("cee", None, False)
+        )
 
     def test_a_profile_without_email_has_none(self):
         """Discord accounts with no email scope answer null"""
@@ -195,7 +234,7 @@ class TestSocialProviderClient(TestCase):
         self.assertIsNone(profile.email)
 
     def test_every_failure_is_a_503_and_nothing_secret_is_logged(self):
-        """Network, HTTP error, bad JSON, no token, no account id: one exception, no secret in the log"""
+        """Network, HTTP, JSON or missing data: one exception, no secret in the log."""
         cases = [
             (httpx.ConnectTimeout("slow"), None),
             (_answer({}, status=400), None),
