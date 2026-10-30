@@ -212,7 +212,7 @@ class TestUsersService(TestCase):
         one, the account is not confirmed and nothing is read.
         """
         self.security_service.decode_token.side_effect = InvalidEmailException(
-            "Expired token."
+            "Este link venceu. Peça um novo."
         )
 
         with self.assertRaises(InvalidEmailException):

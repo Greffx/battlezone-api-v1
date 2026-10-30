@@ -390,7 +390,10 @@ class TestPasswordResetE2E(TestCase):
             late.json()["resultData"]["description"], "Este link venceu. Peça um novo."
         )
 
-        invalid = "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."
+        invalid = "Sua sessão venceu. Entre de novo."
         garbage = self.client.get("/notifications/me", headers={"Authorization": "Bearer lixo"})
         self.assertEqual(garbage.status_code, 401)
         self.assertEqual(garbage.json()["resultData"]["description"], invalid)
+        stale = self.client.get("/notifications/me", headers={"Authorization": f"Bearer {expired}"})
+        self.assertEqual(stale.status_code, 401)
+        self.assertEqual(stale.json()["resultData"]["description"], invalid)
