@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 from api.controllers import auth_controller
 from utils.exceptions.common_exceptions import (
+    CaptchaException,
+    ExternalServiceException,
     EmailNotVerifiedException,
     UserException,
 )
@@ -40,6 +42,8 @@ class TestAuthController(ApiTestCase):
             email="mock@example.com",
             username=None,
             password="12345678",
+            captcha_token=None,
+            remote_ip="testclient",
         )
 
     def test_login_by_username_success(self):
@@ -60,6 +64,8 @@ class TestAuthController(ApiTestCase):
             email=None,
             username="mock_username",
             password="12345678",
+            captcha_token=None,
+            remote_ip="testclient",
         )
 
     def test_login_failure(self):
@@ -78,6 +84,8 @@ class TestAuthController(ApiTestCase):
             email="eduardo@example.com",
             username=None,
             password="wrong",
+            captcha_token=None,
+            remote_ip="testclient",
         )
 
     def test_login_email_not_verified(self):
@@ -92,3 +100,35 @@ class TestAuthController(ApiTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["resultData"]["code"], 403)
         self.assertEqual(response.json()["resultData"]["description"], message)
+
+    def test_login_hands_the_captcha_token_and_the_forwarded_ip_to_the_service(self):
+        """captchaToken travels to the service, with the first address of X-Forwarded-For"""
+        self.mock_service.user_login.return_value = "fake_token"
+
+        response = self.client.post(
+            "/login",
+            json={"email": "mock@example.com", "password": "12345678", "captchaToken": "widget"},
+            headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.mock_service.user_login.assert_called_once_with(
+            email="mock@example.com",
+            username=None,
+            password="12345678",
+            captcha_token="widget",
+            remote_ip="203.0.113.7",
+        )
+
+    def test_login_captcha_refused_is_400_and_cloudflare_down_is_503(self):
+        """The captcha answers are not the 401 of a wrong password"""
+        for exc, status in (
+            (CaptchaException("Confirme que você não é um robô e tente de novo."), 400),
+            (ExternalServiceException("Não foi possível conferir o captcha agora."), 503),
+        ):
+            self.mock_service.user_login.side_effect = exc
+
+            response = self.client.post("/login", json={"email": "a@example.com", "password": "x"})
+
+            self.assertEqual(response.status_code, status)
+            self.assertEqual(response.json()["resultData"]["description"], exc.error_message)

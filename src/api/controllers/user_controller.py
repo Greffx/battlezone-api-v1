@@ -3,9 +3,15 @@
 """
 from http import HTTPStatus
 
-from fastapi import APIRouter, HTTPException, Response, Depends
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response, Depends
 
-from api.schemas.user_request_schemas import ResendVerificationRequest, UserRequest
+from api.schemas.user_request_schemas import (
+    ForgotPasswordRequest,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
+    UserRequest,
+)
+from api.validation.client_ip import client_ip
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.users_service import UsersService
@@ -88,5 +94,48 @@ def resend_verification(request: ResendVerificationRequest) -> Response:
     """
     service = UsersService()
     service.resend_verification_email(email=request.email)
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
+
+
+@user_controller.post("/forgot-password", status_code=HTTPStatus.NO_CONTENT)
+def forgot_password(
+    request: ForgotPasswordRequest,
+    http_request: Request,
+    background_tasks: BackgroundTasks,
+) -> Response:
+    """Send the password reset link
+
+    The captcha is checked first. After that the answer is 204 in every case,
+    and the lookup and the sending happen after the response, so neither the
+    answer nor its time tells whether the account exists.
+
+    Args:
+        request (ForgotPasswordRequest): email and captcha token
+        http_request (Request): http request, where the client IP comes from
+        background_tasks (BackgroundTasks): runs the sending after the response
+    Returns:
+        Response: empty 204 response
+    """
+    service = UsersService()
+    service.verify_captcha(
+        captcha_token=request.captcha_token, remote_ip=client_ip(http_request)
+    )
+    background_tasks.add_task(service.send_password_reset_email, email=request.email)
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
+
+
+@user_controller.post("/reset-password", status_code=HTTPStatus.NO_CONTENT)
+def reset_password(request: ResetPasswordRequest) -> Response:
+    """Set a new password with the token of the reset link
+
+    Args:
+        request (ResetPasswordRequest): token of the link and the new password
+    Returns:
+        Response: empty 204 response
+    """
+    service = UsersService()
+    service.reset_password(token=request.token, password=request.password)
 
     return Response(status_code=HTTPStatus.NO_CONTENT)

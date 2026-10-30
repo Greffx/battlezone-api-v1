@@ -1,9 +1,14 @@
 """
 @module: test security service
 """
+from datetime import datetime, timedelta, timezone
 from unittest import TestCase
+from unittest.mock import patch
+
+import jwt
 
 from application.services.security_service import SecurityService
+from utils.exceptions.common_exceptions import InvalidEmailException
 
 
 class TestSecurityService(TestCase):
@@ -43,3 +48,84 @@ class TestSecurityService(TestCase):
 
         result = self.sut.verify_password("wrongpassword", hashed)
         self.assertFalse(result)
+
+
+SECRET = "bp62b-secret-long-enough-for-hs256-tests"
+HASH = "$2b$12$bp62b.hash.of.the.current.password.xxxxxxxxxxxxxxxxxxxxxxxxx"
+
+
+@patch("application.services.security_service.ApiConfig.jwt_secret_key", return_value=SECRET)
+class TestPasswordResetToken(TestCase):
+    """The password reset token and its separation from the login token"""
+
+    def setUp(self):
+        self.sut = SecurityService()
+
+    def _forged(self, **claims) -> str:
+        """A token signed with the real key, with the claims given."""
+        payload = {"sub": "a@example.com", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}
+        payload.update(claims)
+        return jwt.encode(payload, SECRET, algorithm="HS256")
+
+    def test_token_carries_purpose_30_minutes_and_a_fingerprint_not_the_hash(self, _secret):
+        """purpose, exp 30 min ahead and pwd as a 16 character HMAC of the hash"""
+        token = self.sut.create_password_reset_token(email="a@example.com", password_hash=HASH)
+
+        payload = jwt.decode(token, SECRET, algorithms=["HS256"])
+        left = payload["exp"] - datetime.now(timezone.utc).timestamp()
+
+        self.assertEqual(payload["sub"], "a@example.com")
+        self.assertEqual(payload["purpose"], "password_reset")
+        self.assertEqual(len(payload["pwd"]), 16)
+        self.assertNotIn(HASH, token)
+        self.assertNotIn(HASH[:16], payload["pwd"])
+        self.assertTrue(29 * 60 < left <= 30 * 60)
+
+    def test_fingerprint_follows_the_hash(self, _secret):
+        """A new hash (new password) no longer matches the fingerprint of the old one"""
+        token = self.sut.create_password_reset_token(email="a@example.com", password_hash=HASH)
+        pwd = jwt.decode(token, SECRET, algorithms=["HS256"])["pwd"]
+
+        self.assertTrue(self.sut.fingerprint_matches(pwd, HASH))
+        self.assertFalse(self.sut.fingerprint_matches(pwd, HASH + "x"))
+        self.assertFalse(self.sut.fingerprint_matches(None, HASH))
+        self.assertFalse(self.sut.fingerprint_matches(123, HASH))
+
+    def test_reset_token_decodes_as_a_reset_token(self, _secret):
+        """The reset decoder accepts what the reset creator makes"""
+        token = self.sut.create_password_reset_token(email="a@example.com", password_hash=HASH)
+
+        self.assertEqual(self.sut.decode_password_reset_token(token)["sub"], "a@example.com")
+
+    def test_reset_token_is_refused_as_login_and_as_email_confirmation(self, _secret):
+        """decode_token is what get_current_user and /users/verify use"""
+        token = self.sut.create_password_reset_token(email="a@example.com", password_hash=HASH)
+
+        with self.assertRaises(InvalidEmailException):
+            self.sut.decode_token(token)
+
+    def test_login_token_is_refused_as_reset_token(self, _secret):
+        """A token with no purpose never resets a password"""
+        token = self.sut.create_json_web_token(email="a@example.com", time=60)
+
+        self.assertEqual(self.sut.decode_token(token)["sub"], "a@example.com")
+        with self.assertRaises(InvalidEmailException):
+            self.sut.decode_password_reset_token(token)
+
+    def test_another_purpose_is_refused_as_reset_token(self, _secret):
+        """Only password_reset opens the reset"""
+        with self.assertRaises(InvalidEmailException):
+            self.sut.decode_password_reset_token(self._forged(purpose="something_else"))
+
+    def test_expired_and_foreign_signature_are_refused(self, _secret):
+        """Expiry and signature are checked on the reset decoder too"""
+        expired = self._forged(
+            purpose="password_reset", exp=datetime.now(timezone.utc) - timedelta(seconds=1)
+        )
+        foreign = jwt.encode(
+            {"sub": "a@example.com", "purpose": "password_reset"}, "other-key-other-key-other-key-12", "HS256"
+        )
+
+        for token in (expired, foreign, "not-a-token"):
+            with self.assertRaises(InvalidEmailException):
+                self.sut.decode_password_reset_token(token)

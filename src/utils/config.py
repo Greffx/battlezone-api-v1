@@ -45,6 +45,11 @@ class ApiConfig:
         return os.getenv("JWT_SECRET_KEY")
 
     @classmethod
+    def turnstile_secret_key(cls) -> str:
+        """Cloudflare Turnstile secret key. Without it the captcha is off."""
+        return os.getenv("TURNSTILE_SECRET_KEY")
+
+    @classmethod
     def verification_link(cls) -> str:
         """verification link"""
         return os.getenv("VERIFICATION_LINK", "http://localhost:8000")

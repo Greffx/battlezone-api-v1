@@ -45,6 +45,18 @@ ACTIVATE_USER = """
     WHERE id = %(id)s
 """
 
+# Compare-and-set on the old hash: of two uses of the same reset link only the
+# first one finds the hash it was minted for.
+RESET_USER_PASSWORD = """
+    UPDATE users
+    SET password = %(new_password)s,
+        status = TRUE
+    WHERE id = %(id)s
+      AND password = %(old_password)s
+      AND deleted_at IS NULL
+    RETURNING id
+"""
+
 LOGICAL_DELETE_USER = """
     UPDATE users
     SET deleted_at = NOW()

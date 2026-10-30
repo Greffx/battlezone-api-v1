@@ -1,6 +1,8 @@
 """
 @module: user service class
 """
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -8,6 +10,8 @@ from passlib.context import CryptContext
 
 from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import InvalidEmailException
+
+PASSWORD_RESET_PURPOSE = "password_reset"
 
 
 class SecurityService:
@@ -54,13 +58,104 @@ class SecurityService:
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
 
     @staticmethod
-    def decode_token(token: str) -> bool:
-        """decode token
+    def password_fingerprint(password_hash: str) -> str:
+        """Short HMAC of a password hash, safe to put inside a token
+
+        The reset link carries it, so changing the password (which changes the
+        hash) is what makes the link stop working, with no table to track it.
+        The hash itself never leaves the database.
+
+        Args:
+            password_hash (str): bcrypt hash currently stored for the account
+        Returns:
+            str: first 16 hex characters of the HMAC-SHA256
+        """
+        key = ApiConfig.jwt_secret_key().encode()
+
+        return hmac.new(key, password_hash.encode(), hashlib.sha256).hexdigest()[:16]
+
+    @staticmethod
+    def fingerprint_matches(fingerprint: object, password_hash: str) -> bool:
+        """Whether a token fingerprint belongs to the password hash stored now
+
+        Args:
+            fingerprint (object): `pwd` claim of the token, of any type
+            password_hash (str): bcrypt hash currently stored for the account
+        Returns:
+            bool: True when the token was minted for this very hash
+        """
+        return isinstance(fingerprint, str) and hmac.compare_digest(
+            fingerprint, SecurityService.password_fingerprint(password_hash)
+        )
+
+    @staticmethod
+    def create_password_reset_token(email: str, password_hash: str) -> str:
+        """Create the 30 minutes token of the password reset link
+
+        Args:
+            email (str): account email
+            password_hash (str): bcrypt hash currently stored for the account
+        Returns:
+            str: jwt token, accepted only by decode_password_reset_token
+        """
+        payload = {
+            "sub": email,
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
+            "purpose": PASSWORD_RESET_PURPOSE,
+            "pwd": SecurityService.password_fingerprint(password_hash),
+        }
+
+        return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def decode_token(token: str) -> dict:
+        """Decode a login or email confirmation token
+
+        A token minted for another purpose (the password reset one) is
+        refused, so it can not be used as a login.
 
         Args:
             token (str): coded jwt token
         Returns:
-            bool: True or False
+            dict: the payload
+        Raises:
+            InvalidEmailException: expired, invalid or minted for another purpose
+        """
+        payload = SecurityService._decode(token)
+
+        if "purpose" in payload:
+            raise InvalidEmailException("Invalid token.")
+
+        return payload
+
+    @staticmethod
+    def decode_password_reset_token(token: str) -> dict:
+        """Decode the token of a password reset link
+
+        Args:
+            token (str): coded jwt token
+        Returns:
+            dict: the payload
+        Raises:
+            InvalidEmailException: expired, invalid or not a password reset token
+        """
+        payload = SecurityService._decode(token)
+
+        if payload.get("purpose") != PASSWORD_RESET_PURPOSE:
+            raise InvalidEmailException("Invalid token.")
+
+        return payload
+
+    @staticmethod
+    def _decode(token: str) -> dict:
+        """Check signature and expiry of a token
+
+        Args:
+            token (str): coded jwt token
+        Returns:
+            dict: the payload
+        Raises:
+            InvalidEmailException: expired or invalid
         """
         try:
             return jwt.decode(token, ApiConfig.jwt_secret_key(), algorithms=["HS256"])

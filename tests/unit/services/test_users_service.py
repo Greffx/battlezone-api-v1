@@ -27,11 +27,13 @@ class TestUsersService(TestCase):
         self.repo = MagicMock()
         self.security_service = MagicMock()
         self.resend_client = MagicMock()
+        self.turnstile_client = MagicMock()
 
         self.sut = UsersService(
             repo=self.repo,
             security_service=self.security_service,
             resend_client=self.resend_client,
+            turnstile_client=self.turnstile_client,
         )
 
     def test_create_user_success(self):

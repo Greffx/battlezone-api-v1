@@ -6,6 +6,7 @@
 import pytest
 
 from application.domain.models.user import User
+from infrastructure.db.queries.user_queries import RESET_USER_PASSWORD
 from infrastructure.repositories.users_repository import UsersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -214,3 +215,35 @@ class TestUsersRepository(RepositoryTestCase):
 
                 if rolls_back:
                     self._conn_mock.rollback.assert_called_once()
+
+    def test_reset_password_writes_the_hash_confirms_the_email_and_commits(self):
+        """One statement sets the password and status, guarded by the old hash"""
+        self._cursor_mock.fetchone.return_value = {"id": 1}
+
+        result = self.sut.reset_password(user_id=1, old_password="old", new_password="new")
+
+        self.assertTrue(result)
+        self.assertEqual(self._queries(), [RESET_USER_PASSWORD])
+        self.assertEqual(
+            self._executed(RESET_USER_PASSWORD),
+            [{"id": 1, "old_password": "old", "new_password": "new"}],
+        )
+        self.assertIn("status = TRUE", RESET_USER_PASSWORD)
+        self.assertIn("AND password = %(old_password)s", RESET_USER_PASSWORD)
+        self.assertIn("deleted_at IS NULL", RESET_USER_PASSWORD)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_reset_password_when_the_hash_already_changed(self):
+        """No row matched: the link was used, and the answer is False"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertFalse(self.sut.reset_password(user_id=1, old_password="old", new_password="new"))
+
+    def test_reset_password_rolls_back_on_error(self):
+        """A database error is a RepositoryException, after a rollback"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.reset_password(user_id=1, old_password="old", new_password="new")
+
+        self._conn_mock.rollback.assert_called_once()
