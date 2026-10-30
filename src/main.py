@@ -30,6 +30,7 @@ from api.controllers.plan_controller import plan_controller
 from api.controllers.player_controller import player_controller
 from api.controllers.registration_controller import registration_controller
 from api.controllers.saved_decklist_controller import saved_decklist_controller
+from api.controllers.social_auth_controller import social_auth_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.tournament_controller import tournament_controller
@@ -56,6 +57,7 @@ app.add_middleware(
 app.include_router(status_controller)
 app.include_router(user_controller)
 app.include_router(auth_controller)
+app.include_router(social_auth_controller)
 app.include_router(organizer_controller)
 app.include_router(company_controller)
 app.include_router(address_controller)

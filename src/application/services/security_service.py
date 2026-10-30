@@ -12,6 +12,7 @@ from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import InvalidEmailException
 
 PASSWORD_RESET_PURPOSE = "password_reset"
+SOCIAL_SIGNUP_PURPOSE = "social_signup"
 EXPIRED_LINK_MESSAGE = "Este link venceu. Peça um novo."
 INVALID_LINK_MESSAGE = (
     "Link inválido. Confira se copiou o endereço inteiro ou peça um novo."
@@ -110,6 +111,44 @@ class SecurityService:
         }
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def create_social_signup_token(claims: dict) -> str:
+        """Create the 30 minutes ticket of the "complete your signup" screen
+
+        It carries what the provider said, so the screen and the signup need no
+        table. It is never a session: decode_token refuses any `purpose`.
+
+        Args:
+            claims (dict): provider, subject, email, name and picture
+        Returns:
+            str: jwt token, accepted only by decode_social_signup_token
+        """
+        payload = {
+            **claims,
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
+            "purpose": SOCIAL_SIGNUP_PURPOSE,
+        }
+
+        return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
+
+    @staticmethod
+    def decode_social_signup_token(token: str) -> dict:
+        """Decode the ticket of the "complete your signup" screen
+
+        Args:
+            token (str): coded jwt token
+        Returns:
+            dict: the payload
+        Raises:
+            InvalidEmailException: expired, invalid or not a social signup ticket
+        """
+        payload = SecurityService._decode(token)
+
+        if payload.get("purpose") != SOCIAL_SIGNUP_PURPOSE:
+            raise InvalidEmailException(INVALID_LINK_MESSAGE)
+
+        return payload
 
     @staticmethod
     def decode_token(token: str) -> dict:
