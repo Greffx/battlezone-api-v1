@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The accounts a user reaches through Google or Discord. `subject` is the
+       id of the person at the provider, the only thing that identifies the
+       account there; `email` is what the provider gave at the time and is only
+       a record, never used to find the user again. A provider appears once per
+       user and a provider account belongs to one user. -->
+  <changeSet id="053-create-user-identity" author="matheus">
+    <createTable tableName="user_identity">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="user_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_user_identity_user"
+          references="users(id)"/>
+      </column>
+      <!-- google or discord. -->
+      <column name="provider" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="subject" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="email" type="VARCHAR(255)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="created_at" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addUniqueConstraint tableName="user_identity"
+      columnNames="provider, subject"
+      constraintName="uq_user_identity_provider_subject"/>
+    <addUniqueConstraint tableName="user_identity"
+      columnNames="user_id, provider"
+      constraintName="uq_user_identity_user_id_provider"/>
+
+    <rollback>
+      <dropTable tableName="user_identity"/>
+    </rollback>
+  </changeSet>
+
+  <!-- The one-time code the social callback puts in the address of the web
+       app, in exchange for the session token (which never goes in a URL).
+       Only the sha256 of the code is stored. A used or expired row is dead; the
+       exchange deletes the expired ones, there is no job. -->
+  <changeSet id="054-create-social-login-code" author="matheus">
+    <createTable tableName="social_login_code">
+      <column name="code_hash" type="VARCHAR(64)">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="user_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_social_login_code_user"
+          references="users(id)"/>
+      </column>
+      <column name="expires_at" type="TIMESTAMP">
+        <constraints nullable="false"/>
+      </column>
+      <column name="used_at" type="TIMESTAMP"/>
+    </createTable>
+
+    <rollback>
+      <dropTable tableName="social_login_code"/>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

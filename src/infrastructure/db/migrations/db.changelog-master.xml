@@ -35,4 +35,5 @@
   <include file="changelogs/028-company-payment-account.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/029-tournament-card-format.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/030-card-catalog.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/031-social-login.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

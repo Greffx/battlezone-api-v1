@@ -60,6 +60,31 @@ class ApiConfig:
         return os.getenv("APP_LINK", cls.verification_link())
 
     @classmethod
+    def api_public_url(cls) -> str:
+        """Public base url of this API, where the providers send the person back"""
+        return os.getenv("API_PUBLIC_URL", "https://battlezone.net.br").rstrip("/")
+
+    @classmethod
+    def google_client_id(cls) -> str:
+        """Client id of the Google OAuth app. Without id and secret Google is off."""
+        return os.getenv("GOOGLE_CLIENT_ID")
+
+    @classmethod
+    def google_client_secret(cls) -> str:
+        """Client secret of the Google OAuth app"""
+        return os.getenv("GOOGLE_CLIENT_SECRET")
+
+    @classmethod
+    def discord_client_id(cls) -> str:
+        """Client id of the Discord OAuth app. Without id and secret Discord is off."""
+        return os.getenv("DISCORD_CLIENT_ID")
+
+    @classmethod
+    def discord_client_secret(cls) -> str:
+        """Client secret of the Discord OAuth app"""
+        return os.getenv("DISCORD_CLIENT_SECRET")
+
+    @classmethod
     def email_sender(cls):
         """Email sender"""
         return os.getenv("EMAIL_SENDER", "onboarding@resend.dev")

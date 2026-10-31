@@ -30,16 +30,19 @@ from api.controllers.plan_controller import plan_controller
 from api.controllers.player_controller import player_controller
 from api.controllers.registration_controller import registration_controller
 from api.controllers.saved_decklist_controller import saved_decklist_controller
+from api.controllers.social_auth_controller import social_auth_controller
 from api.controllers.status_controller import status_controller
 from api.controllers.subscriptions_controller import subscriptions_controller
 from api.controllers.tournament_controller import tournament_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
 from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
+from logging_config import AccessLogQueryFilter
 # from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
 
 # setup_logging()
+logging.getLogger("uvicorn.access").addFilter(AccessLogQueryFilter())
 
 app = FastAPI(redirect_slashes=False)
 
@@ -56,6 +59,7 @@ app.add_middleware(
 app.include_router(status_controller)
 app.include_router(user_controller)
 app.include_router(auth_controller)
+app.include_router(social_auth_controller)
 app.include_router(organizer_controller)
 app.include_router(company_controller)
 app.include_router(address_controller)

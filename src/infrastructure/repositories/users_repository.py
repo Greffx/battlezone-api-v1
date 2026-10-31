@@ -13,6 +13,7 @@ from infrastructure.db.queries.player_queries import CREATE_PLAYER
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
+    GET_USER_BY_EMAIL_ANY_STATE,
     LOGICAL_DELETE_USER,
     ACTIVATE_USER,
     GET_USER_BY_USERNAME,
@@ -210,3 +211,22 @@ class UsersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while checking email: {exc}") from exc
+
+    def find_by_email_any_state(self, email: str) -> Optional[User]:
+        """Get the owner of an email, ignoring case and including deleted accounts
+
+        Args:
+            email (str): email
+        Returns:
+            Optional[User]: the live account, else the deleted one, else None
+        Raises:
+            RepositoryException: custom exception while searching
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_USER_BY_EMAIL_ANY_STATE, {"email": email})
+                row = cur.fetchone()
+                return User.model_validate(row) if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while searching user by email: {exc}") from exc

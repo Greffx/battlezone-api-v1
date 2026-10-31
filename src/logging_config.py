@@ -24,6 +24,17 @@ LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
+class AccessLogQueryFilter(logging.Filter):
+    """Keep Uvicorn's method, path and status without logging bearer query values."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact the request target before any access-log handler can format it."""
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, target, version, status = record.args
+            record.args = (client, method, target.split("?", 1)[0], version, status)
+        return True
+
+
 def _tz_br(timestamp):
     """Converte o timestamp do log para o fuso de America/Sao_Paulo."""
     return datetime.fromtimestamp(timestamp, TZ_BR).timetuple()

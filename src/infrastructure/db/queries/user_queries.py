@@ -70,3 +70,13 @@ EMAIL_EXISTS = """
     FROM users
     WHERE email = %(email)s
 """
+
+# Case-insensitive and blind to deletion, because the email stays reserved after
+# the account is deleted. A live account wins over a deleted one.
+GET_USER_BY_EMAIL_ANY_STATE = """
+    SELECT *
+    FROM users
+    WHERE LOWER(email) = LOWER(%(email)s)
+    ORDER BY deleted_at IS NOT NULL
+    LIMIT 1
+"""
