@@ -212,12 +212,20 @@ class TestSocialLoginE2E(TestCase):
 
     @staticmethod
     def where(response):
-        """Path and query of the Location of a redirect to the web app."""
+        """Path and parameters of the Location of a redirect to the web app."""
         location = response.headers["location"]
         assert location.startswith(APP_LINK), location
         parsed = urlparse(location)
 
-        return parsed.path, {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        if parsed.path in ("/entrar/social", "/completar-cadastro"):
+            assert parsed.fragment, "Credentials must be sent in a fragment"
+            assert not parsed.query, "Credentials must not be sent in a query"
+            parameters = parsed.fragment
+        else:
+            parameters = parsed.query
+        return parsed.path, {
+            k: v[0] for k, v in parse_qs(parameters).items()
+        }
 
     def ticket_of(self, provider: str = "google") -> str:
         """Sign in as a stranger and return the signup ticket."""
@@ -462,7 +470,7 @@ class TestSocialLoginE2E(TestCase):
         )
 
         ticket = self.ticket_of()
-        info = self.client.get("/auth/social/signup", params={"ticket": ticket})
+        info = self.client.post("/auth/social/signup/info", json={"ticket": ticket})
         created = self.signup(ticket)
 
         self.assertEqual(info.status_code, 200)
@@ -477,7 +485,7 @@ class TestSocialLoginE2E(TestCase):
         """Ticket, screen data, a confirmed account with link and player profile, a session"""
         ticket = self.ticket_of("google")
 
-        info = self.client.get("/auth/social/signup", params={"ticket": ticket})
+        info = self.client.post("/auth/social/signup/info", json={"ticket": ticket})
         created = self.signup(ticket)
 
         self.assertEqual(
@@ -536,7 +544,7 @@ class TestSocialLoginE2E(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["resultData"]["description"], SIGNUP_EXPIRED)
 
-        info = self.client.get("/auth/social/signup", params={"ticket": "garbage"})
+        info = self.client.post("/auth/social/signup/info", json={"ticket": "garbage"})
         self.assertEqual(info.status_code, 400)
         self.assertEqual(self.users(), [])
 
@@ -788,8 +796,10 @@ class TestSocialLoginE2E(TestCase):
     def test_no_secret_and_no_session_token_reaches_a_url_a_response_or_the_log(self):
         """Walk both flows and look at every address, body and log line"""
         seen = []
+        credentials = ["provider-code"]
         for provider in ("google", "discord"):
             start, state, cookie = self.start(provider)
+            credentials.append(state)
             callback = self.client.get(
                 f"/auth/{provider}/callback",
                 params={"code": "provider-code", "state": state},
@@ -797,12 +807,18 @@ class TestSocialLoginE2E(TestCase):
                 follow_redirects=False,
             )
             seen += [start.headers["location"], callback.headers["location"], callback.text]
-        created = self.signup(self.ticket_of("google"))
+            credentials.append(self.where(callback)[1]["ticket"])
+        ticket = self.ticket_of("google")
+        credentials.append(ticket)
+        created = self.signup(ticket)
         token = created.json()["token"]
-        seen.append(self.client.get(
-            "/auth/social/signup", params={"ticket": self.ticket_of("discord")}).text)
+        ticket = self.ticket_of("discord")
+        credentials.append(ticket)
+        seen.append(self.client.post(
+            "/auth/social/signup/info", json={"ticket": ticket}).text)
         second_access = self.callback("google")
         seen.append(second_access.headers["location"])
+        credentials.append(self.where(second_access)[1]["code"])
 
         log = "\n".join(self.logs.lines)
         everything = "\n".join(seen) + log
@@ -810,4 +826,5 @@ class TestSocialLoginE2E(TestCase):
         self.assertNotIn(CLIENT_SECRET, everything)
         self.assertNotIn(TOKEN_FROM_PROVIDER, everything)
         self.assertNotIn(token, everything)
-        self.assertNotIn("provider-code", log)
+        for credential in credentials:
+            self.assertNotIn(credential, log)

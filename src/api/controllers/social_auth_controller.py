@@ -9,7 +9,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from api.mappers import social_auth_mapper
-from api.schemas.social_auth_request_schemas import SocialExchangeRequest, SocialSignupRequest
+from api.schemas.social_auth_request_schemas import (
+    SocialExchangeRequest,
+    SocialSignupInfoRequest,
+    SocialSignupRequest,
+)
 from api.schemas.social_auth_response_schemas import (
     ProvidersResponse,
     SocialSignupInfoResponse,
@@ -121,12 +125,12 @@ def exchange(request: SocialExchangeRequest) -> TokenResponse:
     return social_auth_mapper.to_token_response(service.exchange(code=request.code))
 
 
-@social_auth_controller.get("/social/signup", response_model=SocialSignupInfoResponse)
-def get_signup_info(ticket: str) -> SocialSignupInfoResponse:
+@social_auth_controller.post("/social/signup/info", response_model=SocialSignupInfoResponse)
+def get_signup_info(request: SocialSignupInfoRequest) -> SocialSignupInfoResponse:
     """What the "complete your signup" screen shows
 
     Args:
-        ticket (str): ticket of the callback
+        request (SocialSignupInfoRequest): ticket from the request body
     Returns:
         SocialSignupInfoResponse: provider profile and suggested username
     Raises:
@@ -134,7 +138,9 @@ def get_signup_info(ticket: str) -> SocialSignupInfoResponse:
     """
     service = SocialLoginService()
 
-    return social_auth_mapper.to_signup_info_response(service.get_signup_info(ticket=ticket))
+    return social_auth_mapper.to_signup_info_response(
+        service.get_signup_info(ticket=request.ticket)
+    )
 
 
 @social_auth_controller.post(

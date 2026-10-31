@@ -13,6 +13,12 @@ class SocialExchangeRequest(ApiModel):
     code: str
 
 
+class SocialSignupInfoRequest(ApiModel):
+    """Body used to read signup details without putting the ticket in a URL"""
+
+    ticket: str
+
+
 class SocialSignupRequest(ApiModel):
     """Body that completes the signup of a first-time social sign-in
 

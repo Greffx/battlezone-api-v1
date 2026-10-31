@@ -67,9 +67,9 @@ def to_front_url(result: SocialCallbackResult, app_link: str) -> str:
     base = app_link.rstrip("/")
 
     if result.code:
-        return base + "/entrar/social?" + urlencode({"code": result.code})
+        return base + "/entrar/social#" + urlencode({"code": result.code})
 
     if result.ticket:
-        return base + "/completar-cadastro?" + urlencode({"ticket": result.ticket})
+        return base + "/completar-cadastro#" + urlencode({"ticket": result.ticket})
 
     return base + "/login?" + urlencode({"erroSocial": result.error})

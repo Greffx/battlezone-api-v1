@@ -159,16 +159,31 @@ python src/infrastructure/db/migrations/run_migrations.py updateSQL   # dry-run 
 Config em `/etc/nginx/sites-available/battlezone`:
 
 ```nginx
+# Este arquivo é incluído dentro do contexto http do nginx.conf.
+# Não usar $request, $request_uri, $args ou $http_referer: podem conter credenciais.
+log_format battlezone_safe '$remote_addr [$time_local] '
+                          '"$request_method $uri $server_protocol" '
+                          '$status $body_bytes_sent';
+
 server {
     listen 80;
     server_name battlezone.net.br www.battlezone.net.br;
 
+    access_log /var/log/nginx/battlezone-access.log battlezone_safe;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location ^~ /auth/ {
+        # Falhas de upstream no error_log padrão podem repetir a URL bruta com code/state.
+        # Suprima só estas rotas, ou use um coletor que redija a query antes de persistir.
+        error_log /dev/null;
+        proxy_pass http://127.0.0.1:8000;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
@@ -292,6 +307,33 @@ Para desenvolvimento, por exemplo, `http://127.0.0.1:9560/auth/google/callback` 
 `http://127.0.0.1:9560/auth/discord/callback`. O destino final no front continua sendo `APP_LINK`.
 Um provedor só é habilitado quando seu ID e seu segredo estão preenchidos; sem um deles, seu
 botão não aparece. O `JWT_SECRET_KEY` assina também o state OAuth de 10 minutos.
+
+### Logs e credenciais temporárias do login social
+
+O retorno ao front usa `/entrar/social#code=...` ou `/completar-cadastro#ticket=...`.
+Fragmentos não são enviados por HTTP. A leitura do perfil usa
+`POST /auth/social/signup/info` com o ticket no corpo; a antiga consulta GET não existe.
+O front remove o fragmento com `replace` antes de chamar a API.
+
+O callback do **provedor** ainda recebe `code` e `state` na query. Ao importar `main:app`,
+a API instala um filtro em `uvicorn.access` que remove a query antes de qualquer handler.
+O filtro preserva método, caminho, protocolo e status, sem mudar a requisição.
+Não habilite captura de corpos, cookies, Authorization ou cabeçalhos de resposta
+(Location/Set-Cookie) nessas rotas; eles também podem conter credenciais.
+
+**Antes de habilitar os provedores em produção**, aplique e confira a configuração da
+seção 6 nos vhosts HTTP/HTTPS da API e em qualquer proxy, CDN ou gateway à frente dela.
+O access log usa apenas `$uri`, sem query nem Referer. O error log padrão do Nginx pode
+repetir a URL completa em falhas de upstream: o exemplo suprime somente `/auth/`, mantendo
+os demais diagnósticos. Se precisar desses registros, use redação de query no ingress
+antes de persistir; não habilite debug que capture a requisição bruta. Confira também erros
+ocorridos antes de o Nginx selecionar a location (por exemplo, rejeição de uma requisição
+malformada). A configuração do proxy **não** é aplicada automaticamente pelo deploy da API.
+
+Confira com canários sem valor real de credencial: um callback com `code=bp63-code-canary`
+e `state=bp63-state-canary`, a consulta POST com `ticket=bp63-ticket-canary` e uma falha de
+upstream não podem gravar esses valores nos logs da API/proxy/gateway. Não use credenciais
+reais nessa conferência. Testes locais do filtro não comprovam a configuração efetiva da EC2.
 
 ---
 

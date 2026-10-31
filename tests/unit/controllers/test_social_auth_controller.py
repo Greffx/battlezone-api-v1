@@ -160,15 +160,15 @@ class TestCallback(SocialControllerTestCase):
         response, _ = self.call(SocialCallbackResult(code="the-code"))
 
         self.assertEqual(
-            response.headers["location"], f"{APP_LINK}/entrar/social?code=the-code"
+            response.headers["location"], f"{APP_LINK}/entrar/social#code=the-code"
         )
 
     def test_a_ticket_goes_to_the_signup_page(self):
-        """The ticket in the query"""
+        """The ticket in the URL fragment, outside the HTTP request"""
         response, _ = self.call(SocialCallbackResult(ticket="the.ticket.jwt"))
 
         self.assertEqual(
-            response.headers["location"], f"{APP_LINK}/completar-cadastro?ticket=the.ticket.jwt"
+            response.headers["location"], f"{APP_LINK}/completar-cadastro#ticket=the.ticket.jwt"
         )
 
     def test_the_state_cookie_is_always_deleted(self):
@@ -228,9 +228,9 @@ class TestExchange(SocialControllerTestCase):
 
 
 class TestSignup(SocialControllerTestCase):
-    """GET and POST /auth/social/signup"""
+    """POST /auth/social/signup/info and /auth/social/signup"""
 
-    def test_get_shows_the_profile_and_the_suggestion_in_camel_case(self):
+    def test_info_shows_the_profile_and_the_suggestion_in_camel_case(self):
         """provider, email, name, picture, suggestedUsername"""
         info = SocialSignupInfo(
             profile=SocialProfile(
@@ -241,7 +241,7 @@ class TestSignup(SocialControllerTestCase):
         )
         service = service_mock(self.service_cls, get_signup_info=info)
 
-        response = self.client.get("/auth/social/signup?ticket=t")
+        response = self.client.post("/auth/social/signup/info", json={"ticket": "t"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -251,21 +251,25 @@ class TestSignup(SocialControllerTestCase):
         )
         service.get_signup_info.assert_called_once_with(ticket="t")
 
-    def test_get_with_a_bad_ticket_is_400(self):
+    def test_info_with_a_bad_ticket_is_400(self):
         """The message of the contract"""
         message = "Este cadastro venceu. Entre de novo com o Google ou o Discord."
         service_mock(self.service_cls, get_signup_info=UserException(message))
 
-        response = self.client.get("/auth/social/signup?ticket=bad")
+        response = self.client.post("/auth/social/signup/info", json={"ticket": "bad"})
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["resultData"]["description"], message)
 
-    def test_get_without_ticket_is_422(self):
-        """Required query"""
+    def test_info_without_ticket_is_422(self):
+        """Required request body"""
         service_mock(self.service_cls)
 
-        self.assertEqual(self.client.get("/auth/social/signup").status_code, 422)
+        self.assertEqual(self.client.post("/auth/social/signup/info", json={}).status_code, 422)
+
+    def test_ticket_cannot_be_read_from_a_get_query(self):
+        """The old GET route could put a bearer ticket in access logs"""
+        self.assertEqual(self.client.get("/auth/social/signup?ticket=canary").status_code, 405)
 
     def test_post_creates_and_answers_201_with_the_token(self):
         """Player and organizer both reach the service with their type"""

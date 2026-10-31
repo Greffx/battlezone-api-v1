@@ -21,12 +21,12 @@ class TestSocialAuthMapper(TestCase):
         )
 
     def test_code_and_ticket_are_url_encoded(self):
-        """Nothing in a code or a ticket can break out of the query"""
+        """Credentials stay in the fragment and cannot break its parameter"""
         self.assertEqual(
             social_auth_mapper.to_front_url(SocialCallbackResult(code="a&b=c d"), "https://a"),
-            "https://a/entrar/social?code=a%26b%3Dc+d",
+            "https://a/entrar/social#code=a%26b%3Dc+d",
         )
         self.assertEqual(
             social_auth_mapper.to_front_url(SocialCallbackResult(ticket="x.y/z"), "https://a"),
-            "https://a/completar-cadastro?ticket=x.y%2Fz",
+            "https://a/completar-cadastro#ticket=x.y%2Fz",
         )

@@ -37,10 +37,12 @@ from api.controllers.tournament_controller import tournament_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
 from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
+from logging_config import AccessLogQueryFilter
 # from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
 
 # setup_logging()
+logging.getLogger("uvicorn.access").addFilter(AccessLogQueryFilter())
 
 app = FastAPI(redirect_slashes=False)
 
