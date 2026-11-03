@@ -395,6 +395,55 @@ class TestRegistrationsService(TestCase):
 
         self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
 
+    def _calls_of_the_repo(self) -> list[str]:
+        """The order in which the service touched the repository"""
+        return [call[0] for call in self.repo.method_calls]
+
+    def test_register_locks_the_tournament_before_it_counts_and_writes(self):
+        """lock -> count of the seats -> write, so simultaneous sign-ups line up behind the lock"""
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        calls = self._calls_of_the_repo()
+
+        self.repo.lock_tournament.assert_called_once_with(tournament_id=TOURNAMENT_ID)
+        self.assertLess(calls.index("lock_tournament"), calls.index("count_occupied_seats"))
+        self.assertLess(calls.index("count_occupied_seats"), calls.index("create"))
+        self.assertLess(calls.index("lock_tournament"), calls.index("get_by_player_and_tournament"))
+
+    def test_register_again_reads_the_old_row_and_revives_it_under_the_lock(self):
+        """The reactivation is decided and written inside the same lock"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.CANCELLED
+        )
+
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        calls = self._calls_of_the_repo()
+
+        self.assertLess(calls.index("lock_tournament"), calls.index("get_by_player_and_tournament"))
+        self.assertLess(calls.index("count_occupied_seats"), calls.index("reactivate"))
+
+    def test_register_gives_the_lock_back_on_a_refusal_and_never_asks_the_gateway(self):
+        """A 409 that wrote nothing releases the row, and the gateway stays out of the lock"""
+        self.repo.get_by_player_and_tournament.return_value = _registration()
+
+        with self.assertRaises(ConflictException):
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(self._calls_of_the_repo()[-1], "release")
+        self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_register_does_not_lock_for_a_refusal_it_can_make_without_it(self):
+        """A closed tournament or an organizer never waits for the row"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.CANCELLED
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.lock_tournament.assert_not_called()
+
     def test_register_reuses_the_cancelled_row(self):
         """Signing up again revives the row the unique constraint already holds"""
         self.repo.get_by_player_and_tournament.return_value = _registration(

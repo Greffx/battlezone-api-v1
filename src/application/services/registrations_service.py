@@ -290,60 +290,69 @@ class RegistrationsService:
             raise ForbiddenException("An organizer account cannot sign up as a player.")
 
         player = self._players_repo.get_or_create_by_user(user=user)
-        existing = self._repo.get_by_player_and_tournament(
-            player_id=player.id, tournament_id=tournament.id
-        )
 
-        reference = now()
+        # The seats are counted and the row written under the lock of the tournament, so
+        # simultaneous sign-ups cannot all see the same free seat, and the queue keeps the
+        # order in which they got the lock. The gateway is never asked while it is held.
+        self._repo.lock_tournament(tournament_id=tournament.id)
 
-        # A payment that ran out of time, with no checkout ever opened, gave the seat
-        # back as surely as a cancellation did, so it is revived the same way
-        # instead of answering "already registered" for good.
-        if existing and not self._gave_the_seat_back(existing, reference):
-            raise ConflictException("You are already registered for this tournament.")
-
-        status = self._status_for_new_registration(tournament=tournament, reference=reference)
-
-        if status == RegistrationStatus.WAITLISTED and not accept_waitlist_rules:
-            raise ConflictException(
-                _RULES_NOT_ACCEPTED, reason=WAITLIST_RULES_REQUIRED_REASON
+        try:
+            reference = now()
+            existing = self._repo.get_by_player_and_tournament(
+                player_id=player.id, tournament_id=tournament.id
             )
 
-        accepted_at = reference if status == RegistrationStatus.WAITLISTED else None
-        held_until = (
-            reference + OFFER_DURATION
-            if status == RegistrationStatus.AWAITING_PAYMENT
-            else None
-        )
+            # A payment that ran out of time, with no checkout ever opened, gave the seat
+            # back as surely as a cancellation did, so it is revived the same way
+            # instead of answering "already registered" for good.
+            if existing and not self._gave_the_seat_back(existing, reference):
+                raise ConflictException("You are already registered for this tournament.")
 
-        logger.info(
-            "Registering player %s in tournament %s as %s.",
-            player.id,
-            tournament.id,
-            status.value,
-        )
+            status = self._status_for_new_registration(tournament=tournament, reference=reference)
 
-        if existing:
-            # The unique constraint on (player_id, tournament_id) leaves no
-            # room for a second row, so signing up again revives this one.
-            return self._repo.reactivate(
-                registration_id=existing.id,
-                status=status,
-                registered_at=reference,
-                held_until=held_until,
-                waitlist_rules_accepted_at=accepted_at,
+            if status == RegistrationStatus.WAITLISTED and not accept_waitlist_rules:
+                raise ConflictException(
+                    _RULES_NOT_ACCEPTED, reason=WAITLIST_RULES_REQUIRED_REASON
+                )
+
+            accepted_at = reference if status == RegistrationStatus.WAITLISTED else None
+            held_until = (
+                reference + OFFER_DURATION
+                if status == RegistrationStatus.AWAITING_PAYMENT
+                else None
             )
 
-        return self._repo.create(
-            registration=Registration(
-                player=player,
-                tournament_id=tournament.id,
-                status=status,
-                registered_at=reference,
-                held_until=held_until,
-                waitlist_rules_accepted_at=accepted_at,
+            logger.info(
+                "Registering player %s in tournament %s as %s.",
+                player.id,
+                tournament.id,
+                status.value,
             )
-        )
+
+            if existing:
+                # The unique constraint on (player_id, tournament_id) leaves no
+                # room for a second row, so signing up again revives this one.
+                return self._repo.reactivate(
+                    registration_id=existing.id,
+                    status=status,
+                    registered_at=reference,
+                    held_until=held_until,
+                    waitlist_rules_accepted_at=accepted_at,
+                )
+
+            return self._repo.create(
+                registration=Registration(
+                    player=player,
+                    tournament_id=tournament.id,
+                    status=status,
+                    registered_at=reference,
+                    held_until=held_until,
+                    waitlist_rules_accepted_at=accepted_at,
+                )
+            )
+        finally:
+            # A refusal that wrote nothing still holds the lock; after the write this is a no-op.
+            self._repo.release()
 
     def get_my_registration(self, user: User, tournament_id: int) -> Registration:
         """Get the registration of the logged-in user in a tournament
