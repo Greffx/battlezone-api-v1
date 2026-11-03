@@ -120,3 +120,29 @@ nas outras.
 
 Para rodar na hora no servidor: `cd /home/ubuntu/projeto/battlezone-api && set -a && . ./.env && set +a &&
 venv/bin/python src/jobs/sync_pokemon_catalog.py --force`.
+
+## Fila de espera (job)
+
+Quando abre uma vaga (cancelamento do jogador, remoção pelo organizador ou recusa), ela é oferecida na hora
+**só ao primeiro da fila** (ordem de `registered_at`), que a tem reservada por 20 minutos (status `held`):
+`POST /tournaments/{id}/registrations/me/accept` (torneio gratuito) ou o checkout (torneio pago) a confirmam, e
+`.../me/decline` a passa ao próximo. Quem recusa ou deixa vencer sai da fila (inscrição `cancelled`).
+
+O prazo vencido é tratado pelo job `src/jobs/advance_waitlists.py`, que percorre os torneios abertos com alguém
+`waitlisted` ou `held`: cancela as ofertas vencidas (avisa "você perdeu a vez") e oferece as vagas livres ao próximo.
+Uma execução por vez (`pg_try_advisory_lock`); outra que chegar sai sem fazer nada. Só escreve no log quando
+ofereceu ou venceu alguma coisa; sai com 1 se um torneio falhou.
+
+### Rodar à mão
+
+```bash
+set -a; . ./.env; set +a
+python src/jobs/advance_waitlists.py
+```
+
+### Em produção
+
+O passo "Instalar o cron das filas de espera" do deploy instala no crontab do `ubuntu` uma linha **a cada
+minuto**, com a venv e o `.env` da API, gravando em `/home/ubuntu/projeto/battlezone-api/logs/waitlists.log`.
+A linha leva o comentário `# battlezone-advance-waitlists`; é por ele que o deploy a troca sem duplicar e sem
+tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um minuto depois dos 20 minutos.

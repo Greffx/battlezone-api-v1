@@ -234,6 +234,9 @@ TEST ──▶ MIGRATION ──▶ DEPLOY
   (`src/jobs/sync_pokemon_catalog.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
   trabalha se a última carga tem 15 dias ou mais). A linha é marcada com `# battlezone-pokemon-catalog`
   e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
+  Logo depois, outra linha, a cada minuto (`src/jobs/advance_waitlists.py`, log em `logs/waitlists.log`,
+  marca `# battlezone-advance-waitlists`), entrega a vaga que abriu ao primeiro da fila de espera e vence a
+  oferta de 20 minutos; também reinstalada a cada deploy sem duplicar e sem tocar a do catálogo.
 
 Fail-safe: se o MIGRATION falhar, o DEPLOY não roda (a API não reinicia com schema quebrado).
 

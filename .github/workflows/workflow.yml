@@ -169,3 +169,35 @@ jobs:
             crontab -l
           }
           SCRIPT
+
+      # Uma linha no crontab do usuário ubuntu, a cada minuto: entrega a vaga que
+      # abriu ao primeiro da lista de espera (20 minutos para aceitar) e passa
+      # adiante a oferta que venceu. O job sai na hora se outra execução está
+      # rodando (lock no banco) e só escreve no log quando fez alguma coisa.
+      # Idempotente e com marca própria: só as linhas com a marca saem e entram de
+      # novo, as outras (inclusive a do catálogo) ficam como estão.
+      - name: Instalar o cron das filas de espera (via EC2)
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          {
+            set -e
+            APP=${APP:-/home/ubuntu/projeto/battlezone-api}
+            MARK="# battlezone-advance-waitlists"
+            mkdir -p "$APP/logs"
+            TMP=$(mktemp)
+            # Sem crontab ainda é o começo; qualquer outra falha do crontab -l aborta
+            # antes de gravar, senão o crontab novo apagaria as outras linhas.
+            if CURRENT=$(crontab -l 2>&1); then
+              [ -z "$CURRENT" ] || printf '%s\n' "$CURRENT" | grep -vF "$MARK" > "$TMP" || true
+            elif ! printf '%s\n' "$CURRENT" | grep -q '^no crontab for '; then
+              echo "crontab -l falhou, nada foi alterado: $CURRENT" >&2
+              rm -f "$TMP"
+              exit 1
+            fi
+            echo "$MARK: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 20 minutos" >> "$TMP"
+            echo "* * * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/advance_waitlists.py >> $APP/logs/waitlists.log 2>&1 $MARK" >> "$TMP"
+            crontab "$TMP"
+            rm -f "$TMP"
+            crontab -l
+          }
+          SCRIPT
