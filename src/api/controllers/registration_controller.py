@@ -18,13 +18,10 @@ from api.schemas.registration_response_schemas import (
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.registrations_service import RegistrationsService
-from utils.sql_db_utils import request_connection
 
-# One connection per request, for the user lookup, the service and the mails after the response.
 registration_controller = APIRouter(
     prefix="/tournaments",
     tags=["registrations"],
-    dependencies=[Depends(request_connection)],
 )
 
 

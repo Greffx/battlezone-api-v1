@@ -2,16 +2,15 @@
 @module: test_sql_db_utils
 """
 
+import inspect
 import threading
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 
-from fastapi import BackgroundTasks, Depends, FastAPI
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from api.controllers.organizer_registration_controller import organizer_registration_controller
-from api.controllers.player_controller import player_controller
-from api.controllers.registration_controller import registration_controller
+from main import app
 from utils.sql_db_utils import DbUtils, request_connection
 
 OPEN = "utils.sql_db_utils.psycopg2.connect"
@@ -92,6 +91,37 @@ class TestSharedConnection(TestCase):
 
         self.assertIsNot(first, second)
 
+    def test_a_scope_inside_a_scope_uses_the_same_connection_and_does_not_close_it(self):
+        """The webhook opens its own scope inside the one of the request: one connection,
+        still open when the inner block ends, closed once by the outer one"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            with DbUtils.shared():
+                outer = DbUtils.connect()
+
+                with DbUtils.shared():
+                    inner = DbUtils.connect()
+
+                outer.close.assert_not_called()
+                after = DbUtils.connect()
+
+        self.assertIs(inner, outer)
+        self.assertIs(after, outer)
+        self.assertEqual(connect.call_count, 1)
+        outer.close.assert_called_once()
+
+    def test_an_inner_scope_that_fails_leaves_the_outer_connection_open(self):
+        """The error goes on, the connection is the request's to return"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with DbUtils.shared():
+                with self.assertRaises(RuntimeError):
+                    with DbUtils.shared():
+                        connection = DbUtils.connect()
+                        raise RuntimeError("boom")
+
+                connection.close.assert_not_called()
+
+        connection.close.assert_called_once()
+
     def test_threads_of_the_same_scope_share_it_and_a_thread_outside_does_not(self):
         """The context travels with the work of the request, not with the whole process"""
         seen = {}
@@ -130,20 +160,39 @@ class TestRequestConnection(IsolatedAsyncioTestCase):
 class TestRoutesShareTheConnection(TestCase):
     """Which routes build everything on the one connection of the request"""
 
-    def test_the_registration_routes_and_the_routes_that_read_them_have_the_dependency(self):
-        """Player registrations, organizer registrations and the list of my registrations"""
-        for router in (registration_controller, organizer_registration_controller):
-            with self.subTest(router=router.prefix):
-                self.assertIn(request_connection, [d.dependency for d in router.dependencies])
+    def test_the_app_carries_the_dependency(self):
+        """One place, for every route of the app, public or not"""
+        self.assertEqual([d.dependency for d in app.router.dependencies], [request_connection])
 
-        [route] = [r for r in player_controller.routes if r.path == "/players/me/registrations"]
-        self.assertIn(request_connection, [d.call for d in route.dependant.dependencies])
+    def test_a_guard_of_a_router_runs_inside_the_scope_of_the_app(self):
+        """The dependency of the app comes before the ones of the router, so the guard
+        that reads the user shares the connection of the request"""
+        app_like = FastAPI(dependencies=[Depends(request_connection)])
+        guard_saw = []
+        router = APIRouter()
 
-    def test_the_organizer_guard_shares_the_connection_too(self):
-        """The connection is resolved before the guard, so the guard uses it"""
-        calls = [d.dependency for d in organizer_registration_controller.dependencies]
+        def guard():
+            guard_saw.append(DbUtils.connect())
 
-        self.assertLess(calls.index(request_connection), len(calls) - 1)
+        @router.get("/x", dependencies=[Depends(guard)])
+        def route():
+            guard_saw.append(DbUtils.connect())
+
+            return {}
+
+        app_like.include_router(router)
+
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            response = TestClient(app_like).get("/x")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(connect.call_count, 1)
+        self.assertIs(guard_saw[0], guard_saw[1])
+
+    def test_the_dependency_is_async_so_the_scope_reaches_the_sync_routes(self):
+        """A sync dependency would run on a thread with a copy of the context, and the scope
+        it opened would die with the copy"""
+        self.assertTrue(inspect.isasyncgenfunction(request_connection))
 
     def test_one_connection_serves_the_route_and_the_task_after_the_response(self):
         """A real app: the dependency, a sync route and a background task all get the same

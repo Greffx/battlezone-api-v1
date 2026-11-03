@@ -96,7 +96,14 @@ class DbUtils:
         The connection is returned at the end, an error included. A repository
         that commits ends the transaction of all the others, so only the flows
         that never hold a lock across two repositories run inside it.
+
+        Reentrant: inside a scope already open (a request) the block uses that
+        scope's connection and leaves closing it to whoever opened it.
         """
+        if _shared.get() is not None:
+            yield
+            return
+
         scope = _SharedConnection()
         token = _shared.set(scope)
 
