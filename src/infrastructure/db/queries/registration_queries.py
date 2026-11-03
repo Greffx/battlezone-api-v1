@@ -27,6 +27,7 @@ _REGISTRATION_COLUMNS = """
         r.held_until,
         r.waitlist_notified_at,
         r.waitlist_email_id,
+        r.waitlist_rules_accepted_at,
         r.payment_reference,
         r.payment_id,
         r.refund_status,
@@ -65,14 +66,16 @@ CREATE_REGISTRATION = """
         tournament_id,
         status,
         registered_at,
-        held_until
+        held_until,
+        waitlist_rules_accepted_at
     )
     VALUES (
         %(player_id)s,
         %(tournament_id)s,
         %(status)s,
         %(registered_at)s,
-        %(held_until)s
+        %(held_until)s,
+        %(waitlist_rules_accepted_at)s
     )
     RETURNING id
 """
@@ -373,6 +376,7 @@ REACTIVATE_REGISTRATION = """
         status = %(status)s,
         registered_at = %(registered_at)s,
         held_until = %(held_until)s,
+        waitlist_rules_accepted_at = %(waitlist_rules_accepted_at)s,
         waitlist_notified_at = NULL,
         waitlist_email_id = NULL,
         payment_reference = NULL,
@@ -457,8 +461,10 @@ SET_WAITLIST_EMAIL_ID = """
     WHERE id = %(id)s
 """
 
-# The offers whose 20 minutes ran out: the player lost the turn and leaves the
-# queue. Run under LOCK_TOURNAMENT, together with the count of the free seats.
+# The offers whose time ran out: the player lost the turn and leaves the queue.
+# The ones named in `keep` have a payment created inside the deadline still alive
+# at the gateway, and wait for it to be resolved. Run under LOCK_TOURNAMENT,
+# together with the count of the free seats.
 EXPIRE_OFFERS = """
     UPDATE registration
     SET status = 'cancelled',
@@ -466,6 +472,7 @@ EXPIRE_OFFERS = """
     WHERE tournament_id = %(tournament_id)s
       AND status = 'held'
       AND held_until <= %(now)s
+      AND NOT (id = ANY(%(keep)s::bigint[]))
     RETURNING id
 """
 
@@ -508,3 +515,24 @@ LIST_TOURNAMENTS_WITH_WAITLIST = """
 TRY_WAITLIST_LOCK = "SELECT pg_try_advisory_lock(%(key)s) AS locked"
 
 RELEASE_WAITLIST_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"
+
+# The checkouts whose deadline passed and that nobody resolved: before they are
+# let go, the gateway is asked whether a payment created inside the deadline is
+# still alive for each of them. Only `held` and `awaiting_payment` have a deadline.
+LIST_OVERDUE_CHECKOUTS = REGISTRATION_WITH_PLAYER + """
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.status IN ('held', 'awaiting_payment')
+      AND r.held_until <= %(now)s
+      AND r.payment_reference IS NOT NULL
+    ORDER BY r.registered_at, r.id
+"""
+
+# Of those the gateway is holding, the ones still unresolved: each is a seat that
+# no longer counts as occupied (its deadline passed) and still is not free.
+COUNT_OVERDUE_AMONG = """
+    SELECT COUNT(*) AS total
+    FROM registration
+    WHERE id = ANY(%(ids)s::bigint[])
+      AND status IN ('held', 'awaiting_payment')
+      AND held_until <= %(now)s
+"""

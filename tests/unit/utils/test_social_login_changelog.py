@@ -21,12 +21,12 @@ class TestSocialLoginChangelog(TestCase):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
     def test_the_master_includes_it_last(self):
-        """Included after every other file"""
+        """Included after every other file, until the rules of the waitlist (032)"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
-        self.assertEqual(files[-1], "031-social-login.xml")
+        self.assertEqual(files[-2:], ["031-social-login.xml", "032-waitlist-rules.xml"])
         self.assertEqual(files.count("031-social-login.xml"), 1)
 
     def test_the_change_sets_follow_the_last_id_without_gaps_or_repeats(self):

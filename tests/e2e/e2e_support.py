@@ -1094,6 +1094,11 @@ def free_tournament_slots_left(company_id: int) -> Optional[int]:
     return limit - used
 
 
+def gateway_stamp(moment: datetime) -> str:
+    """A moment of the platform as the gateway spells a date: with the offset of Brasília."""
+    return moment.replace(tzinfo=datetime_utils.APP_TIMEZONE).isoformat(timespec="milliseconds")
+
+
 class FakeMercadoPago:
     """Stands in for the gateway, so no e2e suite ever calls Mercado Pago.
 
@@ -1105,6 +1110,10 @@ class FakeMercadoPago:
         self.preferences: list[dict] = []
         self.refunds: list[dict] = []
         self._payments: dict[str, dict] = {}
+        self._created: dict[str, datetime] = {}
+        # What the search by our reference answers, per reference; and a failure to answer.
+        self.searchable: dict[str, list[dict]] = {}
+        self.search_error: Optional[Exception] = None
 
     def create_registration_preference(self, **preference) -> dict:
         """Remember the preference and answer a checkout url."""
@@ -1115,22 +1124,52 @@ class FakeMercadoPago:
         """Answer an approved payment of the checkout it was made for."""
         preference = self._payments[payment_id]
 
+        created = self._created.get(payment_id) or datetime_utils.now()
+
         return {
             "id": int(payment_id),
             "status": "approved",
             "external_reference": preference["external_reference"],
             "transaction_amount": preference["unit_price"],
+            "date_created": gateway_stamp(created),
         }
+
+    def search_payments(self, external_reference: str, **_) -> list[dict]:
+        """Answer the payments put in place for a reference, or fail as the test asks."""
+        if self.search_error:
+            raise self.search_error
+
+        return list(self.searchable.get(external_reference, []))
+
+    def put_payment(self, reference: str, status: str, created: datetime) -> None:
+        """Put a payment where the search of the gateway finds it."""
+        self.searchable.setdefault(reference, []).append(
+            {
+                "id": 700000000 + len(self.searchable),
+                "status": status,
+                "external_reference": reference,
+                "date_created": gateway_stamp(created),
+            }
+        )
 
     def refund_payment(self, **refund) -> dict:
         """Accept the refund and remember it."""
         self.refunds.append(refund)
         return {"id": len(self.refunds), "status": "approved"}
 
-    def pay_last_checkout(self) -> str:
-        """Pay the last checkout in full and answer the payment id."""
+    def pay_last_checkout(self, created: Optional[datetime] = None) -> str:
+        """Pay the last checkout in full and answer the payment id.
+
+        Args:
+            created (Optional[datetime]): when the gateway says the payment was
+                created, now when omitted
+        """
         payment_id = str(800000000 + len(self._payments))
         self._payments[payment_id] = self.preferences[-1]
+
+        if created:
+            self._created[payment_id] = created
+
         return payment_id
 
 
@@ -1293,7 +1332,12 @@ class E2ETestCase(TestCase):
                 name,
                 side_effect=getattr(self.gateway, name),
             )
-            for name in ("create_registration_preference", "get_payment", "refund_payment")
+            for name in (
+                "create_registration_preference",
+                "get_payment",
+                "refund_payment",
+                "search_payments",
+            )
         ]
         patchers.append(
             patch.object(

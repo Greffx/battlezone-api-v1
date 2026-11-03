@@ -2,7 +2,12 @@ A vaga é sua
 
 Olá, {nome}!
 
-A vaga em {torneio} é sua por 20 minutos. Aceite {prazo} ou ela passa para o próximo da fila.
+A vaga em {torneio} é sua por 20 minutos.
+
+Prazo para aceitar: {prazo}
+
+Se você não aceitar dentro do prazo, ela passa para o próximo da fila.
+{aviso_pagamento}
 
 Abra este endereço no navegador ({acao}):
 {link}

@@ -133,6 +133,21 @@ O prazo vencido é tratado pelo job `src/jobs/advance_waitlists.py`, que percorr
 Uma execução por vez (`pg_try_advisory_lock`); outra que chegar sai sem fazer nada. Só escreve no log quando
 ofereceu ou venceu alguma coisa; sai com 1 se um torneio falhou.
 
+Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
+
+- **Aceite:** o `POST /tournaments/{id}/registrations` que cai na fila exige `acceptWaitlistRules: true`
+  (senão 409 "Para entrar na fila de espera, leia e aceite as regras da fila."); o horário do aceite fica
+  em `registration.waitlist_rules_accepted_at`. Quem pega vaga direto não precisa.
+- **Sem ofertas das 22h às 8h** (horário de Brasília): a vaga que abre à noite é oferecida na primeira passada
+  a partir das 8h, e o prazo de uma oferta só conta o tempo fora da noite (`offer_deadline`: uma oferta às
+  21:50 vence às 08:10). O prazo de pagamento da inscrição direta não muda.
+- **Vale a hora do pagamento:** antes de deixar vencer um `held` ou `awaiting_payment` com checkout aberto, o
+  job consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`). Pagamento criado até o prazo e
+  `approved`, `pending`, `in_process` ou `authorized` segura a vaga (não conta como livre, ninguém recebe oferta
+  por ela); recusado, cancelado ou estornado deixa vencer. O webhook aprovado com `date_created <= held_until`
+  confirma mesmo chegando depois; criado depois do prazo é reembolsado. Se o Mercado Pago não responde, nada
+  vence e a próxima passada tenta de novo (depois de 24 h sem resposta o log registra erro, sem vencer).
+
 ### Rodar à mão
 
 ```bash

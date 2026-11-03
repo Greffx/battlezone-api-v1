@@ -70,6 +70,36 @@ class TestResendClient(TestCase):
         self.assertIn("até 14:05 de 03/11", params["text"])
         self.assertIn("é sua por 20 minutos", params["html"])
 
+    def test_offer_email_highlights_the_deadline_above_the_button(self):
+        """The deadline has a block of its own, before the button, with its label"""
+        self._offer(paid=True)
+
+        body = self._sent()["html"]
+
+        self.assertIn("Prazo para aceitar", body)
+        self.assertLess(body.index("Prazo para aceitar"), body.index(">Pagar inscrição</a>"))
+        self.assertIn(">até 14:05 de 03/11</p>", body)
+        text = self._sent()["text"]
+        self.assertIn("Prazo para aceitar: até 14:05 de 03/11", text)
+
+    def test_offer_email_of_a_paid_seat_says_payment_inside_the_deadline_counts(self):
+        """The sentence of the rules, in the html and in the text"""
+        self._offer(paid=True)
+        sentence = (
+            "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
+            "mesmo que a confirmação do pagamento chegue depois."
+        )
+
+        self.assertIn(sentence, self._sent()["html"])
+        self.assertIn(sentence, self._sent()["text"])
+
+    def test_offer_email_of_a_free_seat_says_accepting_is_enough(self):
+        """Nothing about payment where there is none"""
+        self._offer(paid=False)
+
+        self.assertIn("basta aceitar dentro do prazo", self._sent()["html"])
+        self.assertNotIn("Em torneio pago", self._sent()["html"])
+
     def test_offer_email_button_is_accept_in_a_free_tournament_and_pay_in_a_paid_one(self):
         """The button changes with the tournament, the links do not"""
         self._offer(paid=False)

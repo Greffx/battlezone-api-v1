@@ -13,11 +13,13 @@ subject here is the queue, not onboarding.
 """
 
 import gc
+import logging
 import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import requests
 from fastapi.testclient import TestClient
 
 from application.domain.enums.notification_type import NotificationType
@@ -34,6 +36,7 @@ from tests.e2e.e2e_support import (
     E2ETestCase,
     auth_header,
     database_available,
+    notify_payment,
     purge_tournament,
 )
 from utils import datetime_utils
@@ -136,6 +139,25 @@ class TestWaitlistFifoE2E(E2ETestCase):
         patcher = patch.object(advance_waitlists.logging, "basicConfig")
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The suite does not depend on the hour it runs: the night and its pause are
+        # switched off here, and the tests of the night set the clock themselves.
+        self.quiet_patch = patch(
+            "application.services.registrations_service.in_quiet_hours", return_value=False
+        )
+        self.deadline_patch = patch(
+            "application.services.registrations_service.offer_deadline",
+            side_effect=lambda start: start + timedelta(minutes=20),
+        )
+        self.quiet_patch.start()
+        self.deadline_patch.start()
+        self.addCleanup(self.quiet_patch.stop)
+        self.addCleanup(self.deadline_patch.stop)
+        # The refusals the API logs carry their exception, and with it every connection of
+        # the request that raised it: kept by the capture of the log, they pile up until
+        # Postgres refuses clients. The suite reads the answers, not those lines.
+        api_log = logging.getLogger("main")
+        self.addCleanup(setattr, api_log, "propagate", api_log.propagate)
+        api_log.propagate = False
 
     def _mock_mail(self, name: str) -> MagicMock:
         """Replace one email of the provider by a mock, for the whole test."""
@@ -145,10 +167,8 @@ class TestWaitlistFifoE2E(E2ETestCase):
 
         return mocked
 
-    def _full_queue(self, *, queued=("q1", "q2", "q3"), **overrides) -> int:
-        """A tournament of eight seats, all taken, with these players queued through the API."""
-        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS, **overrides)
-
+    def _seat_everybody(self) -> None:
+        """Take every seat of the tournament with the seated players, straight through SQL."""
         for name in (f"s{n}" for n in range(1, MAX_PLAYERS + 1)):
             _execute(
                 """
@@ -158,14 +178,22 @@ class TestWaitlistFifoE2E(E2ETestCase):
                 {"player": self.people[name]["player_id"], "tournament": self.tournament_id},
             )
 
+    def _full_queue(self, *, queued=("q1", "q2", "q3"), **overrides) -> int:
+        """A tournament of eight seats, all taken, with these players queued through the API."""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS, **overrides)
+
+        self._seat_everybody()
+
         for position, name in enumerate(queued, start=1):
             joined = self.client.post(
                 f"/tournaments/{self.tournament_id}/registrations",
                 headers=self.people[name]["headers"],
+                json={"acceptWaitlistRules": True},
             )
             self.assertEqual(joined.status_code, 201, joined.text)
             self.assertEqual(joined.json()["status"], "waitlisted")
             self.assertEqual(joined.json()["waitlistPosition"], position)
+            gc.collect()
 
         return self.tournament_id
 
@@ -333,6 +361,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
         joined = self.client.post(
             f"/tournaments/{self.tournament_id}/registrations",
             headers=self.people["q2"]["headers"],
+            json={"acceptWaitlistRules": True},
         )
 
         self.assertEqual(joined.status_code, 201, joined.text)
@@ -471,6 +500,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
         again = self.client.post(
             f"/tournaments/{self.tournament_id}/registrations",
             headers=self.people["q1"]["headers"],
+            json={"acceptWaitlistRules": True},
         )
 
         self.assertEqual(again.status_code, 201, again.text)
@@ -641,6 +671,242 @@ class TestWaitlistFifoE2E(E2ETestCase):
                 purge_tournament(self.tournament_id)
                 self.tournament_id = None
 
+    # -- payments in review hold the seat -------------------------------------
+
+    def _checkout_and_overdue(self, name: str = "q1") -> tuple:
+        """The first of the queue is offered the seat, opens the checkout, lets the deadline pass.
+
+        Returns:
+            tuple: the payment reference of the checkout and the deadline, already past
+        """
+        self._cancel_own("s1")
+        opened = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout",
+            headers=self.people[name]["headers"],
+        )
+        self.assertEqual(opened.status_code, 200, opened.text)
+        reference = self.gateway.preferences[-1]["external_reference"]
+        self._expire_the_offer(name)
+        [row] = _execute(
+            "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people[name]["player_id"]},
+        )
+
+        return reference, row["held_until"]
+
+    def test_a_payment_in_review_inside_the_deadline_holds_the_seat_and_confirms_later(self):
+        """19:19:50 for a deadline of 19:20:00, approved at 19:23: confirmed, never refunded,
+        and the next one in the queue is offered nothing"""
+        self._full_queue()
+        reference, deadline = self._checkout_and_overdue()
+        created = deadline - timedelta(seconds=10)
+        self.gateway.put_payment(reference, "in_process", created)
+        self.offer_email.reset_mock()
+
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status("q2"), "waitlisted")
+        self.offer_email.assert_not_called()
+        self.lost_email.assert_not_called()
+        # The approval arrives after the deadline.
+        notified = notify_payment(
+            self.client,
+            company_id=self.company_id,
+            payment_id=self.gateway.pay_last_checkout(created=created),
+        )
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self._status("q2"), "waitlisted")
+        # The queue only moves with a seat that is really free.
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._status("q2"), "waitlisted")
+
+    def test_a_payment_that_was_refused_after_the_deadline_frees_the_seat_for_the_next(self):
+        """In review at first (held), rejected later: the next pass lets it go, offers the seat"""
+        self._full_queue()
+        reference, deadline = self._checkout_and_overdue()
+        self.gateway.put_payment(reference, "in_process", deadline - timedelta(seconds=10))
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._status("q1"), "held")
+        self.gateway.searchable[reference][0]["status"] = "rejected"
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._status("q2"), "held")
+
+    def test_a_payment_created_after_the_deadline_does_not_hold_the_seat_and_is_refunded(self):
+        """The hour of the payment is what counts: late is late"""
+        self._full_queue()
+        reference, deadline = self._checkout_and_overdue()
+        created = deadline + timedelta(seconds=30)
+        self.gateway.put_payment(reference, "approved", created)
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._status("q2"), "held")
+        notified = notify_payment(
+            self.client,
+            company_id=self.company_id,
+            payment_id=self.gateway.pay_last_checkout(created=created),
+        )
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(len(self.gateway.refunds), 1)
+
+    def test_a_gateway_that_does_not_answer_does_not_take_the_seat_away(self):
+        """The search fails: nobody is expired now; when it answers again the rules apply"""
+        self._full_queue()
+        self._checkout_and_overdue()
+        self.gateway.search_error = requests.ConnectionError("down")
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status("q2"), "waitlisted")
+        self.gateway.search_error = None
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._status("q2"), "held")
+
+    def test_a_direct_payment_in_review_past_its_deadline_is_not_revived_by_signing_up_again(self):
+        """awaiting_payment with a live payment: the seat is still the player's"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        headers = self.people["q1"]["headers"]
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        signed = self.client.post(url, headers=headers)
+        self.assertEqual(signed.json()["status"], "awaiting_payment")
+        self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout", headers=headers
+        )
+        reference = self.gateway.preferences[-1]["external_reference"]
+        self._expire_the_offer("q1")
+        self.gateway.put_payment(reference, "pending", datetime_utils.now() - timedelta(minutes=2))
+
+        again = self.client.post(url, headers=headers)
+
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+
+    # -- the rules of the queue ---------------------------------------------
+
+    def test_entering_the_queue_without_accepting_the_rules_is_refused(self):
+        """409 with the sentence, nothing stored; with the acceptance, the moment is stored"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._seat_everybody()
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        headers = self.people["q1"]["headers"]
+
+        for body in (None, {}, {"acceptWaitlistRules": False}):
+            with self.subTest(body=body):
+                refused = self.client.post(url, headers=headers, json=body)
+
+                self.assertEqual(refused.status_code, 409)
+                self.assertEqual(
+                    refused.json()["resultData"]["description"],
+                    "Para entrar na fila de espera, leia e aceite as regras da fila.",
+                )
+                gc.collect()
+                self.assertEqual(
+                    self.client.get(url + "/me", headers=headers).status_code, 404
+                )
+                gc.collect()
+
+        accepted = self.client.post(url, headers=headers, json={"acceptWaitlistRules": True})
+
+        self.assertEqual(accepted.status_code, 201, accepted.text)
+        self.assertEqual(accepted.json()["status"], "waitlisted")
+        [row] = _execute(
+            "SELECT waitlist_rules_accepted_at FROM registration "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        self.assertIsNotNone(row["waitlist_rules_accepted_at"])
+
+    def test_taking_a_seat_directly_needs_no_acceptance_and_stores_none(self):
+        """The rules are for the queue"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+
+        signed = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations",
+            headers=self.people["q1"]["headers"],
+        )
+
+        self.assertEqual(signed.status_code, 201, signed.text)
+        self.assertEqual(signed.json()["status"], "awaiting_payment")
+        [row] = _execute(
+            "SELECT waitlist_rules_accepted_at FROM registration "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        self.assertIsNone(row["waitlist_rules_accepted_at"])
+
+    # -- no offers at night --------------------------------------------------
+
+    def _the_clock_says(self, moment: datetime) -> None:
+        """Run the service as if it were this moment, with the real rules of the night."""
+        self.quiet_patch.stop()
+        self.deadline_patch.stop()
+        patcher = patch("application.services.registrations_service.now", return_value=moment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_seat_that_opens_at_23h_is_offered_at_8h_with_20_minutes(self):
+        """Night: the job offers nothing; the first pass of the morning offers, until 08:20"""
+        self._full_queue()
+        tomorrow = _tomorrow()
+        self._free_a_seat_silently("s1")
+        self._the_clock_says(tomorrow.replace(hour=23))
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "waitlisted")
+        self.offer_email.assert_not_called()
+        self.assertEqual(self._bell("q1"), [])
+        self._the_clock_says(tomorrow + timedelta(days=1, hours=8))
+
+        self.assertEqual(self._job(), 0)
+
+        first = self._row("q1")
+        self.assertEqual(first["status"], "held")
+        self.assertEqual(first["held_until"], tomorrow + timedelta(days=1, hours=8, minutes=20))
+        self.assertEqual(self._status("q2"), "waitlisted")
+
+    def test_an_offer_at_21h50_runs_out_at_8h10_of_the_next_day(self):
+        """The deadline is paused through the night; the email and the bell say the real one"""
+        self._full_queue()
+        tomorrow = _tomorrow()
+        self._free_a_seat_silently("s1")
+        self._the_clock_says(tomorrow.replace(hour=21, minute=50))
+
+        self.assertEqual(self._job(), 0)
+
+        deadline = tomorrow + timedelta(days=1, hours=8, minutes=10)
+        self.assertEqual(self._row("q1")["held_until"], deadline)
+        self.assertEqual(self.offer_email.call_args.kwargs["held_until"], deadline)
+        [notice] = self._bell("q1")
+        self.assertIn(f"até 08:10 de {deadline:%d/%m}", notice["body"])
+        # Through the night nothing expires; at 08:11 the offer runs out, the next is offered.
+        self._the_clock_says(tomorrow.replace(hour=23, minute=30))
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._status("q1"), "held")
+        self._the_clock_says(tomorrow + timedelta(days=1, hours=8, minutes=11))
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._status("q2"), "held")
+        self.assertEqual(
+            self._row("q2")["held_until"], tomorrow + timedelta(days=1, hours=8, minutes=31)
+        )
+
     # -- 5: concurrency ------------------------------------------------------
 
     def test_a_pass_waits_for_the_lock_of_the_tournament_and_counts_after_the_other_wrote(self):
@@ -771,6 +1037,13 @@ def _the_cancellation(barrier, failures, tournament_id, headers) -> None:
         assert cancelled.status_code == 204, cancelled.text
     except Exception as exc:  # pylint: disable=broad-exception-caught
         failures.append(exc)
+
+
+def _tomorrow() -> datetime:
+    """Midnight that starts tomorrow, on the clock of the platform."""
+    today = datetime_utils.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    return today + timedelta(days=1)
 
 
 def _worker_service() -> RegistrationsService:

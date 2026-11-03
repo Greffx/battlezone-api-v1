@@ -4,7 +4,7 @@
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Sequence
 
 from psycopg2.extras import Json
 
@@ -27,6 +27,7 @@ from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     CONFIRM_REGISTRATION_PAYMENT,
     COUNT_OCCUPIED_SEATS,
+    COUNT_OVERDUE_AMONG,
     COUNT_WAITLISTED_REGISTRATIONS,
     CREATE_REGISTRATION,
     EXPIRE_OFFERS,
@@ -39,6 +40,7 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
+    LIST_OVERDUE_CHECKOUTS,
     LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
     OFFER_SEATS_TO_WAITLIST,
@@ -86,6 +88,7 @@ class RegistrationsRepository:
                         "status": registration.status.value,
                         "registered_at": registration.registered_at,
                         "held_until": registration.held_until,
+                        "waitlist_rules_accepted_at": registration.waitlist_rules_accepted_at,
                     },
                 )
                 registration_id = cur.fetchone()["id"]
@@ -455,6 +458,7 @@ class RegistrationsRepository:
         registered_at: datetime,
         *,
         held_until: Optional[datetime] = None,
+        waitlist_rules_accepted_at: Optional[datetime] = None,
     ) -> Registration:
         """Bring a cancelled registration, or a payment that ran out of time, back to life
 
@@ -467,6 +471,8 @@ class RegistrationsRepository:
             registered_at (datetime): moment of the new registration
             held_until (Optional[datetime]): payment deadline, None when the
                 player signs up into anything but awaiting payment
+            waitlist_rules_accepted_at (Optional[datetime]): when the player accepted
+                the rules of the waitlist, None when the sign-up skips the queue
         Returns:
             Registration: registration as stored
         Raises:
@@ -481,6 +487,7 @@ class RegistrationsRepository:
                         "status": status.value,
                         "registered_at": registered_at,
                         "held_until": held_until,
+                        "waitlist_rules_accepted_at": waitlist_rules_accepted_at,
                     },
                 )
                 # Same transaction: the registration owes its list again, from scratch.
@@ -780,7 +787,9 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while locking a tournament: {exc}") from exc
 
-    def expire_offers(self, tournament_id: int, now: datetime) -> list[Registration]:
+    def expire_offers(
+        self, tournament_id: int, now: datetime, keep_ids: Sequence[int] = ()
+    ) -> list[Registration]:
         """Cancel the offers of a seat whose time ran out
 
         Writes inside the transaction `lock_tournament` opened, without ending it.
@@ -788,6 +797,7 @@ class RegistrationsRepository:
         Args:
             tournament_id (int): tournament id
             now (datetime): reference time, which decides whether an offer ran out
+            keep_ids (Sequence[int]): offers a live payment is holding, left alone
         Returns:
             list[Registration]: the registrations that lost their turn, oldest first
         Raises:
@@ -795,7 +805,7 @@ class RegistrationsRepository:
         """
         return self._write_and_read(
             EXPIRE_OFFERS,
-            {"tournament_id": tournament_id, "now": now},
+            {"tournament_id": tournament_id, "now": now, "keep": list(keep_ids)},
             tournament_id,
             "expiring the offers",
         )
@@ -856,6 +866,50 @@ class RegistrationsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while {action}: {exc}") from exc
+
+    def list_overdue_checkouts(self, tournament_id: int, now: datetime) -> list[Registration]:
+        """List the offers and payments due whose deadline passed with a checkout open
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time
+        Returns:
+            list[Registration]: held or awaiting payment, with a payment reference
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_OVERDUE_CHECKOUTS, {"tournament_id": tournament_id, "now": now}
+                )
+
+                return [self._build_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing the overdue checkouts: {exc}") from exc
+
+    def count_overdue_among(self, ids: Sequence[int], now: datetime) -> int:
+        """Count how many of these registrations are still waiting past their deadline
+
+        Reads inside the open transaction, so it agrees with the count of the seats.
+
+        Args:
+            ids (Sequence[int]): registrations a live payment is holding
+            now (datetime): reference time
+        Returns:
+            int: those still held or awaiting payment
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(COUNT_OVERDUE_AMONG, {"ids": list(ids), "now": now})
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while counting the held seats: {exc}") from exc
 
     def commit(self) -> None:
         """End the open transaction writing what it did, which frees its locks

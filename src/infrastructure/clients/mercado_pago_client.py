@@ -140,6 +140,33 @@ class MercadoPagoClient:
 
         return response.json()
 
+    def search_payments(self, *, external_reference: str, access_token: str) -> list[dict]:
+        """List the payments of a checkout, newest first, by our reference
+
+        Args:
+            external_reference (str): the reference sent when the checkout was opened
+            access_token (str): token of the store that received the payments
+        Returns:
+            list[dict]: payments, each with status, date_created (with the zone
+                offset of the gateway) and external_reference; empty when none exists
+        Raises:
+            requests.RequestException: the gateway is unreachable or refused the request
+        """
+        response = requests.get(
+            f"{self._base_url}/v1/payments/search",
+            headers=self._headers(access_token),
+            params={
+                "external_reference": external_reference,
+                "sort": "date_created",
+                "criteria": "desc",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+
+        response.raise_for_status()
+
+        return response.json().get("results") or []
+
     def refund_payment(
         self, *, access_token: str, payment_id: str, idempotency_key: str
     ) -> dict:

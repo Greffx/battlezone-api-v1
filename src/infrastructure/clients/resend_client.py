@@ -16,7 +16,7 @@ from utils.config import ApiConfig
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "email_templates"
-MARKER = re.compile(r"\{(logo_url|link|link_recusar|nome|torneio|prazo|acao)\}")
+MARKER = re.compile(r"\{(logo_url|link|link_recusar|nome|torneio|prazo|acao|aviso_pagamento)\}")
 
 
 def _fill(source: str, values: dict, escape) -> str:
@@ -129,6 +129,12 @@ class ResendClient:
             nome=player_name,
             prazo=f"até {held_until:%H:%M} de {held_until:%d/%m}",
             acao="Pagar inscrição" if paid else "Aceitar vaga",
+            aviso_pagamento=(
+                "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
+                "mesmo que a confirmação do pagamento chegue depois."
+                if paid
+                else "Para ficar com a vaga, basta aceitar dentro do prazo."
+            ),
         )
 
     @staticmethod

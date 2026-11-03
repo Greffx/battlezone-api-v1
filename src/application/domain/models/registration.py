@@ -55,6 +55,9 @@ class Registration(BaseModel):
     # When the seat was offered to this player, the moment `held` began.
     waitlist_notified_at: Optional[datetime] = None
     waitlist_email_id: Optional[str] = None
+    # When the player accepted the rules of the waitlist, written by the sign-up
+    # that lands in the queue; None for whoever took a seat directly.
+    waitlist_rules_accepted_at: Optional[datetime] = None
     # Our reference of the last checkout, sent to the gateway as
     # external_reference; the approved payment that paid the seat; and how
     # its refund went, when there was one.

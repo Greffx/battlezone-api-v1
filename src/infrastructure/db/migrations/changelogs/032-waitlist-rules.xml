@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- When the player read and accepted the rules of the waitlist, written by
+       the sign-up that lands in the queue. NULL for whoever took a seat
+       directly and for every registration made before the rules existed. -->
+  <changeSet id="055-registration-waitlist-rules" author="matheus">
+    <addColumn tableName="registration">
+      <column name="waitlist_rules_accepted_at" type="TIMESTAMP"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="registration" columnName="waitlist_rules_accepted_at"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

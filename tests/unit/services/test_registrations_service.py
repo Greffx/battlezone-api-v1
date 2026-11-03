@@ -189,6 +189,20 @@ class TestRegistrationsService(TestCase):
         self.repo.count_waitlisted.return_value = 0
         self.repo.expire_offers.return_value = []
         self.repo.offer_seats.return_value = []
+        self.repo.list_overdue_checkouts.return_value = []
+        self.mercado_pago_client.search_payments.return_value = []
+        # The suite does not depend on the hour it runs: the night and its pause are
+        # switched off here and tested where the clock is set.
+        self.quiet_patch = patch(
+            "application.services.registrations_service.in_quiet_hours", return_value=False
+        )
+        self.deadline_patch = patch(
+            "application.services.registrations_service.offer_deadline",
+            side_effect=lambda start: start + timedelta(minutes=20),
+        )
+        self.quiet_patch.start()
+        self.deadline_patch.start()
+        self.addCleanup(patch.stopall)
         self.repo.create.side_effect = lambda registration: registration
         self.repo.update_status.side_effect = self._stored_status
         self.repo.reactivate.side_effect = self._stored_reactivated
@@ -236,7 +250,7 @@ class TestRegistrationsService(TestCase):
 
     @staticmethod
     def _stored_reactivated(
-        registration_id, status, registered_at, held_until=None
+        registration_id, status, registered_at, held_until=None, waitlist_rules_accepted_at=None
     ) -> Registration:
         """Answer what the repository would answer after reviving a row."""
         return _registration(
@@ -244,6 +258,7 @@ class TestRegistrationsService(TestCase):
             status=status,
             registered_at=registered_at,
             held_until=held_until,
+            waitlist_rules_accepted_at=waitlist_rules_accepted_at,
         )
 
     def _update(self, status: RegistrationStatus, registration_id: int = 50):
@@ -341,7 +356,7 @@ class TestRegistrationsService(TestCase):
         )
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
 
-        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
 
         self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
         self.repo.create.assert_called_once()
@@ -367,7 +382,7 @@ class TestRegistrationsService(TestCase):
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
         self.repo.count_waitlisted.return_value = MAX_PLAYERS // 2 - 1
 
-        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
 
         self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
 
@@ -569,7 +584,7 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
         self.assertIn("é sua por 20 minutos", told["body"])
         self.assertIn("Cup do Bairro", told["body"])
-        self.assertRegex(told["body"], r"Aceite até \d\d:\d\d ou ela passa para o próximo da fila\.")
+        self.assertRegex(told["body"], r"Aceite até \d\d:\d\d de \d\d/\d\d ou ela passa para o próximo da fila\.")
         self.tasks.add_task.assert_called_once()
 
     def test_two_free_seats_are_offered_to_the_first_two(self):
@@ -1218,9 +1233,425 @@ class TestRegistrationsService(TestCase):
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS - 1
         self.repo.count_waitlisted.return_value = 1
 
-        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
 
         self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
+
+    def _overdue_checkout(self, **overrides) -> Registration:
+        """A paid seat whose deadline passed with a checkout open, in the table of the job."""
+        data = {
+            "id": 77,
+            "status": RegistrationStatus.HELD,
+            "held_until": now() - timedelta(minutes=3),
+            "payment_reference": "ref-77",
+        }
+        data.update(overrides)
+        registration = _registration(**data)
+        self.repo.list_overdue_checkouts.return_value = [registration]
+
+        return registration
+
+    @staticmethod
+    def _gateway_payment(status: str, created: datetime) -> dict:
+        """A payment as the search of the gateway answers it, with the offset of Brasília."""
+        return {
+            "id": 555,
+            "status": status,
+            "external_reference": "ref-77",
+            "date_created": created.replace(tzinfo=APP_TIMEZONE).isoformat(timespec="milliseconds"),
+        }
+
+    def test_a_payment_created_inside_the_deadline_and_in_review_holds_the_seat_against_the_job(self):
+        """19:19:50 for a deadline of 19:20:00, still in review at 19:23: the seat is not let
+        go, not counted as free, and the next one in the queue is offered nothing"""
+        registration = self._overdue_checkout()
+        self.mercado_pago_client.search_payments.return_value = [
+            self._gateway_payment("in_process", registration.held_until - timedelta(seconds=10))
+        ]
+        self.repo.count_overdue_among.return_value = 1
+        self._free_seats(1)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.expired, done.offered), (0, 0))
+        self.assertEqual(self.repo.expire_offers.call_args.kwargs["keep_ids"], [77])
+        self.repo.count_overdue_among.assert_called_once()
+        self.repo.offer_seats.assert_not_called()
+        self.mercado_pago_client.search_payments.assert_called_once_with(
+            external_reference="ref-77", access_token="STORE-token"
+        )
+        self.lost_email_not_sent()
+
+    def lost_email_not_sent(self):
+        """Nobody is told they lost the turn while a payment holds the seat."""
+        self.notifications_service.notify.assert_not_called()
+        self.resend_client.send_waitlist_expired_email.assert_not_called()
+
+    def test_every_live_status_of_a_payment_holds_the_seat(self):
+        """approved, pending, in_process and authorized keep it"""
+        for status in ("approved", "pending", "in_process", "authorized"):
+            with self.subTest(status=status):
+                registration = self._overdue_checkout()
+                self.mercado_pago_client.search_payments.return_value = [
+                    self._gateway_payment(status, registration.held_until - timedelta(seconds=1))
+                ]
+
+                self.assertEqual(
+                    self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [registration.id]
+                )
+
+    def test_a_payment_that_was_refused_lets_the_seat_go_and_the_next_one_is_offered(self):
+        """rejected, cancelled, refunded: the offer runs out as before and the queue moves"""
+        for status in ("rejected", "cancelled", "refunded", "charged_back"):
+            with self.subTest(status=status):
+                self.repo.offer_seats.reset_mock()
+                registration = self._overdue_checkout()
+                self.mercado_pago_client.search_payments.return_value = [
+                    self._gateway_payment(status, registration.held_until - timedelta(seconds=10))
+                ]
+                self._free_seats(1)
+                self._offered(41)
+
+                self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+                self.assertEqual(self.repo.expire_offers.call_args.kwargs["keep_ids"], [])
+                self.repo.count_overdue_among.assert_not_called()
+                self.repo.offer_seats.assert_called_once()
+
+    def test_a_payment_created_after_the_deadline_does_not_hold_the_seat(self):
+        """The hour of the payment is what counts: one created after the deadline is late"""
+        registration = self._overdue_checkout()
+        self.mercado_pago_client.search_payments.return_value = [
+            self._gateway_payment("approved", registration.held_until + timedelta(seconds=1))
+        ]
+
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [])
+
+    def test_a_payment_created_exactly_at_the_deadline_holds_the_seat(self):
+        """date_created <= held_until"""
+        registration = self._overdue_checkout()
+        self.mercado_pago_client.search_payments.return_value = [
+            self._gateway_payment("pending", registration.held_until)
+        ]
+
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [77])
+
+    def test_the_zone_of_the_gateway_is_read_before_comparing(self):
+        """A payment stamped in UTC at 22:19:50 is 19:19:50 in Brasília"""
+        registration = self._overdue_checkout(
+            held_until=datetime(2026, 11, 3, 19, 20, 0)
+        )
+        self.mercado_pago_client.search_payments.return_value = [
+            {
+                "status": "in_process",
+                "date_created": "2026-11-03T22:19:50.000+00:00",
+            }
+        ]
+
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [registration.id])
+
+    def test_a_failure_of_the_gateway_does_not_let_the_seat_go(self):
+        """Network or 5xx: not expired now, the next pass asks again"""
+        self._overdue_checkout()
+        self.mercado_pago_client.search_payments.side_effect = requests.ConnectionError("down")
+        self._free_seats(1)
+        self._offered(41)
+
+        with self.assertLogs("application.services.registrations_service", "WARNING") as logs:
+            kept = self.sut._ids_kept_by_a_payment(TOURNAMENT_ID)
+
+        self.assertEqual(kept, [77])
+        self.assertIn("seat is kept", logs.output[0])
+
+    def test_a_gateway_silent_for_a_day_is_logged_as_an_error_and_still_keeps_the_seat(self):
+        """24 hours without an answer: the log says so; the seat is still not let go"""
+        self._overdue_checkout(held_until=now() - timedelta(hours=25))
+        self.mercado_pago_client.search_payments.side_effect = requests.ConnectionError("down")
+
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            kept = self.sut._ids_kept_by_a_payment(TOURNAMENT_ID)
+
+        self.assertEqual(kept, [77])
+
+    def test_an_error_while_getting_the_token_also_keeps_the_seat(self):
+        """The store token refresh failing is not an answer either"""
+        self._overdue_checkout()
+        self.payment_accounts_service.require_access_token.side_effect = ExternalServiceException(
+            "down"
+        )
+
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [77])
+
+    def test_a_store_without_an_account_has_nothing_to_ask(self):
+        """No payment account: the seat is let go as before"""
+        self._overdue_checkout()
+        self.payment_accounts_service.require_access_token.side_effect = ConflictException(
+            "no account"
+        )
+
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [])
+        self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_the_gateway_is_not_asked_without_a_checkout_or_in_a_free_tournament(self):
+        """No payment reference, or nothing to pay: nothing to look for"""
+        self._overdue_checkout(payment_reference=None)
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [])
+
+        self._overdue_checkout()
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID), [])
+
+        self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_the_gateway_is_never_asked_inside_the_transaction(self):
+        """The question is made before the lock of the tournament, not while holding it"""
+        order = []
+        self.repo.lock_tournament.side_effect = lambda **_: order.append("lock")
+        self.mercado_pago_client.search_payments.side_effect = (
+            lambda **_: order.append("gateway") or []
+        )
+        self._overdue_checkout()
+
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual(order, ["gateway", "lock"])
+
+    def test_an_approval_that_arrives_after_the_deadline_confirms_a_payment_created_inside_it(self):
+        """19:19:50 with the deadline at 19:20:00, approved at 19:23: confirmed, not refunded"""
+        held_until = now() - timedelta(minutes=3)
+        registration = _registration(
+            status=RegistrationStatus.HELD,
+            held_until=held_until,
+            payment_reference="ref-1",
+        )
+        paid = self._deliver(
+            registration, date_created=self._gateway_payment("approved", held_until - timedelta(seconds=10))["date_created"]
+        )
+
+        self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
+        self.repo.mark_paid.assert_called_once()
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_an_approval_of_a_payment_created_after_the_deadline_is_refunded(self):
+        """Created late: the refund of the rule that already existed"""
+        held_until = now() - timedelta(minutes=3)
+        registration = _registration(
+            status=RegistrationStatus.HELD,
+            held_until=held_until,
+            payment_reference="ref-1",
+        )
+        paid = self._deliver(
+            registration, date_created=self._gateway_payment("approved", held_until + timedelta(seconds=30))["date_created"]
+        )
+
+        self.assertIsNone(paid)
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_an_approved_payment_without_a_date_keeps_the_old_rule(self):
+        """No date_created to read: the deadline at the moment of the approval decides"""
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() - timedelta(minutes=3),
+            payment_reference="ref-1",
+        )
+        self.assertIsNone(self._deliver(registration))
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_a_late_approval_confirms_an_awaiting_payment_too(self):
+        """The same rule for the registration that signed up directly"""
+        held_until = now() - timedelta(minutes=3)
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=held_until,
+            payment_reference="ref-1",
+        )
+        paid = self._deliver(
+            registration, date_created=self._gateway_payment("approved", held_until - timedelta(seconds=1))["date_created"]
+        )
+
+        self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
+
+    def test_opening_a_checkout_past_the_deadline_with_a_payment_in_review_cancels_nothing(self):
+        """The player clicks again: told the payment is being confirmed, the seat stays"""
+        held_until = now() - timedelta(minutes=3)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=held_until, payment_reference="ref-1"
+        )
+        self.mercado_pago_client.search_payments.return_value = [
+            self._gateway_payment("in_process", held_until - timedelta(seconds=5))
+        ]
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._checkout()
+
+        self.assertIn("sendo confirmado", refusal.exception.error_message)
+        self.repo.update_status.assert_not_called()
+        self.mercado_pago_client.create_registration_preference.assert_not_called()
+
+    def test_signing_up_again_over_a_payment_still_in_review_is_refused(self):
+        """An expired awaiting_payment with a live payment is not revived: the payment would
+        be left pointing at nothing"""
+        held_until = now() - timedelta(minutes=3)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=held_until,
+            payment_reference="ref-1",
+        )
+        self.mercado_pago_client.search_payments.return_value = [
+            self._gateway_payment("pending", held_until - timedelta(seconds=5))
+        ]
+
+        with self.assertRaises(ConflictException):
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.reactivate.assert_not_called()
+
+    # -- the rules of the waitlist ------------------------------------------
+
+    def _full_with_a_waitlist(self):
+        """A full tournament that keeps a queue."""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            allows_waitlist=True
+        )
+        self.repo.count_occupied_seats.return_value = MAX_PLAYERS
+
+    def test_the_queue_without_the_rules_accepted_is_refused_and_writes_nothing(self):
+        """409 with the sentence of the contract, nothing stored"""
+        self._full_with_a_waitlist()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(
+            refusal.exception.error_message,
+            "Para entrar na fila de espera, leia e aceite as regras da fila.",
+        )
+
+        self.repo.create.assert_not_called()
+        self.repo.reactivate.assert_not_called()
+
+    def test_the_queue_with_the_rules_accepted_stores_the_moment(self):
+        """The row carries waitlist_rules_accepted_at, the moment of the sign-up"""
+        self._full_with_a_waitlist()
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
+
+        self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
+        self.assertEqual(result.waitlist_rules_accepted_at, result.registered_at)
+
+    def test_reviving_a_cancelled_row_into_the_queue_also_needs_and_stores_the_acceptance(self):
+        """Coming back after declining: the rules are accepted again"""
+        self._full_with_a_waitlist()
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.CANCELLED
+        )
+
+        with self.assertRaises(ConflictException):
+            self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+        self.repo.reactivate.assert_not_called()
+
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
+
+        revived = self.repo.reactivate.call_args.kwargs
+        self.assertEqual(revived["waitlist_rules_accepted_at"], revived["registered_at"])
+
+    def test_a_direct_seat_needs_no_acceptance_and_stores_none(self):
+        """Whoever takes a seat directly never saw the rules of the queue"""
+        for accepted in (False, True):
+            with self.subTest(accepted=accepted):
+                result = self.sut.register(
+                    USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=accepted
+                )
+
+                self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
+                self.assertIsNone(result.waitlist_rules_accepted_at)
+
+    # -- no offers at night --------------------------------------------------
+
+    def _at(self, moment: datetime):
+        """Run the service as if it were this moment, with the real rules of the night."""
+        self.quiet_patch.stop()
+        self.deadline_patch.stop()
+        patcher = patch("application.services.registrations_service.now", return_value=moment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_seat_that_opens_at_night_is_not_offered(self):
+        """23:00: nothing offered, nobody told, though a seat is free"""
+        self._at(datetime(2026, 11, 3, 23, 0))
+        self._free_seats(1)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual(done.offered, 0)
+        self.repo.offer_seats.assert_not_called()
+        self.repo.commit.assert_called_once()
+        self.notifications_service.notify.assert_not_called()
+
+    def test_the_first_pass_of_the_morning_offers_it_with_the_full_20_minutes(self):
+        """08:00: offered, and the deadline is 08:20"""
+        self._at(datetime(2026, 11, 4, 8, 0))
+        self._free_seats(1)
+        self._offered(41)
+
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual(
+            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 20)
+        )
+
+    def test_the_last_second_of_the_night_still_offers_nothing(self):
+        """07:59:59 is still the night"""
+        self._free_seats(1)
+        self._at(datetime(2026, 11, 4, 7, 59, 59))
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+        self.repo.offer_seats.assert_not_called()
+
+    def test_an_offer_made_at_21_50_runs_out_at_08_10_and_the_player_is_told_so(self):
+        """The deadline is paused through the night, and the bell and the email say the real one"""
+        self._at(datetime(2026, 11, 3, 21, 50))
+        self._free_seats(1)
+        self.repo.offer_seats.side_effect = lambda **kwargs: [
+            _waiting(
+                41,
+                status=RegistrationStatus.HELD,
+                held_until=kwargs["held_until"],
+            )
+        ]
+
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual(
+            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 10)
+        )
+        self.assertIn("até 08:10 de 04/11", self.notifications_service.notify.call_args.kwargs["body"])
+        self.assertEqual(
+            self.resend_client.send_waitlist_offer_email.call_args.kwargs["held_until"],
+            datetime(2026, 11, 4, 8, 10),
+        )
+
+    def test_offers_that_ran_out_still_expire_through_the_night_pass(self):
+        """The deadline of an offer is never inside the night (it was pushed to the morning),
+        so the expiry is the same query at any hour"""
+        self._at(datetime(2026, 11, 4, 8, 11))
+        self.repo.expire_offers.return_value = [
+            _waiting(41, status=RegistrationStatus.CANCELLED)
+        ]
+        self._free_seats(1)
+        self._offered(42)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.expired, done.offered), (1, 1))
+
+    def _deliver(self, registration: Registration, **payment):
+        """Deliver an approved payment with these fields, once, for this registration."""
+        self.repo.get_by_player_and_tournament.return_value = registration
+        self.repo.get_by_payment_reference.return_value = registration
+        self.mercado_pago_client.get_payment.return_value = _payment(**payment)
+
+        return self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
 
     def _pay_by_webhook(self, registration: Registration):
         """Deliver an approved payment of the store for this registration.

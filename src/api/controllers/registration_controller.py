@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from api.mappers import decklist_mapper, registration_mapper
 from api.schemas.decklist_request_schemas import DecklistRequest
 from api.schemas.decklist_response_schemas import DecklistResponse
+from api.schemas.registration_request_schemas import RegistrationCreateRequest
 from api.schemas.registration_response_schemas import (
     RegistrationCheckoutResponse,
     RegistrationResponse,
@@ -28,6 +29,7 @@ registration_controller = APIRouter(prefix="/tournaments", tags=["registrations"
 )
 def post_registration(
     tournament_id: int,
+    request: Optional[RegistrationCreateRequest] = None,
     user: User = Depends(get_current_user),
 ) -> RegistrationResponse:
     """Sign the logged-in user up for a tournament
@@ -37,6 +39,8 @@ def post_registration(
 
     Args:
         tournament_id (int): tournament id
+        request (Optional[RegistrationCreateRequest]): body, optional; its
+            `acceptWaitlistRules` must be true for a sign-up that lands in the queue
         user (User): logged-in user, resolved from the bearer token
     Returns:
         RegistrationResponse: registration, confirmed or waitlisted
@@ -44,12 +48,17 @@ def post_registration(
         ForbiddenException: 403 when the account is an organizer
         NotFoundException: 404 when the tournament does not exist
         ConflictException: 409 when the tournament is not accepting
-            registrations, the user is already registered, or the tournament
-            and its waitlist are both full
+            registrations, the user is already registered, the tournament
+            and its waitlist are both full, or the sign-up lands in the queue
+            without the rules accepted
     """
     service = RegistrationsService()
 
-    registration = service.register(user, tournament_id=tournament_id)
+    registration = service.register(
+        user,
+        tournament_id=tournament_id,
+        accept_waitlist_rules=bool(request and request.accept_waitlist_rules),
+    )
 
     return registration_mapper.to_response(registration)
 

@@ -134,7 +134,45 @@ class TestRegistrationController(ApiTestCase):
         self.assertEqual(body["tournamentId"], 30)
         self.assertEqual(body["playerId"], 40)
         self.assertEqual(body["status"], "confirmed")
-        mock_service.register.assert_called_once_with(LOGGED_USER, tournament_id=30)
+        mock_service.register.assert_called_once_with(
+            LOGGED_USER, tournament_id=30, accept_waitlist_rules=False
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_post_registration_passes_the_acceptance_of_the_queue_rules(self, mock_service_cls):
+        """The body is optional; acceptWaitlistRules true reaches the service, anything else is false"""
+        mock_service = service_mock(mock_service_cls, register=_registration())
+
+        for body, accepted in (
+            ({"acceptWaitlistRules": True}, True),
+            ({"acceptWaitlistRules": False}, False),
+            ({}, False),
+        ):
+            with self.subTest(body=body):
+                response = self.client.post("/tournaments/30/registrations", json=body)
+
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(
+                    mock_service.register.call_args.kwargs["accept_waitlist_rules"], accepted
+                )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_post_registration_to_the_queue_without_the_rules_answers_409(self, mock_service_cls):
+        """The refusal of the service reaches the screen with its sentence"""
+        service_mock(
+            mock_service_cls,
+            register=ConflictException(
+                "Para entrar na fila de espera, leia e aceite as regras da fila."
+            ),
+        )
+
+        response = self.client.post("/tournaments/30/registrations")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["resultData"]["description"],
+            "Para entrar na fila de espera, leia e aceite as regras da fila.",
+        )
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_on_the_waitlist(self, mock_service_cls):
