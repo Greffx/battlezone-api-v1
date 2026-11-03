@@ -28,8 +28,11 @@ from infrastructure.db.queries.registration_queries import (
     CONFIRM_REGISTRATION_PAYMENT,
     COUNT_OCCUPIED_SEATS,
     COUNT_OVERDUE_AMONG,
+    COUNT_OVERDUE_CHECKOUTS,
+    COUNT_SEATS_TAKEN_BY_OTHERS,
     COUNT_WAITLISTED_REGISTRATIONS,
     CREATE_REGISTRATION,
+    EXPIRE_ABANDONED_CHECKOUTS,
     EXPIRE_OFFERS,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
@@ -391,6 +394,62 @@ class RegistrationsRepository:
         except Exception as exc:
             logger.exception(exc)
             raise RepositoryException(f"Error while counting seats: {exc}") from exc
+
+    def count_overdue_checkouts(self, tournament_id: int, now: datetime) -> int:
+        """Count the checkouts of a tournament past their deadline that nobody resolved yet
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time
+        Returns:
+            int: held or awaiting payment, with a payment reference, past `held_until`
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    COUNT_OVERDUE_CHECKOUTS, {"tournament_id": tournament_id, "now": now}
+                )
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while counting the overdue checkouts: {exc}"
+            ) from exc
+
+    def count_seats_taken_by_others(
+        self, tournament_id: int, registration_id: int, now: datetime
+    ) -> int:
+        """Count the seats every registration but one takes, overdue checkouts included
+
+        Args:
+            tournament_id (int): tournament id
+            registration_id (int): the registration left out of the count
+            now (datetime): reference time
+        Returns:
+            int: seats the others take
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    COUNT_SEATS_TAKEN_BY_OTHERS,
+                    {
+                        "tournament_id": tournament_id,
+                        "registration_id": registration_id,
+                        "now": now,
+                    },
+                )
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while counting the seats of the others: {exc}"
+            ) from exc
 
     def count_waitlisted(self, tournament_id: int) -> int:
         """Count how many players are waiting in the queue of a tournament
@@ -810,6 +869,37 @@ class RegistrationsRepository:
             "expiring the offers",
         )
 
+    def expire_abandoned_checkouts(
+        self, tournament_id: int, now: datetime, keep_ids: Sequence[int] = ()
+    ) -> int:
+        """Cancel the payments due whose checkout was opened and never paid
+
+        Writes inside the transaction `lock_tournament` opened, without ending it.
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time, which decides whether the deadline passed
+            keep_ids (Sequence[int]): checkouts a live payment is holding, left alone
+        Returns:
+            int: how many registrations were cancelled
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    EXPIRE_ABANDONED_CHECKOUTS,
+                    {"tournament_id": tournament_id, "now": now, "keep": list(keep_ids)},
+                )
+
+                return cur.rowcount
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while expiring the abandoned checkouts: {exc}"
+            ) from exc
+
     def offer_seats(
         self, tournament_id: int, *, seats: int, now: datetime, held_until: datetime
     ) -> list[Registration]:
@@ -924,9 +1014,14 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while committing: {exc}") from exc
 
-    def list_tournament_ids_with_waitlist(self) -> list[int]:
+    def list_tournament_ids_with_waitlist(self, now: datetime) -> list[int]:
         """List the open tournaments that have somebody queued or holding an offer
 
+        A tournament with a checkout past its deadline that nobody resolved is
+        listed too: the job is what lets that seat go.
+
+        Args:
+            now (datetime): reference time
         Returns:
             list[int]: tournament ids, the oldest first
         Raises:
@@ -934,7 +1029,7 @@ class RegistrationsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(LIST_TOURNAMENTS_WITH_WAITLIST)
+                cur.execute(LIST_TOURNAMENTS_WITH_WAITLIST, {"now": now})
                 ids = [row["id"] for row in cur.fetchall()]
 
             self._conn.commit()

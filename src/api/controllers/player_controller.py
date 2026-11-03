@@ -27,11 +27,16 @@ from application.domain.models.user import User
 from application.services.players_service import PlayersService
 from application.services.registrations_service import RegistrationsService
 from application.services.store_credits_service import StoreCreditsService
+from utils.sql_db_utils import request_connection
 
 player_controller = APIRouter(prefix="/players", tags=["players"])
 
 
-@player_controller.get("/me/registrations", response_model=PlayerRegistrationListResponse)
+@player_controller.get(
+    "/me/registrations",
+    response_model=PlayerRegistrationListResponse,
+    dependencies=[Depends(request_connection)],
+)
 def get_my_registrations(
     user: User = Depends(get_current_user),
 ) -> PlayerRegistrationListResponse:

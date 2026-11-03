@@ -1,0 +1,186 @@
+"""
+@module: test_sql_db_utils
+"""
+
+import threading
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import MagicMock, patch
+
+from fastapi import BackgroundTasks, Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from api.controllers.organizer_registration_controller import organizer_registration_controller
+from api.controllers.player_controller import player_controller
+from api.controllers.registration_controller import registration_controller
+from utils.sql_db_utils import DbUtils, request_connection
+
+OPEN = "utils.sql_db_utils.psycopg2.connect"
+
+
+def _fresh_connection(*_, **__) -> MagicMock:
+    """A connection of its own each time, as the driver gives."""
+    return MagicMock()
+
+
+class TestSharedConnection(TestCase):
+    """One connection for everything built inside a scope, given back at its end"""
+
+    def test_outside_a_scope_every_call_connects_on_its_own(self):
+        """Jobs, scripts and the tests keep the behaviour they had"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            first = DbUtils.connect()
+            second = DbUtils.connect()
+
+        self.assertIsNot(first, second)
+        self.assertEqual(connect.call_count, 2)
+
+    def test_inside_a_scope_every_call_gets_the_same_connection_opened_once(self):
+        """Twenty repositories, one connection; and none at all until one is asked for"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            with DbUtils.shared():
+                connect.assert_not_called()
+                connections = [DbUtils.connect() for _ in range(20)]
+
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(len({id(connection) for connection in connections}), 1)
+
+    def test_the_connection_is_closed_at_the_end_of_the_scope(self):
+        """Given back, and only then"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with DbUtils.shared():
+                connection = DbUtils.connect()
+                connection.close.assert_not_called()
+
+        connection.close.assert_called_once()
+
+    def test_the_connection_is_closed_when_the_request_fails(self):
+        """An error inside the scope still gives it back, and the error goes on"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with self.assertRaises(RuntimeError):
+                with DbUtils.shared():
+                    connection = DbUtils.connect()
+                    raise RuntimeError("boom")
+
+        connection.close.assert_called_once()
+
+    def test_a_scope_that_never_asked_for_a_connection_opens_none(self):
+        """A route that touches no database costs nothing"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            with DbUtils.shared():
+                pass
+
+        connect.assert_not_called()
+
+    def test_after_the_scope_a_late_caller_connects_alone(self):
+        """A task that outlives the scope does not receive the closed connection"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with DbUtils.shared():
+                inside = DbUtils.connect()
+
+            late = DbUtils.connect()
+
+        self.assertIsNot(late, inside)
+        late.close.assert_not_called()
+
+    def test_two_scopes_do_not_share(self):
+        """Another request has its own connection"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with DbUtils.shared():
+                first = DbUtils.connect()
+            with DbUtils.shared():
+                second = DbUtils.connect()
+
+        self.assertIsNot(first, second)
+
+    def test_threads_of_the_same_scope_share_it_and_a_thread_outside_does_not(self):
+        """The context travels with the work of the request, not with the whole process"""
+        seen = {}
+
+        def ask(name):
+            seen[name] = DbUtils.connect()
+
+        with patch(OPEN, side_effect=_fresh_connection):
+            with DbUtils.shared():
+                mine = DbUtils.connect()
+                outside = threading.Thread(target=ask, args=("outside",))
+                outside.start()
+                outside.join()
+
+        self.assertIsNot(seen["outside"], mine)
+
+
+class TestRequestConnection(IsolatedAsyncioTestCase):
+    """The dependency of the routes"""
+
+    async def test_the_dependency_gives_the_connection_back_after_the_request(self):
+        """Opened lazily inside, closed on exit"""
+        generator = request_connection()
+
+        with patch(OPEN, side_effect=_fresh_connection):
+            await generator.__anext__()
+            connection = DbUtils.connect()
+            connection.close.assert_not_called()
+
+            with self.assertRaises(StopAsyncIteration):
+                await generator.__anext__()
+
+        connection.close.assert_called_once()
+
+
+class TestRoutesShareTheConnection(TestCase):
+    """Which routes build everything on the one connection of the request"""
+
+    def test_the_registration_routes_and_the_routes_that_read_them_have_the_dependency(self):
+        """Player registrations, organizer registrations and the list of my registrations"""
+        for router in (registration_controller, organizer_registration_controller):
+            with self.subTest(router=router.prefix):
+                self.assertIn(request_connection, [d.dependency for d in router.dependencies])
+
+        [route] = [r for r in player_controller.routes if r.path == "/players/me/registrations"]
+        self.assertIn(request_connection, [d.call for d in route.dependant.dependencies])
+
+    def test_the_organizer_guard_shares_the_connection_too(self):
+        """The connection is resolved before the guard, so the guard uses it"""
+        calls = [d.dependency for d in organizer_registration_controller.dependencies]
+
+        self.assertLess(calls.index(request_connection), len(calls) - 1)
+
+    def test_one_connection_serves_the_route_and_the_task_after_the_response(self):
+        """A real app: the dependency, a sync route and a background task all get the same
+        connection, and it is closed once the task is done, not before"""
+        seen = []
+        app = FastAPI()
+
+        def task():
+            seen.append(("task", DbUtils.connect()))
+
+        @app.get("/x", dependencies=[Depends(request_connection)])
+        def route(tasks: BackgroundTasks):
+            seen.append(("route", DbUtils.connect()))
+            tasks.add_task(task)
+
+            return {}
+
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            response = TestClient(app).get("/x")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(connect.call_count, 1)
+        self.assertIs(seen[0][1], seen[1][1])
+        seen[0][1].close.assert_called_once()
+
+    def test_the_connection_goes_back_when_the_route_raises(self):
+        """An unhandled error is still a connection returned"""
+        app = FastAPI()
+        taken = []
+
+        @app.get("/boom", dependencies=[Depends(request_connection)])
+        def boom():
+            taken.append(DbUtils.connect())
+            raise RuntimeError("boom")
+
+        with patch(OPEN, side_effect=_fresh_connection):
+            response = TestClient(app, raise_server_exceptions=False).get("/boom")
+
+        self.assertEqual(response.status_code, 500)
+        taken[0].close.assert_called_once()

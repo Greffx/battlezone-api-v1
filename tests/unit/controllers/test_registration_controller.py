@@ -162,7 +162,8 @@ class TestRegistrationController(ApiTestCase):
         service_mock(
             mock_service_cls,
             register=ConflictException(
-                "Para entrar na fila de espera, leia e aceite as regras da fila."
+                "Para entrar na fila de espera, leia e aceite as regras da fila.",
+                reason="waitlist_rules_required",
             ),
         )
 
@@ -173,6 +174,7 @@ class TestRegistrationController(ApiTestCase):
             response.json()["resultData"]["description"],
             "Para entrar na fila de espera, leia e aceite as regras da fila.",
         )
+        self.assertEqual(response.json()["resultData"]["reason"], "waitlist_rules_required")
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_on_the_waitlist(self, mock_service_cls):
@@ -421,6 +423,25 @@ class TestRegistrationController(ApiTestCase):
 
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["resultData"]["reason"], "payment_account_missing")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_post_my_checkout_with_a_payment_in_review(self, mock_service_cls):
+        """A payment made in time and still being confirmed answers 409 with its reason, so
+        the screen does not read it as a lost deadline"""
+        service_mock(
+            mock_service_cls,
+            create_checkout=ConflictException(
+                "Seu pagamento ainda está sendo confirmado; a vaga fica reservada até ele ser "
+                "resolvido.",
+                reason="payment_under_review",
+            ),
+        )
+
+        response = self.client.post("/tournaments/30/registrations/me/checkout")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["resultData"]["reason"], "payment_under_review")
+        self.assertIn("sendo confirmado", response.json()["resultData"]["description"])
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_my_checkout_gateway_unavailable(self, mock_service_cls):

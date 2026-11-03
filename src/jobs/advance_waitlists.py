@@ -26,14 +26,13 @@ if _SRC_DIR not in sys.path:
 
 # pylint: disable=wrong-import-position
 from application.services.registrations_service import RegistrationsService
-from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils.sql_db_utils import DbUtils
 
 logger = logging.getLogger("jobs.advance_waitlists")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    """Run one pass over the waitlists on a connection of its own, closed at the end.
+    """Run one pass over the waitlists on one connection, closed at the end.
 
     Args:
         argv (Optional[list[str]]): the arguments, none are accepted
@@ -46,19 +45,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(message)s", force=True
     )
-    connection = None
 
     try:
-        connection = DbUtils.connect()
-        run = RegistrationsService(repo=RegistrationsRepository(connection)).advance_waitlists()
+        with DbUtils.shared():
+            run = RegistrationsService().advance_waitlists()
 
         if run is None:
             return 0
 
-        if run.offered or run.expired or run.failed:
+        if run.offered or run.expired or run.abandoned or run.failed:
             logger.info(
-                "Done: %s tournament(s), %s offer(s) made, %s offer(s) expired, %s failed.",
-                run.tournaments, run.offered, run.expired, run.failed,
+                "Done: %s tournament(s), %s offer(s) made, %s offer(s) expired, "
+                "%s checkout(s) abandoned, %s failed.",
+                run.tournaments, run.offered, run.expired, run.abandoned, run.failed,
             )
 
         return 1 if run.failed else 0
@@ -67,9 +66,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         logger.error("The waitlist run failed: %s", exc)
 
         return 1
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 if __name__ == "__main__":

@@ -79,8 +79,11 @@ class Registration(BaseModel):
 
         A seat is taken by whoever is confirmed, already checked in, holding
         it or paying for it inside the deadline, or owing a decklist that is
-        not due yet. An expired deadline takes nothing: the player ran out of
-        time and the seat is free again.
+        not due yet. An expired deadline takes nothing here, but that is not
+        always a free seat: a registration past its deadline with a checkout
+        open (`payment_reference`) keeps the seat until the job asks the gateway,
+        and the sign-up and the offer count it apart (see
+        RegistrationsService._status_for_new_registration).
 
         The same rule is written in SQL in shared_fragments.occupies_seat,
         because counting the seats of a tournament cannot load every row to

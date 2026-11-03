@@ -967,6 +967,25 @@ E2E_TOKEN_KEY = base64.urlsafe_b64encode(b"e2e-only-key-not-a-secret-000000").de
 E2E_WEBHOOK_SECRET = "e2e-webhook-secret"
 
 
+NO_TOKEN_KEY = (
+    "MERCADO_PAGO_TOKEN_KEY is not set: the store accounts of this suite cannot be read. "
+    "Put a Fernet key in the .env (see .env.example)."
+)
+
+
+def require_token_key() -> None:
+    """Skip, with the reason, a suite that reads the account of the store through the API.
+
+    The fixed e2e key only encrypts the fake account; the app decrypts it with the key of
+    the environment, so without that one the suite would fail in a cascade instead.
+
+    Raises:
+        unittest.SkipTest: MERCADO_PAGO_TOKEN_KEY is not set
+    """
+    if not ApiConfig.mercado_pago_token_key():
+        raise unittest.SkipTest(NO_TOKEN_KEY)
+
+
 def e2e_token_key() -> str:
     """The key the e2e suites encrypt the store tokens with.
 
@@ -1114,6 +1133,8 @@ class FakeMercadoPago:
         # What the search by our reference answers, per reference; and a failure to answer.
         self.searchable: dict[str, list[dict]] = {}
         self.search_error: Optional[Exception] = None
+        # How many times the search by our reference was asked.
+        self.searches = 0
 
     def create_registration_preference(self, **preference) -> dict:
         """Remember the preference and answer a checkout url."""
@@ -1136,6 +1157,8 @@ class FakeMercadoPago:
 
     def search_payments(self, external_reference: str, **_) -> list[dict]:
         """Answer the payments put in place for a reference, or fail as the test asks."""
+        self.searches += 1
+
         if self.search_error:
             raise self.search_error
 

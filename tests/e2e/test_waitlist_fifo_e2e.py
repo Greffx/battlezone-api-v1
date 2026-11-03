@@ -13,7 +13,6 @@ subject here is the queue, not onboarding.
 """
 
 import gc
-import logging
 import threading
 import unittest
 from datetime import datetime, timedelta
@@ -152,12 +151,6 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.deadline_patch.start()
         self.addCleanup(self.quiet_patch.stop)
         self.addCleanup(self.deadline_patch.stop)
-        # The refusals the API logs carry their exception, and with it every connection of
-        # the request that raised it: kept by the capture of the log, they pile up until
-        # Postgres refuses clients. The suite reads the answers, not those lines.
-        api_log = logging.getLogger("main")
-        self.addCleanup(setattr, api_log, "propagate", api_log.propagate)
-        api_log.propagate = False
 
     def _mock_mail(self, name: str) -> MagicMock:
         """Replace one email of the provider by a mock, for the whole test."""
@@ -169,7 +162,11 @@ class TestWaitlistFifoE2E(E2ETestCase):
 
     def _seat_everybody(self) -> None:
         """Take every seat of the tournament with the seated players, straight through SQL."""
-        for name in (f"s{n}" for n in range(1, MAX_PLAYERS + 1)):
+        self._seat_players(MAX_PLAYERS)
+
+    def _seat_players(self, count: int) -> None:
+        """Confirm the first `count` seated players of the suite in the tournament, through SQL."""
+        for name in (f"s{n}" for n in range(1, count + 1)):
             _execute(
                 """
                 INSERT INTO registration (player_id, tournament_id, status, registered_at)
@@ -813,6 +810,9 @@ class TestWaitlistFifoE2E(E2ETestCase):
                     refused.json()["resultData"]["description"],
                     "Para entrar na fila de espera, leia e aceite as regras da fila.",
                 )
+                self.assertEqual(
+                    refused.json()["resultData"]["reason"], "waitlist_rules_required"
+                )
                 gc.collect()
                 self.assertEqual(
                     self.client.get(url + "/me", headers=headers).status_code, 404
@@ -829,6 +829,35 @@ class TestWaitlistFifoE2E(E2ETestCase):
             {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
         )
         self.assertIsNotNone(row["waitlist_rules_accepted_at"])
+
+    def test_coming_back_to_the_queue_stores_the_acceptance_again(self):
+        """Whoever left the queue and enters again has to accept again, and the moment is
+        written on the revived row (the acceptance of the first time is wiped to prove it)"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._seat_everybody()
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        headers = self.people["q1"]["headers"]
+        self.client.post(url, headers=headers, json={"acceptWaitlistRules": True})
+        self.assertEqual(self._cancel_own("q1").status_code, 204)
+        _execute(
+            "UPDATE registration SET waitlist_rules_accepted_at = NULL "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+
+        refused = self.client.post(url, headers=headers)
+        again = self.client.post(url, headers=headers, json={"acceptWaitlistRules": True})
+
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["resultData"]["reason"], "waitlist_rules_required")
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(again.json()["status"], "waitlisted")
+        [row] = _execute(
+            "SELECT waitlist_rules_accepted_at, registered_at FROM registration "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        self.assertEqual(row["waitlist_rules_accepted_at"], row["registered_at"])
 
     def test_taking_a_seat_directly_needs_no_acceptance_and_stores_none(self):
         """The rules are for the queue"""
@@ -906,6 +935,356 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.assertEqual(
             self._row("q2")["held_until"], tomorrow + timedelta(days=1, hours=8, minutes=31)
         )
+
+    # -- the checkout past its deadline keeps its seat until the job decides ---
+
+    def _insert_registration(
+        self,
+        tournament_id: int,
+        name: str,
+        status: str,
+        *,
+        held_until=None,
+        reference=None,
+        registered_at=None,
+    ) -> None:
+        """Put a registration of one of the suite players in a tournament, straight through SQL."""
+        _execute(
+            """
+            INSERT INTO registration
+                (player_id, tournament_id, status, registered_at, held_until, payment_reference)
+            VALUES
+                (%(player)s, %(tournament)s, %(status)s,
+                 COALESCE(%(registered_at)s, LOCALTIMESTAMP), %(held_until)s, %(reference)s)
+            """,
+            {
+                "player": self.people[name]["player_id"],
+                "tournament": tournament_id,
+                "status": status,
+                "held_until": held_until,
+                "reference": reference,
+                "registered_at": registered_at,
+            },
+        )
+
+    def _status_in(self, tournament_id: int, name: str) -> str:
+        """The stored status of a player in any tournament."""
+        [row] = _execute(
+            "SELECT status FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": tournament_id, "p": self.people[name]["player_id"]},
+        )
+
+        return row["status"]
+
+    def _another_tournament(self) -> int:
+        """Open one more tournament of the same store, purged with the test."""
+        tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self.addCleanup(purge_tournament, tournament_id)
+
+        return tournament_id
+
+    def test_the_last_seat_held_by_a_late_payment_is_not_sold_twice(self):
+        """Eight seats, seven confirmed, the last awaiting payment past its deadline with a
+        Pix created inside it. The newcomer is queued (the 409 of the rules without the
+        acceptance), the late approval confirms, and the tournament ends with eight
+        confirmed, never nine. The gateway is not asked on any of those requests"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._seat_players(MAX_PLAYERS - 1)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        first = self.people["q1"]["headers"]
+        newcomer = self.people["q2"]["headers"]
+        self.assertEqual(self.client.post(url, headers=first).json()["status"], "awaiting_payment")
+        self.assertEqual(
+            self.client.post(url + "/me/checkout", headers=first).status_code, 200
+        )
+        reference = self.gateway.preferences[-1]["external_reference"]
+        self._expire_the_offer("q1")
+        [row] = _execute(
+            "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        created = row["held_until"] - timedelta(seconds=10)
+        self.gateway.put_payment(reference, "pending", created)
+        self.gateway.searches = 0
+
+        refused = self.client.post(url, headers=newcomer)
+        queued = self.client.post(url, headers=newcomer, json={"acceptWaitlistRules": True})
+        cannot_pay = self.client.post(url + "/me/checkout", headers=newcomer)
+
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["resultData"]["reason"], "waitlist_rules_required")
+        self.assertEqual(queued.status_code, 201, queued.text)
+        self.assertEqual(queued.json()["status"], "waitlisted")
+        self.assertEqual(cannot_pay.status_code, 409)
+        self.assertEqual(self.gateway.searches, 0)
+        # The job asks the gateway, finds the Pix, and the seat it holds is not free.
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self.gateway.searches, 1)
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self._status("q2"), "waitlisted")
+        # The Pix is approved after the deadline: the seat was the payer's.
+        notified = notify_payment(
+            self.client,
+            company_id=self.company_id,
+            payment_id=self.gateway.pay_last_checkout(created=created),
+        )
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._status("q2"), "waitlisted")
+        [total] = _execute(
+            "SELECT COUNT(*) AS n FROM registration WHERE tournament_id = %(t)s "
+            "AND status = 'confirmed'",
+            {"t": self.tournament_id},
+        )
+        self.assertEqual(total["n"], MAX_PLAYERS)
+
+    def test_giving_a_seat_back_never_asks_the_gateway_about_an_overdue_checkout(self):
+        """With a Pix pending past its deadline, cancelling, declining and the organizer
+        removing a player keep that seat and ask the gateway nothing"""
+        self._full_queue()
+        reference, deadline = self._checkout_and_overdue()
+        self.gateway.put_payment(reference, "pending", deadline - timedelta(seconds=10))
+        self.gateway.searches = 0
+
+        self.assertEqual(self._cancel_own("s2").status_code, 204)
+        # Seven seats are taken (the overdue checkout is one), one is free: q2 got it.
+        self.assertEqual(self._status("q2"), "held")
+        declined = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/decline",
+            headers=self.people["q2"]["headers"],
+        )
+        self.assertEqual(declined.status_code, 204, declined.text)
+        removed_id = self._row_id("s3")
+        removed = self.client.patch(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations/{removed_id}",
+            json={"status": "cancelled"},
+            headers=self.organizer,
+        )
+        self.assertEqual(removed.status_code, 200, removed.text)
+
+        self.assertEqual(self.gateway.searches, 0)
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status("q3"), "held")
+
+    def test_a_seat_held_by_a_payment_costs_one_seat_and_only_in_its_own_tournament(self):
+        """Eight seats, six confirmed, one held by a Pix in review: one seat is free and the
+        first of the queue gets it, though another tournament has an overdue registration of
+        its own that nobody resolved"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        elsewhere = self._another_tournament()
+        self._seat_players(MAX_PLAYERS - 2)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        payer = self.people["q1"]["headers"]
+        self.client.post(url, headers=payer)
+        self.client.post(url + "/me/checkout", headers=payer)
+        reference = self.gateway.preferences[-1]["external_reference"]
+        self._expire_the_offer("q1")
+        [row] = _execute(
+            "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        self.gateway.put_payment(reference, "in_process", row["held_until"] - timedelta(seconds=5))
+        self._insert_registration(
+            self.tournament_id, "q2", "waitlisted"
+        )
+        self._insert_registration(
+            elsewhere,
+            "q3",
+            "awaiting_payment",
+            held_until=datetime_utils.now() - timedelta(minutes=5),
+        )
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self._status("q2"), "held")
+
+    def test_a_checkout_nobody_paid_is_let_go_for_good_and_asked_about_once(self):
+        """awaiting_payment past its deadline, no payment at the gateway, nobody queued: the
+        job finds the tournament anyway, cancels it with no mail, asks the gateway once, and
+        the seat is free for a newcomer"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._seat_players(MAX_PLAYERS - 1)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        abandoned = self.people["q1"]["headers"]
+        self.client.post(url, headers=abandoned)
+        self.client.post(url + "/me/checkout", headers=abandoned)
+        self._expire_the_offer("q1")
+        self.gateway.searches = 0
+
+        self.assertEqual(self._job(), 0)
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self.gateway.searches, 1)
+        self.lost_email.assert_not_called()
+        self.assertEqual(self._bell("q1"), [])
+        taken = self.client.post(url, headers=self.people["q2"]["headers"])
+        self.assertEqual(taken.json()["status"], "awaiting_payment")
+
+    def test_a_pass_and_the_requests_touch_only_their_own_tournament(self):
+        """Three tournaments: a pass over the first leaves the expired offer of the second and
+        the abandoned checkout of the third alone, and asks the gateway nothing about them; the
+        job then visits all three, the one with only an expired offer and the one with only an
+        abandoned checkout included, and tells only the player who lost an offer"""
+        first = self._full_queue()
+        second = self._another_tournament()
+        third = self._another_tournament()
+        self._free_a_seat_silently("s1")
+        past = datetime_utils.now() - timedelta(minutes=2)
+        self._insert_registration(second, "q1", "held", held_until=past)
+        # Somebody who has been waiting in the second tournament longer than anybody in the first.
+        self._insert_registration(
+            second, "q3", "waitlisted", registered_at=past - timedelta(days=1)
+        )
+        self._insert_registration(
+            third, "q2", "awaiting_payment", held_until=past, reference="bp64e3-abandoned"
+        )
+        self.gateway.searches = 0
+
+        done = _worker_service()._offer_free_seats(  # pylint: disable=protected-access
+            tournament_id=first, tasks=None, ask_gateway=True
+        )
+
+        self.assertEqual((done.offered, done.expired, done.abandoned), (1, 0, 0))
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status_in(second, "q1"), "held")
+        self.assertEqual(self._status_in(third, "q2"), "awaiting_payment")
+        self.assertEqual(self.gateway.searches, 0)
+        # The place in the queue counts the queue of its own tournament only.
+        mine = self.client.get(
+            f"/tournaments/{first}/registrations/me", headers=self.people["q2"]["headers"]
+        )
+        self.assertEqual(mine.json()["waitlistPosition"], 1)
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status_in(second, "q1"), "cancelled")
+        self.assertEqual(self._status_in(third, "q2"), "cancelled")
+        [lost] = _execute(
+            "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": second, "p": self.people["q1"]["player_id"]},
+        )
+        self.assertIsNone(lost["held_until"])
+        self.assertEqual(self.gateway.searches, 1)
+        self.lost_email.assert_called_once()
+        self.assertEqual(
+            self.lost_email.call_args.kwargs["email"], self.people["q1"]["email"]
+        )
+        # The seat that offer left goes to the one who waited in that tournament.
+        self.assertEqual(self._status_in(second, "q3"), "held")
+        # The first tournament was not disturbed by the others.
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status("q2"), "waitlisted")
+
+    def test_the_overdue_checkouts_of_one_tournament_do_not_fill_another(self):
+        """Eight overdue checkouts in one tournament, none of its seats counted in the other:
+        a newcomer takes a seat of the empty one directly, and the payment that follows
+        confirms"""
+        busy = self._another_tournament()
+        past = datetime_utils.now() - timedelta(minutes=2)
+
+        for n in range(1, MAX_PLAYERS + 1):
+            self._insert_registration(
+                busy, f"s{n}", "awaiting_payment", held_until=past, reference=f"bp64e3-late-{n}"
+            )
+
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+
+        signed = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations",
+            headers=self.people["q1"]["headers"],
+        )
+
+        self.assertEqual(signed.json()["status"], "awaiting_payment")
+        paid = self.pay(headers=self.people["q1"]["headers"])
+        self.assertEqual(paid.json()["status"], "confirmed", paid.text)
+        self.assertEqual(self.gateway.refunds, [])
+
+    # -- one connection per request -------------------------------------------
+
+    @staticmethod
+    def _connections() -> int:
+        """How many connections the server holds for the database, this query apart."""
+        [row] = _execute(
+            "SELECT COUNT(*) AS n FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        )
+
+        return row["n"]
+
+    def test_a_request_uses_one_connection_and_gives_it_back_even_on_a_refusal(self):
+        """Register, read, cancel and the refusals of both: one connection each, and the
+        number of connections of the server is the same after every one of them"""
+        self._full_queue(queued=("q1",))
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        before = self._connections()
+        opened = []
+        real_connect = DbUtils.open
+
+        def counting_open():
+            opened.append(1)
+            return real_connect()
+
+        with patch.object(DbUtils, "open", side_effect=counting_open):
+            for label, call in (
+                ("read", lambda: self.client.get(
+                    url + "/me", headers=self.people["q1"]["headers"])),
+                ("cancel", lambda: self._cancel_own("s1")),
+                ("cancel again", lambda: self._cancel_own("s1")),
+                ("register without a seat", lambda: self.client.post(
+                    url, headers=self.people["q2"]["headers"])),
+                ("register", lambda: self.client.post(
+                    url, headers=self.people["q2"]["headers"], json={"acceptWaitlistRules": True})),
+                ("unknown tournament", lambda: self.client.get(
+                    "/tournaments/0/registrations/me", headers=self.people["q2"]["headers"])),
+            ):
+                with self.subTest(request=label):
+                    opened.clear()
+                    call()
+
+                    self.assertEqual(len(opened), 1)
+                    self.assertEqual(self._connections(), before)
+
+    def test_six_cancellations_at_the_same_time_do_not_exhaust_the_database(self):
+        """Six players give their seats back together: six connections, not a hundred and
+        twenty, so no 'too many clients'; the three queued are offered, and when it is over the
+        server holds the connections it held before"""
+        self._full_queue()
+        before = self._connections()
+        barrier = threading.Barrier(6)
+        failures = []
+        peak = {"n": 0}
+        stop = threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                peak["n"] = max(peak["n"], self._connections())
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        workers = [
+            threading.Thread(
+                target=_the_cancellation,
+                args=(barrier, failures, self.tournament_id, self.people[f"s{n}"]["headers"]),
+            )
+            for n in range(1, 7)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+        stop.set()
+        watcher.join(timeout=30)
+
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            [self._status(name) for name in ("q1", "q2", "q3")], ["held", "held", "held"]
+        )
+        self.assertLess(peak["n"], before + 20)
+        self.assertEqual(self._connections(), before)
 
     # -- 5: concurrency ------------------------------------------------------
 
@@ -1012,7 +1391,7 @@ def _one_pass(barrier, failures, tournament_id) -> None:
     try:
         barrier.wait(timeout=30)
         service._offer_free_seats(  # pylint: disable=protected-access
-            tournament_id=tournament_id, tasks=None
+            tournament_id=tournament_id, tasks=None, ask_gateway=True
         )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         failures.append(exc)

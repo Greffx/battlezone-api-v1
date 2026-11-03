@@ -11,6 +11,16 @@ A busca de cartas de Pokémon responde só do banco quando o catálogo inteiro e
 `src/jobs/sync_pokemon_catalog.py`, que baixa tudo do TCGdex (só os endereços das imagens, nunca as
 imagens) e grava em `card` por upsert. Sem catálogo completo a busca continua indo ao TCGdex, como antes.
 
+### Conexões com o banco
+
+Uma requisição das rotas de inscrição (`/tournaments/{id}/registrations...`, as do organizador, o webhook de
+pagamento de inscrição e `/players/me/registrations`) usa **uma** conexão do Postgres: a dependência
+`request_connection` (`utils/sql_db_utils.py`) abre um escopo em que todo `DbUtils.connect()` devolve a mesma
+conexão, aberta na primeira vez que alguém a pede e fechada depois da resposta e das tarefas em segundo plano,
+mesmo com erro. O job faz o mesmo com `DbUtils.shared()`. Fora de um escopo cada chamada abre a sua, como antes.
+Um repositório que faz `commit` encerra a transação de todos os outros do escopo, então só entram nele fluxos
+que não seguram trava entre dois repositórios.
+
 ### Rodar à mão
 
 Da raiz do repositório, com o ambiente da API (venv ativa) e as variáveis do `.env` carregadas
@@ -129,9 +139,10 @@ Quando abre uma vaga (cancelamento do jogador, remoção pelo organizador ou rec
 `.../me/decline` a passa ao próximo. Quem recusa ou deixa vencer sai da fila (inscrição `cancelled`).
 
 O prazo vencido é tratado pelo job `src/jobs/advance_waitlists.py`, que percorre os torneios abertos com alguém
-`waitlisted` ou `held`: cancela as ofertas vencidas (avisa "você perdeu a vez") e oferece as vagas livres ao próximo.
-Uma execução por vez (`pg_try_advisory_lock`); outra que chegar sai sem fazer nada. Só escreve no log quando
-ofereceu ou venceu alguma coisa; sai com 1 se um torneio falhou.
+`waitlisted` ou `held`, ou com um checkout vencido por resolver: cancela as ofertas vencidas (avisa "você perdeu a
+vez"), cancela de vez o `awaiting_payment` vencido sem pagamento vivo (sem aviso) e oferece as vagas livres ao
+próximo. Uma execução por vez (`pg_try_advisory_lock`); outra que chegar sai sem fazer nada. Só escreve no log
+quando ofereceu, venceu ou largou alguma coisa; sai com 1 se um torneio falhou.
 
 Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
 
@@ -142,11 +153,28 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   a partir das 8h, e o prazo de uma oferta só conta o tempo fora da noite (`offer_deadline`: uma oferta às
   21:50 vence às 08:10). O prazo de pagamento da inscrição direta não muda.
 - **Vale a hora do pagamento:** antes de deixar vencer um `held` ou `awaiting_payment` com checkout aberto, o
-  job consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`). Pagamento criado até o prazo e
+  job (só ele: nenhuma requisição consulta o Mercado Pago por isso) consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`). Pagamento criado até o prazo e
   `approved`, `pending`, `in_process` ou `authorized` segura a vaga (não conta como livre, ninguém recebe oferta
   por ela); recusado, cancelado ou estornado deixa vencer. O webhook aprovado com `date_created <= held_until`
   confirma mesmo chegando depois; criado depois do prazo é reembolsado. Se o Mercado Pago não responde, nada
   vence e a próxima passada tenta de novo (depois de 24 h sem resposta o log registra erro, sem vencer).
+- **Vaga segurada:** enquanto o job não decide, a inscrição vencida com checkout aberto conta como vaga ocupada
+  para quem se inscreve, cancela, recusa ou é removido: o novato vai para a fila e a vaga segue ao próximo na
+  passada seguinte do job (até 1 minuto). Um pagamento nunca confirma além de `max_players`: se acontecer, é
+  reembolsado e o log registra ERROR.
+- **Uma referência por inscrição:** o segundo checkout reaproveita a `external_reference` do primeiro, então o
+  PIX do primeiro clique continua valendo. A preferência leva o prazo da inscrição em `expiration_date_to` e em
+  `date_of_expiration`, para o PIX não pago expirar junto com a vaga.
+
+### Conexões com o banco
+
+Uma requisição das rotas de inscrição (`/tournaments/{id}/registrations...`, as do organizador, o webhook de
+pagamento de inscrição e `/players/me/registrations`) usa **uma** conexão do Postgres: a dependência
+`request_connection` (`utils/sql_db_utils.py`) abre um escopo em que todo `DbUtils.connect()` devolve a mesma
+conexão, aberta na primeira vez que alguém a pede e fechada depois da resposta e das tarefas em segundo plano,
+mesmo com erro. O job faz o mesmo com `DbUtils.shared()`. Fora de um escopo cada chamada abre a sua, como antes.
+Um repositório que faz `commit` encerra a transação de todos os outros do escopo, então só entram nele fluxos
+que não seguram trava entre dois repositórios.
 
 ### Rodar à mão
 

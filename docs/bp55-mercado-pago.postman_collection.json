@@ -568,7 +568,7 @@
                 "registrations"
               ]
             },
-            "description": "Torneio pago: a inscricao fica aguardando pagamento por 15 minutos.",
+            "description": "Torneio pago: a inscricao fica aguardando pagamento por 20 minutos.",
             "auth": {
               "type": "bearer",
               "bearer": [

@@ -350,6 +350,37 @@ COUNT_OCCUPIED_SEATS = f"""
       AND {occupies_seat("%(now)s")}
 """
 
+# The checkouts whose deadline passed and that nobody resolved yet. They keep the
+# seat until the job asks the gateway, so a sign-up counts them as taken.
+COUNT_OVERDUE_CHECKOUTS = """
+    SELECT COUNT(*) AS total
+    FROM registration
+    WHERE tournament_id = %(tournament_id)s
+      AND status IN ('held', 'awaiting_payment')
+      AND held_until <= %(now)s
+      AND payment_reference IS NOT NULL
+"""
+
+# The seats the others of a tournament take, which is what a payment about to
+# confirm one more has to fit beside: what the sign-up counts as taken, plus
+# the checkouts past their deadline that the job has not resolved yet.
+COUNT_SEATS_TAKEN_BY_OTHERS = f"""
+    SELECT COUNT(*) AS total
+    FROM registration r
+    JOIN tournament t
+        ON t.id = r.tournament_id
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.id <> %(registration_id)s
+      AND (
+        {occupies_seat("%(now)s")}
+        OR (
+          r.status IN ('held', 'awaiting_payment')
+          AND r.held_until <= %(now)s
+          AND r.payment_reference IS NOT NULL
+        )
+      )
+"""
+
 COUNT_WAITLISTED_REGISTRATIONS = """
     SELECT COUNT(*) AS total
     FROM registration
@@ -496,8 +527,23 @@ OFFER_SEATS_TO_WAITLIST = """
     RETURNING id
 """
 
+# The checkout that was opened and never paid: once the gateway has no live payment
+# for it, the registration leaves for good instead of being asked about again. Run
+# under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
+EXPIRE_ABANDONED_CHECKOUTS = """
+    UPDATE registration
+    SET status = 'cancelled',
+        held_until = NULL
+    WHERE tournament_id = %(tournament_id)s
+      AND status = 'awaiting_payment'
+      AND held_until <= %(now)s
+      AND payment_reference IS NOT NULL
+      AND NOT (id = ANY(%(keep)s::bigint[]))
+"""
+
 # What the job walks through: the tournaments with somebody queued or holding an
-# offer. Only open ones: a started or cancelled tournament offers nothing.
+# offer, or with a checkout past its deadline that the job has to resolve. Only
+# open ones: a started or cancelled tournament offers nothing.
 LIST_TOURNAMENTS_WITH_WAITLIST = """
     SELECT t.id
     FROM tournament t
@@ -506,7 +552,14 @@ LIST_TOURNAMENTS_WITH_WAITLIST = """
           SELECT 1
           FROM registration r
           WHERE r.tournament_id = t.id
-            AND r.status IN ('waitlisted', 'held')
+            AND (
+              r.status IN ('waitlisted', 'held')
+              OR (
+                r.status = 'awaiting_payment'
+                AND r.held_until <= %(now)s
+                AND r.payment_reference IS NOT NULL
+              )
+            )
       )
     ORDER BY t.id
 """

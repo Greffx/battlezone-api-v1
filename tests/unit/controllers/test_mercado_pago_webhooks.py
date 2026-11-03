@@ -100,6 +100,24 @@ class TestMercadoPagoWebhooks(ApiTestCase):
         )
         mock_subscriptions.return_value.confirm_payment.assert_not_called()
 
+    @patch("api.webhooks.mercado_pago_webhooks.DbUtils.shared")
+    @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
+    def test_store_payment_notification_runs_on_one_connection(
+        self, mock_registrations, mock_shared, mock_subscriptions, _secret
+    ):
+        """The service of the registrations is built inside the scope, which ends after it"""
+        order = []
+        mock_shared.return_value.__enter__.side_effect = lambda: order.append("open")
+        mock_shared.return_value.__exit__.side_effect = lambda *_: order.append("close")
+        mock_registrations.side_effect = lambda: order.append("service") or (
+            mock_registrations.return_value
+        )
+
+        self.client.post(f"{URL}&company_id=10", headers=_headers())
+
+        self.assertEqual(order, ["open", "service", "close"])
+        mock_subscriptions.return_value.confirm_payment.assert_not_called()
+
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_plan_payment_notification_leaves_the_registrations_alone(
         self, mock_registrations, mock_subscriptions, _secret

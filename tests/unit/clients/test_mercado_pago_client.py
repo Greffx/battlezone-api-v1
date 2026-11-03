@@ -159,7 +159,7 @@ class TestMercadoPagoClient(TestCase):
             marketplace_fee=2.8,
             external_reference="ref-2",
             back_url=back_url,
-            expiration_date_to=datetime(2026, 10, 26, 12, 15, tzinfo=APP_TIMEZONE),
+            expires_at=datetime(2026, 10, 26, 12, 15, tzinfo=APP_TIMEZONE),
             notification_url="https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
         )
 
@@ -181,6 +181,9 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(body["external_reference"], "ref-2")
         self.assertTrue(body["expires"])
         self.assertEqual(body["expiration_date_to"], "2026-10-26T12:15:00.000-03:00")
+        # The Pix and the offline methods have a validity of their own: the same moment,
+        # in the zone of the platform, so the Pix that is not paid expires with the seat.
+        self.assertEqual(body["date_of_expiration"], "2026-10-26T12:15:00.000-03:00")
         self.assertEqual(
             body["notification_url"],
             "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
@@ -328,6 +331,19 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(
             MercadoPagoClient().search_payments(external_reference="ref-1", access_token="t"), []
         )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_search_payments_of_another_shape_is_a_failed_query(self, mock_get, _token):
+        """The root as a list, or results that are not a list: nothing is said about the
+        payments, so it is an error the service reads as 'could not ask', never 'none'"""
+        for body in ([{"id": 1}], {"results": "x"}, {"results": None}, {}, "text", None):
+            with self.subTest(body=body):
+                mock_get.return_value = _response(200, body)
+
+                with self.assertRaises(requests.RequestException):
+                    MercadoPagoClient().search_payments(
+                        external_reference="ref-1", access_token="t"
+                    )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
     def test_search_payments_raises_when_the_gateway_fails(self, mock_get, _token):

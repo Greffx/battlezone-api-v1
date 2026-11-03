@@ -20,11 +20,13 @@ from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.organizer import Organizer
 from application.services.registrations_service import RegistrationsService
+from utils.sql_db_utils import request_connection
 
 organizer_registration_controller = APIRouter(
     prefix="/organizers/me/tournaments",
     tags=["organizer registrations"],
-    dependencies=[Depends(get_current_organizer)],
+    # The connection comes first, so the guard and the service share it.
+    dependencies=[Depends(request_connection), Depends(get_current_organizer)],
 )
 
 

@@ -17,28 +17,33 @@ JOB = "jobs.advance_waitlists"
 
 
 @patch(f"{JOB}.logging.basicConfig")
-@patch(f"{JOB}.RegistrationsRepository")
 @patch(f"{JOB}.RegistrationsService")
-@patch(f"{JOB}.DbUtils.connect")
+@patch(f"{JOB}.DbUtils.shared")
 class TestAdvanceWaitlistsJob(TestCase):
     """The command line of the waitlist job"""
 
-    def test_it_runs_the_service_on_a_connection_of_its_own_and_closes_it(
-        self, mock_connect, mock_service, mock_repository, unused_logging
+    def test_it_runs_the_service_on_one_shared_connection_and_gives_it_back(
+        self, mock_shared, mock_service, unused_logging
     ):
-        """Exit 0, the repository is built on that connection, and the connection is closed"""
-        mock_service.return_value.advance_waitlists.return_value = WaitlistRun(2, 1, 1, 0)
+        """Exit 0, the service is built inside the shared scope, which ends after the run"""
+        order = []
+        mock_shared.return_value.__enter__.side_effect = lambda: order.append("open")
+        mock_shared.return_value.__exit__.side_effect = lambda *_: order.append("close")
+        mock_service.side_effect = lambda: order.append("service") or mock_service.return_value
+        mock_service.return_value.advance_waitlists.return_value = WaitlistRun(2, 1, 1, 0, 3)
 
         with self.assertLogs(JOB, "INFO") as logs:
             self.assertEqual(advance_waitlists.main([]), 0)
 
-        mock_repository.assert_called_once_with(mock_connect.return_value)
-        mock_service.assert_called_once_with(repo=mock_repository.return_value)
-        mock_connect.return_value.close.assert_called_once()
-        self.assertIn("2 tournament(s), 1 offer(s) made, 1 offer(s) expired, 0 failed", logs.output[0])
+        self.assertEqual(order, ["open", "service", "close"])
+        self.assertIn(
+            "2 tournament(s), 1 offer(s) made, 1 offer(s) expired, 3 checkout(s) abandoned, "
+            "0 failed",
+            logs.output[0],
+        )
 
     def test_a_run_with_nothing_to_do_writes_nothing(
-        self, unused_connect, mock_service, unused_repository, unused_log
+        self, unused_shared, mock_service, unused_log
     ):
         """Every minute of every day: an idle run must not grow the log"""
         mock_service.return_value.advance_waitlists.return_value = WaitlistRun(3, 0, 0, 0)
@@ -46,26 +51,51 @@ class TestAdvanceWaitlistsJob(TestCase):
         with self.assertNoLogs(JOB, "INFO"):
             self.assertEqual(advance_waitlists.main([]), 0)
 
-    def test_a_busy_lock_is_not_a_failure(
-        self, mock_connect, mock_service, unused_repository, unused_log
+    def test_an_abandoned_checkout_alone_is_worth_a_line(
+        self, unused_shared, mock_service, unused_log
     ):
-        """Another run holds the lock: exit 0 and the connection is still closed"""
+        """Nothing offered nor expired, but a checkout let go: the log says so"""
+        mock_service.return_value.advance_waitlists.return_value = WaitlistRun(3, 0, 0, 0, 1)
+
+        with self.assertLogs(JOB, "INFO"):
+            self.assertEqual(advance_waitlists.main([]), 0)
+
+    def test_what_expired_or_failed_is_worth_a_line_and_idle_runs_are_not(
+        self, unused_shared, mock_service, unused_log
+    ):
+        """Each number alone breaks the silence; all of them at zero keep it"""
+        for run in (
+            WaitlistRun(1, 0, 1, 0), WaitlistRun(1, 1, 0, 0), WaitlistRun(1, 0, 0, 0, 1)
+        ):
+            with self.subTest(run=run):
+                mock_service.return_value.advance_waitlists.return_value = run
+
+                with self.assertLogs(JOB, "INFO"):
+                    self.assertEqual(advance_waitlists.main([]), 0)
+
+        mock_service.return_value.advance_waitlists.return_value = WaitlistRun(1, 0, 0, 1)
+
+        with self.assertLogs(JOB, "INFO"):
+            self.assertEqual(advance_waitlists.main([]), 1)
+
+    def test_a_busy_lock_is_not_a_failure(self, mock_shared, mock_service, unused_log):
+        """Another run holds the lock: exit 0 and the connection is still given back"""
         mock_service.return_value.advance_waitlists.return_value = None
 
         self.assertEqual(advance_waitlists.main([]), 0)
 
-        mock_connect.return_value.close.assert_called_once()
+        mock_shared.return_value.__exit__.assert_called_once()
 
     def test_a_tournament_that_failed_exits_with_1(
-        self, unused_connect, mock_service, unused_repository, unused_log
+        self, unused_shared, mock_service, unused_log
     ):
         """The others moved, but cron must see that one did not"""
         mock_service.return_value.advance_waitlists.return_value = WaitlistRun(2, 1, 0, 1)
 
         self.assertEqual(advance_waitlists.main([]), 1)
 
-    def test_a_failure_exits_with_1_and_still_closes_the_connection(
-        self, mock_connect, mock_service, unused_repository, unused_log
+    def test_a_failure_exits_with_1_and_still_gives_the_connection_back(
+        self, mock_shared, mock_service, unused_log
     ):
         """Whatever failed"""
         mock_service.return_value.advance_waitlists.side_effect = RepositoryException("boom")
@@ -74,18 +104,13 @@ class TestAdvanceWaitlistsJob(TestCase):
             self.assertEqual(advance_waitlists.main([]), 1)
 
         self.assertIn("boom", logs.output[0])
-        mock_connect.return_value.close.assert_called_once()
+        mock_shared.return_value.__exit__.assert_called_once()
 
-    def test_no_connection_is_nothing_to_close(
-        self, mock_connect, mock_service, unused_repository, unused_log
-    ):
-        """The database down: exit 1, and no close of a connection that never was"""
-        mock_connect.side_effect = RepositoryException("down")
+    def test_the_database_down_exits_with_1(self, unused_shared, mock_service, unused_log):
+        """The first connection fails inside the service: exit 1 and nothing else runs"""
+        mock_service.side_effect = RepositoryException("down")
 
         self.assertEqual(advance_waitlists.main([]), 1)
-
-        mock_service.assert_not_called()
-        mock_connect.return_value.close.assert_not_called()
 
     def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused):
         """As cron runs it: the file path, from any folder, finding the packages of

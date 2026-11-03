@@ -82,6 +82,35 @@ class TestResendClient(TestCase):
         text = self._sent()["text"]
         self.assertIn("Prazo para aceitar: até 14:05 de 03/11", text)
 
+    def test_offer_email_deadline_block_is_big_and_green_and_the_rule_sentence_is_there(self):
+        """The block is the loudest thing of the mail, and says what happens without an answer"""
+        self._offer()
+        params = self._sent()
+        sentence = "Se você não aceitar dentro do prazo, ela passa para o próximo da fila."
+
+        self.assertIn(
+            "font-size:24px;line-height:30px;font-weight:700;color:#6ee7c4;\">"
+            "até 14:05 de 03/11</p>",
+            params["html"],
+        )
+        self.assertIn(sentence, params["html"])
+        self.assertIn(sentence, params["text"])
+        self.assertIn("Prazo para aceitar</p>", params["html"])
+
+    def test_the_lost_turn_email_greets_the_player_by_name(self):
+        """'Olá, Ana!' in both versions"""
+        ResendClient.send_waitlist_expired_email(
+            email="p@example.com", player_name="Ana", tournament_name="Copa", tournament_id=7
+        )
+
+        self.assertIn(">Olá, Ana!</p>", self._sent()["html"])
+        self.assertIn("Olá, Ana!\n", self._sent()["text"])
+        self.assertIn(
+            "O prazo de 20 minutos terminou e sua inscrição em Copa saiu da fila. "
+            "Se ainda quiser jogar, entre na fila de novo.",
+            self._sent()["text"],
+        )
+
     def test_offer_email_of_a_paid_seat_says_payment_inside_the_deadline_counts(self):
         """The sentence of the rules, in the html and in the text"""
         self._offer(paid=True)
