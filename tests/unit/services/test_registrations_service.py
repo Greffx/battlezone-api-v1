@@ -40,6 +40,10 @@ from utils.exceptions.common_exceptions import (
 MAX_PLAYERS = 32
 TOURNAMENT_ID = 30
 PAYMENT_ID = "123"
+GONE = (
+    "Esta vaga não está mais reservada para você: o prazo de 20 minutos terminou ou ela "
+    "foi recusada. Se ainda quiser jogar, entre na fila de novo."
+)
 
 USER = User(id=1, name="Gilson", email="gilson@email.com", phone="555199999999", status=True)
 ORGANIZER = Organizer(id=7, user_id=1, name="Loja Ferro", email="loja@example.com")
@@ -960,6 +964,97 @@ class TestRegistrationsService(TestCase):
                     self._accept()
 
         self.repo.update_status.assert_not_called()
+
+    def test_accept_seat_of_a_cancelled_registration_says_the_seat_is_gone(self):
+        """Cancelled: the row cannot tell the deadline from a refusal, so the sentence does not either"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._offer_to_me(status=RegistrationStatus.CANCELLED, held_until=None)
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._accept()
+
+        self.assertEqual(refusal.exception.error_message, GONE)
+        self.repo.update_status.assert_not_called()
+
+    def test_accept_seat_of_a_confirmed_registration_keeps_the_generic_sentence(self):
+        """Any other status: there never was an offer to accept"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._offer_to_me(status=RegistrationStatus.CONFIRMED, held_until=None)
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._accept()
+
+        self.assertEqual(
+            refusal.exception.error_message, "Não há vaga oferecida para você neste torneio."
+        )
+
+    def test_accept_seat_after_the_deadline_still_says_the_deadline_ended(self):
+        """A held offer past its time keeps its own sentence, and is cancelled"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._offer_to_me(held_until=now() - timedelta(seconds=1))
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._accept()
+
+        self.assertEqual(
+            refusal.exception.error_message,
+            "O prazo para aceitar a vaga terminou e você saiu da fila.",
+        )
+
+    def test_a_seat_that_stopped_being_an_offer_under_the_lock_is_refused_untouched(self):
+        """Read as held, but the lock finds it confirmed or cancelled (the job or another tab
+        got there first): 409, nothing written, nothing offered, the locks released"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+
+        for action in (self._accept, self._decline):
+            for status, sentence in (
+                (RegistrationStatus.CONFIRMED, "Não há vaga oferecida para você neste torneio."),
+                (RegistrationStatus.CANCELLED, GONE),
+            ):
+                with self.subTest(action=action.__name__, status=status):
+                    self._offer_to_me()
+                    self.repo.lock_for_payment.side_effect = None
+                    self.repo.lock_for_payment.return_value = _registration(status=status)
+                    self.repo.release.reset_mock()
+
+                    with self.assertRaises(ConflictException) as refusal:
+                        action()
+
+                    self.assertEqual(refusal.exception.error_message, sentence)
+                    self.repo.update_status.assert_not_called()
+                    self.repo.lock_tournament.assert_not_called()
+                    self.repo.offer_seats.assert_not_called()
+                    self.repo.release.assert_called()
+
+    def test_decline_seat_of_a_cancelled_registration_says_the_seat_is_gone(self):
+        """Declining twice, or after the job cancelled it: the way back is in the sentence"""
+        self._offer_to_me(status=RegistrationStatus.CANCELLED, held_until=None)
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._decline()
+
+        self.assertEqual(refusal.exception.error_message, GONE)
+        self.repo.update_status.assert_not_called()
+
+    def test_the_last_of_the_queue_letting_the_offer_run_out_leaves_nobody_behind(self):
+        """Nobody after them: one expired, none offered, the player is told they lost the turn"""
+        self._free_seats(1)
+        self.repo.expire_offers.return_value = [
+            _waiting(41, status=RegistrationStatus.CANCELLED)
+        ]
+        self.repo.offer_seats.return_value = []
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.expired, done.offered), (1, 0))
+        self.repo.commit.assert_called_once()
+        self.notifications_service.notify.assert_called_once()
+        self.assertEqual(
+            self.notifications_service.notify.call_args.kwargs["notification_type"],
+            NotificationType.WAITLIST_OFFER_EXPIRED,
+        )
+        self.resend_client.send_waitlist_expired_email.assert_called_once()
+        self.resend_client.send_waitlist_offer_email.assert_not_called()
 
     def test_accept_seat_that_changed_under_the_lock_is_refused(self):
         """Declined or expired by the job between the read and the lock"""

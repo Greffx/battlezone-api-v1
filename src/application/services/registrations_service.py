@@ -91,6 +91,11 @@ _DECKLIST_CLOSED_REFUSAL = (
 # The refusals of the seat offered from the waitlist that the screen shows as they come.
 _OFFER_EXPIRED = "O prazo para aceitar a vaga terminou e você saiu da fila."
 _NOT_OFFERED = "Não há vaga oferecida para você neste torneio."
+# A cancelled row cannot say whether the 20 minutes ran out or the player declined.
+_OFFER_GONE = (
+    "Esta vaga não está mais reservada para você: o prazo de 20 minutos terminou ou ela "
+    "foi recusada. Se ainda quiser jogar, entre na fila de novo."
+)
 UNPAYABLE_TOURNAMENTS = {
     TournamentStatus.IN_PROGRESS: _STARTED_REFUSAL,
     TournamentStatus.FINISHED: _STARTED_REFUSAL,
@@ -98,6 +103,17 @@ UNPAYABLE_TOURNAMENTS = {
         "This tournament was cancelled and the registration was cancelled too."
     ),
 }
+
+
+def _not_offered(status: RegistrationStatus) -> str:
+    """Why a registration that holds no offer cannot accept or decline one.
+
+    Args:
+        status (RegistrationStatus): status the registration is in
+    Returns:
+        str: the refusal, which for a cancelled row is the one that explains the way back
+    """
+    return _OFFER_GONE if status == RegistrationStatus.CANCELLED else _NOT_OFFERED
 
 
 class WaitlistRun(NamedTuple):
@@ -363,7 +379,7 @@ class RegistrationsService:
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
 
         if own.status != RegistrationStatus.HELD:
-            raise ConflictException(_NOT_OFFERED)
+            raise ConflictException(_not_offered(own.status))
 
         if tournament.entry_fee > 0:
             raise ConflictException("Neste torneio, a vaga é confirmada com o pagamento.")
@@ -372,7 +388,7 @@ class RegistrationsService:
             registration = self._lock(own)
 
             if registration.status != RegistrationStatus.HELD:
-                raise ConflictException(_NOT_OFFERED)
+                raise ConflictException(_not_offered(registration.status))
 
             tournament = self._require_payable(registration)
             status = self._paid_status(tournament)
@@ -408,7 +424,7 @@ class RegistrationsService:
             registration = self._lock(own)
 
             if registration.status != RegistrationStatus.HELD:
-                raise ConflictException(_NOT_OFFERED)
+                raise ConflictException(_not_offered(registration.status))
 
             logger.info("Registration %s declined the seat.", registration.id)
             self._repo.update_status(

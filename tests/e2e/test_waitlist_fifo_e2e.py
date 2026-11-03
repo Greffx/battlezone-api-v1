@@ -436,6 +436,29 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409)
         self.assertEqual(self._status("q1"), "waitlisted")
 
+    def test_declining_or_accepting_a_seat_already_given_up_says_the_way_back(self):
+        """Cancelled (declined or run out): the 409 explains it without claiming which"""
+        self._full_queue()
+        self._cancel_own("s1")
+        self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/decline",
+            headers=self.people["q1"]["headers"],
+        )
+
+        for route in ("decline", "accept"):
+            with self.subTest(route=route):
+                again = self.client.post(
+                    f"/tournaments/{self.tournament_id}/registrations/me/{route}",
+                    headers=self.people["q1"]["headers"],
+                )
+
+                self.assertEqual(again.status_code, 409)
+                self.assertEqual(
+                    again.json()["resultData"]["description"],
+                    "Esta vaga não está mais reservada para você: o prazo de 20 minutos "
+                    "terminou ou ela foi recusada. Se ainda quiser jogar, entre na fila de novo.",
+                )
+
     def test_whoever_left_the_queue_can_come_back_at_the_end(self):
         """A declined registration signs up again and goes to the end of the line"""
         self._full_queue()
