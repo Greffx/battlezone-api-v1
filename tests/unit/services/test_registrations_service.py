@@ -34,6 +34,7 @@ from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     ForbiddenException,
     NotFoundException,
+    RepositoryException,
 )
 
 MAX_PLAYERS = 32
@@ -182,7 +183,8 @@ class TestRegistrationsService(TestCase):
         self.repo.get_by_player_and_tournament.return_value = None
         self.repo.count_occupied_seats.return_value = 0
         self.repo.count_waitlisted.return_value = 0
-        self.repo.list_waitlisted.return_value = []
+        self.repo.expire_offers.return_value = []
+        self.repo.offer_seats.return_value = []
         self.repo.create.side_effect = lambda registration: registration
         self.repo.update_status.side_effect = self._stored_status
         self.repo.reactivate.side_effect = self._stored_reactivated
@@ -191,7 +193,8 @@ class TestRegistrationsService(TestCase):
         self.repo.lock_for_payment.side_effect = (
             lambda **_: self.repo.get_by_player_and_tournament.return_value
         )
-        self.resend_client.send_waitlist_seat_email.return_value = "resend-id"
+        self.resend_client.send_waitlist_offer_email.return_value = "resend-id"
+        self.resend_client.send_waitlist_expired_email.return_value = "resend-id"
         self.payment_accounts_service.require_access_token.return_value = "STORE-token"
         self.payment_accounts_service.refund.return_value = True
         self.mercado_pago_client.create_registration_preference.return_value = {
@@ -257,16 +260,15 @@ class TestRegistrationsService(TestCase):
         )
 
     def test_register_with_a_free_seat(self):
-        """A paid tournament with room keeps the seat for fifteen minutes to pay"""
+        """A paid tournament with room keeps the seat for twenty minutes to pay"""
         result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
         self.assertEqual(result.status, RegistrationStatus.AWAITING_PAYMENT)
-        self.assertEqual(result.held_until - result.registered_at, timedelta(minutes=15))
+        self.assertEqual(result.held_until - result.registered_at, timedelta(minutes=20))
         self.assertEqual(result.player.id, PLAYER.id)
         self.assertEqual(result.tournament_id, TOURNAMENT_ID)
         self.players_repo.get_or_create_by_user.assert_called_once_with(user=USER)
         self.repo.create.assert_called_once()
-        self.repo.count_waitlisted.assert_not_called()
 
     def test_register_in_a_paid_tournament_that_demands_a_decklist(self):
         """The decklist is asked after the payment, so the sign-up still pays first"""
@@ -327,7 +329,6 @@ class TestRegistrationsService(TestCase):
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
         self.repo.create.assert_not_called()
-        self.repo.count_waitlisted.assert_not_called()
 
     def test_register_when_full_with_a_waitlist(self):
         """A full tournament that keeps a queue answers a waitlisted registration"""
@@ -381,7 +382,7 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(revived["registration_id"], 50)
         # The revived row gets a deadline of its own, not the NULL of the old one.
         self.assertEqual(
-            revived["held_until"] - revived["registered_at"], timedelta(minutes=15)
+            revived["held_until"] - revived["registered_at"], timedelta(minutes=20)
         )
 
     def test_register_again_after_the_payment_deadline_passed(self):
@@ -398,7 +399,7 @@ class TestRegistrationsService(TestCase):
         revived = self.repo.reactivate.call_args.kwargs
         self.assertEqual(revived["registration_id"], 50)
         self.assertEqual(
-            revived["held_until"] - revived["registered_at"], timedelta(minutes=15)
+            revived["held_until"] - revived["registered_at"], timedelta(minutes=20)
         )
 
     def test_register_again_while_the_payment_is_due(self):
@@ -519,112 +520,327 @@ class TestRegistrationsService(TestCase):
         self.players_repo.get_by_user_id.assert_not_called()
         self.repo.list_by_player.assert_not_called()
 
-    def test_cancel_own_registration_tells_the_whole_waitlist(self):
-        """Giving a seat back notifies and emails everybody in the queue"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
+    def _free_seats(self, seats: int):
+        """Leave exactly this many seats free in the tournament."""
+        self.repo.count_occupied_seats.return_value = MAX_PLAYERS - seats
 
+    def _offered(self, *player_ids: int, held_for: int = 20) -> list:
+        """What the repository answers when it hands the seats to these players."""
+        offered = [
+            _waiting(
+                player_id,
+                status=RegistrationStatus.HELD,
+                held_until=now() + timedelta(minutes=held_for),
+            )
+            for player_id in player_ids
+        ]
+        self.repo.offer_seats.return_value = offered
+
+        return offered
+
+    def _cancel(self):
+        """Have the logged-in player give the confirmed seat back."""
+        self.repo.get_by_player_and_tournament.return_value = _registration()
         self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+    def test_cancel_own_registration_offers_the_seat_to_the_first_of_the_queue_only(self):
+        """One seat opens, so one player is offered it, for twenty minutes, and told"""
+        self._free_seats(1)
+        self._offered(41)
+
+        self._cancel()
 
         self.assertEqual(
             self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
         )
-        self.assertEqual(self.repo.mark_waitlist_notified.call_count, 2)
-        self.assertEqual(self.notifications_service.notify.call_count, 2)
-        self.assertEqual(self.tasks.add_task.call_count, 2)
-        self.assertEqual(
-            self.notifications_service.notify.call_args.kwargs["notification_type"],
-            NotificationType.WAITLIST_SEAT_OPEN,
-        )
-        # Nobody is promoted: the queue keeps waiting until somebody claims.
-        self.repo.claim_seat.assert_not_called()
+        self.repo.lock_tournament.assert_called_once_with(tournament_id=TOURNAMENT_ID)
+        offer = self.repo.offer_seats.call_args.kwargs
+        self.assertEqual(offer["seats"], 1)
+        self.assertEqual(offer["held_until"] - offer["now"], timedelta(minutes=20))
+        self.repo.commit.assert_called_once()
+        self.notifications_service.notify.assert_called_once()
+        told = self.notifications_service.notify.call_args.kwargs
+        self.assertEqual(told["user_id"], 41)
+        self.assertEqual(told["notification_type"], NotificationType.WAITLIST_SEAT_OPEN)
+        self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
+        self.assertIn("é sua por 20 minutos", told["body"])
+        self.assertIn("Cup do Bairro", told["body"])
+        self.assertRegex(told["body"], r"Aceite até \d\d:\d\d ou ela passa para o próximo da fila\.")
+        self.tasks.add_task.assert_called_once()
 
-    def test_cancel_own_registration_inside_the_decklist_deadline_tells_nobody(self):
-        """A seat nobody can claim is not announced to the queue"""
+    def test_two_free_seats_are_offered_to_the_first_two(self):
+        """Two seats, two offers: the repository is asked for both, and both are told"""
+        self._free_seats(2)
+        self._offered(41, 42)
+
+        self._cancel()
+
+        self.assertEqual(self.repo.offer_seats.call_args.kwargs["seats"], 2)
+        self.assertEqual(
+            [call.kwargs["user_id"] for call in self.notifications_service.notify.call_args_list],
+            [41, 42],
+        )
+        self.assertEqual(self.tasks.add_task.call_count, 2)
+
+    def test_no_free_seat_offers_nothing(self):
+        """The cancelled seat was taken in between (or never counted): nobody is offered"""
+        self._free_seats(0)
+
+        self._cancel()
+
+        self.repo.offer_seats.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.repo.commit.assert_called_once()
+
+    def test_the_offer_email_carries_the_deadline_and_whether_it_is_paid(self):
+        """The queued email is the offer one, with the deadline and the right button"""
+        self._free_seats(1)
+        offered = self._offered(41)
+
+        self._cancel()
+        queued = self.tasks.add_task.call_args
+        queued.args[0](**queued.kwargs)
+
+        self.resend_client.send_waitlist_offer_email.assert_called_once_with(
+            email="player41@email.com",
+            player_name="Player 41",
+            tournament_name="Cup do Bairro",
+            tournament_id=TOURNAMENT_ID,
+            held_until=offered[0].held_until,
+            paid=True,
+        )
+        self.repo.set_waitlist_email_id.assert_called_once_with(
+            registration_id=141, email_id="resend-id"
+        )
+
+    def test_the_offer_email_of_a_free_tournament_is_not_paid(self):
+        """Free tournament: the button is 'Aceitar vaga'"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._free_seats(1)
+        self._offered(41)
+
+        self._cancel()
+        queued = self.tasks.add_task.call_args
+        queued.args[0](**queued.kwargs)
+
+        self.assertFalse(self.resend_client.send_waitlist_offer_email.call_args.kwargs["paid"])
+
+    def test_the_job_has_no_response_so_the_email_leaves_at_once(self):
+        """Without a scheduler (the job) the email is sent right away"""
+        self._free_seats(1)
+        self._offered(41)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.offered, done.expired), (1, 0))
+        self.resend_client.send_waitlist_offer_email.assert_called_once()
+        self.tasks.add_task.assert_not_called()
+
+    def test_the_email_failure_never_undoes_the_offer(self):
+        """A mail provider outage is logged and nothing else happens"""
+        self._free_seats(1)
+        self._offered(41)
+        self.resend_client.send_waitlist_offer_email.side_effect = Exception("resend is down")
+
+        self._cancel()
+        queued = self.tasks.add_task.call_args
+        queued.args[0](**queued.kwargs)
+
+        self.repo.commit.assert_called_once()
+        self.repo.set_waitlist_email_id.assert_not_called()
+
+    def test_a_player_without_an_email_is_only_told_in_the_bell(self):
+        """No email on file: the bell is enough and nothing is sent"""
+        self._free_seats(1)
+        self.repo.offer_seats.return_value = [
+            _waiting(
+                41,
+                status=RegistrationStatus.HELD,
+                held_until=now() + timedelta(minutes=20),
+                player=Player(id=41, user_id=41, name="Player 41"),
+            )
+        ]
+
+        self._cancel()
+        queued = self.tasks.add_task.call_args
+        queued.args[0](**queued.kwargs)
+
+        self.notifications_service.notify.assert_called_once()
+        self.resend_client.send_waitlist_offer_email.assert_not_called()
+
+    def test_a_failing_bell_does_not_stop_the_next_player_from_being_told(self):
+        """A notice that blows up is logged, and the next player is still told"""
+        self._free_seats(2)
+        self._offered(41, 42)
+        self.notifications_service.notify.side_effect = [Exception("bell is down"), None]
+
+        self._cancel()
+
+        self.assertEqual(self.notifications_service.notify.call_count, 2)
+        self.assertEqual(self.tasks.add_task.call_count, 1)
+
+    def test_a_failure_while_offering_does_not_break_the_cancellation(self):
+        """The cancellation is stored; the job offers the seat a minute later"""
+        self.repo.lock_tournament.side_effect = RepositoryException("db is down")
+
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            self._cancel()
+
+        self.repo.release.assert_called()
+        self.notifications_service.notify.assert_not_called()
+
+    def test_an_offer_that_ran_out_cancels_the_registration_and_tells_the_player(self):
+        """Lost turn: bell with the new type, and the short email"""
+        self._free_seats(0)
+        self.repo.expire_offers.return_value = [
+            _waiting(41, status=RegistrationStatus.CANCELLED)
+        ]
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.offered, done.expired), (0, 1))
+        told = self.notifications_service.notify.call_args.kwargs
+        self.assertEqual(told["notification_type"], NotificationType.WAITLIST_OFFER_EXPIRED)
+        self.assertEqual(told["title"], "Você perdeu a vez em Cup do Bairro")
+        self.assertEqual(
+            told["body"],
+            "O prazo de 20 minutos terminou e sua inscrição saiu da fila. "
+            "Se ainda quiser jogar, entre na fila de novo.",
+        )
+        self.resend_client.send_waitlist_expired_email.assert_called_once_with(
+            email="player41@email.com",
+            player_name="Player 41",
+            tournament_name="Cup do Bairro",
+            tournament_id=TOURNAMENT_ID,
+        )
+        self.resend_client.send_waitlist_offer_email.assert_not_called()
+        self.repo.set_waitlist_email_id.assert_not_called()
+
+    def test_an_expired_offer_passes_the_seat_to_the_next_in_the_same_pass(self):
+        """The player who lost the turn frees the seat the job offers to the next one"""
+        self._free_seats(1)
+        self.repo.expire_offers.return_value = [
+            _waiting(41, status=RegistrationStatus.CANCELLED)
+        ]
+        self._offered(42)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual((done.offered, done.expired), (1, 1))
+        kinds = [
+            call.kwargs["notification_type"]
+            for call in self.notifications_service.notify.call_args_list
+        ]
+        self.assertEqual(
+            kinds, [NotificationType.WAITLIST_OFFER_EXPIRED, NotificationType.WAITLIST_SEAT_OPEN]
+        )
+
+    def test_a_payment_that_ran_out_frees_the_seat_the_job_offers(self):
+        """awaiting_payment past its deadline no longer counts as a seat, so the count
+        leaves it free and the next one in the queue is offered it"""
+        self._free_seats(1)
+        self._offered(41)
+
+        done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.assertEqual(done.offered, 1)
+        self.assertEqual(self.repo.offer_seats.call_args.kwargs["seats"], 1)
+
+    def test_nothing_moves_once_the_tournament_is_not_open(self):
+        """Started, finished, cancelled or still a draft: no offer, no expiry, no notice"""
+        for status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+            TournamentStatus.DRAFT,
+        ):
+            with self.subTest(status=status):
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    status=status
+                )
+                self._free_seats(1)
+
+                done = self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+                self.assertEqual((done.offered, done.expired), (0, 0))
+                self.repo.expire_offers.assert_not_called()
+                self.repo.offer_seats.assert_not_called()
+                self.repo.release.assert_called()
+                self.notifications_service.notify.assert_not_called()
+
+    def test_nothing_is_offered_once_the_sign_ups_closed(self):
+        """Past registration_closes_at the offers still run out, but no new one is made"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            registration_closes_at=now() - timedelta(minutes=1)
+        )
+        self._free_seats(1)
+
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
+
+        self.repo.expire_offers.assert_called_once()
+        self.repo.offer_seats.assert_not_called()
+
+    def test_nothing_is_offered_inside_the_decklist_deadline(self):
+        """A seat nobody could take in time (the list is due ten minutes before the start)"""
         reference = now()
         self.tournaments_service.require_tournament.return_value = _tournament(
             requires_decklist=True,
             registration_closes_at=reference + timedelta(minutes=5),
             starts_at=reference + timedelta(minutes=9),
         )
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
+        self._free_seats(1)
 
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+        self.sut._offer_free_seats(tournament_id=TOURNAMENT_ID, tasks=None)
 
-        self.assertEqual(
-            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
-        )
-        self.repo.mark_waitlist_notified.assert_not_called()
+        self.repo.offer_seats.assert_not_called()
         self.notifications_service.notify.assert_not_called()
+
+    def test_cancelling_a_seat_after_the_decklist_deadline_offers_nothing(self):
+        """The same rule, through the cancellation"""
+        reference = now()
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            requires_decklist=True,
+            registration_closes_at=reference + timedelta(minutes=5),
+            starts_at=reference + timedelta(minutes=9),
+        )
+        self._free_seats(1)
+
+        self._cancel()
+
+        self.repo.offer_seats.assert_not_called()
         self.tasks.add_task.assert_not_called()
 
-    def test_cancel_own_registration_skips_whoever_was_told_recently(self):
-        """The anti-spam window keeps a run of drops from mailing the same player"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        reference = now()
-        self.repo.list_waitlisted.return_value = [
-            _waiting(41, waitlist_notified_at=reference - timedelta(minutes=10)),
-            _waiting(42, waitlist_notified_at=reference - timedelta(minutes=40)),
-            _waiting(43),
-        ]
-
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-
-        notified = [
-            call.kwargs["user_id"] for call in self.notifications_service.notify.call_args_list
-        ]
-        self.assertEqual(notified, [42, 43])
-        self.assertEqual(self.repo.mark_waitlist_notified.call_count, 2)
-        self.assertEqual(self.tasks.add_task.call_count, 2)
-
-    def test_cancel_own_registration_from_the_waitlist_tells_nobody(self):
-        """Leaving the queue frees no seat, so there is nothing to announce"""
+    def test_cancel_own_registration_from_the_waitlist_frees_no_seat(self):
+        """Leaving the queue frees no seat, so there is nothing to offer"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.WAITLISTED
         )
 
         self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
 
-        self.repo.list_waitlisted.assert_not_called()
+        self.repo.lock_tournament.assert_not_called()
         self.notifications_service.notify.assert_not_called()
-        self.tasks.add_task.assert_not_called()
 
-    def test_cancel_own_registration_frees_the_seat_of_a_live_hold(self):
-        """A hold inside its deadline was holding a seat, so the queue hears about it"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
-        )
-        self.repo.list_waitlisted.return_value = [_waiting(41)]
+    def test_cancel_own_registration_frees_the_seat_of_a_live_offer_or_payment(self):
+        """A hold or a payment inside its deadline was holding a seat"""
+        for status in (
+            RegistrationStatus.HELD,
+            RegistrationStatus.AWAITING_PAYMENT,
+            RegistrationStatus.REQUIRES_DECKLIST,
+        ):
+            with self.subTest(status=status):
+                self.repo.lock_tournament.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=now() + timedelta(minutes=5)
+                )
 
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+                self.sut.cancel_own_registration(
+                    USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks
+                )
 
-        self.notifications_service.notify.assert_called_once()
+                self.repo.lock_tournament.assert_called_once()
 
-    def test_cancel_own_registration_awaiting_payment_frees_the_seat(self):
-        """A payment still due was holding a seat, so the queue hears about it"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.AWAITING_PAYMENT,
-            held_until=now() + timedelta(minutes=5),
-        )
-        self.repo.list_waitlisted.return_value = [_waiting(41)]
-
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-
-        self.notifications_service.notify.assert_called_once()
-
-    def test_cancel_own_registration_owing_a_decklist_frees_the_seat(self):
-        """The list is not due yet, so the seat was taken and is now free"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.REQUIRES_DECKLIST
-        )
-        self.repo.list_waitlisted.return_value = [_waiting(41)]
-
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-
-        self.notifications_service.notify.assert_called_once()
-
-    def test_cancel_own_registration_with_an_expired_hold_tells_nobody(self):
+    def test_cancel_own_registration_with_an_expired_hold_frees_nothing(self):
         """An expired hold was holding nothing, so no seat opened"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.HELD, held_until=now() - timedelta(minutes=1)
@@ -632,18 +848,7 @@ class TestRegistrationsService(TestCase):
 
         self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
 
-        self.notifications_service.notify.assert_not_called()
-
-    def test_cancel_own_registration_survives_a_failing_notice(self):
-        """A notice that blows up is logged, and the next player is still told"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
-        self.notifications_service.notify.side_effect = [Exception("bell is down"), None]
-
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-
-        self.assertEqual(self.notifications_service.notify.call_count, 2)
-        self.assertEqual(self.tasks.add_task.call_count, 1)
+        self.repo.lock_tournament.assert_not_called()
 
     def test_cancel_own_registration_already_cancelled(self):
         """Cancelling twice answers 409"""
@@ -665,129 +870,262 @@ class TestRegistrationsService(TestCase):
 
         self.repo.get_by_player_and_tournament.assert_not_called()
 
-    def test_seat_email_stores_the_id_of_the_provider(self):
-        """The queued task mails the player and writes down the email id"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41)]
+    def _accept(self):
+        """Have the logged-in player accept the seat."""
+        return self.sut.accept_seat(USER, tournament_id=TOURNAMENT_ID)
 
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-        queued = self.tasks.add_task.call_args
-        queued.args[0](**queued.kwargs)
+    def _offer_to_me(self, **overrides):
+        """The logged-in player holds an offer, with minutes left unless said otherwise."""
+        data = {
+            "status": RegistrationStatus.HELD,
+            "held_until": now() + timedelta(minutes=10),
+        }
+        data.update(overrides)
+        self.repo.get_by_player_and_tournament.return_value = _registration(**data)
 
-        self.resend_client.send_waitlist_seat_email.assert_called_once_with(
-            email="player41@email.com",
-            player_name="Player 41",
-            tournament_name="Cup do Bairro",
-            tournament_id=TOURNAMENT_ID,
-        )
-        self.repo.set_waitlist_email_id.assert_called_once_with(
-            registration_id=141, email_id="resend-id"
-        )
-
-    def test_seat_email_failure_does_not_blow_up_the_task(self):
-        """A mail provider outage is logged and nothing else happens"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41)]
-        self.resend_client.send_waitlist_seat_email.side_effect = Exception("resend is down")
-
-        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
-        queued = self.tasks.add_task.call_args
-        queued.args[0](**queued.kwargs)
-
-        self.repo.set_waitlist_email_id.assert_not_called()
-
-    def test_claim_seat_with_a_free_seat(self):
-        """A free seat becomes a hold with a deadline"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
-        )
-        self.repo.claim_seat.return_value = _registration(
-            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=15)
-        )
-
-        result = self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
-
-        self.assertEqual(result.status, RegistrationStatus.HELD)
-        claimed = self.repo.claim_seat.call_args.kwargs
-        self.assertEqual(claimed["registration_id"], 50)
-        self.assertEqual(claimed["max_players"], MAX_PLAYERS)
-        self.assertEqual(claimed["status"], RegistrationStatus.HELD)
-        # Fifteen minutes to finish, counted from the moment of the claim.
-        self.assertEqual(claimed["held_until"] - claimed["now"], timedelta(minutes=15))
-
-    def test_claim_seat_in_a_free_tournament_confirms(self):
-        """Nothing to pay, so the seat is confirmed at once and never held"""
+    def test_accept_seat_in_a_free_tournament_confirms(self):
+        """Nothing to pay: the offer becomes a confirmed seat and the deadline is gone"""
         self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
+        self._offer_to_me()
+
+        result = self._accept()
+
+        self.assertEqual(result.status, RegistrationStatus.CONFIRMED)
+        update = self.repo.update_status.call_args.kwargs
+        self.assertEqual(update["status"], RegistrationStatus.CONFIRMED)
+        self.assertNotIn("held_until", update)
+        self.repo.lock_for_payment.assert_called_once()
+        self.repo.release.assert_called()
+        self.notifications_service.notify.assert_called_once()
+        self.assertEqual(
+            self.notifications_service.notify.call_args.kwargs["notification_type"],
+            NotificationType.REGISTRATION_CONFIRMED,
         )
-        self.repo.claim_seat.return_value = _registration()
 
-        self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
-
-        claimed = self.repo.claim_seat.call_args.kwargs
-        self.assertEqual(claimed["status"], RegistrationStatus.CONFIRMED)
-        self.assertIsNone(claimed["held_until"])
-        self.assertEqual(claimed["max_players"], MAX_PLAYERS)
-
-    def test_claim_seat_in_a_free_tournament_with_a_decklist(self):
+    def test_accept_seat_in_a_free_tournament_with_a_decklist(self):
         """A free seat of a decklist tournament lands requiring the list"""
         self.tournaments_service.require_tournament.return_value = _tournament(
             entry_fee=0, requires_decklist=True
         )
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
+        self._offer_to_me()
+
+        result = self._accept()
+
+        self.assertEqual(result.status, RegistrationStatus.REQUIRES_DECKLIST)
+        self.notifications_service.notify.assert_not_called()
+
+    def test_accept_seat_in_a_paid_tournament_is_paying(self):
+        """Paid: accepting is the checkout, so the route says so and writes nothing"""
+        self._offer_to_me()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._accept()
+
+        self.assertEqual(
+            refusal.exception.error_message, "Neste torneio, a vaga é confirmada com o pagamento."
         )
-        self.repo.claim_seat.return_value = _registration(
-            status=RegistrationStatus.REQUIRES_DECKLIST
+        self.repo.update_status.assert_not_called()
+
+    def test_accept_seat_after_the_deadline_cancels_and_says_so(self):
+        """The 20 minutes ran out: the registration is cancelled, the player left the queue"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._offer_to_me(held_until=now() - timedelta(seconds=1))
+
+        with self.assertRaises(ConflictException) as refusal:
+            self._accept()
+
+        self.assertEqual(
+            refusal.exception.error_message,
+            "O prazo para aceitar a vaga terminou e você saiu da fila.",
+        )
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
         )
 
-        self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+    def test_accept_seat_of_anything_but_an_offer_is_refused(self):
+        """Only a held registration accepts"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
 
-        claimed = self.repo.claim_seat.call_args.kwargs
-        self.assertEqual(claimed["status"], RegistrationStatus.REQUIRES_DECKLIST)
-        self.assertIsNone(claimed["held_until"])
+        for status in (
+            RegistrationStatus.WAITLISTED,
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.AWAITING_PAYMENT,
+            RegistrationStatus.CANCELLED,
+            RegistrationStatus.REQUIRES_DECKLIST,
+        ):
+            with self.subTest(status=status):
+                self._offer_to_me(status=status)
 
-    def test_claim_seat_inside_the_decklist_deadline_is_refused(self):
-        """The seat a list owed let go in the last ten minutes is not for sale,
-        and the player keeps their place in the queue"""
+                with self.assertRaises(ConflictException):
+                    self._accept()
+
+        self.repo.update_status.assert_not_called()
+
+    def test_accept_seat_that_changed_under_the_lock_is_refused(self):
+        """Declined or expired by the job between the read and the lock"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._offer_to_me()
+        self.repo.lock_for_payment.side_effect = None
+        self.repo.lock_for_payment.return_value = _registration(
+            status=RegistrationStatus.CANCELLED
+        )
+
+        with self.assertRaises(ConflictException):
+            self._accept()
+
+        self.repo.update_status.assert_not_called()
+        self.repo.release.assert_called()
+
+    def test_accept_seat_of_a_tournament_that_started_or_was_cancelled(self):
+        """The refusal is the one of the payment, and the offer is cancelled"""
+        for status in (TournamentStatus.IN_PROGRESS, TournamentStatus.CANCELLED):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    entry_fee=0, status=status
+                )
+                self._offer_to_me()
+
+                with self.assertRaises(ConflictException):
+                    self._accept()
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
+    def test_accept_seat_inside_the_decklist_deadline_is_refused(self):
+        """No time left to send the list, so the seat is not for sale"""
         reference = now()
         self.tournaments_service.require_tournament.return_value = _tournament(
+            entry_fee=0,
             requires_decklist=True,
             registration_closes_at=reference + timedelta(minutes=5),
             starts_at=reference + timedelta(minutes=9),
         )
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
-        )
+        self._offer_to_me()
 
         with self.assertRaises(ConflictException) as refusal:
-            self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+            self._accept()
 
-        self.assertIn("decklist deadline", str(refusal.exception.error_message))
-        self.repo.claim_seat.assert_not_called()
-        self.repo.update_status.assert_not_called()
-
-    def test_claim_seat_without_a_free_seat(self):
-        """Losing the race answers 409 and the player stays in the queue"""
-        self.repo.get_by_player_and_tournament.return_value = _registration(
-            status=RegistrationStatus.WAITLISTED
+        self.assertIn("decklist deadline", refusal.exception.error_message)
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
         )
-        self.repo.claim_seat.return_value = None
 
-        with self.assertRaises(ConflictException):
-            self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+    def test_accept_seat_without_a_registration(self):
+        """A player who never signed up answers 404"""
+        self.repo.get_by_player_and_tournament.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self._accept()
+
+    def _decline(self):
+        """Have the logged-in player refuse the seat."""
+        self.sut.decline_seat(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+    def test_decline_seat_cancels_and_offers_the_seat_to_the_next_at_once(self):
+        """Declining leaves the queue, tells the decliner nothing, and the next one gets the seat"""
+        self._offer_to_me()
+        self._free_seats(1)
+        self._offered(42)
+
+        self._decline()
+
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+        self.repo.offer_seats.assert_called_once()
+        # Only the next player is told: the one who declined gets no notice and no email.
+        self.assertEqual(self.notifications_service.notify.call_count, 1)
+        self.assertEqual(self.notifications_service.notify.call_args.kwargs["user_id"], 42)
+        self.resend_client.send_waitlist_expired_email.assert_not_called()
+        self.tasks.add_task.assert_called_once()
+
+    def test_decline_seat_of_anything_but_an_offer_is_refused(self):
+        """Only a held registration declines, and nothing is offered"""
+        for status in (
+            RegistrationStatus.WAITLISTED,
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.AWAITING_PAYMENT,
+            RegistrationStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self._offer_to_me(status=status)
+
+                with self.assertRaises(ConflictException):
+                    self._decline()
 
         self.repo.update_status.assert_not_called()
+        self.repo.offer_seats.assert_not_called()
 
-    def test_claim_seat_without_being_on_the_waitlist(self):
-        """Only the queue claims seats, so a confirmed player answers 409"""
-        self.repo.get_by_player_and_tournament.return_value = _registration()
+    def test_decline_seat_without_a_registration(self):
+        """A player who never signed up answers 404"""
+        self.repo.get_by_player_and_tournament.return_value = None
 
-        with self.assertRaises(ConflictException):
-            self.sut.claim_seat(USER, tournament_id=TOURNAMENT_ID)
+        with self.assertRaises(NotFoundException):
+            self._decline()
 
-        self.repo.claim_seat.assert_not_called()
+    def test_advance_waitlists_walks_every_tournament_and_adds_up(self):
+        """The job: offers and expiries of all the tournaments, and the lock let go"""
+        self.repo.try_lock_waitlists.return_value = True
+        self.repo.list_tournament_ids_with_waitlist.return_value = [30, 31]
+        self._free_seats(1)
+        self._offered(41)
+
+        run = self.sut.advance_waitlists()
+
+        self.assertEqual((run.tournaments, run.offered, run.expired, run.failed), (2, 2, 0, 0))
+        self.assertEqual(
+            [call.kwargs["tournament_id"] for call in self.repo.lock_tournament.call_args_list],
+            [30, 31],
+        )
+        self.repo.unlock_waitlists.assert_called_once()
+
+    def test_advance_waitlists_leaves_when_another_run_holds_the_lock(self):
+        """One run at a time: the second does nothing and does not unlock the first"""
+        self.repo.try_lock_waitlists.return_value = False
+
+        self.assertIsNone(self.sut.advance_waitlists())
+
+        self.repo.list_tournament_ids_with_waitlist.assert_not_called()
+        self.repo.unlock_waitlists.assert_not_called()
+
+    def test_advance_waitlists_goes_on_after_a_tournament_fails(self):
+        """One broken tournament is counted and logged, and the next one still moves"""
+        self.repo.try_lock_waitlists.return_value = True
+        self.repo.list_tournament_ids_with_waitlist.return_value = [30, 31]
+        self._free_seats(1)
+        self._offered(41)
+        self.repo.lock_tournament.side_effect = [RepositoryException("boom"), None]
+
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            run = self.sut.advance_waitlists()
+
+        self.assertEqual((run.offered, run.failed), (1, 1))
+        self.repo.unlock_waitlists.assert_called_once()
+
+    def test_advance_waitlists_lets_go_of_the_lock_when_the_listing_fails(self):
+        """The advisory lock belongs to the connection: it must be given back on a failure"""
+        self.repo.try_lock_waitlists.return_value = True
+        self.repo.list_tournament_ids_with_waitlist.side_effect = RepositoryException("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.advance_waitlists()
+
+        self.repo.unlock_waitlists.assert_called_once()
+
+    def test_a_free_seat_with_a_queue_does_not_go_to_the_newcomer(self):
+        """The seat is promised to the first of the queue, so the newcomer queues behind"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            allows_waitlist=True
+        )
+        self.repo.count_occupied_seats.return_value = MAX_PLAYERS - 1
+        self.repo.count_waitlisted.return_value = 1
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
 
     def _pay_by_webhook(self, registration: Registration):
         """Deliver an approved payment of the store for this registration.
@@ -1282,16 +1620,20 @@ class TestRegistrationsService(TestCase):
             self._checkout()
 
     def test_confirm_after_the_hold_expired(self):
-        """An expired hold answers 409 and puts the player back in the queue"""
+        """An expired offer answers 409 and the player leaves the queue"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.HELD, held_until=now() - timedelta(seconds=1)
         )
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self._checkout()
 
         self.assertEqual(
-            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.WAITLISTED
+            refusal.exception.error_message,
+            "O prazo para aceitar a vaga terminou e você saiu da fila.",
+        )
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
         )
         self.mercado_pago_client.create_registration_preference.assert_not_called()
 
@@ -1502,7 +1844,7 @@ class TestRegistrationsService(TestCase):
         result = self._update(RegistrationStatus.CHECKED_IN)
 
         self.assertEqual(result.status, RegistrationStatus.CHECKED_IN)
-        self.repo.list_waitlisted.assert_not_called()
+        self.repo.lock_tournament.assert_not_called()
 
     def test_update_registration_check_in_of_a_waitlisted_player(self):
         """Only a confirmed player can be waved in"""
@@ -1515,16 +1857,18 @@ class TestRegistrationsService(TestCase):
 
         self.repo.update_status.assert_not_called()
 
-    def test_update_registration_removes_a_player_and_tells_the_waitlist(self):
-        """Removing a player frees the seat and announces it in one batch"""
+    def test_update_registration_removes_a_player_and_offers_the_seat_to_the_first(self):
+        """Removing a player frees the seat, which goes to the first of the queue only"""
         self.repo.get_by_id.return_value = _registration()
-        self.repo.list_waitlisted.return_value = [_waiting(41), _waiting(42)]
+        self._free_seats(1)
+        self._offered(41)
 
         result = self._update(RegistrationStatus.CANCELLED)
 
         self.assertEqual(result.status, RegistrationStatus.CANCELLED)
-        self.assertEqual(self.notifications_service.notify.call_count, 2)
-        self.assertEqual(self.tasks.add_task.call_count, 2)
+        self.assertEqual(self.repo.offer_seats.call_args.kwargs["seats"], 1)
+        self.notifications_service.notify.assert_called_once()
+        self.tasks.add_task.assert_called_once()
 
     def test_update_registration_removing_somebody_twice(self):
         """A seat already given back answers 409"""

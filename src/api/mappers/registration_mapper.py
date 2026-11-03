@@ -34,6 +34,7 @@ def to_response(registration: Registration) -> RegistrationResponse:
         status=registration.status.value,
         registered_at=registration.registered_at,
         held_until=registration.held_until,
+        waitlist_position=registration.waitlist_position,
     )
 
 

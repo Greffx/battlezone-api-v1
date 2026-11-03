@@ -32,7 +32,7 @@ def occupies_seat(now: str) -> str:
     """Who takes a seat, in SQL: Registration.occupies_seat for the database.
 
     Every count of seats reads this one condition — the listing of a
-    tournament and the count a sign-up or a claim makes before writing — so
+    tournament and the count a sign-up or an offer makes before writing — so
     the screen can never show a free seat that the sign-up then refuses.
     The deadlines are read at query time, which is the whole expiry: nothing
     rewrites a row when its time runs out.

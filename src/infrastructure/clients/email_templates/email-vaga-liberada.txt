@@ -1,12 +1,15 @@
-Vaga liberada
+A vaga é sua
 
 Olá, {nome}!
 
-Abriu uma vaga em {torneio}. Quem garantir primeiro fica com ela.
+A vaga em {torneio} é sua por 20 minutos. Aceite {prazo} ou ela passa para o próximo da fila.
 
-Abra este endereço no navegador para garantir a sua vaga:
+Abra este endereço no navegador ({acao}):
 {link}
 
-Você recebeu este e-mail porque está na lista de espera de {torneio}.
+Não quer a vaga? Recuse aqui:
+{link_recusar}
+
+Você recebeu este e-mail porque é o primeiro da lista de espera de {torneio}.
 
 BattleZone, torneios de card game

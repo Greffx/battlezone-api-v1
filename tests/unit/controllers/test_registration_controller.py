@@ -87,7 +87,8 @@ class TestRegistrationController(ApiTestCase):
             self.client.post("/tournaments/30/registrations", headers=headers),
             self.client.get("/tournaments/30/registrations/me", headers=headers),
             self.client.delete("/tournaments/30/registrations/me", headers=headers),
-            self.client.post("/tournaments/30/registrations/me/claim", headers=headers),
+            self.client.post("/tournaments/30/registrations/me/accept", headers=headers),
+            self.client.post("/tournaments/30/registrations/me/decline", headers=headers),
             self.client.post("/tournaments/30/registrations/me/checkout", headers=headers),
             self.client.get("/tournaments/30/registrations/me/decklist", headers=headers),
             self.client.put(
@@ -107,7 +108,7 @@ class TestRegistrationController(ApiTestCase):
 
         responses = self._call_every_route()
 
-        self.assertEqual([r.status_code for r in responses], [401] * 8)
+        self.assertEqual([r.status_code for r in responses], [401] * 9)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -117,7 +118,7 @@ class TestRegistrationController(ApiTestCase):
 
         responses = self._call_every_route(headers={"Authorization": "Bearer forged.token"})
 
-        self.assertEqual([r.status_code for r in responses], [401] * 8)
+        self.assertEqual([r.status_code for r in responses], [401] * 9)
         mock_service_cls.assert_not_called()
 
     @patch("api.controllers.registration_controller.RegistrationsService")
@@ -248,37 +249,97 @@ class TestRegistrationController(ApiTestCase):
         self.assertEqual(response.status_code, 404)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
-    def test_claim_seat_success(self, mock_service_cls):
-        """Claiming answers the hold with its deadline"""
+    def test_the_claim_route_is_gone(self, mock_service_cls):
+        """Nobody takes a seat by themselves any more: the old route answers 404/405"""
+        response = self.client.post("/tournaments/30/registrations/me/claim")
+
+        self.assertIn(response.status_code, (404, 405))
+        mock_service_cls.assert_not_called()
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_accept_seat_success(self, mock_service_cls):
+        """Accepting answers 200 with the registration that now holds the seat"""
         mock_service = service_mock(
-            mock_service_cls,
-            claim_seat=_registration(
-                status=RegistrationStatus.HELD, held_until=datetime(2099, 9, 1, 10, 15)
-            ),
+            mock_service_cls, accept_seat=_registration(status=RegistrationStatus.CONFIRMED)
         )
 
-        response = self.client.post("/tournaments/30/registrations/me/claim")
+        response = self.client.post("/tournaments/30/registrations/me/accept")
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["status"], "held")
-        self.assertEqual(body["heldUntil"], "2099-09-01T10:15:00")
-        mock_service.claim_seat.assert_called_once_with(LOGGED_USER, tournament_id=30)
+        self.assertEqual(body["status"], "confirmed")
+        self.assertIsNone(body["heldUntil"])
+        mock_service.accept_seat.assert_called_once_with(LOGGED_USER, tournament_id=30)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
-    def test_claim_seat_lost_the_race(self, mock_service_cls):
-        """Somebody else getting there first answers 409"""
+    def test_accept_seat_refused_answers_409_with_the_message_as_it_comes(self, mock_service_cls):
+        """Past the deadline, in a paid tournament or without an offer: 409 and the sentence"""
         service_mock(
             mock_service_cls,
-            claim_seat=ConflictException(
-                "Another player claimed the seat first. You are still on the waitlist."
-            ),
+            accept_seat=ConflictException("O prazo para aceitar a vaga terminou e você saiu da fila."),
         )
 
-        response = self.client.post("/tournaments/30/registrations/me/claim")
+        response = self.client.post("/tournaments/30/registrations/me/accept")
 
         self.assertEqual(response.status_code, 409)
-        self.assertIn("waitlist", response.json()["resultData"]["description"])
+        self.assertEqual(
+            response.json()["resultData"]["description"],
+            "O prazo para aceitar a vaga terminou e você saiu da fila.",
+        )
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_decline_seat_success(self, mock_service_cls):
+        """Declining answers 204 and hands the background queue to the service"""
+        mock_service = service_mock(mock_service_cls)
+
+        response = self.client.post("/tournaments/30/registrations/me/decline")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        called = mock_service.decline_seat.call_args
+        self.assertEqual(called.args, (LOGGED_USER,))
+        self.assertEqual(called.kwargs["tournament_id"], 30)
+        # The next player is mailed after the response, never during it.
+        self.assertIsInstance(called.kwargs["tasks"], BackgroundTasks)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_decline_seat_without_an_offer(self, mock_service_cls):
+        """Any other status answers 409"""
+        service_mock(
+            mock_service_cls,
+            decline_seat=ConflictException("Não há vaga oferecida para você neste torneio."),
+        )
+
+        response = self.client.post("/tournaments/30/registrations/me/decline")
+
+        self.assertEqual(response.status_code, 409)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_the_registration_answers_its_place_in_the_queue(self, mock_service_cls):
+        """waitlistPosition is on GET .../me and on the answer of the sign-up, null otherwise"""
+        service_mock(
+            mock_service_cls,
+            get_my_registration=_registration(
+                status=RegistrationStatus.WAITLISTED, waitlist_position=3
+            ),
+            register=_registration(status=RegistrationStatus.WAITLISTED, waitlist_position=1),
+        )
+
+        got = self.client.get("/tournaments/30/registrations/me").json()
+        signed = self.client.post("/tournaments/30/registrations").json()
+
+        self.assertEqual(got["waitlistPosition"], 3)
+        self.assertEqual(signed["waitlistPosition"], 1)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_a_registration_that_is_not_waitlisted_has_no_position(self, mock_service_cls):
+        """The key is there and null"""
+        service_mock(mock_service_cls, get_my_registration=_registration())
+
+        body = self.client.get("/tournaments/30/registrations/me").json()
+
+        self.assertIn("waitlistPosition", body)
+        self.assertIsNone(body["waitlistPosition"])
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_my_checkout_success(self, mock_service_cls):

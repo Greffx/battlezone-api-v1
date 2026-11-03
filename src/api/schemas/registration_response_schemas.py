@@ -8,8 +8,8 @@ from typing import Optional
 from api.schemas.common_schemas import ApiModel
 
 
-class RegistrationResponse(ApiModel):
-    """Registration as the player sees their own."""
+class RegistrationBaseResponse(ApiModel):
+    """What every read of the player's own registration carries."""
 
     id: int
     tournament_id: int
@@ -17,6 +17,15 @@ class RegistrationResponse(ApiModel):
     status: str
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+
+
+class RegistrationResponse(RegistrationBaseResponse):
+    """Registration as the player sees their own, in one tournament."""
+
+    # Place in the queue, 1 for the next to be offered the seat. Null unless
+    # the status is `waitlisted`. The list of all registrations does not carry
+    # it: the list is a history, and the place is read in the tournament.
+    waitlist_position: Optional[int] = None
 
 
 class TournamentRegistrationResponse(ApiModel):
@@ -110,7 +119,7 @@ class RegistrationDecklistResponse(ApiModel):
     submitted_at: Optional[datetime] = None
 
 
-class PlayerRegistrationResponse(RegistrationResponse):
+class PlayerRegistrationResponse(RegistrationBaseResponse):
     """One registration of the logged-in player, with the tournament behind it."""
 
     # What this registration earned, which is the whole point of keeping a

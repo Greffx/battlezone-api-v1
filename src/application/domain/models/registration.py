@@ -12,22 +12,18 @@ from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from utils import datetime_utils
 
-# How long a player keeps a seat claimed from the waitlist. It is the time to
-# finish the registration: today only confirming it, tomorrow paying for it.
-HOLD_DURATION = timedelta(minutes=15)
+# How long the seat that opened is reserved for the first of the waitlist, who
+# accepts it or, in a paid tournament, pays for it inside this time. It is also
+# the time a fresh sign-up of a paid tournament has to pay.
+OFFER_DURATION = timedelta(minutes=20)
 
 # How long before the start a decklist is due. Until then a registration that
 # still owes one keeps its seat; after it, the seat counts as free.
 DECKLIST_LEAD = timedelta(minutes=10)
 
-# The statuses whose seat lasts until `held_until`: a hold claimed from the
-# waitlist, and a fresh sign-up waiting for its payment.
+# The statuses whose seat lasts until `held_until`: the offer of a seat to the
+# first of the waitlist (`held`), and a fresh sign-up waiting for its payment.
 DEADLINE_STATUSES = (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT)
-
-# A seat opening tells the whole waitlist at once, and several players giving
-# their seat back in a row would mail the same person again and again. Nobody
-# hears about a seat twice inside this window.
-WAITLIST_NOTICE_COOLDOWN = timedelta(minutes=30)
 
 
 class Registration(BaseModel):
@@ -56,6 +52,7 @@ class Registration(BaseModel):
     coins_awarded: int = 0
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+    # When the seat was offered to this player, the moment `held` began.
     waitlist_notified_at: Optional[datetime] = None
     waitlist_email_id: Optional[str] = None
     # Our reference of the last checkout, sent to the gateway as
@@ -67,6 +64,10 @@ class Registration(BaseModel):
     # When the decklist of this registration was sent, None while it was not.
     # Only the reads that join the decklist fill it; the rest leave it None.
     decklist_submitted_at: Optional[datetime] = None
+    # Place in the queue, 1 for the next to be offered a seat. Only the reads
+    # that go through REGISTRATION_WITH_PLAYER fill it, and only for a
+    # waitlisted registration; None for everybody else.
+    waitlist_position: Optional[int] = None
 
     def occupies_seat(
         self, now: Optional[datetime] = None, *, starts_at: datetime
@@ -121,19 +122,6 @@ class Registration(BaseModel):
             return False
 
         return self.held_until > (now or datetime_utils.now())
-
-    def can_be_notified_about_seat(self, now: Optional[datetime] = None) -> bool:
-        """Whether the player can be told again that a seat opened.
-
-        Args:
-            now (Optional[datetime]): reference time, defaults to the clock
-        Returns:
-            bool: True when nobody told this player recently
-        """
-        if self.waitlist_notified_at is None:
-            return True
-
-        return self.waitlist_notified_at < (now or datetime_utils.now()) - WAITLIST_NOTICE_COOLDOWN
 
 
 class BatchCheckIn(BaseModel):

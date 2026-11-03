@@ -24,7 +24,7 @@ from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
-    HOLD_DURATION,
+    OFFER_DURATION,
     BatchCheckIn,
     Registration,
 )
@@ -88,6 +88,9 @@ _DECKLIST_CLOSED_REFUSAL = (
     "The decklist deadline of this tournament has passed and the registration "
     "was cancelled."
 )
+# The refusals of the seat offered from the waitlist that the screen shows as they come.
+_OFFER_EXPIRED = "O prazo para aceitar a vaga terminou e você saiu da fila."
+_NOT_OFFERED = "Não há vaga oferecida para você neste torneio."
 UNPAYABLE_TOURNAMENTS = {
     TournamentStatus.IN_PROGRESS: _STARTED_REFUSAL,
     TournamentStatus.FINISHED: _STARTED_REFUSAL,
@@ -95,6 +98,15 @@ UNPAYABLE_TOURNAMENTS = {
         "This tournament was cancelled and the registration was cancelled too."
     ),
 }
+
+
+class WaitlistRun(NamedTuple):
+    """What a pass over the waitlists did: tournaments walked, offers made and ran out."""
+
+    tournaments: int
+    offered: int
+    expired: int
+    failed: int
 
 
 class VerifiedList(NamedTuple):
@@ -226,7 +238,7 @@ class RegistrationsService:
 
         status = self._status_for_new_registration(tournament=tournament, reference=reference)
         held_until = (
-            reference + HOLD_DURATION
+            reference + OFFER_DURATION
             if status == RegistrationStatus.AWAITING_PAYMENT
             else None
         )
@@ -303,13 +315,13 @@ class RegistrationsService:
     ) -> None:
         """Give the seat of the logged-in user back
 
-        Nobody is promoted automatically: the whole waitlist is told at once
-        and the seat goes to whoever claims it first.
+        The seat that opens is offered to the first of the waitlist, at once.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+            tasks (TaskScheduler): scheduler that mails the player who gets the offer
+                after the response
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration was already cancelled
@@ -328,58 +340,84 @@ class RegistrationsService:
         )
 
         if freed_a_seat:
-            self._announce_free_seat(tournament=tournament, tasks=tasks)
+            self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
-    def claim_seat(self, user: User, tournament_id: int) -> Registration:
-        """Take the free seat for the logged-in user
+    def accept_seat(self, user: User, tournament_id: int) -> Registration:
+        """Accept the seat that was offered to the logged-in user, in a free tournament
 
-        A seat of a paid tournament is held until paid. A free one skips the
-        payment and lands where a payment would have taken it, as in `register`.
+        In a paid tournament accepting is paying, through the checkout.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: registration holding the seat, with its deadline, or,
-                in a free tournament, requiring a decklist or confirmed
+            Registration: registration with the seat, requiring a decklist or confirmed
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the user is not on the waitlist, the decklist
-                deadline closed the sign-ups, or somebody else took the last
-                seat first
+            ConflictException: the registration holds no offer, the tournament is
+                paid, the tournament started, was cancelled or is past its decklist
+                deadline (which cancels the registration), or the 20 minutes ran out
+                (which cancels it too)
+        """
+        own = self._require_own_registration(user=user, tournament_id=tournament_id)
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if own.status != RegistrationStatus.HELD:
+            raise ConflictException(_NOT_OFFERED)
+
+        if tournament.entry_fee > 0:
+            raise ConflictException("Neste torneio, a vaga é confirmada com o pagamento.")
+
+        try:
+            registration = self._lock(own)
+
+            if registration.status != RegistrationStatus.HELD:
+                raise ConflictException(_NOT_OFFERED)
+
+            tournament = self._require_payable(registration)
+            status = self._paid_status(tournament)
+
+            logger.info("Registration %s accepted the seat, now %s.", registration.id, status.value)
+            accepted = self._repo.update_status(registration_id=registration.id, status=status)
+        finally:
+            # A refusal that wrote nothing still holds the two locks.
+            self._repo.release()
+
+        if status == RegistrationStatus.CONFIRMED:
+            self._notify_confirmed(registration=accepted, tournament=tournament)
+
+        return accepted
+
+    def decline_seat(self, user: User, tournament_id: int, *, tasks: TaskScheduler) -> None:
+        """Refuse the seat that was offered to the logged-in user
+
+        The player leaves the queue and the seat goes to the next one at once.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+            tasks (TaskScheduler): scheduler that mails the next player after the response
+        Raises:
+            NotFoundException: the tournament or the registration does not exist
+            ConflictException: the registration holds no offer
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
-        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+        own = self._require_own_registration(user=user, tournament_id=tournament.id)
 
-        if registration.status != RegistrationStatus.WAITLISTED:
-            raise ConflictException("Only a waitlisted player can claim a seat.")
+        try:
+            registration = self._lock(own)
 
-        reference = now()
+            if registration.status != RegistrationStatus.HELD:
+                raise ConflictException(_NOT_OFFERED)
 
-        # The seat a list owed let go in the last minutes is not for sale: the
-        # hold could never be paid, and the player would lose the queue too.
-        if tournament.decklist_closed(reference):
-            raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
-
-        paid = tournament.entry_fee > 0
-        claimed = self._repo.claim_seat(
-            registration_id=registration.id,
-            tournament_id=tournament.id,
-            max_players=tournament.max_players,
-            now=reference,
-            status=RegistrationStatus.HELD if paid else self._paid_status(tournament),
-            held_until=reference + HOLD_DURATION if paid else None,
-        )
-
-        if not claimed:
-            raise ConflictException(
-                "Another player claimed the seat first. You are still on the waitlist."
+            logger.info("Registration %s declined the seat.", registration.id)
+            self._repo.update_status(
+                registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
+        finally:
+            self._repo.release()
 
-        logger.info(
-            "Registration %s claimed a seat as %s.", claimed.id, claimed.status.value
-        )
-        return claimed
+        self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
     def create_checkout(self, user: User, tournament_id: int) -> str:
         """Open the Mercado Pago checkout of the seat of the logged-in user
@@ -405,8 +443,8 @@ class RegistrationsService:
                 `payment_account_missing`); the registration is neither holding
                 a seat nor awaiting payment; the tournament already started,
                 was cancelled or is past its decklist deadline, which cancels
-                it; or its deadline passed: a hold goes back to the waitlist, a
-                payment due is cancelled
+                it; or its deadline passed: an offer or a payment due is
+                cancelled
             ExternalServiceException: 503 when the payment gateway is unreachable
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
@@ -676,8 +714,8 @@ class RegistrationsService:
             ConflictException: the registration is neither holding a seat nor
                 awaiting payment; the tournament already started, was
                 cancelled or is past its decklist deadline, which cancels it;
-                or its deadline passed: a hold goes back to the waitlist, a
-                payment due is cancelled
+                or its deadline passed: an offer or a payment due is
+                cancelled
         """
         # Read only now: while the lock is held nothing starts or cancels it.
         tournament = self._tournaments_service.require_tournament(
@@ -779,7 +817,9 @@ class RegistrationsService:
         return RegistrationStatus.CONFIRMED
 
     def _expire(self, registration: Registration) -> None:
-        """Undo a registration whose deadline to pay passed, and refuse the payment.
+        """Undo a registration whose deadline passed, and refuse the payment or the acceptance.
+
+        A seat offered from the waitlist that ran out leaves the queue.
 
         Args:
             registration (Registration): registration held or awaiting payment
@@ -787,11 +827,11 @@ class RegistrationsService:
             ConflictException: always, saying where the registration went
         """
         if registration.status == RegistrationStatus.HELD:
-            logger.info("The hold of registration %s expired.", registration.id)
+            logger.info("The offer of registration %s expired.", registration.id)
             self._repo.update_status(
-                registration_id=registration.id, status=RegistrationStatus.WAITLISTED
+                registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException("The hold expired and you are back on the waitlist.")
+            raise ConflictException(_OFFER_EXPIRED)
 
         logger.info("The payment deadline of registration %s passed.", registration.id)
         self._repo.update_status(
@@ -1418,12 +1458,13 @@ class RegistrationsService:
     def _remove(
         self, registration: Registration, *, tournament: Tournament, tasks: TaskScheduler
     ) -> Registration:
-        """Take the seat of a player back and tell the waitlist about it.
+        """Take the seat of a player back and offer it to the first of the waitlist.
 
         Args:
             registration (Registration): registration of the player
             tournament (Tournament): tournament the seat belongs to
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+            tasks (TaskScheduler): scheduler that mails the player who gets the offer
+                after the response
         Returns:
             Registration: registration as stored
         Raises:
@@ -1440,7 +1481,7 @@ class RegistrationsService:
         )
 
         if freed_a_seat:
-            self._announce_free_seat(tournament=tournament, tasks=tasks)
+            self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
         return removed
 
@@ -1465,8 +1506,11 @@ class RegistrationsService:
         occupied = self._repo.count_occupied_seats(
             tournament_id=tournament.id, now=reference
         )
+        waiting = self._repo.count_waitlisted(tournament_id=tournament.id)
 
-        if occupied < tournament.max_players:
+        # A seat free while somebody is queued is already promised to the first
+        # of the queue (the offer is on its way), so a newcomer does not take it.
+        if occupied < tournament.max_players and not waiting:
             if tournament.entry_fee > 0:
                 return RegistrationStatus.AWAITING_PAYMENT
 
@@ -1481,89 +1525,278 @@ class RegistrationsService:
         # queue and starts being a promise the tournament cannot keep.
         waitlist_limit = tournament.max_players // 2
 
-        if self._repo.count_waitlisted(tournament_id=tournament.id) >= waitlist_limit:
+        if waiting >= waitlist_limit:
             raise ConflictException("This tournament is full and so is its waitlist.")
 
         return RegistrationStatus.WAITLISTED
 
-    def _announce_free_seat(self, tournament: Tournament, *, tasks: TaskScheduler) -> None:
-        """Tell the whole waitlist, at once, that a seat opened.
+    def advance_waitlists(self) -> Optional[WaitlistRun]:
+        """Hand out the free seats and expire the stale offers of every open tournament
 
-        Everybody hears about it instead of one player being promoted, so the
-        seat goes to whoever shows up first. Players told recently are skipped:
-        a run of cancellations would otherwise mail the same person ten times.
-        Nobody is told inside the decklist deadline, when the seat cannot be
-        claimed.
+        This is what the job of the server runs, once a minute. One run at a
+        time: a run that finds the lock taken leaves at once. A tournament that
+        fails is logged and does not stop the others; the next run tries again.
 
-        Args:
-            tournament (Tournament): tournament with the free seat
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+        Returns:
+            Optional[WaitlistRun]: what the run did, None when another run holds the lock
+        Raises:
+            RepositoryException: when the database failed before any tournament
         """
-        reference = now()
+        if not self._repo.try_lock_waitlists():
+            logger.info("Another waitlist run is going; leaving it to that one.")
 
-        if tournament.decklist_closed(reference):
-            return
+            return None
 
-        waiting = self._repo.list_waitlisted(tournament_id=tournament.id)
+        try:
+            tournament_ids = self._repo.list_tournament_ids_with_waitlist()
+            offered = expired = failed = 0
 
-        for registration in waiting:
-            if not registration.can_be_notified_about_seat(reference):
-                continue
+            for tournament_id in tournament_ids:
+                try:
+                    done = self._offer_free_seats(tournament_id=tournament_id, tasks=None)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    failed += 1
+                    logger.error("The waitlist of tournament %s failed: %s", tournament_id, exc)
+                    continue
 
-            # The cancellation is already stored, so nothing in here may turn a
-            # request that worked into a 500.
-            try:
-                self._repo.mark_waitlist_notified(
-                    registration_id=registration.id, notified_at=reference
-                )
-                self._notifications_service.notify(
-                    user_id=registration.player.user_id,
-                    notification_type=NotificationType.WAITLIST_SEAT_OPEN,
-                    title="Abriu uma vaga",
-                    body=f"Uma vaga abriu em {tournament.name}. "
-                    f"Quem garantir primeiro fica com ela.",
-                    link=f"/tournaments/{tournament.id}",
-                )
-                tasks.add_task(
-                    self._send_seat_email, registration=registration, tournament=tournament
-                )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.error(
-                    "Could not tell player %s about the free seat: %s",
-                    registration.player.id,
-                    exc,
-                )
+                offered += done.offered
+                expired += done.expired
 
-    def _send_seat_email(self, registration: Registration, tournament: Tournament) -> None:
-        """Mail one waitlisted player about the free seat, as best effort.
+            return WaitlistRun(
+                tournaments=len(tournament_ids), offered=offered, expired=expired, failed=failed
+            )
+        finally:
+            self._repo.unlock_waitlists()
 
-        It runs after the response: the player already has the notification in
-        the bell, and a mail provider outage cannot undo a cancellation that is
-        already stored.
+    def _offer_quietly(self, *, tournament_id: int, tasks: Optional[TaskScheduler]) -> None:
+        """Offer the free seats after a write that already worked, without risking the request.
+
+        A failure here is logged: the job runs again in a minute and finds the same seats.
 
         Args:
-            registration (Registration): waitlisted registration being told
-            tournament (Tournament): tournament with the free seat
+            tournament_id (int): tournament that may have a free seat
+            tasks (Optional[TaskScheduler]): scheduler that mails the players after the response
+        """
+        try:
+            self._offer_free_seats(tournament_id=tournament_id, tasks=tasks)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not offer the free seats of tournament %s: %s", tournament_id, exc)
+
+    def _offer_free_seats(
+        self, *, tournament_id: int, tasks: Optional[TaskScheduler]
+    ) -> WaitlistRun:
+        """Give every free seat to the first of the waitlist, and expire the stale offers.
+
+        Everything is decided under the lock of the tournament row, so the job
+        and a cancellation happening together never offer more seats than
+        exist: whoever comes second counts the seats after the first one wrote.
+        The notices leave after the commit, and a failure of them never undoes
+        an offer.
+
+        Nothing is offered once the tournament started, was cancelled, closed
+        its sign-ups or passed the decklist deadline.
+
+        Args:
+            tournament_id (int): tournament whose queue moves
+            tasks (Optional[TaskScheduler]): scheduler that mails the players after
+                the response, None to mail them right away (the job)
+        Returns:
+            WaitlistRun: how many offers were made and how many ran out (one tournament)
+        Raises:
+            NotFoundException: the tournament does not exist
+            RepositoryException: when the database failed
+        """
+        try:
+            self._repo.lock_tournament(tournament_id=tournament_id)
+            # Read only now: while the lock is held nothing starts or cancels it.
+            tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+            reference = now()
+
+            if tournament.status != TournamentStatus.OPEN:
+                return WaitlistRun(tournaments=1, offered=0, expired=0, failed=0)
+
+            lost = self._repo.expire_offers(tournament_id=tournament.id, now=reference)
+            offered = []
+
+            if tournament.accepts_registrations(reference) and not tournament.decklist_closed(
+                reference
+            ):
+                free = tournament.max_players - self._repo.count_occupied_seats(
+                    tournament_id=tournament.id, now=reference
+                )
+
+                if free > 0:
+                    offered = self._repo.offer_seats(
+                        tournament_id=tournament.id,
+                        seats=free,
+                        now=reference,
+                        held_until=reference + OFFER_DURATION,
+                    )
+
+            self._repo.commit()
+        finally:
+            # A refusal that wrote nothing still holds the lock.
+            self._repo.release()
+
+        if lost or offered:
+            logger.info(
+                "Tournament %s: %s offered, %s expired.", tournament.id, len(offered), len(lost)
+            )
+
+        for registration in lost:
+            self._tell_quietly(
+                self._tell_lost_turn, registration=registration, tournament=tournament, tasks=tasks
+            )
+
+        for registration in offered:
+            self._tell_quietly(
+                self._tell_offer, registration=registration, tournament=tournament, tasks=tasks
+            )
+
+        return WaitlistRun(tournaments=1, offered=len(offered), expired=len(lost), failed=0)
+
+    @staticmethod
+    def _tell_quietly(
+        tell, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Run one of the notices so that nothing in it can fail the caller.
+
+        The offer or the expiry it talks about is already stored.
+
+        Args:
+            tell: the notice to send
+            registration (Registration): registration being told
+            tournament (Tournament): tournament of the registration
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        try:
+            tell(registration=registration, tournament=tournament, tasks=tasks)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error(
+                "Could not tell player %s about the waitlist: %s", registration.player.id, exc
+            )
+
+    def _tell_offer(
+        self, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Tell the player that the seat is theirs: the bell now, the email after the response.
+
+        Args:
+            registration (Registration): registration that received the offer
+            tournament (Tournament): its tournament
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        self._notifications_service.notify(
+            user_id=registration.player.user_id,
+            notification_type=NotificationType.WAITLIST_SEAT_OPEN,
+            title="A vaga é sua",
+            body=f"A vaga em {tournament.name} é sua por 20 minutos. "
+            f"Aceite até {registration.held_until:%H:%M} ou ela passa para o próximo da fila.",
+            link=f"/campeonatos/{tournament.id}",
+        )
+        self._schedule(
+            self._send_offer_email, tasks, registration=registration, tournament=tournament
+        )
+
+    def _tell_lost_turn(
+        self, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Tell the player that the 20 minutes ran out and they left the queue.
+
+        Args:
+            registration (Registration): registration whose offer ran out
+            tournament (Tournament): its tournament
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        self._notifications_service.notify(
+            user_id=registration.player.user_id,
+            notification_type=NotificationType.WAITLIST_OFFER_EXPIRED,
+            title=f"Você perdeu a vez em {tournament.name}",
+            body="O prazo de 20 minutos terminou e sua inscrição saiu da fila. "
+            "Se ainda quiser jogar, entre na fila de novo.",
+            link=f"/campeonatos/{tournament.id}",
+        )
+        self._schedule(
+            self._send_lost_turn_email, tasks, registration=registration, tournament=tournament
+        )
+
+    @staticmethod
+    def _schedule(send, tasks: Optional[TaskScheduler], **kwargs) -> None:
+        """Queue an email after the response, or send it now when there is no response.
+
+        Args:
+            send: the email sender
+            tasks (Optional[TaskScheduler]): scheduler of the request, None for the job
+            **kwargs: arguments of the sender
+        """
+        if tasks is None:
+            send(**kwargs)
+        else:
+            tasks.add_task(send, **kwargs)
+
+    def _send_offer_email(self, registration: Registration, tournament: Tournament) -> None:
+        """Mail the player that the seat is theirs, as best effort.
+
+        The player already has the notification in the bell, and a mail
+        provider outage cannot undo an offer that is already stored.
+
+        Args:
+            registration (Registration): registration that received the offer
+            tournament (Tournament): its tournament
+        """
+        self._send_email(
+            registration,
+            lambda: self._resend_client.send_waitlist_offer_email(
+                email=registration.player.email,
+                player_name=registration.player.name,
+                tournament_name=tournament.name,
+                tournament_id=tournament.id,
+                held_until=registration.held_until,
+                paid=tournament.entry_fee > 0,
+            ),
+            remember=True,
+        )
+
+    def _send_lost_turn_email(self, registration: Registration, tournament: Tournament) -> None:
+        """Mail the player that they lost their turn, as best effort.
+
+        Args:
+            registration (Registration): registration whose offer ran out
+            tournament (Tournament): its tournament
+        """
+        self._send_email(
+            registration,
+            lambda: self._resend_client.send_waitlist_expired_email(
+                email=registration.player.email,
+                player_name=registration.player.name,
+                tournament_name=tournament.name,
+                tournament_id=tournament.id,
+            ),
+            remember=False,
+        )
+
+    def _send_email(self, registration: Registration, send, *, remember: bool) -> None:
+        """Send one email of the waitlist; its failure is only logged.
+
+        Args:
+            registration (Registration): registration being told
+            send: call that sends the email and answers with the provider id
+            remember (bool): whether the provider id is stored on the registration
         """
         if not registration.player.email:
             logger.warning("Player %s has no email on file.", registration.player.id)
             return
 
         try:
-            email_id = self._resend_client.send_waitlist_seat_email(
-                email=registration.player.email,
-                player_name=registration.player.name,
-                tournament_name=tournament.name,
-                tournament_id=tournament.id,
-            )
+            email_id = send()
 
-            if email_id:
+            if email_id and remember:
                 self._repo.set_waitlist_email_id(
                     registration_id=registration.id, email_id=email_id
                 )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error(
-                "Could not email player %s about the free seat: %s", registration.player.id, exc
+                "Could not email player %s about the waitlist: %s", registration.player.id, exc
             )
 
     def _notify_quietly(

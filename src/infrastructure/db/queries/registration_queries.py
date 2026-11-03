@@ -30,6 +30,15 @@ _REGISTRATION_COLUMNS = """
         r.payment_reference,
         r.payment_id,
         r.refund_status,
+        -- Place in the queue, as the ordering that offers the seats reads it:
+        -- registered_at, then id. Only a waitlisted row has one.
+        CASE WHEN r.status = 'waitlisted' THEN (
+            SELECT COUNT(*) + 1
+            FROM registration ahead
+            WHERE ahead.tournament_id = r.tournament_id
+              AND ahead.status = 'waitlisted'
+              AND (ahead.registered_at, ahead.id) < (r.registered_at, r.id)
+        ) END AS waitlist_position,
 
         p.id AS player_id,
         p.user_id AS player_user_id,
@@ -324,12 +333,6 @@ CHECK_IN_REGISTRATIONS = """
       AND status = 'confirmed'
 """
 
-LIST_WAITLISTED_REGISTRATIONS = REGISTRATION_WITH_PLAYER + """
-    WHERE r.tournament_id = %(tournament_id)s
-      AND r.status = 'waitlisted'
-    ORDER BY r.registered_at, r.id
-"""
-
 # Mirrors Registration.occupies_seat: whoever is confirmed or checked in holds
 # a seat, and so does a hold or a payment that has not run out yet, and a
 # decklist that is not due yet. An expired deadline holds nothing, which is why
@@ -448,14 +451,60 @@ SET_REGISTRATION_AWARD = f"""
       AND status IN {ACTIVE_REGISTRATION_STATUSES}
 """
 
-MARK_WAITLIST_NOTIFIED = """
-    UPDATE registration
-    SET waitlist_notified_at = %(waitlist_notified_at)s
-    WHERE id = %(id)s
-"""
-
 SET_WAITLIST_EMAIL_ID = """
     UPDATE registration
     SET waitlist_email_id = %(waitlist_email_id)s
     WHERE id = %(id)s
 """
+
+# The offers whose 20 minutes ran out: the player lost the turn and leaves the
+# queue. Run under LOCK_TOURNAMENT, together with the count of the free seats.
+EXPIRE_OFFERS = """
+    UPDATE registration
+    SET status = 'cancelled',
+        held_until = NULL
+    WHERE tournament_id = %(tournament_id)s
+      AND status = 'held'
+      AND held_until <= %(now)s
+    RETURNING id
+"""
+
+# The next in line takes the seats that are free, oldest sign-up first. One
+# statement, so the order of the queue and the number of seats are decided
+# together; run under LOCK_TOURNAMENT, which is what keeps two runs from
+# offering the same seat.
+OFFER_SEATS_TO_WAITLIST = """
+    UPDATE registration
+    SET status = 'held',
+        held_until = %(held_until)s,
+        waitlist_notified_at = %(now)s
+    WHERE id IN (
+        SELECT id
+        FROM registration
+        WHERE tournament_id = %(tournament_id)s
+          AND status = 'waitlisted'
+        ORDER BY registered_at, id
+        LIMIT %(seats)s
+    )
+    RETURNING id
+"""
+
+# What the job walks through: the tournaments with somebody queued or holding an
+# offer. Only open ones: a started or cancelled tournament offers nothing.
+LIST_TOURNAMENTS_WITH_WAITLIST = """
+    SELECT t.id
+    FROM tournament t
+    WHERE t.status = 'open'
+      AND EXISTS (
+          SELECT 1
+          FROM registration r
+          WHERE r.tournament_id = t.id
+            AND r.status IN ('waitlisted', 'held')
+      )
+    ORDER BY t.id
+"""
+
+# Held by the session of the job, so a second run finds it taken.
+TRY_WAITLIST_LOCK = "SELECT pg_try_advisory_lock(%(key)s) AS locked"
+
+RELEASE_WAITLIST_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"

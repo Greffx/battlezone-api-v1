@@ -91,14 +91,14 @@ def delete_my_registration(
 ) -> Response:
     """Give the seat of the logged-in user back
 
-    The record is kept as cancelled, so the history stays readable. Nobody is
-    promoted: the whole waitlist is told and the first to claim takes the seat.
-    The notices leave after this response, because a mail provider outage
-    cannot be allowed to break a cancellation that is already stored.
+    The record is kept as cancelled, so the history stays readable. The seat
+    is offered to the first of the waitlist. The notice leaves after this
+    response, because a mail provider outage cannot be allowed to break a
+    cancellation that is already stored.
 
     Args:
         tournament_id (int): tournament id
-        background_tasks (BackgroundTasks): queue that mails the waitlist
+        background_tasks (BackgroundTasks): queue that mails the player who gets the offer
         user (User): logged-in user, resolved from the bearer token
     Returns:
         Response: empty 204 response
@@ -113,29 +113,60 @@ def delete_my_registration(
 
 
 @registration_controller.post(
-    "/{tournament_id}/registrations/me/claim", response_model=RegistrationResponse
+    "/{tournament_id}/registrations/me/accept", response_model=RegistrationResponse
 )
-def claim_seat(
+def accept_seat(
     tournament_id: int,
     user: User = Depends(get_current_user),
 ) -> RegistrationResponse:
-    """Take the free seat of a tournament for the logged-in user
+    """Accept the seat that was offered to the logged-in user, in a free tournament
+
+    In a paid tournament accepting is paying: the checkout confirms the seat.
 
     Args:
         tournament_id (int): tournament id
         user (User): logged-in user, resolved from the bearer token
     Returns:
-        RegistrationResponse: registration holding the seat, with its deadline
+        RegistrationResponse: registration with the seat, requiring a decklist or confirmed
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
-        ConflictException: 409 when the user is not on the waitlist, or another
-            player claimed the seat first
+        ConflictException: 409 when no seat was offered, the tournament is paid, the
+            tournament started, was cancelled or closed its decklists, or the 20 minutes
+            ran out (the registration is cancelled)
     """
     service = RegistrationsService()
 
     return registration_mapper.to_response(
-        service.claim_seat(user, tournament_id=tournament_id)
+        service.accept_seat(user, tournament_id=tournament_id)
     )
+
+
+@registration_controller.post(
+    "/{tournament_id}/registrations/me/decline", status_code=HTTPStatus.NO_CONTENT
+)
+def decline_seat(
+    tournament_id: int,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Refuse the seat that was offered to the logged-in user
+
+    The registration is cancelled and the seat goes to the next one in the queue.
+
+    Args:
+        tournament_id (int): tournament id
+        background_tasks (BackgroundTasks): queue that mails the next player
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        Response: empty 204 response
+    Raises:
+        NotFoundException: 404 when the tournament or the registration does not exist
+        ConflictException: 409 when no seat was offered to the user
+    """
+    service = RegistrationsService()
+    service.decline_seat(user, tournament_id=tournament_id, tasks=background_tasks)
+
+    return Response(status_code=HTTPStatus.NO_CONTENT)
 
 
 @registration_controller.post(
@@ -157,8 +188,8 @@ def post_my_checkout(
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
         ConflictException: 409 when there is nothing to pay, the deadline
-            passed (a hold goes back to the waitlist, a payment due is
-            cancelled), the tournament takes no payment, or the store has no
+            passed (an offer or a payment due is cancelled), the tournament takes no
+            payment, or the store has no
             Mercado Pago account (reason `payment_account_missing`)
         ExternalServiceException: 503 when the payment gateway is unreachable
     """

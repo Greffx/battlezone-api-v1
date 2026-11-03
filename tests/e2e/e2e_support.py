@@ -351,8 +351,8 @@ def _purge_notifications(cur, tournament_id: int) -> None:
         tournament_id (int): tournament whose notifications go away
     """
     cur.execute(
-        "DELETE FROM notification WHERE link = %(link)s",
-        {"link": f"/tournaments/{tournament_id}"},
+        "DELETE FROM notification WHERE link = ANY(%(links)s)",
+        {"links": [f"/tournaments/{tournament_id}", f"/campeonatos/{tournament_id}"]},
     )
 
 

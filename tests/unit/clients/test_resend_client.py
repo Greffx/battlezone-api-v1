@@ -2,6 +2,7 @@
 @module: test_resend_client
 """
 
+from datetime import datetime
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -31,48 +32,107 @@ class TestResendClient(TestCase):
         """The params the provider was given."""
         return self.send.call_args.kwargs["params"]
 
-    def test_waitlist_email_escapes_every_typed_value_in_the_html(self):
+    def _offer(self, **overrides):
+        """Send the email of the seat that is the player's."""
+        data = {
+            "email": "p@example.com",
+            "player_name": "Ana",
+            "tournament_name": "Copa",
+            "tournament_id": 7,
+            "held_until": datetime(2099, 11, 3, 14, 5),
+            "paid": False,
+        }
+        data.update(overrides)
+
+        return ResendClient.send_waitlist_offer_email(**data)
+
+    def test_offer_email_escapes_every_typed_value_in_the_html(self):
         """A tournament called <b>x</b>&"' must not become markup, in the body or the title"""
-        ResendClient.send_waitlist_seat_email(
-            email="p@example.com", player_name=MALICIOUS, tournament_name=MALICIOUS, tournament_id=7
-        )
+        self._offer(player_name=MALICIOUS, tournament_name=MALICIOUS)
 
         body = self._sent()["html"]
 
         self.assertNotIn("<b>x</b>", body)
         self.assertIn(f"Olá, {ESCAPED}!", body)
         self.assertIn(f"<strong style=\"color:#ffffff\">{ESCAPED}</strong>", body)
-        self.assertIn(f"<title>Abriu uma vaga em {ESCAPED}</title>", body)
+        self.assertIn(f"<title>A vaga é sua em {ESCAPED}</title>", body)
 
-    def test_waitlist_email_keeps_its_subject_and_gives_back_the_provider_id(self):
-        """The subject and the return value are what the callers rely on"""
-        result = ResendClient.send_waitlist_seat_email(
-            email="p@example.com", player_name="Ana", tournament_name="Copa", tournament_id=7
-        )
+    def test_offer_email_says_the_seat_is_theirs_until_the_deadline(self):
+        """Title, deadline as 'até HH:MM de dd/mm', subject and the id given back"""
+        result = self._offer()
 
+        params = self._sent()
         self.assertEqual(result, "provider-id")
-        self.assertEqual(self._sent()["subject"], "Vaga liberada em Copa")
-        self.assertEqual(self._sent()["to"], "p@example.com")
+        self.assertEqual(params["subject"], "A vaga é sua em Copa")
+        self.assertEqual(params["to"], "p@example.com")
+        self.assertIn(">A vaga é sua</h1>", params["html"])
+        self.assertIn("até 14:05 de 03/11", params["html"])
+        self.assertIn("até 14:05 de 03/11", params["text"])
+        self.assertIn("é sua por 20 minutos", params["html"])
 
-    def test_waitlist_email_text_version_has_the_link_in_full_and_the_raw_names(self):
+    def test_offer_email_button_is_accept_in_a_free_tournament_and_pay_in_a_paid_one(self):
+        """The button changes with the tournament, the links do not"""
+        self._offer(paid=False)
+        free = self._sent()
+        self._offer(paid=True)
+        paid = self._sent()
+
+        self.assertIn(">Aceitar vaga</a>", free["html"])
+        self.assertNotIn("Pagar inscrição", free["html"])
+        self.assertIn(">Pagar inscrição</a>", paid["html"])
+        self.assertIn("Pagar inscrição", paid["text"])
+        for params in (free, paid):
+            self.assertEqual(params["html"].count('<a href="https://app.test/campeonatos/7" style='), 2)
+            self.assertIn('<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"])
+            self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
+
+    def test_offer_email_text_version_has_the_links_in_full_and_the_raw_names(self):
         """The text is not HTML, so nothing is escaped there"""
-        ResendClient.send_waitlist_seat_email(
-            email="p@example.com", player_name="Ana", tournament_name=MALICIOUS, tournament_id=7
-        )
+        self._offer(tournament_name=MALICIOUS)
 
         text = self._sent()["text"]
 
-        self.assertIn("https://app.test/tournaments/7", text)
-        self.assertIn(f"Abriu uma vaga em {MALICIOUS}.", text)
+        self.assertIn("https://app.test/campeonatos/7\n", text)
+        self.assertIn(f"A vaga em {MALICIOUS} é sua por 20 minutos.", text)
 
     def test_a_value_that_looks_like_a_marker_is_not_filled_in_again(self):
         """The name {link} stays the literal text {link}"""
-        ResendClient.send_waitlist_seat_email(
-            email="p@example.com", player_name="{link}", tournament_name="{nome}", tournament_id=7
-        )
+        self._offer(player_name="{link}", tournament_name="{prazo}")
 
         self.assertIn("Olá, {link}!", self._sent()["html"])
-        self.assertIn("<strong style=\"color:#ffffff\">{nome}</strong>", self._sent()["html"])
+        self.assertIn("<strong style=\"color:#ffffff\">{prazo}</strong>", self._sent()["html"])
+
+    def test_the_subjects_have_no_line_break(self):
+        """A tournament named "x\r\nBcc: a@b" can not add a header to the email"""
+        self._offer(tournament_name="x\r\nBcc: a@b")
+        offer = self._sent()["subject"]
+        ResendClient.send_waitlist_expired_email(
+            email="p@example.com", player_name="Ana", tournament_name="x\r\nBcc: a@b", tournament_id=7
+        )
+        lost = self._sent()["subject"]
+
+        self.assertEqual(offer, "A vaga é sua em x Bcc: a@b")
+        self.assertEqual(lost, "Você perdeu a vez em x Bcc: a@b")
+        for subject in (offer, lost):
+            self.assertNotIn("\r", subject)
+            self.assertNotIn("\n", subject)
+
+    def test_the_lost_turn_email_is_short_and_escaped(self):
+        """No deadline, no button to accept: it says the 20 minutes ended and the way back"""
+        result = ResendClient.send_waitlist_expired_email(
+            email="p@example.com", player_name=MALICIOUS, tournament_name=MALICIOUS, tournament_id=7
+        )
+
+        params = self._sent()
+        self.assertEqual(result, "provider-id")
+        self.assertIn(">Você perdeu a vez</h1>", params["html"])
+        self.assertIn("O prazo de 20 minutos terminou", params["html"])
+        self.assertIn("entre na fila de novo", params["html"])
+        self.assertNotIn("<b>x</b>", params["html"])
+        self.assertIn(f"<title>Você perdeu a vez em {ESCAPED}</title>", params["html"])
+        self.assertNotIn("Recusar", params["html"])
+        self.assertIn("https://app.test/campeonatos/7", params["text"])
+        self.assertIn(f"em {MALICIOUS} saiu da fila", params["text"])
 
     def test_verification_email_has_button_link_in_full_logo_and_text(self):
         """Confirmation: same subject as before, now with the template and a text version"""
@@ -113,27 +173,13 @@ class TestResendClient(TestCase):
         self.assertIn("O link vale 30 minutos e serve uma vez só.", params["html"])
         self.assertIn(link, params["text"])
 
-    def test_waitlist_subject_has_no_line_break(self):
-        """A tournament named "x\r\nBcc: a@b" can not add a header to the email"""
-        ResendClient.send_waitlist_seat_email(
-            email="p@example.com",
-            player_name="Ana",
-            tournament_name="x\r\nBcc: a@b",
-            tournament_id=7,
-        )
-
-        subject = self._sent()["subject"]
-
-        self.assertEqual(subject, "Vaga liberada em x Bcc: a@b")
-        self.assertNotIn("\r", subject)
-        self.assertNotIn("\n", subject)
-
     def test_the_three_emails_hand_the_provider_the_key_of_the_config(self):
         """resend.api_key is set from the config on every send"""
         senders = (
             lambda: ResendClient.send_verification_email(email="p@example.com", token="t"),
             lambda: ResendClient.send_password_reset_email(email="p@example.com", token="t"),
-            lambda: ResendClient.send_waitlist_seat_email(
+            self._offer,
+            lambda: ResendClient.send_waitlist_expired_email(
                 email="p@example.com", player_name="Ana", tournament_name="Copa", tournament_id=7
             ),
         )
@@ -146,20 +192,23 @@ class TestResendClient(TestCase):
             self.assertEqual(resend.api_key, "re_test")
 
     def test_every_template_has_the_button_the_logo_and_the_alt(self):
-        """href of the button, src and alt of the logo, in the three models"""
+        """href of the button, src and alt of the logo, in the models"""
         ResendClient.send_verification_email(email="p@example.com", token="t")
         confirmation = self._sent()["html"]
         ResendClient.send_password_reset_email(email="p@example.com", token="t")
         reset = self._sent()["html"]
-        ResendClient.send_waitlist_seat_email(
+        self._offer()
+        waitlist = self._sent()["html"]
+        ResendClient.send_waitlist_expired_email(
             email="p@example.com", player_name="Ana", tournament_name="Copa", tournament_id=7
         )
-        waitlist = self._sent()["html"]
+        lost = self._sent()["html"]
 
         for body, link in (
             (confirmation, "https://app.test/verifyEmail?token=t"),
             (reset, "https://app.test/redefinir-senha?token=t"),
-            (waitlist, "https://app.test/tournaments/7"),
+            (waitlist, "https://app.test/campeonatos/7"),
+            (lost, "https://app.test/campeonatos/7"),
         ):
             self.assertEqual(body.count(f'<a href="{link}" style='), 2)  # button and written link
             self.assertIn('<img src="https://app.test/battlezone-logo.png"', body)

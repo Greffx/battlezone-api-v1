@@ -10,5 +10,6 @@ class NotificationType(StrEnum):
     """
 
     WAITLIST_SEAT_OPEN = "waitlist_seat_open"
+    WAITLIST_OFFER_EXPIRED = "waitlist_offer_expired"
     REGISTRATION_CONFIRMED = "registration_confirmed"
     TOURNAMENT_CANCELLED = "tournament_cancelled"
