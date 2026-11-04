@@ -3709,6 +3709,60 @@ class TestRegistrationsService(TestCase):
             self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
         )
 
+    def test_a_dated_payment_for_a_row_with_no_deadline_is_refunded_as_late_and_not_a_500(self):
+        """With `date_created` there is a date to compare, but nothing to compare it with: it is
+        a late payment, one refund, the seat cancelled, and no TypeError"""
+        self.payment_accounts_service.refund.return_value = True
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.payment_accounts_service.refund.reset_mock()
+                self.repo.update_status.reset_mock()
+                self.repo.mark_paid.reset_mock()
+                registration = _registration(
+                    status=status, held_until=None, payment_reference="ref-1"
+                )
+
+                self.assertIsNone(
+                    self._deliver(
+                        registration,
+                        date_created=self._gateway_payment("approved", now())["date_created"],
+                    )
+                )
+
+                self.payment_accounts_service.refund.assert_called_once()
+                self.repo.mark_paid.assert_not_called()
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+                self.assertEqual(
+                    self.repo.set_refund.call_args.kwargs["refund_reason"],
+                    RefundReason.LATE_PAYMENT.value,
+                )
+
+    def test_a_click_on_a_row_with_no_deadline_and_a_live_payment_is_a_plain_409(self):
+        """A live Pix cannot keep a seat that has no deadline to be past: the click ends the
+        row, with the plain reason and not 'payment_under_review'"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=None, payment_reference="ref-77"
+                )
+                self.mercado_pago_client.search_payments.return_value = [
+                    self._gateway_payment("pending", now())
+                ]
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self._checkout()
+
+                self.assertIsNone(refusal.exception.reason)
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+                self.mercado_pago_client.create_registration_preference.assert_not_called()
+
     def test_a_click_past_the_grace_with_a_live_payment_is_under_review_and_cancels_nothing(self):
         """400 s after the deadline, 100 s past the grace, a Pix created inside the deadline is
         still alive at the gateway: the seat stays and the answer says it is under review"""

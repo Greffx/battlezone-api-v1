@@ -866,7 +866,8 @@ class RegistrationsService:
             # A second delivery of the same notification finds the row already refunded
             # and changes nothing, so the player is told once. A row that keeps another
             # payment (a duplicate, a wrong amount, a stale payment after a cancellation)
-            # never changes, and its first delivery is the only one that tells.
+            # never changes, so it tells on every delivery that gets its refund through:
+            # it is told once only when Mercado Pago refuses the second refund.
             other_payment = registration.payment_id and registration.payment_id != payment_id
 
             if (changed or other_payment) and refunded and reason and tournament:
