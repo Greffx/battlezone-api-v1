@@ -12,6 +12,7 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.registration import PAYMENT_GRACE
 from infrastructure.db.queries.player_queries import (
     GET_PLAYER_POSITION,
     RANKED_PLAYERS,
@@ -587,7 +588,11 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         self.assertEqual([registration.id for registration in result], [50])
         written, read = self._cursor_mock.execute.call_args_list
-        self.assertEqual(written.args, (EXPIRE_OFFERS, {"tournament_id": 30, "now": NOW, "keep": []}))
+        self.assertEqual(written.args, (
+                EXPIRE_OFFERS,
+                {"tournament_id": 30, "now": NOW, "keep": [], "grace": PAYMENT_GRACE},
+            ),
+        )
         self.assertEqual(read.args, (LIST_REGISTRATIONS_BY_IDS, {"tournament_id": 30, "ids": [50]}))
         self._conn_mock.commit.assert_not_called()
 
@@ -645,7 +650,10 @@ class TestRegistrationsRepository(RepositoryTestCase):
         )
         self.assertEqual(
             self._cursor_mock.execute.call_args.args,
-            (EXPIRE_ABANDONED_CHECKOUTS, {"tournament_id": 30, "now": NOW, "keep": [7]}),
+            (
+                EXPIRE_ABANDONED_CHECKOUTS,
+                {"tournament_id": 30, "now": NOW, "keep": [7], "grace": PAYMENT_GRACE},
+            ),
         )
         self._conn_mock.commit.assert_not_called()
 
@@ -659,10 +667,20 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn("tournament_id = %(tournament_id)s", EXPIRE_ABANDONED_CHECKOUTS)
         self.assertIn("status = 'awaiting_payment'", EXPIRE_ABANDONED_CHECKOUTS)
         # The job cancels every unpaid registration past its deadline, with or without a
-        # checkout: asked about only when there is a reference to ask about.
-        self.assertNotIn("payment_reference", EXPIRE_ABANDONED_CHECKOUTS)
-        self.assertNotIn("payment_reference", LIST_TOURNAMENTS_WITH_WAITLIST)
-        self.assertIn("held_until = NULL", EXPIRE_OFFERS)
+        # checkout. The grace of PAYMENT_GRACE is only for the ones with a reference, in the
+        # three statements that decide whether a registration is overdue for the job; the
+        # listing of the overdue ones and the two counts have none (a checkout inside its grace
+        # still holds the seat).
+        grace = "(payment_reference IS NULL OR held_until + %(grace)s < %(now)s)"
+        self.assertIn(grace, EXPIRE_ABANDONED_CHECKOUTS)
+        self.assertIn(grace, EXPIRE_OFFERS)
+        self.assertIn(grace.replace("payment_reference", "r.payment_reference").replace(
+            "held_until", "r.held_until"), LIST_TOURNAMENTS_WITH_WAITLIST)
+        for statement in (LIST_OVERDUE_CHECKOUTS, COUNT_OVERDUE_CHECKOUTS, COUNT_SEATS_TAKEN_BY_OTHERS):
+            self.assertNotIn("%(grace)s", statement)
+        # The cancelled row keeps its deadline, which is what lets a late payment revive it.
+        self.assertNotIn("held_until = NULL", EXPIRE_OFFERS)
+        self.assertNotIn("held_until = NULL", EXPIRE_ABANDONED_CHECKOUTS)
         # The job visits a tournament that has only an offer, or only an abandoned checkout.
         self.assertIn("'waitlisted', 'held'", LIST_TOURNAMENTS_WITH_WAITLIST)
         self.assertIn("'awaiting_payment'", LIST_TOURNAMENTS_WITH_WAITLIST)
@@ -754,6 +772,10 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self._cursor_mock.fetchall.return_value = [{"id": 30}, {"id": 31}]
 
         self.assertEqual(self.sut.list_tournament_ids_with_waitlist(now=NOW), [30, 31])
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (LIST_TOURNAMENTS_WITH_WAITLIST, {"now": NOW, "grace": PAYMENT_GRACE}),
+        )
         self._conn_mock.commit.assert_called_once()
 
     def test_the_lock_of_the_job_is_taken_and_given_back_by_its_key(self):

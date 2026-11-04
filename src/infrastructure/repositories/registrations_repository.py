@@ -17,7 +17,7 @@ from application.domain.models.player_registration import (
     PlayerRegistration,
     TournamentSummary,
 )
-from application.domain.models.registration import Registration
+from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
     GET_DECKLIST_BY_REGISTRATION,
@@ -851,6 +851,9 @@ class RegistrationsRepository:
     ) -> list[Registration]:
         """Cancel the offers of a seat whose time ran out
 
+        An offer with a checkout open waits `PAYMENT_GRACE` more. The cancellation keeps
+        `held_until`: it is how a late payment tells it was the deadline that cost the seat.
+
         Writes inside the transaction `lock_tournament` opened, without ending it.
 
         Args:
@@ -864,7 +867,12 @@ class RegistrationsRepository:
         """
         return self._write_and_read(
             EXPIRE_OFFERS,
-            {"tournament_id": tournament_id, "now": now, "keep": list(keep_ids)},
+            {
+                "tournament_id": tournament_id,
+                "now": now,
+                "keep": list(keep_ids),
+                "grace": PAYMENT_GRACE,
+            },
             tournament_id,
             "expiring the offers",
         )
@@ -872,7 +880,10 @@ class RegistrationsRepository:
     def expire_abandoned_checkouts(
         self, tournament_id: int, now: datetime, keep_ids: Sequence[int] = ()
     ) -> int:
-        """Cancel the payments due whose checkout was opened and never paid
+        """Cancel the payments due that were never paid
+
+        One with a checkout open waits `PAYMENT_GRACE` more, and the cancellation keeps
+        `held_until`, as in `expire_offers`.
 
         Writes inside the transaction `lock_tournament` opened, without ending it.
 
@@ -889,7 +900,12 @@ class RegistrationsRepository:
             with self._conn.cursor() as cur:
                 cur.execute(
                     EXPIRE_ABANDONED_CHECKOUTS,
-                    {"tournament_id": tournament_id, "now": now, "keep": list(keep_ids)},
+                    {
+                        "tournament_id": tournament_id,
+                        "now": now,
+                        "keep": list(keep_ids),
+                        "grace": PAYMENT_GRACE,
+                    },
                 )
 
                 return cur.rowcount
@@ -1029,7 +1045,7 @@ class RegistrationsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(LIST_TOURNAMENTS_WITH_WAITLIST, {"now": now})
+                cur.execute(LIST_TOURNAMENTS_WITH_WAITLIST, {"now": now, "grace": PAYMENT_GRACE})
                 ids = [row["id"] for row in cur.fetchall()]
 
             self._conn.commit()

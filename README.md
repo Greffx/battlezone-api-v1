@@ -152,6 +152,13 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   para quem se inscreve, cancela, recusa ou é removido: o novato vai para a fila e a vaga segue ao próximo na
   passada seguinte do job (até 1 minuto). Um pagamento nunca confirma além de `max_players`: se acontecer, é
   reembolsado e o log registra ERROR.
+- **Pagamento no último segundo:** o Mercado Pago demora um pouco para mostrar na busca um pagamento recém-criado.
+  Por isso o job só vence um `held` ou `awaiting_payment` **com checkout aberto** depois de `held_until` + 5 minutos
+  (`PAYMENT_GRACE`); sem checkout vence no `held_until`. Nesses 5 minutos a vaga continua ocupada e a oferta
+  seguinte não sai. Se mesmo assim o job cancelar (a inscrição fica `cancelled` e **guarda o `held_until`**, que
+  a API não devolve), um webhook aprovado com `date_created <= held_until` revive e confirma a inscrição, sem
+  reembolso, desde que ainda haja vaga (mesma contagem de `_pay`); sem vaga, reembolsa e registra ERROR. Recusa,
+  cancelamento do jogador, remoção pelo organizador e cancelamento do torneio limpam o `held_until` e não revivem.
 - **Uma referência por inscrição:** o segundo checkout reaproveita a `external_reference` do primeiro, então o
   PIX do primeiro clique continua valendo. A preferência leva o maior entre o prazo da inscrição e daqui a 30 minutos em
   `expiration_date_to`, `expires` e `date_of_expiration` (o Mercado Pago não aceita PIX mais curto): um PIX gerado

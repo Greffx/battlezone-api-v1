@@ -1312,11 +1312,11 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
 
     def _overdue_checkout(self, **overrides) -> Registration:
-        """A paid seat whose deadline passed with a checkout open, in the table of the job."""
+        """A paid seat whose deadline and grace passed with a checkout open, in the job's table."""
         data = {
             "id": 77,
             "status": RegistrationStatus.HELD,
-            "held_until": now() - timedelta(minutes=3),
+            "held_until": now() - timedelta(minutes=6),
             "payment_reference": "ref-77",
         }
         data.update(overrides)
@@ -1517,6 +1517,138 @@ class TestRegistrationsService(TestCase):
         self.assertIsNone(paid)
         self.repo.mark_paid.assert_not_called()
         self.payment_accounts_service.refund.assert_called_once()
+
+    # -- payment at the last second: the grace of the job and the revival ----------------
+
+    def test_the_job_leaves_a_checkout_alone_for_five_minutes_without_asking_the_gateway(self):
+        """4:59 and exactly 5:00 after the deadline: kept, the gateway is not asked; 5:01 is
+        past the grace: the gateway is asked, and with no payment found the seat goes"""
+        moment = now()
+
+        for late, asked in (
+            (timedelta(minutes=4, seconds=59), False),
+            (timedelta(minutes=5), False),
+            (timedelta(minutes=5, seconds=1), True),
+        ):
+            with self.subTest(late=late):
+                self.mercado_pago_client.search_payments.reset_mock()
+                self._overdue_checkout(held_until=moment - late)
+
+                with patch("application.services.registrations_service.now", return_value=moment):
+                    kept = self.sut._ids_kept_by_a_payment(TOURNAMENT_ID, ask_gateway=True)
+
+                self.assertEqual(kept, [] if asked else [77])
+                self.assertEqual(self.mercado_pago_client.search_payments.called, asked)
+
+    def _cancelled_by_the_job(self, **overrides) -> Registration:
+        """What the job leaves: cancelled for the deadline, which it keeps, with the reference."""
+        data = {
+            "status": RegistrationStatus.CANCELLED,
+            "held_until": now() - timedelta(minutes=6),
+            "payment_reference": "ref-1",
+        }
+        data.update(overrides)
+
+        return _registration(**data)
+
+    def _created(self, moment: datetime) -> str:
+        """The date of a payment as the gateway spells it."""
+        return self._gateway_payment("approved", moment)["date_created"]
+
+    def test_a_payment_made_inside_the_deadline_revives_what_the_job_cancelled(self):
+        """Created 5 s before the deadline, indexed too late for the job: confirmed, no refund,
+        and the seat is counted against the others under the lock"""
+        row = self._cancelled_by_the_job()
+
+        paid = self._deliver(row, date_created=self._created(row.held_until - timedelta(seconds=5)))
+
+        self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
+        self.repo.count_seats_taken_by_others.assert_called_once()
+        self.repo.mark_paid.assert_called_once()
+        self.payment_accounts_service.refund.assert_not_called()
+        self.repo.update_status.assert_not_called()
+
+    def test_a_payment_made_exactly_at_the_deadline_revives_it(self):
+        """date_created <= held_until"""
+        row = self._cancelled_by_the_job()
+
+        paid = self._deliver(row, date_created=self._created(row.held_until))
+
+        self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_a_revival_without_a_seat_left_keeps_the_refund_and_logs_an_error(self):
+        """The offer went on to the next one, who accepted: the money goes back"""
+        row = self._cancelled_by_the_job()
+        self.repo.count_seats_taken_by_others.return_value = MAX_PLAYERS
+
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            paid = self._deliver(
+                row, date_created=self._created(row.held_until - timedelta(seconds=5))
+            )
+
+        self.assertIsNone(paid)
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_a_payment_made_after_the_deadline_is_refunded_even_if_the_job_cancelled_it(self):
+        """One second late is late"""
+        row = self._cancelled_by_the_job()
+
+        paid = self._deliver(row, date_created=self._created(row.held_until + timedelta(seconds=1)))
+
+        self.assertIsNone(paid)
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_a_payment_without_a_date_does_not_revive(self):
+        """Nothing says it was made inside the deadline"""
+        paid = self._deliver(self._cancelled_by_the_job())
+
+        self.assertIsNone(paid)
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_a_cancelled_tournament_does_not_revive_a_registration(self):
+        """The refusal of the tournament comes before any revival"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.CANCELLED
+        )
+        row = self._cancelled_by_the_job()
+
+        paid = self._deliver(row, date_created=self._created(row.held_until - timedelta(seconds=5)))
+
+        self.assertIsNone(paid)
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_declining_or_cancelling_leaves_a_registration_a_late_payment_cannot_revive(self):
+        """The row decline and DELETE write has no deadline, so a payment made before the old
+        deadline is refunded; the job is the only one that keeps it"""
+        self._offer_to_me(held_until=now() + timedelta(minutes=10))
+        deadline = self.repo.get_by_player_and_tournament.return_value.held_until
+        self.sut.decline_seat(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+        declined = self.repo.update_status.call_args.kwargs
+
+        self._offer_to_me(held_until=now() + timedelta(minutes=10))
+        self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+        deleted = self.repo.update_status.call_args.kwargs
+
+        for left in (declined, deleted):
+            with self.subTest(status=left["status"]):
+                self.assertEqual(left["status"], RegistrationStatus.CANCELLED)
+                row = _registration(
+                    status=RegistrationStatus.CANCELLED,
+                    held_until=left.get("held_until"),
+                    payment_reference="ref-1",
+                )
+                self.payment_accounts_service.refund.reset_mock()
+
+                paid = self._deliver(
+                    row, date_created=self._created(deadline - timedelta(seconds=5))
+                )
+
+                self.assertIsNone(paid)
+                self.payment_accounts_service.refund.assert_called_once()
 
     def test_an_approved_payment_without_a_date_keeps_the_old_rule(self):
         """No date_created to read: the deadline at the moment of the approval decides"""
@@ -2886,7 +3018,7 @@ class TestRegistrationsService(TestCase):
         self._checkout()
         self._checkout()
         reference = state["row"].payment_reference
-        overdue = state["row"].model_copy(update={"held_until": now() - timedelta(minutes=1)})
+        overdue = state["row"].model_copy(update={"held_until": now() - timedelta(minutes=6)})
         self.repo.list_overdue_checkouts.return_value = [overdue]
         self.mercado_pago_client.search_payments.return_value = [
             self._gateway_payment("pending", overdue.held_until - timedelta(seconds=30))
@@ -3095,7 +3227,7 @@ class TestRegistrationsService(TestCase):
         for silent, level in (
             (timedelta(hours=23, minutes=59), logging.WARNING),
             (timedelta(hours=24, seconds=1), logging.ERROR),
-            (timedelta(minutes=3), logging.WARNING),
+            (timedelta(minutes=6), logging.WARNING),
         ):
             with self.subTest(silent=silent):
                 self._overdue_checkout(held_until=now() - silent)

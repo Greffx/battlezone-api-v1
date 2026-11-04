@@ -61,8 +61,14 @@ class CardsRepository:
 
                 return Card.model_validate(row) if row else None
         except Exception as exc:
+            # A failed read must not abort the connection for the cards that follow.
+            self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while reading card: {exc}") from exc
+
+    def release(self) -> None:
+        """End the open transaction, so a read does not hold its locks while the caller waits"""
+        self._conn.rollback()
 
     def get_many(self, game: CardGame, api_ids: list[str]) -> dict[str, Card]:
         """The stored cards of a game by their ids on the API, the Portuguese

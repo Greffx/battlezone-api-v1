@@ -15,8 +15,22 @@ from api.schemas.registration_response_schemas import (
     TournamentRegistrationResponse,
 )
 from application.domain.models.player_registration import PlayerRegistration
-from application.domain.models.registration import BatchCheckIn, Registration
+from application.domain.models.registration import DEADLINE_STATUSES, BatchCheckIn, Registration
 from application.domain.models.service_fee import service_fee, total_due
+
+
+def _deadline(registration: Registration):
+    """The deadline the client sees: only a held or awaiting-payment registration has one.
+
+    A cancelled registration the job let go keeps its `held_until` to be revived by a late
+    payment, but for the screens it is cancelled with no deadline, as it always was.
+
+    Args:
+        registration (Registration): domain registration
+    Returns:
+        Optional[datetime]: `held_until` while it is a deadline, None otherwise
+    """
+    return registration.held_until if registration.status in DEADLINE_STATUSES else None
 
 
 def to_response(registration: Registration) -> RegistrationResponse:
@@ -33,7 +47,7 @@ def to_response(registration: Registration) -> RegistrationResponse:
         player_id=registration.player.id,
         status=registration.status.value,
         registered_at=registration.registered_at,
-        held_until=registration.held_until,
+        held_until=_deadline(registration),
         waitlist_position=registration.waitlist_position,
     )
 
@@ -61,7 +75,7 @@ def to_tournament_response(registration: Registration) -> TournamentRegistration
         status=registration.status.value,
         placement=registration.placement,
         registered_at=registration.registered_at,
-        held_until=registration.held_until,
+        held_until=_deadline(registration),
     )
 
 
@@ -107,7 +121,7 @@ def to_player_registration_response(
         player_id=registration.player.id,
         status=registration.status.value,
         registered_at=registration.registered_at,
-        held_until=registration.held_until,
+        held_until=_deadline(registration),
         placement=registration.placement,
         # What this tournament paid, read off the registration row. The
         # balance the player carries around is a different number and is not

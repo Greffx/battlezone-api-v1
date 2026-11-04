@@ -27,6 +27,9 @@ from application.services.notifications_service import NotificationsService
 from application.services.registrations_service import RegistrationsService
 from application.services.tournaments_service import TournamentsService
 from infrastructure.clients.resend_client import ResendClient
+from infrastructure.repositories.company_payment_accounts_repository import (
+    CompanyPaymentAccountsRepository,
+)
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from jobs import advance_waitlists
@@ -242,12 +245,17 @@ class TestWaitlistFifoE2E(E2ETestCase):
             {"tournament": self.tournament_id, "player": self.people[name]["player_id"]},
         )
 
-    def _expire_the_offer(self, name: str) -> None:
-        """Move the deadline of an offer to the past."""
+    def _expire_the_offer(self, name: str, *, seconds: int = 360) -> None:
+        """Move the deadline of an offer to the past: six minutes, which is beyond the grace
+        the job gives a checkout (five), unless the test says otherwise."""
         _execute(
-            "UPDATE registration SET held_until = LOCALTIMESTAMP - INTERVAL '1 minute' "
+            "UPDATE registration SET held_until = LOCALTIMESTAMP - %(late)s * INTERVAL '1 second' "
             "WHERE tournament_id = %(tournament)s AND player_id = %(player)s",
-            {"tournament": self.tournament_id, "player": self.people[name]["player_id"]},
+            {
+                "tournament": self.tournament_id,
+                "player": self.people[name]["player_id"],
+                "late": seconds,
+            },
         )
 
     def _cancel_own(self, name: str):
@@ -670,7 +678,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
 
     # -- payments in review hold the seat -------------------------------------
 
-    def _checkout_and_overdue(self, name: str = "q1") -> tuple:
+    def _checkout_and_overdue(self, name: str = "q1", *, seconds: int = 360) -> tuple:
         """The first of the queue is offered the seat, opens the checkout, lets the deadline pass.
 
         Returns:
@@ -683,7 +691,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
         )
         self.assertEqual(opened.status_code, 200, opened.text)
         reference = self.gateway.preferences[-1]["external_reference"]
-        self._expire_the_offer(name)
+        self._expire_the_offer(name, seconds=seconds)
         [row] = _execute(
             "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
             {"t": self.tournament_id, "p": self.people[name]["player_id"]},
@@ -1140,7 +1148,11 @@ class TestWaitlistFifoE2E(E2ETestCase):
             second, "q3", "waitlisted", registered_at=past - timedelta(days=1)
         )
         self._insert_registration(
-            third, "q2", "awaiting_payment", held_until=past, reference="bp64e3-abandoned"
+            third,
+            "q2",
+            "awaiting_payment",
+            held_until=past - timedelta(minutes=4),
+            reference="bp64e3-abandoned",
         )
         self.gateway.searches = 0
 
@@ -1167,7 +1179,8 @@ class TestWaitlistFifoE2E(E2ETestCase):
             "SELECT held_until FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
             {"t": second, "p": self.people["q1"]["player_id"]},
         )
-        self.assertIsNone(lost["held_until"])
+        # The job keeps the deadline it cancelled for (a late payment revives with it).
+        self.assertIsNotNone(lost["held_until"])
         self.assertEqual(self.gateway.searches, 1)
         self.lost_email.assert_called_once()
         self.assertEqual(
@@ -1244,7 +1257,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
 
         self.assertEqual((done.abandoned, done.expired, done.offered), (1, 0, 0))
         self.assertEqual(self._status("q1"), "cancelled")
-        self.assertIsNone(self._row("q1")["held_until"])
+        self.assertIsNotNone(self._row("q1")["held_until"])
         self.assertEqual(self._status("q2"), "awaiting_payment")
         self.assertIsNotNone(self._row("q2")["held_until"])
         self.assertEqual(
@@ -1395,6 +1408,269 @@ class TestWaitlistFifoE2E(E2ETestCase):
                 ),
                 2,
             )
+
+    # -- payment at the last second: the grace of the job and the revival ------------------
+
+    def _direct_checkout(self, name: str = "q1") -> str:
+        """A paid tournament with one seat left, taken by this player, who opens the checkout.
+
+        Returns:
+            str: the reference of the checkout
+        """
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._seat_players(MAX_PLAYERS - 1)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        headers = self.people[name]["headers"]
+        signed = self.client.post(url, headers=headers)
+        self.assertEqual(signed.json()["status"], "awaiting_payment")
+        self.assertEqual(self.client.post(url + "/me/checkout", headers=headers).status_code, 200)
+
+        return self.gateway.preferences[-1]["external_reference"]
+
+    def _confirmed(self) -> int:
+        """How many registrations of the tournament are confirmed."""
+        [total] = _execute(
+            "SELECT COUNT(*) AS n FROM registration WHERE tournament_id = %(t)s "
+            "AND status = 'confirmed'",
+            {"t": self.tournament_id},
+        )
+
+        return total["n"]
+
+    def _refund_status(self, name: str):
+        """The refund stored on the registration of a player."""
+        [row] = _execute(
+            "SELECT refund_status FROM registration WHERE tournament_id = %(t)s "
+            "AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people[name]["player_id"]},
+        )
+
+        return row["refund_status"]
+
+    def _notify_late_payment(self, created: datetime):
+        """The webhook of the last checkout, paid at this moment of the gateway."""
+        return notify_payment(
+            self.client,
+            company_id=self.company_id,
+            payment_id=self.gateway.pay_last_checkout(created=created),
+        )
+
+    def test_a_payment_made_5_seconds_before_the_deadline_survives_a_job_3_seconds_after(self):
+        """The hacker's case: the gateway does not show the payment to the search yet when the
+        job passes. The grace leaves the registration alone, the job does not even ask, and
+        the webhook confirms it with no refund"""
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=3)
+        deadline = self._row("q1")["held_until"]
+        self.gateway.searches = 0
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self.gateway.searches, 0)
+        notified = self._notify_late_payment(deadline - timedelta(seconds=5))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self._confirmed(), MAX_PLAYERS)
+
+    def test_the_grace_also_holds_the_offer_from_the_next_one_in_the_queue(self):
+        """An offer with a checkout, three seconds late: the seat is not offered on, nobody is
+        told they lost the turn, and the late approval confirms the player"""
+        self._full_queue()
+        _, deadline = self._checkout_and_overdue(seconds=3)
+        self.offer_email.reset_mock()
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "held")
+        self.assertEqual(self._status("q2"), "waitlisted")
+        self.offer_email.assert_not_called()
+        self.lost_email.assert_not_called()
+        notified = self._notify_late_payment(deadline - timedelta(seconds=5))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self._status("q2"), "waitlisted")
+
+    def test_the_job_past_the_grace_cancels_and_a_free_seat_lets_the_late_payment_revive_it(self):
+        """Six minutes late and the search still shows nothing: cancelled, with the deadline kept
+        (the API does not publish it). The webhook then revives and confirms it, no refund"""
+        self._direct_checkout()
+        self._expire_the_offer("q1")
+        deadline = self._row("q1")["held_until"]
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._row("q1")["held_until"], deadline)
+        mine = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me",
+            headers=self.people["q1"]["headers"],
+        )
+        self.assertEqual(mine.json()["status"], "cancelled")
+        self.assertIsNone(mine.json()["heldUntil"])
+        notified = self._notify_late_payment(deadline - timedelta(seconds=5))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertIsNone(self._row("q1")["held_until"])
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self._confirmed(), MAX_PLAYERS)
+
+    def test_a_late_payment_finds_the_seat_taken_by_the_next_one_and_is_refunded(self):
+        """The job cancelled the offer past the grace and the next one paid for the seat: the
+        late payment of the first goes back, an ERROR is logged, the tournament is not over"""
+        self._full_queue()
+        _, deadline = self._checkout_and_overdue()
+        first_payment = self.gateway.pay_last_checkout(created=deadline - timedelta(seconds=5))
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._status("q2"), "held")
+        paid = self.pay(headers=self.people["q2"]["headers"])
+        self.assertEqual(paid.json()["status"], "confirmed")
+        self.assertEqual(self.gateway.refunds, [])
+
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            notified = notify_payment(
+                self.client, company_id=self.company_id, payment_id=first_payment
+            )
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(len(self.gateway.refunds), 1)
+        self.assertEqual(self._refund_status("q1"), "refunded")
+        self.assertEqual(self._confirmed(), MAX_PLAYERS)
+
+    def test_a_payment_made_after_the_deadline_is_not_revived_even_when_the_job_cancelled(self):
+        """Created a second after the deadline: refunded, as before"""
+        self._direct_checkout()
+        self._expire_the_offer("q1")
+        deadline = self._row("q1")["held_until"]
+        self.assertEqual(self._job(), 0)
+
+        notified = self._notify_late_payment(deadline + timedelta(seconds=1))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(len(self.gateway.refunds), 1)
+
+    def test_declining_or_giving_the_seat_back_is_not_revived_by_a_payment_made_before(self):
+        """Neither leaves the deadline on the row, so the payment of a checkout the player
+        walked away from is refunded"""
+        for leave in ("decline", "delete"):
+            with self.subTest(leave=leave):
+                self._full_queue()
+                self._cancel_own("s1")
+                url = f"/tournaments/{self.tournament_id}/registrations/me"
+                headers = self.people["q1"]["headers"]
+                opened = self.client.post(url + "/checkout", headers=headers)
+                self.assertEqual(opened.status_code, 200)
+                payment = self.gateway.pay_last_checkout(
+                    created=self._row("q1")["held_until"] - timedelta(minutes=15)
+                )
+
+                if leave == "decline":
+                    left = self.client.post(url + "/decline", headers=headers)
+                else:
+                    left = self._cancel_own("q1")
+
+                self.assertEqual(left.status_code, 204, left.text)
+                self.assertEqual(self._status("q1"), "cancelled")
+                self.assertIsNone(self._row("q1")["held_until"])
+                self.gateway.refunds.clear()
+                notified = notify_payment(
+                    self.client, company_id=self.company_id, payment_id=payment
+                )
+
+                self.assertEqual(notified.status_code, 200, notified.text)
+                self.assertEqual(self._status("q1"), "cancelled")
+                self.assertEqual(len(self.gateway.refunds), 1)
+                purge_tournament(self.tournament_id)
+                self.tournament_id = None
+
+    def test_the_grace_is_only_for_a_checkout_and_the_statements_of_the_job_agree(self):
+        """Three minutes past the deadline: the registration with a checkout stays (and the
+        job does not ask the gateway), the offer with one stays, the payment due with none is
+        let go; a tournament with only a checkout in its grace is not walked, and is at six"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        elsewhere = self._another_tournament()
+        late = datetime_utils.now() - timedelta(minutes=3)
+        self._insert_registration(
+            self.tournament_id, "q1", "awaiting_payment", held_until=late, reference="bp64e6-a"
+        )
+        self._insert_registration(self.tournament_id, "q2", "awaiting_payment", held_until=late)
+        self._insert_registration(
+            self.tournament_id, "q3", "held", held_until=late, reference="bp64e6-b"
+        )
+        self._insert_registration(
+            elsewhere, "q1", "awaiting_payment", held_until=late, reference="bp64e6-c"
+        )
+        listed = self._tournaments_of_the_job()
+        self.assertIn(self.tournament_id, listed)
+        self.assertNotIn(elsewhere, listed)
+        self.gateway.searches = 0
+
+        self.assertEqual(self._job(), 0)
+
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self._status("q2"), "cancelled")
+        self.assertEqual(self._status("q3"), "held")
+        self.assertEqual(self._status_in(elsewhere, "q1"), "awaiting_payment")
+        self.assertEqual(self.gateway.searches, 0)
+        _execute(
+            "UPDATE registration SET held_until = LOCALTIMESTAMP - INTERVAL '6 minutes' "
+            "WHERE tournament_id = %(t)s",
+            {"t": elsewhere},
+        )
+
+        self.assertIn(elsewhere, self._tournaments_of_the_job())
+
+    def test_cancelling_a_paid_tournament_marks_the_refund_that_failed_and_refunds_the_rest(self):
+        """The read of the account fails once, with a real database error, in the middle of the
+        refunds of three paid seats. The failure does not abort the transaction of the next
+        write: the first is marked failed, the other two are refunded and marked"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+
+        for name in ("q1", "q2", "q3"):
+            headers = self.people[name]["headers"]
+            self.assertEqual(self.client.post(url, headers=headers).status_code, 201)
+            self.assertEqual(self.pay(headers=headers).json()["status"], "confirmed")
+
+        real = CompanyPaymentAccountsRepository.get_by_company_id
+        asked = []
+
+        def fail_the_first_read(repository, company_id):
+            asked.append(company_id)
+
+            if len(asked) > 1:
+                return real(repository, company_id)
+
+            with patch(
+                "infrastructure.repositories.company_payment_accounts_repository."
+                "GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID",
+                "SELECT 1 / 0",
+            ):
+                return real(repository, company_id)
+
+        with patch.object(
+            CompanyPaymentAccountsRepository, "get_by_company_id", fail_the_first_read
+        ):
+            cancelled = self.client.delete(
+                f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+            )
+
+        self.assertEqual(cancelled.status_code, 204, cancelled.text)
+        self.assertEqual(
+            [self._refund_status(name) for name in ("q1", "q2", "q3")],
+            ["failed", "refunded", "refunded"],
+        )
+        self.assertEqual(len(self.gateway.refunds), 2)
 
     # -- the Pix lives at least 30 minutes ---------------------------------------
 

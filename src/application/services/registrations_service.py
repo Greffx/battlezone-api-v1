@@ -26,6 +26,7 @@ from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
     PAYMENT_DURATION,
+    PAYMENT_GRACE,
     BatchCheckIn,
     Registration,
 )
@@ -820,6 +821,7 @@ class RegistrationsService:
         # A seat kept for a late payment was counted as taken by every sign-up, so
         # this never fails unless something let the tournament go over: the money
         # goes back rather than confirm one player more than the tournament holds.
+        # It does fail for a revived registration whose seat was given to somebody else.
         taken = self._repo.count_seats_taken_by_others(
             tournament_id=tournament.id, registration_id=registration.id, now=now()
         )
@@ -873,7 +875,8 @@ class RegistrationsService:
                 or its deadline passed: an offer or a payment due is
                 cancelled, unless a checkout is open and the gateway was not found
                 with no live payment before the lock (the answer then says it is
-                under review, reason `payment_under_review`)
+                under review, reason `payment_under_review`). A registration the job
+                cancelled for its deadline passes when `paid_at` is inside it (revived).
         """
         # Read only now: while the lock is held nothing starts or cancels it.
         tournament = self._tournaments_service.require_tournament(
@@ -886,6 +889,23 @@ class RegistrationsService:
         # the answer names the start instead of the status it left behind.
         if refusal and registration.status == RegistrationStatus.CANCELLED:
             raise ConflictException(refusal)
+
+        # The job cancelled it for the deadline, but the payment was made inside it: the
+        # gateway had not shown the payment to the search yet. The caller checks the seat.
+        if (
+            registration.lost_to_deadline()
+            and paid_at is not None
+            and paid_at <= registration.held_until
+        ):
+            logger.info(
+                "Registration %s was cancelled for its deadline %s, and payment created at %s "
+                "was made inside it: reviving it.",
+                registration.id,
+                registration.held_until,
+                paid_at,
+            )
+
+            return tournament
 
         if registration.status not in DEADLINE_STATUSES:
             raise ConflictException(
@@ -1982,6 +2002,9 @@ class RegistrationsService:
     def _ids_kept_by_a_payment(self, tournament_id: int, *, ask_gateway: bool) -> list[int]:
         """The overdue checkouts of a paid tournament that keep their seat for now.
 
+        Every one still inside `PAYMENT_GRACE` of its deadline is kept, whatever the gateway
+        would say; the others are kept when it finds a live payment.
+
         Asked of the gateway before the lock of the tournament, so no request to
         it ever waits inside a transaction. Without `ask_gateway` every overdue
         checkout is kept, whatever the gateway would say.
@@ -2000,10 +2023,16 @@ class RegistrationsService:
 
         overdue = self._repo.list_overdue_checkouts(tournament_id=tournament_id, now=now())
 
+        reference = now()
+
+        # Inside `PAYMENT_GRACE` the checkout is kept without asking: the gateway may not
+        # have indexed a payment made at the last second yet (the job asks once it is over).
         return [
             registration.id
             for registration in overdue
-            if not ask_gateway or self._payment_alive(registration, tournament)
+            if not ask_gateway
+            or registration.held_until + PAYMENT_GRACE >= reference
+            or self._payment_alive(registration, tournament)
         ]
 
     @staticmethod

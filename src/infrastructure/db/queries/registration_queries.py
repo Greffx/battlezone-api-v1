@@ -494,15 +494,19 @@ SET_WAITLIST_EMAIL_ID = """
 
 # The offers whose time ran out: the player lost the turn and leaves the queue.
 # The ones named in `keep` have a payment created inside the deadline still alive
-# at the gateway, and wait for it to be resolved. Run under LOCK_TOURNAMENT,
-# together with the count of the free seats.
+# at the gateway, and wait for it to be resolved. One with a checkout open (a
+# `payment_reference`) waits `grace` more, for the gateway to index a payment made
+# at the last second; one without it ends at `held_until`. `held_until` is kept on
+# the cancelled row: it is what tells a late payment that the deadline cost the seat
+# (Registration.lost_to_deadline). Run under LOCK_TOURNAMENT, together with the
+# count of the free seats.
 EXPIRE_OFFERS = """
     UPDATE registration
-    SET status = 'cancelled',
-        held_until = NULL
+    SET status = 'cancelled'
     WHERE tournament_id = %(tournament_id)s
       AND status = 'held'
       AND held_until <= %(now)s
+      AND (payment_reference IS NULL OR held_until + %(grace)s < %(now)s)
       AND NOT (id = ANY(%(keep)s::bigint[]))
     RETURNING id
 """
@@ -531,20 +535,23 @@ OFFER_SEATS_TO_WAITLIST = """
 # gateway (`keep` lists the ones a payment holds) or with no checkout ever opened, the
 # registration leaves for good instead of being asked about again. A row without a
 # reference is the player who never clicked "Pagar": nothing to ask, nothing to wait
-# for. Run under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
+# for. The same `grace` for a checkout and the same kept `held_until` as EXPIRE_OFFERS.
+# Run under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
 EXPIRE_ABANDONED_CHECKOUTS = """
     UPDATE registration
-    SET status = 'cancelled',
-        held_until = NULL
+    SET status = 'cancelled'
     WHERE tournament_id = %(tournament_id)s
       AND status = 'awaiting_payment'
       AND held_until <= %(now)s
+      AND (payment_reference IS NULL OR held_until + %(grace)s < %(now)s)
       AND NOT (id = ANY(%(keep)s::bigint[]))
 """
 
 # What the job walks through: the tournaments with somebody queued or holding an
 # offer, or with a payment due past its deadline that the job has to resolve (with or
-# without a checkout). Only open ones: a started or cancelled tournament offers nothing.
+# without a checkout; one with a checkout is only listed once `grace` has passed, since
+# until then the job leaves it alone). Only open ones: a started or cancelled tournament
+# offers nothing.
 LIST_TOURNAMENTS_WITH_WAITLIST = """
     SELECT t.id
     FROM tournament t
@@ -558,6 +565,7 @@ LIST_TOURNAMENTS_WITH_WAITLIST = """
               OR (
                 r.status = 'awaiting_payment'
                 AND r.held_until <= %(now)s
+                AND (r.payment_reference IS NULL OR r.held_until + %(grace)s < %(now)s)
               )
             )
       )
@@ -572,6 +580,8 @@ RELEASE_WAITLIST_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"
 # The checkouts whose deadline passed and that nobody resolved: before they are
 # let go, the gateway is asked whether a payment created inside the deadline is
 # still alive for each of them. Only `held` and `awaiting_payment` have a deadline.
+# No grace here on purpose: the ones still inside it are listed too, so the job keeps
+# them without asking, and they keep counting as taken (see COUNT_OVERDUE_CHECKOUTS).
 LIST_OVERDUE_CHECKOUTS = REGISTRATION_WITH_PLAYER + """
     WHERE r.tournament_id = %(tournament_id)s
       AND r.status IN ('held', 'awaiting_payment')

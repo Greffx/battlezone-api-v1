@@ -139,3 +139,12 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
 
         with self.assertRaises(RepositoryException):
             self.sut.get_by_company_id(company_id=10)
+
+        # A read that fails must not leave the shared transaction aborted for the next write.
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_release_ends_the_transaction(self, _key):
+        """A failed refund hands the connection back clean"""
+        self.sut.release()
+
+        self._conn_mock.rollback.assert_called_once()

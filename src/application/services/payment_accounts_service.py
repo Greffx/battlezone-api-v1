@@ -255,6 +255,9 @@ class PaymentAccountsService:
                 detail = f"{detail} - gateway answered: {exc.response.text[:500]}"
             logger.error("Refund of payment %s of company %s failed: %s",
                          payment_id, company_id, detail)
+            # A failed read of the account leaves the shared transaction aborted, and the
+            # caller writes the refund mark right after this.
+            self._repo.release()
             return False
 
         logger.info("Payment %s of company %s refunded.", payment_id, company_id)

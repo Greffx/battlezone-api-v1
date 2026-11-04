@@ -20,6 +20,12 @@ OFFER_DURATION = timedelta(minutes=30)
 # the waitlist, so it does not follow OFFER_DURATION.
 PAYMENT_DURATION = timedelta(minutes=20)
 
+# How long the job waits, after the deadline of a registration with a checkout open, before it
+# cancels it. The gateway indexes a payment a little after it is made, so a payment created at
+# the last second is not found by the first search that follows the deadline. Only a
+# registration with a `payment_reference` has this slack; one without it ends at `held_until`.
+PAYMENT_GRACE = timedelta(minutes=5)
+
 # How long before the start a decklist is due. Until then a registration that
 # still owes one keeps its seat; after it, the seat counts as free.
 DECKLIST_LEAD = timedelta(minutes=10)
@@ -105,6 +111,18 @@ class Registration(BaseModel):
             return starts_at - DECKLIST_LEAD > reference
 
         return self.is_active() or self.has_valid_hold(reference)
+
+    def lost_to_deadline(self) -> bool:
+        """Whether the job cancelled this registration because its deadline passed.
+
+        Only that cancellation keeps `held_until` (a refusal, the player leaving, the
+        organizer's removal and the start or cancellation of the tournament all clear it), so
+        the deadline that was missed is still there to compare a late payment against.
+
+        Returns:
+            bool: True for a cancelled registration that still carries its deadline
+        """
+        return self.status == RegistrationStatus.CANCELLED and self.held_until is not None
 
     def is_active(self) -> bool:
         """Whether the player is really in the tournament, and not waiting or out.

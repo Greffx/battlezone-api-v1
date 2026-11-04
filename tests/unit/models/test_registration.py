@@ -146,3 +146,23 @@ class TestRegistration(TestCase):
             ).waitlist_position,
             3,
         )
+
+
+class TestLostToDeadline(TestCase):
+    """What tells a cancellation by the deadline from the others"""
+
+    def test_only_a_cancelled_registration_that_kept_its_deadline_lost_to_it(self):
+        """cancelled with a deadline: yes; cancelled without one, or still alive: no"""
+        deadline = now()
+
+        for status, held_until, expected in (
+            (RegistrationStatus.CANCELLED, deadline, True),
+            (RegistrationStatus.CANCELLED, None, False),
+            (RegistrationStatus.HELD, deadline, False),
+            (RegistrationStatus.AWAITING_PAYMENT, deadline, False),
+            (RegistrationStatus.CONFIRMED, None, False),
+        ):
+            with self.subTest(status=status, held_until=held_until):
+                registration = _registration(status=status, held_until=held_until)
+
+                self.assertEqual(registration.lost_to_deadline(), expected)

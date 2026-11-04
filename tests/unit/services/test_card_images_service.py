@@ -23,7 +23,7 @@ from application.services.card_images_service import (
     local_url,
 )
 from infrastructure.clients.card_image_client import CardImageClient, CardImageRefused
-from utils.exceptions.common_exceptions import NotFoundException
+from utils.exceptions.common_exceptions import NotFoundException, RepositoryException
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
@@ -134,6 +134,33 @@ class TestCardImagesService(TestCase):
             API_URL, host="images.ygoprodeck.com"
         )
         self.assertEqual((self.cards / "yugioh" / "46986414.jpg").read_bytes(), JPEG)
+
+    def test_a_card_that_fails_to_read_does_not_stop_the_next_ones(self):
+        """A read error is logged and the loop goes on to the following card"""
+        self.cards_repo.get.side_effect = [RepositoryException("boom"), _card("2")]
+
+        with self.assertLogs("application.services.card_images_service", "WARNING"):
+            self.sut.download_missing(CardGame.YUGIOH, ["1", "2"])
+
+        self.assertEqual(self.cards_repo.get.call_count, 2)
+        self.image_client.download.assert_called_once()
+
+    def test_the_read_ends_before_the_download_starts(self):
+        """The transaction of the read is over when the slow download begins, failing or not"""
+        order = []
+        self.cards_repo.get.side_effect = lambda *_: order.append("get") or _card()
+        self.cards_repo.release.side_effect = lambda: order.append("release")
+        self.image_client.download.side_effect = lambda *_, **__: order.append("download") or JPEG
+
+        self.sut.download_missing(CardGame.YUGIOH, ["46986414"])
+
+        self.assertEqual(order, ["get", "release", "download"])
+
+        order.clear()
+        self.cards_repo.get.side_effect = RepositoryException("boom")
+        self.sut.download_missing(CardGame.YUGIOH, ["7"])
+
+        self.cards_repo.release.assert_called()
 
     def test_download_names_the_file_by_the_bytes(self):
         """A PNG labelled as a .jpg is stored as .png"""
