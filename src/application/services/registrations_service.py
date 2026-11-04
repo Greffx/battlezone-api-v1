@@ -864,8 +864,12 @@ class RegistrationsService:
             )
 
             # A second delivery of the same notification finds the row already refunded
-            # and changes nothing, so the player is told once.
-            if changed and refunded and reason and tournament:
+            # and changes nothing, so the player is told once. A row that keeps another
+            # payment (a duplicate, a wrong amount, a stale payment after a cancellation)
+            # never changes, and its first delivery is the only one that tells.
+            other_payment = registration.payment_id and registration.payment_id != payment_id
+
+            if (changed or other_payment) and refunded and reason and tournament:
                 self._refund_notices.tell(
                     registration=registration, tournament=tournament, reason=reason
                 )
@@ -1093,6 +1097,7 @@ class RegistrationsService:
             elif (
                 paid_at is None
                 and registration.payment_reference
+                and registration.held_until is not None
                 and registration.held_until + PAYMENT_GRACE >= reference
             ):
                 # The click of the player, or a payment with no date: inside the grace the

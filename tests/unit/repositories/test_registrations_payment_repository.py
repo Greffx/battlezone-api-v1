@@ -278,6 +278,19 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
 
                 self.assertEqual(len(self._executed(query)), 1)
 
+    def test_an_empty_list_leaves_nothing_out(self):
+        """No row, no `matching` to read: nothing was left out, so the job is not 'partial'"""
+        self._cursor_mock.fetchall.return_value = []
+
+        for which in PaymentCheckList:
+            with self.subTest(which=which):
+                checks, left_out = self.sut.list_payment_checks(
+                    which=which, since=datetime(2099, 8, 1), limit=5
+                )
+
+                self.assertEqual(checks, [])
+                self.assertEqual(left_out, 0)
+
     def test_the_limit_counts_what_it_left_out(self):
         """`matching` is the size of the list before the limit"""
         base = {

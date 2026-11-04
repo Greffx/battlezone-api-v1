@@ -2029,6 +2029,61 @@ class TestRegistrationsService(TestCase):
                 self.assertEqual(self.notifications_service.notify.call_count, told)
                 self.assertEqual(self.resend_client.send_payment_refunded_email.call_count, told)
 
+    def test_a_refund_that_changed_nothing_is_told_once_when_the_row_keeps_another_payment(self):
+        """A duplicate, a wrong amount and a stale payment after a cancellation find a row that
+        keeps the other payment: it never changes, and the player is still told"""
+        self.repo.set_refund.return_value = False
+        cases = {
+            "duplicate_payment": (
+                _registration(status=RegistrationStatus.CONFIRMED, payment_id="999"),
+                {},
+            ),
+            "wrong_amount": (
+                _registration(status=RegistrationStatus.CONFIRMED, payment_id="999"),
+                {"transaction_amount": 1.0},
+            ),
+            "registration_closed": (
+                _registration(
+                    status=RegistrationStatus.CANCELLED,
+                    payment_id="999",
+                    payment_reference="ref-1",
+                ),
+                {},
+            ),
+        }
+
+        for reason, (registration, payment) in cases.items():
+            with self.subTest(reason=reason):
+                self.repo.set_refund.reset_mock()
+
+                self._refunded(registration, **payment)
+
+                self.assertEqual(self.repo.set_refund.call_args.kwargs["refund_reason"], reason)
+                self.assertEqual(self.notifications_service.notify.call_count, 1)
+                self.assertEqual(self.resend_client.send_payment_refunded_email.call_count, 1)
+
+    def test_a_refund_that_changed_nothing_is_not_told_when_the_row_keeps_this_payment(self):
+        """The row already holds this very payment as refunded, or holds none: nobody is told"""
+        self.payment_accounts_service.refund.return_value = True
+        self.repo.set_refund.return_value = False
+        tournament = _tournament()
+
+        for stored in (PAYMENT_ID, None):
+            with self.subTest(stored=stored):
+                self.notifications_service.reset_mock()
+                self.resend_client.reset_mock()
+
+                self.sut._refund_payment(
+                    company_id=10,
+                    payment_id=PAYMENT_ID,
+                    registration=_registration(payment_id=stored),
+                    tournament=tournament,
+                    reason=RefundReason.DUPLICATE_PAYMENT,
+                )
+
+                self.notifications_service.notify.assert_not_called()
+                self.resend_client.send_payment_refunded_email.assert_not_called()
+
     def test_a_refund_that_failed_is_not_told_as_returned(self):
         """The gateway refused: the registration is marked for a person, the player hears nothing"""
         self.payment_accounts_service.refund.return_value = False
@@ -3618,6 +3673,147 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(
             self.repo.set_refund.call_args.kwargs["refund_reason"], RefundReason.LATE_PAYMENT.value
         )
+
+    # -- Emenda 9: no 500 with no deadline, the click far past the grace, the late payment ---------
+
+    def test_a_checkout_with_no_deadline_stored_is_a_409_and_not_a_500(self):
+        """An old or manual row with a reference and no `held_until` has no grace to add to"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=None, payment_reference="ref-1"
+                )
+
+                with self.assertRaises(ConflictException):
+                    self._checkout()
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+                self.mercado_pago_client.create_registration_preference.assert_not_called()
+
+    def test_a_payment_without_a_date_for_a_row_with_no_deadline_is_refunded_and_not_a_500(self):
+        """The same row reached by the webhook: the money goes back, nothing is raised"""
+        self.payment_accounts_service.refund.return_value = True
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT, held_until=None, payment_reference="ref-1"
+        )
+
+        self.assertIsNone(self._deliver(registration))
+
+        self.payment_accounts_service.refund.assert_called_once()
+        self.repo.mark_paid.assert_not_called()
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+
+    def test_a_click_past_the_grace_with_a_live_payment_is_under_review_and_cancels_nothing(self):
+        """400 s after the deadline, 100 s past the grace, a Pix created inside the deadline is
+        still alive at the gateway: the seat stays and the answer says it is under review"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                held_until = now() - timedelta(seconds=400)
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status, held_until=held_until, payment_reference="ref-77"
+                )
+                self.mercado_pago_client.search_payments.return_value = [
+                    self._gateway_payment("pending", held_until - timedelta(seconds=10))
+                ]
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self._checkout()
+
+                self.assertEqual(refusal.exception.reason, "payment_under_review")
+                self.assertEqual(
+                    refusal.exception.error_message,
+                    "Seu pagamento ainda está sendo confirmado; a vaga fica reservada até ele "
+                    "ser resolvido.",
+                )
+                self.repo.update_status.assert_not_called()
+
+    def test_a_click_past_the_grace_with_no_live_payment_cancels(self):
+        """The same click when the gateway shows nothing alive: the deadline wins"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.mercado_pago_client.search_payments.return_value = []
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=status,
+                    held_until=now() - timedelta(seconds=400),
+                    payment_reference="ref-77",
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self._checkout()
+
+                self.assertIsNone(refusal.exception.reason)
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
+    def test_only_a_payable_checkout_the_gateway_did_not_declare_dead_is_under_review(self):
+        """The branch of the 409 asks for a fee, a reference, and a reference that is not the
+        dead one: without any of them the registration is cancelled"""
+        past = now() - timedelta(seconds=400)
+        cases = {
+            "free": (_tournament(entry_fee=0), "ref-1", None),
+            "no_reference": (_tournament(), None, "ref-1"),
+            "dead_reference": (_tournament(), "ref-1", "ref-1"),
+        }
+
+        for name, (tournament, reference, dead_reference) in cases.items():
+            with self.subTest(case=name):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.require_tournament.return_value = tournament
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut._require_payable(
+                        _registration(
+                            status=RegistrationStatus.AWAITING_PAYMENT,
+                            held_until=past,
+                            payment_reference=reference,
+                        ),
+                        dead_reference=dead_reference,
+                    )
+
+                self.assertIsNone(refusal.exception.reason)
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
+    def test_a_payment_created_after_the_deadline_inside_the_grace_cancels_and_is_refunded(self):
+        """Created 30 s late and notified a minute past the deadline: the grace is for a click,
+        or a payment with no date. This one has a date and it is late, so the seat goes"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.repo.set_refund.reset_mock()
+                self.repo.set_refund.return_value = True
+                self.payment_accounts_service.refund.reset_mock()
+                held_until = now() - timedelta(seconds=60)
+                registration = _registration(
+                    status=status, held_until=held_until, payment_reference="ref-1"
+                )
+
+                self._refunded(
+                    registration, date_created=self._created(held_until + timedelta(seconds=30))
+                )
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+                self.assertEqual(
+                    self.repo.set_refund.call_args.kwargs["refund_reason"], "late_payment"
+                )
+                self.assertEqual(self.payment_accounts_service.refund.call_count, 1)
+                self.assertEqual(self.notifications_service.notify.call_count, 1)
+                self.repo.mark_paid.assert_not_called()
 
     # -- what the gateway answers that is not an answer ----------------------
 

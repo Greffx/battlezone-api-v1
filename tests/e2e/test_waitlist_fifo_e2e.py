@@ -2058,6 +2058,200 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.assertEqual(len(self._refund_notices()), 1)
         mail.assert_called_once()
 
+    # -- Emenda 9: the notice of a refund that changes no row, the click far past the grace ------
+
+    def _paid_and_confirmed(self) -> str:
+        """q1 signs up for a paid tournament and pays: confirmed, holding payment A.
+
+        Returns:
+            str: the payment id of the payment that confirmed it
+        """
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        headers = self.people["q1"]["headers"]
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        self.assertEqual(self.client.post(url, headers=headers).status_code, 201)
+        self.assertEqual(self.pay(headers=headers).json()["status"], "confirmed")
+        [row] = _execute(
+            "SELECT payment_id FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+
+        return row["payment_id"]
+
+    def _stored_payment(self) -> dict:
+        """What the registration of q1 keeps of its payment."""
+        [row] = _execute(
+            "SELECT payment_id, refund_status, refund_reason FROM registration "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+
+        return row
+
+    def _assert_told_once(self, payment_id: str, text: str, mail: MagicMock) -> None:
+        """The payment went back once and q1 got one notice in the bell and one email."""
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [payment_id])
+        [notice] = self._refund_notices()
+        self.assertIn(text, notice["body"])
+        mail.assert_called_once()
+        self.assertEqual(mail.call_args.kwargs["reason_text"], text)
+
+    def test_a_duplicate_payment_is_refunded_and_told_once_though_the_row_does_not_change(self):
+        """The seat is paid by A. B arrives for the same checkout: the row keeps A, B goes back
+        and the player hears of it once, however many times the gateway repeats the notice"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self.gateway.reject_repeated_refunds = True
+        first = self._paid_and_confirmed()
+        second = self.gateway.pay_last_checkout()
+
+        for _ in range(2):
+            notified = notify_payment(self.client, company_id=self.company_id, payment_id=second)
+            self.assertEqual(notified.status_code, 200, notified.text)
+
+        self._assert_told_once(
+            second, "Este pagamento era repetido: a sua inscrição já estava paga.", mail
+        )
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertEqual(self._stored_payment()["payment_id"], first)
+        self.assertIsNone(self._stored_payment()["refund_status"])
+
+    def test_a_payment_of_the_wrong_amount_is_refunded_and_told_once_though_the_row_keeps_another(
+        self,
+    ):
+        """B pays R$ 5,00 for a seat A already paid in full"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        first = self._paid_and_confirmed()
+        second = self.gateway.pay_last_checkout()
+        self.gateway.overrides[second] = {"transaction_amount": 5.0}
+
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=second)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self._assert_told_once(second, "O valor pago não era o valor da inscrição.", mail)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertEqual(self._stored_payment()["payment_id"], first)
+
+    def test_an_old_payment_after_the_player_cancelled_the_paid_seat_is_refunded_and_told_once(
+        self,
+    ):
+        """The player cancels the seat A paid for; payment B of the same checkout arrives later"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        first = self._paid_and_confirmed()
+        second = self.gateway.pay_last_checkout()
+        self.assertIn(self._cancel_own("q1").status_code, (200, 204))
+
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=second)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self._assert_told_once(second, "A inscrição já não estava aberta para pagamento.", mail)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(self._stored_payment()["payment_id"], first)
+
+    def test_two_notifications_of_one_duplicate_payment_at_the_same_time_tell_once(self):
+        """The row never changes for a duplicate, so only the refund tells the two apart: the
+        gateway refuses the second one, and the player gets one notice and one email"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self.gateway.reject_repeated_refunds = True
+        self._paid_and_confirmed()
+        second = self.gateway.pay_last_checkout()
+        barrier = threading.Barrier(2)
+        failures, answers = [], []
+        workers = [
+            threading.Thread(
+                target=_the_notification,
+                args=(barrier, failures, answers, self.company_id, second),
+            )
+            for _ in range(2)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+
+        self.assertEqual(failures, [])
+        self.assertEqual(answers, [200, 200])
+        self._assert_told_once(
+            second, "Este pagamento era repetido: a sua inscrição já estava paga.", mail
+        )
+
+    def test_a_payment_created_after_the_deadline_notified_inside_the_grace_cancels_and_refunds(
+        self,
+    ):
+        """Created 30 s after the deadline, notified a minute past it: the grace is for a click,
+        so the seat is cancelled, the payment goes back as late and the player is told once"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=60)
+        deadline = self._row("q1")["held_until"]
+
+        notified = self._notify_late_payment(deadline + timedelta(seconds=30))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual(len(self.gateway.refunds), 1)
+        stored = self._stored_payment()
+        self.assertEqual(
+            (stored["refund_status"], stored["refund_reason"]), ("refunded", "late_payment")
+        )
+        self.assertEqual(len(self._refund_notices()), 1)
+        mail.assert_called_once()
+
+    def test_the_click_400_seconds_past_the_deadline_with_a_live_pix_is_under_review(self):
+        """Past the grace, a Pix created inside the deadline is still pending at the gateway:
+        the click is answered 'under review' and the seat stays as it is"""
+        reference = self._direct_checkout()
+        self._expire_the_offer("q1", seconds=400)
+        deadline = self._row("q1")["held_until"]
+        self.gateway.put_payment(reference, "pending", deadline - timedelta(seconds=10))
+
+        clicked = self._click_pay()
+
+        self.assertEqual(clicked.status_code, 409, clicked.text)
+        self.assertEqual(clicked.json()["resultData"]["reason"], "payment_under_review")
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self._row("q1")["held_until"], deadline)
+
+    def test_the_click_400_seconds_past_the_deadline_with_nothing_alive_cancels(self):
+        """The same click when the gateway knows no payment of the checkout"""
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=400)
+
+        clicked = self._click_pay()
+
+        self.assertEqual(clicked.status_code, 409, clicked.text)
+        self.assertNotEqual(clicked.json()["resultData"].get("reason"), "payment_under_review")
+        self.assertEqual(self._status("q1"), "cancelled")
+
+    def test_the_click_on_pay_of_a_row_with_no_deadline_is_a_409_and_not_a_500(self):
+        """An old or manual row: a checkout reference and no `held_until`"""
+        self._direct_checkout()
+        _execute(
+            "UPDATE registration SET held_until = NULL WHERE tournament_id = %(t)s",
+            {"t": self.tournament_id},
+        )
+
+        clicked = self._click_pay()
+
+        self.assertEqual(clicked.status_code, 409, clicked.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+
+    def test_the_webhook_of_a_payment_with_no_date_for_a_row_with_no_deadline_refunds_it(self):
+        """The same row reached by the notification: 200, the money goes back, no 500"""
+        self._mock_mail("send_payment_refunded_email")
+        self._direct_checkout()
+        _execute(
+            "UPDATE registration SET held_until = NULL WHERE tournament_id = %(t)s",
+            {"t": self.tournament_id},
+        )
+        payment_id = self.gateway.pay_last_checkout()
+        self.gateway.overrides[payment_id] = {"date_created": None}
+
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "cancelled")
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [payment_id])
+
     def test_a_refund_the_gateway_refuses_is_stored_as_failed_and_not_announced(self):
         """The webhook path: a failure with nothing refunded before it still writes `failed`"""
         mail = self._mock_mail("send_payment_refunded_email")
