@@ -14,6 +14,7 @@ from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.refund_reason import RefundReason
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
@@ -39,6 +40,7 @@ from application.services.decklist_format_service import DecklistFormatService
 from application.services.notifications_service import NotificationsService
 from application.services.organizers_service import OrganizersService
 from application.services.payment_accounts_service import PaymentAccountsService
+from application.services.refund_notices_service import RefundNoticesService
 from application.services.tournaments_service import TournamentsService
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.clients.resend_client import ResendClient
@@ -51,6 +53,7 @@ from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     ForbiddenException,
     NotFoundException,
+    RepositoryException,
     UnprocessableException,
 )
 
@@ -106,6 +109,24 @@ _PAYMENT_UNDER_REVIEW = (
 # Stable identifier of that refusal: the screen shows its sentence and does not treat
 # the deadline as lost, so it cannot be matching on prose.
 PAYMENT_UNDER_REVIEW_REASON = "payment_under_review"
+_PIX_IN_PROGRESS = (
+    "Você já gerou um PIX para esta inscrição. Pague pelo código que recebeu; ele vale até {until}."
+)
+_PIX_IN_PROGRESS_NO_TIME = (
+    "Você já gerou um PIX para esta inscrição. Pague pelo código que recebeu."
+)
+_CARD_IN_PROGRESS = (
+    "Seu pagamento está em análise no Mercado Pago. Aguarde a confirmação; "
+    "não é preciso pagar de novo."
+)
+# Stable identifier of that refusal: the screen shows the message and keeps the button off.
+PAYMENT_IN_PROGRESS_REASON = "payment_in_progress"
+# A registration that already holds a payment: a second one is a duplicate.
+PAID_STATUSES = (
+    RegistrationStatus.CONFIRMED,
+    RegistrationStatus.CHECKED_IN,
+    RegistrationStatus.REQUIRES_DECKLIST,
+)
 _RULES_NOT_ACCEPTED = "Para entrar na fila de espera, leia e aceite as regras da fila."
 # Stable identifier of that refusal, so the screen opens the rules instead of a toast.
 WAITLIST_RULES_REQUIRED_REASON = "waitlist_rules_required"
@@ -126,6 +147,14 @@ UNPAYABLE_TOURNAMENTS = {
 }
 
 
+class _PaymentRefused(ConflictException):
+    """A payment that cannot pay the seat and is refunded; `refund_reason` says why."""
+
+    def __init__(self, error_message: str, refund_reason: RefundReason):
+        super().__init__(error_message)
+        self.refund_reason = refund_reason
+
+
 def payment_created_at(payment: dict) -> Optional[datetime]:
     """When the gateway says a payment was created, on the clock of the platform.
 
@@ -135,7 +164,31 @@ def payment_created_at(payment: dict) -> Optional[datetime]:
         Optional[datetime]: naive wall clock time of the platform, None when the
             payment carries no readable date
     """
-    raw = payment.get("date_created")
+    return _gateway_moment(payment, "date_created")
+
+
+def payment_expires_at(payment: dict) -> Optional[datetime]:
+    """When the gateway says a payment (a Pix) expires, on the clock of the platform.
+
+    Args:
+        payment (dict): payment as the gateway answers it
+    Returns:
+        Optional[datetime]: naive wall clock time of the platform, None when the
+            payment carries no readable expiry (a card has none)
+    """
+    return _gateway_moment(payment, "date_of_expiration")
+
+
+def _gateway_moment(payment: dict, key: str) -> Optional[datetime]:
+    """A date field of a payment as the gateway answers it, on the clock of the platform.
+
+    Args:
+        payment (dict): payment as the gateway answers it
+        key (str): name of the field
+    Returns:
+        Optional[datetime]: naive wall clock time of the platform, None when unreadable
+    """
+    raw = payment.get(key)
 
     if not raw:
         return None
@@ -243,6 +296,7 @@ class RegistrationsService:
         mercado_pago_client: Optional[MercadoPagoClient] = None,
         card_images_service: Optional[CardImagesService] = None,
         decklist_format_service: Optional[DecklistFormatService] = None,
+        refund_notices_service: Optional[RefundNoticesService] = None,
     ):
         self._repo = repo or RegistrationsRepository()
         self._tournaments_service = tournaments_service or TournamentsService()
@@ -254,6 +308,9 @@ class RegistrationsService:
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
         self._card_images_service = card_images_service or CardImagesService()
         self._decklist_format_service = decklist_format_service or DecklistFormatService()
+        self._refund_notices = refund_notices_service or RefundNoticesService(
+            notifications_service=self._notifications_service, resend_client=self._resend_client
+        )
 
     def register(
         self, user: User, tournament_id: int, *, accept_waitlist_rules: bool = False
@@ -537,7 +594,9 @@ class RegistrationsService:
                 was cancelled or is past its decklist deadline, which cancels
                 it; or its deadline passed: an offer or a payment due is
                 cancelled, unless a payment made inside it is still being
-                confirmed (reason `payment_under_review`)
+                confirmed (reason `payment_under_review`); or a payment of the
+                registration is in progress, a Pix waiting or a card in analysis (reason
+                `payment_in_progress`, answered before the gateway is asked anything)
             ExternalServiceException: 503 when the payment gateway is unreachable
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
@@ -545,6 +604,13 @@ class RegistrationsService:
 
         if tournament.entry_fee == 0:
             raise ConflictException("This tournament takes no payment.")
+
+        # What the webhook last said, never the gateway: a Pix waiting or a card in analysis
+        # is not paid twice.
+        if own.payment_in_progress(now()):
+            raise ConflictException(
+                self._in_progress_message(own), reason=PAYMENT_IN_PROGRESS_REASON
+            )
 
         access_token = self._payment_accounts_service.require_access_token(
             company_id=tournament.company.id
@@ -594,6 +660,23 @@ class RegistrationsService:
 
         return preference["init_point"]
 
+    @staticmethod
+    def _in_progress_message(registration: Registration) -> str:
+        """What to tell a player whose payment is on its way, a Pix or a card.
+
+        Args:
+            registration (Registration): registration with a payment in progress
+        Returns:
+            str: the Pix message with the hour it expires, or the one of the card in analysis
+        """
+        if registration.last_payment_status != "pending":
+            return _CARD_IN_PROGRESS
+
+        if registration.last_payment_expires_at is None:
+            return _PIX_IN_PROGRESS_NO_TIME
+
+        return _PIX_IN_PROGRESS.format(until=f"{registration.last_payment_expires_at:%H:%M}")
+
     def confirm_payment(self, *, company_id: int, payment_id: str) -> Optional[Registration]:
         """Pay for the seat a Mercado Pago payment of a store was made for
 
@@ -628,7 +711,7 @@ class RegistrationsService:
 
         payment = self._read_payment(payment_id=payment_id, access_token=access_token)
 
-        if not payment or payment.get("status") != "approved":
+        if not payment:
             logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
             return None
 
@@ -636,12 +719,18 @@ class RegistrationsService:
             payment_reference=payment.get("external_reference")
         )
 
+        approved = payment.get("status") == "approved"
+
         if not registration:
-            # A checkout of a registration that was revived since (a revival starts
-            # over with no reference), so the money pays for no seat.
-            logger.error("Approved payment %s matches no registration, refunding it.",
-                         payment_id)
-            self._refund_payment(company_id=company_id, payment_id=payment_id)
+            if approved:
+                # A checkout of a registration that was revived since (a revival starts
+                # over with no reference), so the money pays for no seat.
+                logger.error("Approved payment %s matches no registration, refunding it.",
+                             payment_id)
+                self._refund_payment(company_id=company_id, payment_id=payment_id)
+            else:
+                logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
+
             return None
 
         tournament = self._tournaments_service.require_tournament(
@@ -655,6 +744,14 @@ class RegistrationsService:
                          payment_id, company_id, tournament.company.id)
             return None
 
+        self._remember_payment_state(
+            registration=registration, payment=payment, payment_id=payment_id
+        )
+
+        if not approved:
+            logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
+            return None
+
         # In cents, so a float of reais cannot miss by a rounding error. The
         # entry fee cannot change once registrations open, so this is the
         # amount the checkout charged.
@@ -663,7 +760,11 @@ class RegistrationsService:
             logger.error("Payment %s paid %s cents for a seat of %s, refunding it.",
                          payment_id, paid_cents, total_due(tournament.entry_fee))
             self._refund_payment(
-                company_id=company_id, payment_id=payment_id, registration=registration
+                company_id=company_id,
+                payment_id=payment_id,
+                registration=registration,
+                tournament=tournament,
+                reason=RefundReason.WRONG_AMOUNT,
             )
             return None
 
@@ -685,15 +786,45 @@ class RegistrationsService:
         except ConflictException as refusal:
             logger.info("Payment %s refused (%s), refunding it.", payment_id,
                         refusal.error_message)
+            reason = getattr(refusal, "refund_reason", RefundReason.REGISTRATION_CLOSED)
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
 
         self._refund_payment(
-            company_id=company_id, payment_id=payment_id, registration=registration
+            company_id=company_id,
+            payment_id=payment_id,
+            registration=registration,
+            tournament=tournament,
+            reason=reason,
         )
 
         return None
+
+    def _remember_payment_state(
+        self, *, registration: Registration, payment: dict, payment_id: str
+    ) -> None:
+        """Store the state the webhook found a payment in, whatever it is.
+
+        This is what keeps the "Pagar" button off while a Pix waits or a card is in
+        analysis, and what turns it back on when the payment is refused or runs out. A
+        failure to store is logged and never stops the confirmation.
+
+        Args:
+            registration (Registration): registration the payment's reference belongs to
+            payment (dict): payment as the gateway answers it
+            payment_id (str): payment id
+        """
+        try:
+            self._repo.set_payment_state(
+                registration_id=registration.id,
+                status=str(payment.get("status"))[:16],
+                payment_id=str(payment_id),
+                created_at=payment_created_at(payment),
+                expires_at=payment_expires_at(payment),
+            )
+        except RepositoryException as exc:
+            logger.error("Could not store the state of payment %s: %s", payment_id, exc)
 
     def _refund_payment(
         self,
@@ -701,14 +832,20 @@ class RegistrationsService:
         company_id: int,
         payment_id: str,
         registration: Optional[Registration] = None,
+        tournament: Optional[Tournament] = None,
+        reason: Optional[RefundReason] = None,
     ) -> None:
-        """Refund a payment that pays no seat, and store how it went.
+        """Refund a payment that pays no seat, store how it went and tell the player.
+
+        The player is told only of a refund the gateway accepted.
 
         Args:
             company_id (int): store that received the payment
             payment_id (str): payment to refund
             registration (Optional[Registration]): the registration it was
                 for, None when it matches none
+            tournament (Optional[Tournament]): its tournament
+            reason (Optional[RefundReason]): why it is refunded
         """
         refunded = self._payment_accounts_service.refund(
             company_id=company_id,
@@ -721,7 +858,13 @@ class RegistrationsService:
                 registration_id=registration.id,
                 payment_id=payment_id,
                 refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
+                refund_reason=reason.value if reason else None,
             )
+
+            if refunded and reason and tournament:
+                self._refund_notices.tell(
+                    registration=registration, tournament=tournament, reason=reason
+                )
 
     def _read_payment(self, *, payment_id: str, access_token: str) -> Optional[dict]:
         """Read a payment from the gateway with the token of the store.
@@ -835,7 +978,12 @@ class RegistrationsService:
                 payment_id,
                 registration.id,
             )
-            raise ConflictException("This tournament has no seat left for this payment.")
+            raise _PaymentRefused(
+                "This tournament has no seat left for this payment.",
+                RefundReason.SEAT_TAKEN
+                if registration.lost_to_deadline()
+                else RefundReason.TOURNAMENT_FULL,
+            )
 
         status = self._paid_status(tournament)
 
@@ -888,7 +1036,7 @@ class RegistrationsService:
         # Starting the tournament already cancelled whoever had not paid, so
         # the answer names the start instead of the status it left behind.
         if refusal and registration.status == RegistrationStatus.CANCELLED:
-            raise ConflictException(refusal)
+            raise _PaymentRefused(refusal, self._refusal_reason(tournament))
 
         # The job cancelled it for the deadline, but the payment was made inside it: the
         # gateway had not shown the payment to the search yet. The caller checks the seat.
@@ -908,8 +1056,9 @@ class RegistrationsService:
             return tournament
 
         if registration.status not in DEADLINE_STATUSES:
-            raise ConflictException(
-                "Only a held seat or a registration awaiting payment can be paid."
+            raise _PaymentRefused(
+                "Only a held seat or a registration awaiting payment can be paid.",
+                self._reason_for_a_closed_registration(registration),
             )
 
         if refusal:
@@ -921,7 +1070,7 @@ class RegistrationsService:
             self._repo.update_status(
                 registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException(refusal)
+            raise _PaymentRefused(refusal, self._refusal_reason(tournament))
 
         if not registration.has_valid_hold(reference):
             created_inside = (
@@ -1058,6 +1207,38 @@ class RegistrationsService:
         )
 
     @staticmethod
+    def _reason_for_a_closed_registration(registration: Registration) -> RefundReason:
+        """Why a payment for a registration that is not waiting for one goes back.
+
+        Args:
+            registration (Registration): registration neither held nor awaiting payment
+        Returns:
+            RefundReason: a duplicate when it is already paid, late when the job cancelled it
+                for its deadline, otherwise the registration was simply closed
+        """
+        if registration.status in PAID_STATUSES:
+            return RefundReason.DUPLICATE_PAYMENT
+
+        if registration.lost_to_deadline():
+            return RefundReason.LATE_PAYMENT
+
+        return RefundReason.REGISTRATION_CLOSED
+
+    @staticmethod
+    def _refusal_reason(tournament: Tournament) -> RefundReason:
+        """Why a payment the tournament refuses goes back.
+
+        Args:
+            tournament (Tournament): tournament that takes no payment
+        Returns:
+            RefundReason: cancelled by the organizer, or too late (started, past the decklist)
+        """
+        if tournament.status == TournamentStatus.CANCELLED:
+            return RefundReason.TOURNAMENT_CANCELLED
+
+        return RefundReason.LATE_PAYMENT
+
+    @staticmethod
     def _payment_refusal(tournament: Tournament, reference: datetime) -> Optional[str]:
         """Why a tournament takes no payment at all right now, if it does not.
 
@@ -1128,14 +1309,15 @@ class RegistrationsService:
             self._repo.update_status(
                 registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException(_OFFER_EXPIRED)
+            raise _PaymentRefused(_OFFER_EXPIRED, RefundReason.LATE_PAYMENT)
 
         logger.info("The payment deadline of registration %s passed.", registration.id)
         self._repo.update_status(
             registration_id=registration.id, status=RegistrationStatus.CANCELLED
         )
-        raise ConflictException(
-            "The payment deadline is over and the registration was cancelled."
+        raise _PaymentRefused(
+            "The payment deadline is over and the registration was cancelled.",
+            RefundReason.LATE_PAYMENT,
         )
 
     def get_my_decklist(self, user: User, tournament_id: int) -> Decklist:

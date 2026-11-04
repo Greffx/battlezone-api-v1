@@ -164,6 +164,34 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   `expiration_date_to`, `expires` e `date_of_expiration` (o Mercado Pago não aceita PIX mais curto): um PIX gerado
   dentro do prazo segura a vaga até ser pago ou vencer.
 
+### Pagamento em andamento, aviso de estorno e conferência diária
+
+- **Último estado do pagamento:** todo webhook de pagamento da inscrição grava na linha
+  `last_payment_status` (`pending`, `in_process`, `approved`, `rejected`, `cancelled`, `refunded`,
+  `charged_back` ou `expired`), o id, a hora de criação e, no PIX, a validade (`last_payment_*`). Um pagamento mais
+  antigo não sobrescreve um mais novo. Nenhuma requisição consulta o Mercado Pago para isso.
+- **`paymentInProgress`:** a resposta da inscrição (`/me` e a lista do jogador) ganha esse booleano; vale `true`
+  enquanto o último estado é `pending` ou `in_process`, o PIX não venceu e a inscrição ainda espera o pagamento.
+- **"Pagar" travado:** `POST .../me/checkout` com `paymentInProgress` devolve 409 com `reason: "payment_in_progress"`
+  e não cria preferência nem consulta o Mercado Pago. PIX: "Você já gerou um PIX para esta inscrição. Pague pelo
+  código que recebeu; ele vale até HH:MM." Cartão em análise: "Seu pagamento está em análise no Mercado Pago. Aguarde
+  a confirmação; não é preciso pagar de novo." Recusado, cancelado, expirado (webhook) ou PIX vencido pelo relógio
+  liberam o botão. O job da fila não grava esse estado: a validade do PIX já cobre o vencimento.
+- **Aviso de estorno:** todo estorno que o back faz e o Mercado Pago aceita avisa o jogador no sino (tipo
+  `payment_refunded`, "Seu pagamento foi devolvido") e por e-mail, com o motivo e "No PIX, o valor volta em
+  instantes. No cartão, aparece conforme a sua fatura." O motivo fica em `registration.refund_reason`:
+  `late_payment`, `tournament_full`, `duplicate_payment`, `tournament_cancelled`, `seat_taken` (a vaga já tinha ido
+  ao próximo) e, além dos cinco do contrato, `wrong_amount` e `registration_closed`. Estorno que falhou não avisa
+  como devolvido (a inscrição fica `refund_status = failed`).
+- **Conferência diária** (`src/jobs/reconcile_payments.py`, 06:00 de Brasília, job `RECONCILE` do `workflow.yml`
+  por `schedule`): só confere, não estorna nem altera nada. Para as inscrições pagas dos últimos 60 dias (até 200
+  por execução, as mais novas primeiro) procura (a) pagamento aprovado em inscrição cancelada, sem estorno e sem
+  pagamento aplicado; (b) estorno marcado `failed`; (c) inscrição confirmada sem pagamento aprovado ou cujo
+  pagamento está `refunded`, `charged_back` ou `cancelled` no Mercado Pago. Cada achado é uma linha ERROR (inscrição,
+  torneio, pagamento e tipo, sem token); loja sem token ou Mercado Pago fora do ar também é achado
+  (`could_not_check`). Com achado sai com código 1 e a execução do GitHub Actions fica vermelha; sem achado sai com 0
+  e escreve um resumo. Rodar à mão: `python src/jobs/reconcile_payments.py`.
+
 ### Conexões com o banco
 
 **Toda** requisição usa **uma** conexão do Postgres: `src/main.py` liga a dependência `request_connection`

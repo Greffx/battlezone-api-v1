@@ -48,6 +48,7 @@ def to_response(registration: Registration) -> RegistrationResponse:
         status=registration.status.value,
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
+        payment_in_progress=registration.payment_in_progress(),
         waitlist_position=registration.waitlist_position,
     )
 
@@ -122,6 +123,7 @@ def to_player_registration_response(
         status=registration.status.value,
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
+        payment_in_progress=registration.payment_in_progress(),
         placement=registration.placement,
         # What this tournament paid, read off the registration row. The
         # balance the player carries around is a different number and is not

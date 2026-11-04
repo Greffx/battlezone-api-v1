@@ -399,6 +399,7 @@ class TestFinishTournamentE2E(E2ETestCase):
                 "decklist",
                 "heldUntil",
                 "id",
+                "paymentInProgress",
                 "placement",
                 "playerId",
                 "pointsAwarded",

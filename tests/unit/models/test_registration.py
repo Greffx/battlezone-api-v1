@@ -166,3 +166,58 @@ class TestLostToDeadline(TestCase):
                 registration = _registration(status=status, held_until=held_until)
 
                 self.assertEqual(registration.lost_to_deadline(), expected)
+
+
+class TestPaymentInProgress(TestCase):
+    """What blocks a second "Pagar": the last state the webhook reported"""
+
+    def test_a_pix_waiting_or_a_card_in_analysis_is_in_progress_until_it_resolves(self):
+        """pending and in_process, on a seat still waiting for the payment"""
+        for state in ("pending", "in_process"):
+            for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+                with self.subTest(state=state, status=status):
+                    registration = _registration(status=status, last_payment_status=state)
+
+                    self.assertTrue(registration.payment_in_progress())
+
+    def test_every_other_state_leaves_the_button_free(self):
+        """Refused, cancelled, expired, refunded, charged back, approved, or never reported"""
+        for state in (
+            "rejected",
+            "cancelled",
+            "expired",
+            "refunded",
+            "charged_back",
+            "approved",
+            None,
+        ):
+            with self.subTest(state=state):
+                registration = _registration(
+                    status=RegistrationStatus.AWAITING_PAYMENT, last_payment_status=state
+                )
+
+                self.assertFalse(registration.payment_in_progress())
+
+    def test_a_pix_past_its_hour_is_no_longer_in_progress(self):
+        """The Pix runs out by itself: the button comes back with no word from the gateway"""
+        moment = now()
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            last_payment_status="pending",
+            last_payment_expires_at=moment,
+        )
+
+        self.assertTrue(registration.payment_in_progress(moment - timedelta(seconds=1)))
+        self.assertFalse(registration.payment_in_progress(moment))
+
+    def test_a_registration_that_is_not_waiting_for_payment_has_nothing_in_progress(self):
+        """Confirmed, cancelled or queued: no button to block"""
+        for status in (
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.CANCELLED,
+            RegistrationStatus.WAITLISTED,
+        ):
+            with self.subTest(status=status):
+                self.assertFalse(
+                    _registration(status=status, last_payment_status="pending").payment_in_progress()
+                )

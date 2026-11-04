@@ -8,6 +8,7 @@ from typing import Optional
 
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.refund_reason import RefundReason
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
@@ -36,6 +37,7 @@ from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
 from application.services.companies_service import CompaniesService
 from application.services.payment_accounts_service import PaymentAccountsService
+from application.services.refund_notices_service import RefundNoticesService
 from application.services.subscriptions_service import SubscriptionsService
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
@@ -131,6 +133,8 @@ class TournamentsService:
         subscriptions_service: Optional[SubscriptionsService] = None,
         registrations_repo: Optional[RegistrationsRepository] = None,
         payment_accounts_service: Optional[PaymentAccountsService] = None,
+        *,
+        refund_notices_service: Optional[RefundNoticesService] = None,
     ):
         self._repo = repo or TournamentsRepository()
         self._companies_service = companies_service or CompaniesService()
@@ -140,6 +144,8 @@ class TournamentsService:
         # closing a tournament only needs to know who played in it.
         self._registrations_repo = registrations_repo or RegistrationsRepository()
         self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
+        # Opened on first use: only cancelling a tournament that refunds somebody needs it.
+        self._refund_notices = refund_notices_service
 
     def list_open(
         self,
@@ -734,7 +740,8 @@ class TournamentsService:
         through Mercado Pago and still held is then refunded in full, service
         fee included; a player who gave their paid seat back gets nothing.
         A refund that fails marks its registration to be resolved by hand and
-        neither stops the others nor undoes the cancellation.
+        neither stops the others nor undoes the cancellation. Each player whose
+        payment went back is told, in the bell and by email.
 
         Args:
             organizer (Organizer): logged-in organizer
@@ -766,10 +773,20 @@ class TournamentsService:
                     registration_id=registration.id,
                     payment_id=registration.payment_id,
                     refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
+                    refund_reason=RefundReason.TOURNAMENT_CANCELLED.value,
                 )
             except RepositoryException as exc:
                 logger.error(
                     "Could not store the refund of registration %s: %s", registration.id, exc
+                )
+
+            # Only a refund the gateway accepted is announced as returned.
+            if refunded:
+                self._refund_notices = self._refund_notices or RefundNoticesService()
+                self._refund_notices.tell(
+                    registration=registration,
+                    tournament=tournament,
+                    reason=RefundReason.TOURNAMENT_CANCELLED,
                 )
 
     def _price_awards(

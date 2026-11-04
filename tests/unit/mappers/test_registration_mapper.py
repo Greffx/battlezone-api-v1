@@ -45,3 +45,24 @@ class TestDeadlineOfTheResponse(TestCase):
                 self.assertEqual(
                     to_tournament_response(registration).held_until, registration.held_until
                 )
+
+
+class TestPaymentInProgressOfTheResponse(TestCase):
+    """The flag the screens read to keep the pay button off"""
+
+    def test_the_player_responses_carry_it_and_the_organizer_one_does_not(self):
+        """True for a Pix waiting, false once it is refused"""
+        waiting = Registration(
+            id=50,
+            player=PLAYER,
+            tournament_id=30,
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            held_until=now() + timedelta(minutes=5),
+            last_payment_status="pending",
+        )
+        refused = waiting.model_copy(update={"last_payment_status": "rejected"})
+
+        self.assertTrue(to_response(waiting).payment_in_progress)
+        self.assertFalse(to_response(refused).payment_in_progress)
+        self.assertTrue(to_response(waiting).model_dump(by_alias=True)["paymentInProgress"])
+        self.assertNotIn("paymentInProgress", to_tournament_response(waiting).model_dump(by_alias=True))

@@ -1129,6 +1129,11 @@ class FakeMercadoPago:
         self.refunds: list[dict] = []
         self._payments: dict[str, dict] = {}
         self._created: dict[str, datetime] = {}
+        # Fields of a payment that replace what the gateway answers for it, by payment id:
+        # a Pix still `pending`, a payment later `refunded`, its `date_of_expiration`.
+        self.overrides: dict[str, dict] = {}
+        # A failure to answer the refund with, when a test wants the gateway to refuse it.
+        self.refund_error: Optional[Exception] = None
         # What the search by our reference answers, per reference; and a failure to answer.
         self.searchable: dict[str, list[dict]] = {}
         self.search_error: Optional[Exception] = None
@@ -1152,7 +1157,13 @@ class FakeMercadoPago:
             "external_reference": preference["external_reference"],
             "transaction_amount": preference["unit_price"],
             "date_created": gateway_stamp(created),
+            **self.overrides.get(payment_id, {}),
         }
+
+    def know_payment(self, payment_id: str, status: str) -> None:
+        """Make the gateway know a payment that no checkout of ours made, in this status."""
+        self._payments[payment_id] = {"external_reference": "unknown", "unit_price": 0}
+        self.overrides[payment_id] = {"status": status}
 
     def search_payments(self, external_reference: str, **_) -> list[dict]:
         """Answer the payments put in place for a reference, or fail as the test asks."""
@@ -1175,7 +1186,10 @@ class FakeMercadoPago:
         )
 
     def refund_payment(self, **refund) -> dict:
-        """Accept the refund and remember it."""
+        """Accept the refund and remember it, or fail as the test asks."""
+        if self.refund_error:
+            raise self.refund_error
+
         self.refunds.append(refund)
         return {"id": len(self.refunds), "status": "approved"}
 

@@ -26,6 +26,9 @@ PAYMENT_DURATION = timedelta(minutes=20)
 # registration with a `payment_reference` has this slack; one without it ends at `held_until`.
 PAYMENT_GRACE = timedelta(minutes=5)
 
+# The states of a payment that is not resolved yet: a Pix waiting to be paid, a card in analysis.
+PAYMENT_PENDING = ("pending", "in_process")
+
 # How long before the start a decklist is due. Until then a registration that
 # still owes one keeps its seat; after it, the seat counts as free.
 DECKLIST_LEAD = timedelta(minutes=10)
@@ -73,6 +76,15 @@ class Registration(BaseModel):
     payment_reference: Optional[str] = None
     payment_id: Optional[str] = None
     refund_status: Optional[RefundStatus] = None
+    # Why the back refunded the payment (see RefundReason), None when it did not.
+    refund_reason: Optional[str] = None
+    # The last state of the payment of this registration that the webhook reported (any
+    # payment, approved or not), with its id, when it was created and, for a Pix, when it
+    # expires. Requests never ask the gateway, so this is all they know.
+    last_payment_status: Optional[str] = None
+    last_payment_id: Optional[str] = None
+    last_payment_at: Optional[datetime] = None
+    last_payment_expires_at: Optional[datetime] = None
     # When the decklist of this registration was sent, None while it was not.
     # Only the reads that join the decklist fill it; the rest leave it None.
     decklist_submitted_at: Optional[datetime] = None
@@ -111,6 +123,25 @@ class Registration(BaseModel):
             return starts_at - DECKLIST_LEAD > reference
 
         return self.is_active() or self.has_valid_hold(reference)
+
+    def payment_in_progress(self, now: Optional[datetime] = None) -> bool:
+        """Whether a payment of this registration is on its way and has not resolved yet.
+
+        The last state the webhook reported is `pending` (a Pix waiting to be paid) or
+        `in_process` (a card under analysis), the Pix has not expired, and the registration is
+        still waiting for it. While it is true there is nothing to pay again.
+
+        Args:
+            now (Optional[datetime]): reference time, defaults to the clock
+        Returns:
+            bool: True while a payment is in progress
+        """
+        if self.status not in DEADLINE_STATUSES or self.last_payment_status not in PAYMENT_PENDING:
+            return False
+
+        expires = self.last_payment_expires_at
+
+        return expires is None or expires > (now or datetime_utils.now())
 
     def lost_to_deadline(self) -> bool:
         """Whether the job cancelled this registration because its deadline passed.

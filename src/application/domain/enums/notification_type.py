@@ -13,3 +13,4 @@ class NotificationType(StrEnum):
     WAITLIST_OFFER_EXPIRED = "waitlist_offer_expired"
     REGISTRATION_CONFIRMED = "registration_confirmed"
     TOURNAMENT_CANCELLED = "tournament_cancelled"
+    PAYMENT_REFUNDED = "payment_refunded"

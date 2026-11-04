@@ -2,17 +2,21 @@
 @module: test_registrations_payment_repository
 """
 
+from datetime import datetime
+
 import pytest
 
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from infrastructure.db.queries.registration_queries import (
+    LIST_PAYMENT_CHECKS,
     CONFIRM_REGISTRATION_PAYMENT,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
     REACTIVATE_REGISTRATION,
     SET_REGISTRATION_PAYMENT_REFERENCE,
+    SET_REGISTRATION_PAYMENT_STATE,
     SET_REGISTRATION_REFUND,
 )
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
@@ -150,14 +154,101 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
     def test_set_refund_writes_and_commits(self):
         """The refund outcome is stored with the payment it is about"""
         self.sut.set_refund(
-            registration_id=50, payment_id="123", refund_status=RefundStatus.FAILED
+            registration_id=50,
+            payment_id="123",
+            refund_status=RefundStatus.FAILED,
+            refund_reason="late_payment",
         )
 
         self.assertEqual(
             self._executed(SET_REGISTRATION_REFUND),
-            [{"id": 50, "payment_id": "123", "refund_status": "failed"}],
+            [
+                {
+                    "id": 50,
+                    "payment_id": "123",
+                    "refund_status": "failed",
+                    "refund_reason": "late_payment",
+                }
+            ],
         )
         self._conn_mock.commit.assert_called_once()
+
+    def test_set_payment_state_writes_and_commits(self):
+        """The state the webhook found is stored with the payment it is about"""
+        created = datetime(2099, 10, 1, 12)
+        expires = datetime(2099, 10, 1, 12, 30)
+
+        self.sut.set_payment_state(
+            registration_id=50,
+            status="pending",
+            payment_id="123",
+            created_at=created,
+            expires_at=expires,
+        )
+
+        self.assertEqual(
+            self._executed(SET_REGISTRATION_PAYMENT_STATE),
+            [
+                {
+                    "id": 50,
+                    "status": "pending",
+                    "payment_id": "123",
+                    "created_at": created,
+                    "expires_at": expires,
+                }
+            ],
+        )
+        self._conn_mock.commit.assert_called_once()
+        # An older payment never overwrites a newer one; the same payment always does.
+        self.assertIn("last_payment_at <= %(created_at)s", SET_REGISTRATION_PAYMENT_STATE)
+        self.assertIn("last_payment_id = %(payment_id)s", SET_REGISTRATION_PAYMENT_STATE)
+
+    def test_set_payment_state_rolls_back_on_error(self):
+        """A failing write is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.set_payment_state(
+                registration_id=50,
+                status="pending",
+                payment_id="123",
+                created_at=None,
+                expires_at=None,
+            )
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_list_payment_checks_reads_and_ends_the_transaction(self):
+        """The rows come back as checks, and the read holds nothing open"""
+        since = datetime(2099, 8, 1)
+        self._cursor_mock.fetchall.return_value = [
+            {
+                "registration_id": 50,
+                "tournament_id": 30,
+                "company_id": 10,
+                "status": "cancelled",
+                "payment_reference": "ref-1",
+                "payment_id": None,
+                "refund_status": None,
+            }
+        ]
+
+        checks = self.sut.list_payment_checks(since=since, limit=200)
+
+        self.assertEqual([check.registration_id for check in checks], [50])
+        self.assertEqual(
+            self._executed(LIST_PAYMENT_CHECKS), [{"since": since, "limit": 200}]
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_list_payment_checks_rolls_back_on_error(self):
+        """A failing read is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.list_payment_checks(since=datetime(2099, 8, 1), limit=200)
+
+        self._conn_mock.rollback.assert_called_once()
 
     def test_set_refund_rolls_back_on_error(self):
         """A failing write is rolled back"""

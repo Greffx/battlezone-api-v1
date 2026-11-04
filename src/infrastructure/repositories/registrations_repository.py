@@ -17,6 +17,7 @@ from application.domain.models.player_registration import (
     PlayerRegistration,
     TournamentSummary,
 )
+from application.domain.models.payment_check import PaymentCheck
 from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
@@ -44,12 +45,14 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LIST_OVERDUE_CHECKOUTS,
+    LIST_PAYMENT_CHECKS,
     LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
     OFFER_SEATS_TO_WAITLIST,
     REACTIVATE_REGISTRATION,
     RELEASE_WAITLIST_LOCK,
     SET_REGISTRATION_PAYMENT_REFERENCE,
+    SET_REGISTRATION_PAYMENT_STATE,
     SET_REGISTRATION_REFUND,
     SET_WAITLIST_EMAIL_ID,
     TRY_WAITLIST_LOCK,
@@ -711,9 +714,14 @@ class RegistrationsRepository:
             raise RepositoryException(f"Error while storing the payment: {exc}") from exc
 
     def set_refund(
-        self, *, registration_id: int, payment_id: str, refund_status: RefundStatus
+        self,
+        *,
+        registration_id: int,
+        payment_id: str,
+        refund_status: RefundStatus,
+        refund_reason: Optional[str] = None,
     ) -> None:
-        """Store how the refund of a payment went
+        """Store how the refund of a payment went, and why it was made
 
         Left alone when the row already holds another payment.
 
@@ -721,6 +729,7 @@ class RegistrationsRepository:
             registration_id (int): registration id
             payment_id (str): payment that was refunded
             refund_status (RefundStatus): refunded, or failed
+            refund_reason (Optional[str]): why the back refunded it (RefundReason)
         Raises:
             RepositoryException: when the update fails
         """
@@ -732,6 +741,7 @@ class RegistrationsRepository:
                         "id": registration_id,
                         "payment_id": payment_id,
                         "refund_status": refund_status.value,
+                        "refund_reason": refund_reason,
                     },
                 )
                 self._conn.commit()
@@ -739,6 +749,46 @@ class RegistrationsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while storing the refund: {exc}") from exc
+
+    def set_payment_state(
+        self,
+        *,
+        registration_id: int,
+        status: str,
+        payment_id: str,
+        created_at: Optional[datetime],
+        expires_at: Optional[datetime],
+    ) -> None:
+        """Store the last state of a payment of a registration, as the webhook reported it
+
+        Commits. A payment older than the one already stored changes nothing.
+
+        Args:
+            registration_id (int): registration id
+            status (str): status of the payment at the gateway
+            payment_id (str): payment id
+            created_at (Optional[datetime]): when the gateway says it was created
+            expires_at (Optional[datetime]): when a Pix expires, None for a card
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_REGISTRATION_PAYMENT_STATE,
+                    {
+                        "id": registration_id,
+                        "status": status,
+                        "payment_id": payment_id,
+                        "created_at": created_at,
+                        "expires_at": expires_at,
+                    },
+                )
+                self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while storing the payment state: {exc}") from exc
 
     def release(self) -> None:
         """End the open transaction without writing, freeing any lock it holds
@@ -1029,6 +1079,32 @@ class RegistrationsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while committing: {exc}") from exc
+
+    def list_payment_checks(self, *, since: datetime, limit: int) -> list[PaymentCheck]:
+        """List the paid registrations the daily reconciliation has to look at
+
+        Reads only, and ends the transaction: nothing here holds a lock.
+
+        Args:
+            since (datetime): only registrations made from this moment on
+            limit (int): how many at most, the newest first
+        Returns:
+            list[PaymentCheck]: the registrations to check
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_PAYMENT_CHECKS, {"since": since, "limit": limit})
+                rows = cur.fetchall()
+
+            self._conn.commit()
+
+            return [PaymentCheck.model_validate(row) for row in rows]
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing the payments to check: {exc}") from exc
 
     def list_tournament_ids_with_waitlist(self, now: datetime) -> list[int]:
         """List the open tournaments that have somebody queued or holding an offer

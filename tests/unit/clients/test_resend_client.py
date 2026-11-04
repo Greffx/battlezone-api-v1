@@ -124,6 +124,49 @@ class TestResendClient(TestCase):
         self.assertIn(sentence, self._sent()["html"])
         self.assertIn(sentence, self._sent()["text"])
 
+    def test_offer_email_of_a_paid_seat_says_checked_in_registrations_are_not_refunded(self):
+        """The sentence of the refunds, literal, in the html and in the text of a paid seat
+        only: a free one has no payment to refund"""
+        sentence = "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+
+        self._offer(paid=True)
+        paid = self._sent()
+        self._offer(paid=False)
+        free = self._sent()
+
+        self.assertIn(sentence, paid["html"])
+        self.assertIn(sentence, paid["text"])
+        self.assertNotIn("estornada", free["html"])
+        self.assertNotIn("estornada", free["text"])
+
+    def test_refund_email_tells_why_and_when_in_both_formats_with_the_values_escaped(self):
+        """The reason and the time the money is back, literal; typed values never become markup"""
+        ResendClient.send_payment_refunded_email(
+            email="p@example.com",
+            player_name=MALICIOUS,
+            tournament_name=MALICIOUS,
+            tournament_id=7,
+            reason_text="O organizador cancelou o torneio.",
+            when_text="No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura.",
+        )
+
+        sent = self._sent()
+
+        self.assertEqual(sent["to"], "p@example.com")
+        self.assertEqual(sent["subject"], f"Seu pagamento foi devolvido em {MALICIOUS}")
+        for kind in ("html", "text"):
+            with self.subTest(kind=kind):
+                self.assertIn("Seu pagamento foi devolvido", sent[kind])
+                self.assertIn("Motivo: O organizador cancelou o torneio.", sent[kind])
+                self.assertIn(
+                    "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura.",
+                    sent[kind],
+                )
+                self.assertIn("https://app.test/campeonatos/7", sent[kind])
+        self.assertNotIn("<b>x</b>", sent["html"])
+        self.assertIn(f"Olá, {ESCAPED}!", sent["html"])
+        self.assertIn(f"Olá, {MALICIOUS}!", sent["text"])
+
     def test_offer_email_of_a_free_seat_says_accepting_is_enough(self):
         """Nothing about payment where there is none"""
         self._offer(paid=False)

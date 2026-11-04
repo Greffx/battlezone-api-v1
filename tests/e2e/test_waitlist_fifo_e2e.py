@@ -32,12 +32,13 @@ from infrastructure.repositories.company_payment_accounts_repository import (
 )
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
-from jobs import advance_waitlists
+from jobs import advance_waitlists, reconcile_payments
 from main import app
 from tests.e2e.e2e_support import (
     E2ETestCase,
     auth_header,
     database_available,
+    gateway_stamp,
     notify_payment,
     purge_tournament,
 )
@@ -1671,6 +1672,265 @@ class TestWaitlistFifoE2E(E2ETestCase):
             ["failed", "refunded", "refunded"],
         )
         self.assertEqual(len(self.gateway.refunds), 2)
+
+    # -- Emenda 7: payment in progress, refund notice, daily reconciliation -------------------
+
+    def _pix_in_progress(self, name: str = "q1") -> str:
+        """A direct sign-up that opened its checkout, whose Pix the webhook reports pending.
+
+        Returns:
+            str: the id of the payment
+        """
+        self._direct_checkout(name)
+        payment_id = self.gateway.pay_last_checkout()
+        self.gateway.overrides[payment_id] = {
+            "status": "pending",
+            "date_of_expiration": gateway_stamp(datetime_utils.now() + timedelta(minutes=30)),
+        }
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+        self.assertEqual(notified.status_code, 200, notified.text)
+
+        return payment_id
+
+    def _my_registration(self, name: str = "q1"):
+        return self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me",
+            headers=self.people[name]["headers"],
+        )
+
+    def _pay_again(self, name: str = "q1"):
+        return self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout",
+            headers=self.people[name]["headers"],
+        )
+
+    def test_a_pix_waiting_blocks_the_second_pay_and_costs_the_gateway_no_call(self):
+        """The webhook says pending: paymentInProgress is true, the second 'Pagar' is a 409
+        payment_in_progress with the hour of the Pix, no preference is made, no search is asked"""
+        payment_id = self._pix_in_progress()
+        preferences = len(self.gateway.preferences)
+        self.gateway.searches = 0
+
+        mine = self._my_registration().json()
+        again = self._pay_again()
+
+        self.assertTrue(mine["paymentInProgress"])
+        self.assertEqual(again.status_code, 409, again.text)
+        self.assertEqual(again.json()["resultData"]["reason"], "payment_in_progress")
+        self.assertRegex(
+            again.json()["resultData"]["description"],
+            r"^Você já gerou um PIX para esta inscrição\. Pague pelo código que recebeu; "
+            r"ele vale até \d\d:\d\d\.$",
+        )
+        self.assertEqual(len(self.gateway.preferences), preferences)
+        self.assertEqual(self.gateway.searches, 0)
+        self.assertEqual(self._row("q1")["status"], "awaiting_payment")
+        [stored] = _execute(
+            "SELECT last_payment_status, last_payment_id FROM registration "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q1"]["player_id"]},
+        )
+        self.assertEqual(
+            (stored["last_payment_status"], stored["last_payment_id"]), ("pending", payment_id)
+        )
+
+    def test_a_card_in_analysis_blocks_the_second_pay_with_its_own_message(self):
+        """in_process: the 409 says to wait, not to pay again"""
+        self._direct_checkout()
+        payment_id = self.gateway.pay_last_checkout()
+        self.gateway.overrides[payment_id] = {"status": "in_process"}
+        notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        again = self._pay_again()
+
+        self.assertEqual(again.status_code, 409, again.text)
+        self.assertEqual(again.json()["resultData"]["reason"], "payment_in_progress")
+        self.assertEqual(
+            again.json()["resultData"]["description"],
+            "Seu pagamento está em análise no Mercado Pago. Aguarde a confirmação; "
+            "não é preciso pagar de novo.",
+        )
+
+    def test_an_expired_pix_gives_the_pay_button_back(self):
+        """The webhook of the expiry (and, by the hour, the Pix that ran out alone): the next
+        'Pagar' opens a checkout again, on the same reference"""
+        payment_id = self._pix_in_progress()
+        reference = self.gateway.preferences[-1]["external_reference"]
+        self.assertEqual(self._pay_again().status_code, 409)
+
+        self.gateway.overrides[payment_id] = {"status": "expired"}
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertFalse(self._my_registration().json()["paymentInProgress"])
+        reopened = self._pay_again()
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(self.gateway.preferences[-1]["external_reference"], reference)
+        # And a Pix whose hour passed with no word from the gateway frees it too.
+        self.gateway.overrides[payment_id] = {"status": "pending"}
+        notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+        self.assertEqual(self._pay_again().status_code, 409)
+        _execute(
+            "UPDATE registration "
+            "SET last_payment_expires_at = LOCALTIMESTAMP - INTERVAL '1 minute' "
+            "WHERE tournament_id = %(t)s",
+            {"t": self.tournament_id},
+        )
+
+        self.assertFalse(self._my_registration().json()["paymentInProgress"])
+        self.assertEqual(self._pay_again().status_code, 200)
+
+    def test_a_rejected_payment_gives_the_pay_button_back(self):
+        """The webhook says rejected after in_process"""
+        self._direct_checkout()
+        payment_id = self.gateway.pay_last_checkout()
+        self.gateway.overrides[payment_id] = {"status": "in_process"}
+        notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+        self.assertEqual(self._pay_again().status_code, 409)
+
+        self.gateway.overrides[payment_id] = {"status": "rejected"}
+        notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(self._pay_again().status_code, 200)
+
+    def _three_paid(self) -> list:
+        """A paid tournament with q1, q2 and q3 confirmed through the checkout and the webhook."""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        names = ("q1", "q2", "q3")
+
+        for name in names:
+            headers = self.people[name]["headers"]
+            self.assertEqual(self.client.post(url, headers=headers).status_code, 201)
+            self.assertEqual(self.pay(headers=headers).json()["status"], "confirmed")
+
+        return list(names)
+
+    def test_cancelling_a_paid_tournament_tells_the_three_players_in_the_bell_and_by_email(self):
+        """Each refunded player gets 'Seu pagamento foi devolvido' with the reason and the
+        timing, the reason is stored, and the type of the notification is payment_refunded"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        names = self._three_paid()
+
+        cancelled = self.client.delete(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+
+        self.assertEqual(cancelled.status_code, 204, cancelled.text)
+        self.assertEqual(len(self.gateway.refunds), 3)
+        text = "O organizador cancelou o torneio."
+        when = "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura."
+        for name in names:
+            with self.subTest(player=name):
+                [notice] = [n for n in self._bell(name) if n["type"] == "payment_refunded"]
+                self.assertEqual(notice["title"], "Seu pagamento foi devolvido")
+                self.assertEqual(notice["body"], f"{text} {when}")
+                self.assertEqual(self._refund_status(name), "refunded")
+                [row] = _execute(
+                    "SELECT refund_reason FROM registration WHERE tournament_id = %(t)s "
+                    "AND player_id = %(p)s",
+                    {"t": self.tournament_id, "p": self.people[name]["player_id"]},
+                )
+                self.assertEqual(row["refund_reason"], "tournament_cancelled")
+        self.assertEqual(
+            sorted(call.kwargs["email"] for call in mail.call_args_list),
+            sorted(self.people[name]["email"] for name in names),
+        )
+        self.assertEqual({call.kwargs["reason_text"] for call in mail.call_args_list}, {text})
+
+    def test_a_refund_that_the_gateway_refuses_is_not_announced(self):
+        """Cancelling with a gateway that refuses: marked failed, nobody told it was returned"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        names = self._three_paid()
+        self.gateway.refund_error = requests.ConnectionError("down")
+
+        self.client.delete(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        )
+
+        for name in names:
+            self.assertEqual(self._refund_status(name), "failed")
+            self.assertEqual([n for n in self._bell(name) if n["type"] == "payment_refunded"], [])
+        mail.assert_not_called()
+
+    def test_a_late_payment_refunded_by_the_webhook_tells_the_player_why(self):
+        """The payment made after the deadline: refunded and told, with the stored reason"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self._direct_checkout()
+        self._expire_the_offer("q1")
+        deadline = self._row("q1")["held_until"]
+        self.assertEqual(self._job(), 0)
+
+        self._notify_late_payment(deadline + timedelta(seconds=1))
+
+        [notice] = [n for n in self._bell("q1") if n["type"] == "payment_refunded"]
+        self.assertTrue(notice["body"].startswith("O pagamento foi feito depois do prazo"))
+        mail.assert_called_once()
+
+    def test_the_daily_reconciliation_lists_one_of_each_kind_and_exits_1(self):
+        """Against the fake gateway: (a) an approved payment on a cancelled registration with no
+        refund, (b) a refund marked failed, (c) a confirmed seat whose payment was refunded.
+        Three ERROR lines, no token in the log, exit code 1, and nothing is changed"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS)
+        self._insert_registration(
+            self.tournament_id, "q1", "cancelled", reference="bp64e7-approved"
+        )
+        self.gateway.put_payment(
+            "bp64e7-approved", "approved", datetime_utils.now() - timedelta(minutes=3)
+        )
+        self._insert_registration(self.tournament_id, "q2", "cancelled", reference="bp64e7-failed")
+        _execute(
+            "UPDATE registration SET payment_id = '555', refund_status = 'failed' "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q2"]["player_id"]},
+        )
+        self._insert_registration(self.tournament_id, "q3", "confirmed", reference="bp64e7-gone")
+        _execute(
+            "UPDATE registration SET payment_id = '9100001' "
+            "WHERE tournament_id = %(t)s AND player_id = %(p)s",
+            {"t": self.tournament_id, "p": self.people["q3"]["player_id"]},
+        )
+        self.gateway.know_payment("9100001", "refunded")
+        before = _execute(
+            "SELECT id, status, refund_status, payment_id FROM registration "
+            "WHERE tournament_id = %(t)s ORDER BY id",
+            {"t": self.tournament_id},
+        )
+        patcher = patch.object(reconcile_payments.logging, "basicConfig")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        with self.assertLogs(
+            "application.services.payment_reconciliation_service", "ERROR"
+        ) as logs:
+            code = reconcile_payments.main([])
+
+        ours = [line for line in logs.output if f"tournament={self.tournament_id} " in line]
+        for kind, name in (
+            ("approved_payment_on_cancelled", "q1"),
+            ("refund_failed", "q2"),
+            ("payment_not_approved", "q3"),
+        ):
+            self.assertTrue(
+                any(
+                    f"type={kind} registration={self._row_id(name)} " in line for line in ours
+                ),
+                (kind, ours),
+            )
+        print("\n[reconciliation e2e] exit code:", code)
+        print("\n".join(ours))
+        self.assertEqual(len(ours), 3)
+        self.assertEqual(code, 1)
+        self.assertNotIn("TOKEN", "\n".join(logs.output).upper().replace("TOKEN_KEY", ""))
+        self.assertEqual(
+            before,
+            _execute(
+                "SELECT id, status, refund_status, payment_id FROM registration "
+                "WHERE tournament_id = %(t)s ORDER BY id",
+                {"t": self.tournament_id},
+            ),
+        )
+        self.assertEqual(self.gateway.refunds, [])
 
     # -- the Pix lives at least 30 minutes ---------------------------------------
 

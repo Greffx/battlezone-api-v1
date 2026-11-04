@@ -17,6 +17,9 @@ class RegistrationBaseResponse(ApiModel):
     status: str
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+    # A payment of this registration is on its way (a Pix waiting, a card in analysis): the
+    # "Pagar" button stays off until it resolves. Never read from the gateway on a request.
+    payment_in_progress: bool = False
 
 
 class RegistrationResponse(RegistrationBaseResponse):

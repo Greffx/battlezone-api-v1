@@ -16,7 +16,9 @@ from utils.config import ApiConfig
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "email_templates"
-MARKER = re.compile(r"\{(logo_url|link|link_recusar|nome|torneio|prazo|acao|aviso_pagamento)\}")
+MARKER = re.compile(
+    r"\{(logo_url|link|link_recusar|nome|torneio|prazo|acao|aviso_pagamento|motivo|devolucao)\}"
+)
 
 
 def _fill(source: str, values: dict, escape) -> str:
@@ -133,7 +135,8 @@ class ResendClient:
                 "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
                 "mesmo que a confirmação do pagamento chegue depois. "
                 "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
-                "fica reservada para você até ele ser pago ou vencer."
+                "fica reservada para você até ele ser pago ou vencer. "
+                "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
                 if paid
                 else "Para ficar com a vaga, basta aceitar dentro do prazo."
             ),
@@ -160,6 +163,39 @@ class ResendClient:
             template="email-perdeu-a-vez",
             link=f"{ApiConfig.app_link()}/campeonatos/{tournament_id}",
             nome=player_name,
+        )
+
+    @staticmethod
+    def send_payment_refunded_email(
+        email: str,
+        player_name: str,
+        tournament_name: str,
+        tournament_id: int,
+        *,
+        reason_text: str,
+        when_text: str,
+    ) -> Optional[str]:
+        """Tell a player that the payment of their registration was refunded, and why
+
+        Args:
+            email (str): email of the player
+            player_name (str): name of the player, used in the greeting
+            tournament_name (str): name of the tournament
+            tournament_id (int): tournament the link points at
+            reason_text (str): why it was refunded, one sentence
+            when_text (str): when the money is back, one sentence
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=tournament_name,
+            subject_prefix="Seu pagamento foi devolvido em",
+            template="email-pagamento-devolvido",
+            link=f"{ApiConfig.app_link()}/campeonatos/{tournament_id}",
+            nome=player_name,
+            motivo=reason_text,
+            devolucao=when_text,
         )
 
     @staticmethod

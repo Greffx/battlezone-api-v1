@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
+from application.domain.enums.refund_reason import RefundReason
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.enums.tournament_category import TournamentCategory
@@ -198,6 +199,7 @@ class TestTournamentsService(TestCase):
         self.registrations_repo = MagicMock()
         self.payment_accounts_service = MagicMock()
         self.payment_accounts_service.refund.return_value = True
+        self.refund_notices_service = MagicMock()
 
         self.companies_service.has_active_company.return_value = True
         self.companies_service.require_own_company.return_value = _company()
@@ -218,6 +220,7 @@ class TestTournamentsService(TestCase):
             subscriptions_service=self.subscriptions_service,
             registrations_repo=self.registrations_repo,
             payment_accounts_service=self.payment_accounts_service,
+            refund_notices_service=self.refund_notices_service,
         )
 
     def test_create_tournament_starts_as_draft(self):
@@ -1382,9 +1385,11 @@ class TestTournamentsService(TestCase):
             [call.kwargs for call in self.registrations_repo.set_refund.call_args_list],
             [
                 {"registration_id": 50, "payment_id": "111",
-                 "refund_status": RefundStatus.REFUNDED},
+                 "refund_status": RefundStatus.REFUNDED,
+                 "refund_reason": "tournament_cancelled"},
                 {"registration_id": 51, "payment_id": "222",
-                 "refund_status": RefundStatus.REFUNDED},
+                 "refund_status": RefundStatus.REFUNDED,
+                 "refund_reason": "tournament_cancelled"},
             ],
         )
 
@@ -1436,6 +1441,25 @@ class TestTournamentsService(TestCase):
         self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
 
         self.assertEqual(self.payment_accounts_service.refund.call_count, 2)
+
+    def test_cancel_tells_only_the_players_whose_refund_went_through(self):
+        """Refunded, refunded, failed: the first two are told why, the failed one is not"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        paid = [
+            _registration(50, 40, payment_id="111", payment_reference="ref-50"),
+            _registration(51, 41, payment_id="222", payment_reference="ref-51"),
+            _registration(52, 42, payment_id="333", payment_reference="ref-52"),
+        ]
+        self.registrations_repo.list_refundable.return_value = paid
+        self.payment_accounts_service.refund.side_effect = [True, True, False]
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        told = self.refund_notices_service.tell.call_args_list
+        self.assertEqual([call.kwargs["registration"] for call in told], paid[:2])
+        self.assertEqual(
+            {call.kwargs["reason"] for call in told}, {RefundReason.TOURNAMENT_CANCELLED}
+        )
 
     def test_cancel_without_paid_seats_refunds_nothing(self):
         """A tournament nobody paid for cancels with no refund"""

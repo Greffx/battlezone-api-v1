@@ -31,6 +31,11 @@ _REGISTRATION_COLUMNS = """
         r.payment_reference,
         r.payment_id,
         r.refund_status,
+        r.refund_reason,
+        r.last_payment_status,
+        r.last_payment_id,
+        r.last_payment_at,
+        r.last_payment_expires_at,
         -- Place in the queue, as the ordering that offers the seats reads it:
         -- registered_at, then id. Only a waitlisted row has one.
         CASE WHEN r.status = 'waitlisted' THEN (
@@ -412,8 +417,49 @@ REACTIVATE_REGISTRATION = """
         waitlist_email_id = NULL,
         payment_reference = NULL,
         payment_id = NULL,
-        refund_status = NULL
+        refund_status = NULL,
+        refund_reason = NULL,
+        last_payment_status = NULL,
+        last_payment_id = NULL,
+        last_payment_at = NULL,
+        last_payment_expires_at = NULL
     WHERE id = %(id)s
+"""
+
+# What the daily reconciliation looks at, newest first and capped: in a paid tournament,
+# (a) a cancelled registration that never applied a payment and was not refunded, (b) a refund
+# that failed, and (c) a registration holding a seat that was not refunded. A refunded one
+# (a cancelled tournament) and a player who gave a paid seat back (payment_id set, cancelled)
+# are expected states and are not listed.
+LIST_PAYMENT_CHECKS = """
+    SELECT
+        r.id AS registration_id,
+        r.tournament_id,
+        t.company_id,
+        r.status,
+        r.payment_reference,
+        r.payment_id,
+        r.refund_status
+    FROM registration r
+    JOIN tournament t
+        ON t.id = r.tournament_id
+    WHERE t.entry_fee > 0
+      AND r.registered_at >= %(since)s
+      AND (
+        (
+          r.status = 'cancelled'
+          AND r.payment_id IS NULL
+          AND r.refund_status IS NULL
+          AND r.payment_reference IS NOT NULL
+        )
+        OR r.refund_status = 'failed'
+        OR (
+          r.status IN ('confirmed', 'checked_in', 'requires_decklist')
+          AND r.refund_status IS NULL
+        )
+      )
+    ORDER BY r.registered_at DESC, r.id DESC
+    LIMIT %(limit)s
 """
 
 # How the webhook finds the registration an approved payment is for.
@@ -436,8 +482,28 @@ CONFIRM_REGISTRATION_PAYMENT = """
         status = %(status)s,
         held_until = NULL,
         payment_id = %(payment_id)s,
-        refund_status = NULL
+        refund_status = NULL,
+        refund_reason = NULL
     WHERE id = %(id)s
+"""
+
+# What the webhook reported about a payment of the registration. A payment created before the
+# one stored does not overwrite it (a webhook of an older checkout arriving late); the same
+# payment always does, since the webhook reads its current state from the gateway.
+SET_REGISTRATION_PAYMENT_STATE = """
+    UPDATE registration
+    SET
+        last_payment_status = %(status)s,
+        last_payment_id = %(payment_id)s,
+        last_payment_at = %(created_at)s,
+        last_payment_expires_at = %(expires_at)s
+    WHERE id = %(id)s
+      AND (
+        last_payment_id IS NULL
+        OR last_payment_id = %(payment_id)s
+        OR last_payment_at IS NULL
+        OR last_payment_at <= %(created_at)s
+      )
 """
 
 # The guard keeps a row that already holds another payment pointing at it: a
@@ -447,7 +513,8 @@ SET_REGISTRATION_REFUND = """
     UPDATE registration
     SET
         payment_id = %(payment_id)s,
-        refund_status = %(refund_status)s
+        refund_status = %(refund_status)s,
+        refund_reason = %(refund_reason)s
     WHERE id = %(id)s
       AND (payment_id IS NULL OR payment_id = %(payment_id)s)
 """

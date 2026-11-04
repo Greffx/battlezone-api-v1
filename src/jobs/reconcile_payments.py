@@ -1,0 +1,76 @@
+"""
+@module: reconcile payments
+
+Command line job: once a day, compare the paid registrations of the last 60 days with what
+Mercado Pago says (see PaymentReconciliationService). It only reads: it never refunds and
+never changes a registration.
+
+    python src/jobs/reconcile_payments.py
+
+It looks for (a) an approved payment on a cancelled registration that was not refunded,
+(b) a refund that failed, and (c) a registration holding a seat in a paid tournament with no
+approved payment, or whose payment was refunded, charged back or cancelled. Each finding is one
+ERROR line (registration, tournament, payment and type, no token and no personal data). It exits
+1 when there is any finding, which makes the run of the scheduler fail and warn the owner,
+and 0 when everything matches, writing a summary.
+"""
+
+import argparse
+import logging
+import os
+import sys
+from typing import Optional
+
+_SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+# pylint: disable=wrong-import-position
+from application.services.payment_reconciliation_service import PaymentReconciliationService
+from utils.sql_db_utils import DbUtils
+
+logger = logging.getLogger("jobs.reconcile_payments")
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Run one reconciliation on one connection, closed at the end.
+
+    Args:
+        argv (Optional[list[str]]): the arguments, none are accepted
+    Returns:
+        int: the exit code, 0 when everything matches, 1 on a finding or a failure
+    """
+    parser = argparse.ArgumentParser(description="Reconcile the payments with Mercado Pago.")
+    parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(message)s", force=True
+    )
+
+    try:
+        with DbUtils.shared():
+            run = PaymentReconciliationService().reconcile()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error("The reconciliation failed: %s", exc)
+
+        return 1
+
+    if run.truncated:
+        logger.warning("The limit of the run was reached: older registrations were not checked.")
+
+    if run.findings:
+        logger.error(
+            "Reconciliation: %s registration(s) checked, %s finding(s).",
+            run.checked,
+            len(run.findings),
+        )
+
+        return 1
+
+    logger.info("Reconciliation: %s registration(s) checked, nothing found.", run.checked)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
