@@ -279,7 +279,12 @@ class CardImagesService:
             game (CardGame): game of the card
             api_id (str): id of the card on the API of its game
         """
-        card = self._repo().get(game, api_id)
+        try:
+            card = self._repo().get(game, api_id)
+        finally:
+            # The read ends here: the download below is slow and must not hold ACCESS SHARE on
+            # `card` (nor an idle transaction) while it waits for the network.
+            self._repo().release()
 
         if not card:
             logger.info("Card %s %s was never fetched; no image to download.", game, api_id)

@@ -9,10 +9,10 @@ exists to make that decision once and to give each test a clean slate.
 """
 
 import base64
-import gc
 import hashlib
 import hmac
 import os
+import threading
 import unittest
 from datetime import datetime, timedelta
 from typing import Optional
@@ -20,6 +20,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import psycopg2
+import requests
 from fastapi.testclient import TestClient
 from psycopg2 import errors
 from httpx import Response
@@ -351,8 +352,29 @@ def _purge_notifications(cur, tournament_id: int) -> None:
         tournament_id (int): tournament whose notifications go away
     """
     cur.execute(
-        "DELETE FROM notification WHERE link = %(link)s",
-        {"link": f"/tournaments/{tournament_id}"},
+        "DELETE FROM notification WHERE link = ANY(%(links)s)",
+        {"links": [f"/tournaments/{tournament_id}", f"/campeonatos/{tournament_id}"]},
+    )
+    # The refund of a cancelled tournament links to the registrations of the player, not to
+    # the tournament: it is found by its type, its link and the name of the tournament in the
+    # sentence, for the players who were in it. Compared by equality, never by a pattern.
+    cur.execute(
+        """
+        DELETE FROM notification n
+        USING tournament t
+        WHERE t.id = %(id)s
+          AND n.type = 'payment_refunded'
+          AND n.link = '/minhas-inscricoes'
+          AND left(n.body, length('Seu pagamento em ' || t.name || ' foi devolvido.'))
+              = 'Seu pagamento em ' || t.name || ' foi devolvido.'
+          AND n.user_id IN (
+              SELECT p.user_id
+              FROM registration r
+              JOIN player p ON p.id = r.player_id
+              WHERE r.tournament_id = t.id
+          )
+        """,
+        {"id": tournament_id},
     )
 
 
@@ -967,6 +989,25 @@ E2E_TOKEN_KEY = base64.urlsafe_b64encode(b"e2e-only-key-not-a-secret-000000").de
 E2E_WEBHOOK_SECRET = "e2e-webhook-secret"
 
 
+NO_TOKEN_KEY = (
+    "MERCADO_PAGO_TOKEN_KEY is not set: the store accounts of this suite cannot be read. "
+    "Put a Fernet key in the .env (see .env.example)."
+)
+
+
+def require_token_key() -> None:
+    """Skip, with the reason, a suite that reads the account of the store through the API.
+
+    The fixed e2e key only encrypts the fake account; the app decrypts it with the key of
+    the environment, so without that one the suite would fail in a cascade instead.
+
+    Raises:
+        unittest.SkipTest: MERCADO_PAGO_TOKEN_KEY is not set
+    """
+    if not ApiConfig.mercado_pago_token_key():
+        raise unittest.SkipTest(NO_TOKEN_KEY)
+
+
 def e2e_token_key() -> str:
     """The key the e2e suites encrypt the store tokens with.
 
@@ -1094,6 +1135,11 @@ def free_tournament_slots_left(company_id: int) -> Optional[int]:
     return limit - used
 
 
+def gateway_stamp(moment: datetime) -> str:
+    """A moment of the platform as the gateway spells a date: with the offset of Brasília."""
+    return moment.replace(tzinfo=datetime_utils.APP_TIMEZONE).isoformat(timespec="milliseconds")
+
+
 class FakeMercadoPago:
     """Stands in for the gateway, so no e2e suite ever calls Mercado Pago.
 
@@ -1105,6 +1151,21 @@ class FakeMercadoPago:
         self.preferences: list[dict] = []
         self.refunds: list[dict] = []
         self._payments: dict[str, dict] = {}
+        self._created: dict[str, datetime] = {}
+        # Fields of a payment that replace what the gateway answers for it, by payment id:
+        # a Pix still `pending`, a payment later `refunded`, its `date_of_expiration`.
+        self.overrides: dict[str, dict] = {}
+        # A failure to answer the refund with, when a test wants the gateway to refuse it.
+        self.refund_error: Optional[Exception] = None
+        # When set, a payment already refunded cannot be refunded again: the gateway refuses it,
+        # as the real one does for a second notification that gets past the first.
+        self.reject_repeated_refunds = False
+        self._refund_lock = threading.Lock()
+        # What the search by our reference answers, per reference; and a failure to answer.
+        self.searchable: dict[str, list[dict]] = {}
+        self.search_error: Optional[Exception] = None
+        # How many times the search by our reference was asked.
+        self.searches = 0
 
     def create_registration_preference(self, **preference) -> dict:
         """Remember the preference and answer a checkout url."""
@@ -1115,22 +1176,70 @@ class FakeMercadoPago:
         """Answer an approved payment of the checkout it was made for."""
         preference = self._payments[payment_id]
 
+        created = self._created.get(payment_id) or datetime_utils.now()
+
         return {
             "id": int(payment_id),
             "status": "approved",
             "external_reference": preference["external_reference"],
             "transaction_amount": preference["unit_price"],
+            "date_created": gateway_stamp(created),
+            **self.overrides.get(payment_id, {}),
         }
 
+    def know_payment(self, payment_id: str, status: str) -> None:
+        """Make the gateway know a payment that no checkout of ours made, in this status."""
+        self._payments[payment_id] = {"external_reference": "unknown", "unit_price": 0}
+        self.overrides[payment_id] = {"status": status}
+
+    def search_payments(self, external_reference: str, **_) -> list[dict]:
+        """Answer the payments put in place for a reference, or fail as the test asks."""
+        self.searches += 1
+
+        if self.search_error:
+            raise self.search_error
+
+        return list(self.searchable.get(external_reference, []))
+
+    def put_payment(self, reference: str, status: str, created: datetime) -> None:
+        """Put a payment where the search of the gateway finds it."""
+        self.searchable.setdefault(reference, []).append(
+            {
+                "id": 700000000 + len(self.searchable),
+                "status": status,
+                "external_reference": reference,
+                "date_created": gateway_stamp(created),
+            }
+        )
+
     def refund_payment(self, **refund) -> dict:
-        """Accept the refund and remember it."""
-        self.refunds.append(refund)
+        """Accept the refund and remember it, or fail as the test asks."""
+        if self.refund_error:
+            raise self.refund_error
+
+        with self._refund_lock:
+            if self.reject_repeated_refunds and any(
+                done["payment_id"] == refund["payment_id"] for done in self.refunds
+            ):
+                raise requests.HTTPError("The payment was already refunded.")
+
+            self.refunds.append(refund)
+
         return {"id": len(self.refunds), "status": "approved"}
 
-    def pay_last_checkout(self) -> str:
-        """Pay the last checkout in full and answer the payment id."""
+    def pay_last_checkout(self, created: Optional[datetime] = None) -> str:
+        """Pay the last checkout in full and answer the payment id.
+
+        Args:
+            created (Optional[datetime]): when the gateway says the payment was
+                created, now when omitted
+        """
         payment_id = str(800000000 + len(self._payments))
         self._payments[payment_id] = self.preferences[-1]
+
+        if created:
+            self._created[payment_id] = created
+
         return payment_id
 
 
@@ -1257,10 +1366,6 @@ class E2ETestCase(TestCase):
     snapshots_players = False
 
     def setUp(self):
-        # shortcut: each request leaves its repositories' connections open until
-        # garbage collection, and a full run reached Postgres' 100 clients; drop
-        # this once the API closes its connections per request.
-        self.addCleanup(gc.collect)
         self.client = TestClient(app)
         self.organizer = auth_header(ORGANIZER_EMAIL)
         self.player = auth_header(PLAYER_EMAIL)
@@ -1293,7 +1398,12 @@ class E2ETestCase(TestCase):
                 name,
                 side_effect=getattr(self.gateway, name),
             )
-            for name in ("create_registration_preference", "get_payment", "refund_payment")
+            for name in (
+                "create_registration_preference",
+                "get_payment",
+                "refund_payment",
+                "search_payments",
+            )
         ]
         patchers.append(
             patch.object(

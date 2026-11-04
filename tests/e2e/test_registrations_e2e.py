@@ -24,6 +24,7 @@ from tests.e2e.e2e_support import (
     open_tournament,
     purge_player_registrations,
     purge_tournament,
+    require_token_key,
 )
 
 HAS_DATABASE = database_available()
@@ -45,8 +46,13 @@ class TestRegistrationsE2E(TestCase):
         if company_id is None:
             raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
-        # A paid tournament needs a store with a Mercado Pago account.
+        require_token_key()
+
+        # A paid tournament needs a store with a Mercado Pago account. A fake one left
+        # behind by a run that never reached tearDownClass is removed first: it may have
+        # been encrypted with another key, and the store would keep an account nobody reads.
         cls.payment_company_id = company_id
+        disconnect_test_payment_account(company_id)
         cls.connected_account = connect_test_payment_account(company_id)
 
         cls.tournament_id = open_tournament(cls.client, cls.organizer, company_id)

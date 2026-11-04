@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The last state of the payment of a registration, as the webhook of the gateway
+       reported it: pending, in_process, approved, rejected, cancelled, refunded,
+       charged_back or expired; the id of that payment; when it was created; and, for a
+       Pix, when it expires. It is what blocks a second "Pagar" while one is in progress,
+       and nothing here asks the gateway. refund_reason is why the back refunded the
+       payment of this registration (NULL when it did not). All NULL until a webhook says. -->
+  <changeSet id="056-registration-payment-state" author="matheus">
+    <addColumn tableName="registration">
+      <column name="last_payment_status" type="VARCHAR(16)"/>
+      <column name="last_payment_id" type="VARCHAR(32)"/>
+      <column name="last_payment_at" type="TIMESTAMP"/>
+      <column name="last_payment_expires_at" type="TIMESTAMP"/>
+      <column name="refund_reason" type="VARCHAR(32)"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="registration" columnName="refund_reason"/>
+      <dropColumn tableName="registration" columnName="last_payment_expires_at"/>
+      <dropColumn tableName="registration" columnName="last_payment_at"/>
+      <dropColumn tableName="registration" columnName="last_payment_id"/>
+      <dropColumn tableName="registration" columnName="last_payment_status"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

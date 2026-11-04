@@ -12,6 +12,7 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.registration import PAYMENT_GRACE
 from infrastructure.db.queries.player_queries import (
     GET_PLAYER_POSITION,
     RANKED_PLAYERS,
@@ -20,14 +21,24 @@ from infrastructure.db.queries.decklist_queries import DELETE_DECKLIST_BY_REGIST
 from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     COUNT_OCCUPIED_SEATS,
+    COUNT_OVERDUE_AMONG,
+    COUNT_OVERDUE_CHECKOUTS,
+    COUNT_SEATS_TAKEN_BY_OTHERS,
+    EXPIRE_ABANDONED_CHECKOUTS,
+    EXPIRE_OFFERS,
+    LIST_TOURNAMENTS_WITH_WAITLIST,
     GET_REGISTRATION_BY_ID,
+    LIST_OVERDUE_CHECKOUTS,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LOCK_REGISTRATION,
+    OFFER_SEATS_TO_WAITLIST,
     REACTIVATE_REGISTRATION,
+    RELEASE_WAITLIST_LOCK,
+    TRY_WAITLIST_LOCK,
 )
 from infrastructure.db.queries.shared_fragments import (
     ACTIVE_REGISTRATION_STATUSES,
@@ -37,7 +48,10 @@ from infrastructure.db.queries.tournament_queries import (
     LOCK_TOURNAMENT,
     TOURNAMENT_WITH_COMPANY,
 )
-from infrastructure.repositories.registrations_repository import RegistrationsRepository
+from infrastructure.repositories.registrations_repository import (
+    WAITLIST_LOCK_KEY,
+    RegistrationsRepository,
+)
 from utils.exceptions.common_exceptions import RepositoryException
 
 from tests.unit.unit_support import RepositoryTestCase
@@ -330,16 +344,6 @@ class TestRegistrationsRepository(RepositoryTestCase):
         player's, and this read feeds a page served to anyone."""
         self.assertNotIn("coins", LIST_PLAYED_RESULTS_BY_PLAYER)
 
-    def test_list_waitlisted(self):
-        """The waitlist is read with the tournament alone"""
-        self._cursor_mock.fetchall.return_value = [self.registration_row]
-
-        result = self.sut.list_waitlisted(tournament_id=30)
-
-        self.assertEqual(len(result), 1)
-        params = self._cursor_mock.execute.call_args.args[1]
-        self.assertEqual(params, {"tournament_id": 30})
-
     def test_count_occupied_seats_ignores_an_expired_hold(self):
         """The count is asked with a reference time, which is what rules out old holds"""
         self._cursor_mock.fetchone.return_value = {"total": 7}
@@ -413,7 +417,13 @@ class TestRegistrationsRepository(RepositoryTestCase):
         params = self._cursor_mock.execute.call_args_list[0].args[1]
         self.assertEqual(
             params,
-            {"id": 50, "status": "waitlisted", "registered_at": NOW, "held_until": None},
+            {
+                "id": 50,
+                "status": "waitlisted",
+                "registered_at": NOW,
+                "held_until": None,
+                "waitlist_rules_accepted_at": None,
+            },
         )
         self._conn_mock.commit.assert_called_once()
 
@@ -563,72 +573,232 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
 
-    def test_claim_seat_locks_the_tournament_before_counting(self):
-        """The seat is taken inside one transaction that starts with the lock"""
-        held_until = NOW + timedelta(minutes=15)
-        self._cursor_mock.fetchone.side_effect = [{"total": 31}, self.registration_row]
+    def test_lock_tournament_locks_the_row_and_leaves_the_transaction_open(self):
+        """The count and the offers that follow run under this lock, so nothing commits here"""
+        self.sut.lock_tournament(tournament_id=30)
 
-        result = self.sut.claim_seat(
-            registration_id=50,
-            tournament_id=30,
-            max_players=32,
-            now=NOW,
-            status=RegistrationStatus.HELD,
-            held_until=held_until,
-        )
-
-        self.assertIsNotNone(result)
-        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
-        self.assertEqual(queries[0], LOCK_TOURNAMENT)
-        self.assertEqual(queries[1], COUNT_OCCUPIED_SEATS)
-        held = self._cursor_mock.execute.call_args_list[2].args[1]
-        self.assertEqual(held, {"id": 50, "status": "held", "held_until": held_until})
-        self._conn_mock.commit.assert_called_once()
-
-    def test_claim_seat_of_a_free_tournament_confirms_without_a_deadline(self):
-        """A free seat is written with the status it lands on and no deadline"""
-        self._cursor_mock.fetchone.side_effect = [{"total": 31}, self.registration_row]
-
-        self.sut.claim_seat(
-            registration_id=50,
-            tournament_id=30,
-            max_players=32,
-            now=NOW,
-            status=RegistrationStatus.CONFIRMED,
-            held_until=None,
-        )
-
-        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
-        self.assertEqual(queries[:2], [LOCK_TOURNAMENT, COUNT_OCCUPIED_SEATS])
-        written = self._cursor_mock.execute.call_args_list[2].args[1]
-        self.assertEqual(written, {"id": 50, "status": "confirmed", "held_until": None})
-        self._conn_mock.commit.assert_called_once()
-
-    def test_claim_seat_without_a_free_seat_writes_nothing(self):
-        """A full tournament answers None and releases the lock"""
-        self._cursor_mock.fetchone.side_effect = [{"total": 32}]
-
-        result = self.sut.claim_seat(
-            registration_id=50,
-            tournament_id=30,
-            max_players=32,
-            now=NOW,
-            status=RegistrationStatus.HELD,
-            held_until=NOW + timedelta(minutes=15),
-        )
-
-        self.assertIsNone(result)
-        self.assertEqual(self._cursor_mock.execute.call_count, 2)
-        self._conn_mock.rollback.assert_called_once()
+        self.assertEqual(self._cursor_mock.execute.call_args.args, (LOCK_TOURNAMENT, {"id": 30}))
         self._conn_mock.commit.assert_not_called()
 
-    def test_mark_waitlist_notified(self):
-        """The moment of the notice is stored on the registration"""
-        self.sut.mark_waitlist_notified(registration_id=50, notified_at=NOW)
+    def test_expire_offers_cancels_the_held_ones_that_ran_out_without_committing(self):
+        """Only `held` rows past their deadline, read back with their players, in the open transaction"""
+        self._cursor_mock.fetchall.side_effect = [[{"id": 50}], [self.registration_row]]
 
-        params = self._cursor_mock.execute.call_args.args[1]
-        self.assertEqual(params, {"id": 50, "waitlist_notified_at": NOW})
+        result = self.sut.expire_offers(tournament_id=30, now=NOW)
+
+        self.assertEqual([registration.id for registration in result], [50])
+        written, read = self._cursor_mock.execute.call_args_list
+        self.assertEqual(written.args, (
+                EXPIRE_OFFERS,
+                {"tournament_id": 30, "now": NOW, "keep": [], "grace": PAYMENT_GRACE},
+            ),
+        )
+        self.assertEqual(read.args, (LIST_REGISTRATIONS_BY_IDS, {"tournament_id": 30, "ids": [50]}))
+        self._conn_mock.commit.assert_not_called()
+
+    def test_expire_offers_leaves_alone_the_ones_a_payment_is_holding(self):
+        """The ids to keep travel as an array the statement excludes"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.sut.expire_offers(tournament_id=30, now=NOW, keep_ids=[7, 8])
+
+        self.assertEqual(self._cursor_mock.execute.call_args.args[1]["keep"], [7, 8])
+
+    def test_list_overdue_checkouts(self):
+        """The held and awaiting payment rows past their deadline, with their players"""
+        self._cursor_mock.fetchall.return_value = [self.registration_row]
+
+        result = self.sut.list_overdue_checkouts(tournament_id=30, now=NOW)
+
+        self.assertEqual([registration.id for registration in result], [50])
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (LIST_OVERDUE_CHECKOUTS, {"tournament_id": 30, "now": NOW}),
+        )
+
+    def test_count_overdue_checkouts(self):
+        """The checkouts of one tournament past their deadline, counted as taken seats"""
+        self._cursor_mock.fetchone.return_value = {"total": 3}
+
+        self.assertEqual(self.sut.count_overdue_checkouts(tournament_id=30, now=NOW), 3)
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (COUNT_OVERDUE_CHECKOUTS, {"tournament_id": 30, "now": NOW}),
+        )
+
+    def test_count_seats_taken_by_others(self):
+        """Everybody's seats but the one being paid"""
+        self._cursor_mock.fetchone.return_value = {"total": 7}
+
+        self.assertEqual(
+            self.sut.count_seats_taken_by_others(tournament_id=30, registration_id=50, now=NOW), 7
+        )
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (
+                COUNT_SEATS_TAKEN_BY_OTHERS,
+                {"tournament_id": 30, "registration_id": 50, "now": NOW},
+            ),
+        )
+
+    def test_expire_abandoned_checkouts_answers_how_many_were_cancelled(self):
+        """A count, with the ids to keep as an array; nothing is committed"""
+        self._cursor_mock.rowcount = 2
+
+        self.assertEqual(
+            self.sut.expire_abandoned_checkouts(tournament_id=30, now=NOW, keep_ids=[7]), 2
+        )
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (
+                EXPIRE_ABANDONED_CHECKOUTS,
+                {"tournament_id": 30, "now": NOW, "keep": [7], "grace": PAYMENT_GRACE},
+            ),
+        )
+        self._conn_mock.commit.assert_not_called()
+
+    def test_the_statements_of_the_overdue_checkouts_look_at_one_tournament_and_a_checkout(self):
+        """What the database tests in the e2e prove, written where a reader sees it"""
+        for statement in (COUNT_OVERDUE_CHECKOUTS, COUNT_SEATS_TAKEN_BY_OTHERS):
+            with self.subTest(statement=statement[:40]):
+                self.assertIn("tournament_id = %(tournament_id)s", statement)
+                self.assertIn("payment_reference IS NOT NULL", statement)
+        self.assertIn("r.id <> %(registration_id)s", COUNT_SEATS_TAKEN_BY_OTHERS)
+        self.assertIn("tournament_id = %(tournament_id)s", EXPIRE_ABANDONED_CHECKOUTS)
+        self.assertIn("status = 'awaiting_payment'", EXPIRE_ABANDONED_CHECKOUTS)
+        # The job cancels every unpaid registration past its deadline, with or without a
+        # checkout. The grace of PAYMENT_GRACE is only for the ones with a reference, in the
+        # three statements that decide whether a registration is overdue for the job; the
+        # listing of the overdue ones and the two counts have none (a checkout inside its grace
+        # still holds the seat).
+        grace = "(payment_reference IS NULL OR held_until + %(grace)s < %(now)s)"
+        self.assertIn(grace, EXPIRE_ABANDONED_CHECKOUTS)
+        self.assertIn(grace, EXPIRE_OFFERS)
+        self.assertIn(grace.replace("payment_reference", "r.payment_reference").replace(
+            "held_until", "r.held_until"), LIST_TOURNAMENTS_WITH_WAITLIST)
+        for statement in (LIST_OVERDUE_CHECKOUTS, COUNT_OVERDUE_CHECKOUTS, COUNT_SEATS_TAKEN_BY_OTHERS):
+            self.assertNotIn("%(grace)s", statement)
+        # The cancelled row keeps its deadline, which is what lets a late payment revive it.
+        self.assertNotIn("held_until = NULL", EXPIRE_OFFERS)
+        self.assertNotIn("held_until = NULL", EXPIRE_ABANDONED_CHECKOUTS)
+        # The job visits a tournament that has only an offer, or only an abandoned checkout.
+        self.assertIn("'waitlisted', 'held'", LIST_TOURNAMENTS_WITH_WAITLIST)
+        self.assertIn("'awaiting_payment'", LIST_TOURNAMENTS_WITH_WAITLIST)
+        self.assertIn("payment_reference IS NOT NULL", LIST_OVERDUE_CHECKOUTS)
+
+    def test_reactivating_into_the_queue_writes_the_moment_the_rules_were_accepted(self):
+        """The moment goes to the statement, which sets the column"""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+
+        self.sut.reactivate(
+            registration_id=50,
+            status=RegistrationStatus.WAITLISTED,
+            registered_at=NOW,
+            waitlist_rules_accepted_at=NOW,
+        )
+
+        params = self._cursor_mock.execute.call_args_list[0].args[1]
+        self.assertEqual(params["waitlist_rules_accepted_at"], NOW)
+        self.assertIn(
+            "waitlist_rules_accepted_at = %(waitlist_rules_accepted_at)s", REACTIVATE_REGISTRATION
+        )
+
+    def test_offer_seats_keeps_the_order_the_database_answers(self):
+        """First in line first: the repository does not reorder what the statement sorted"""
+        second = {**self.registration_row, "id": 51}
+        self._cursor_mock.fetchall.side_effect = [
+            [{"id": 50}, {"id": 51}],
+            [self.registration_row, second],
+        ]
+
+        result = self.sut.offer_seats(30, seats=2, now=NOW, held_until=NOW)
+
+        self.assertEqual([registration.id for registration in result], [50, 51])
+
+    def test_count_overdue_among(self):
+        """The seats still waiting past their deadline among the ones a payment holds"""
+        self._cursor_mock.fetchone.return_value = {"total": 2}
+
+        self.assertEqual(self.sut.count_overdue_among(ids=[7, 8], now=NOW), 2)
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (COUNT_OVERDUE_AMONG, {"ids": [7, 8], "now": NOW}),
+        )
+
+    def test_create_stores_the_moment_the_rules_were_accepted(self):
+        """The insert carries waitlist_rules_accepted_at"""
+        self._cursor_mock.fetchone.return_value = self.registration_row
+        registration = self.sut.get_by_id(registration_id=50)
+        registration.waitlist_rules_accepted_at = NOW
+
+        self.sut.create(registration=registration)
+
+        written = self._cursor_mock.execute.call_args_list[1].args[1]
+        self.assertEqual(written["waitlist_rules_accepted_at"], NOW)
+
+    def test_expire_offers_with_nothing_to_expire_reads_nothing_back(self):
+        """No row changed: no second query"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.assertEqual(self.sut.expire_offers(tournament_id=30, now=NOW), [])
+        self._cursor_mock.execute.assert_called_once()
+
+    def test_offer_seats_hands_them_out_and_reads_the_players_back(self):
+        """The statement carries the seats, the moment and the deadline; nothing commits"""
+        held_until = NOW + timedelta(minutes=20)
+        self._cursor_mock.fetchall.side_effect = [[{"id": 50}], [self.registration_row]]
+
+        result = self.sut.offer_seats(30, seats=2, now=NOW, held_until=held_until)
+
+        self.assertEqual([registration.id for registration in result], [50])
+        written = self._cursor_mock.execute.call_args_list[0]
+        self.assertEqual(
+            written.args,
+            (
+                OFFER_SEATS_TO_WAITLIST,
+                {"tournament_id": 30, "seats": 2, "now": NOW, "held_until": held_until},
+            ),
+        )
+        self._conn_mock.commit.assert_not_called()
+
+    def test_commit_ends_the_transaction(self):
+        """The offers become visible, and the lock of the tournament goes"""
+        self.sut.commit()
+
         self._conn_mock.commit.assert_called_once()
+
+    def test_list_tournament_ids_with_waitlist(self):
+        """The job walks the ids, and the read leaves no transaction open"""
+        self._cursor_mock.fetchall.return_value = [{"id": 30}, {"id": 31}]
+
+        self.assertEqual(self.sut.list_tournament_ids_with_waitlist(now=NOW), [30, 31])
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (LIST_TOURNAMENTS_WITH_WAITLIST, {"now": NOW, "grace": PAYMENT_GRACE}),
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_lock_of_the_job_is_taken_and_given_back_by_its_key(self):
+        """One advisory lock, with a key of its own, for the whole run"""
+        self._cursor_mock.fetchone.return_value = {"locked": True}
+
+        self.assertTrue(self.sut.try_lock_waitlists())
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args, (TRY_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY})
+        )
+
+        self.sut.unlock_waitlists()
+
+        self.assertEqual(
+            self._cursor_mock.execute.call_args.args,
+            (RELEASE_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY}),
+        )
+
+    def test_a_busy_lock_answers_false(self):
+        """Another run holds it"""
+        self._cursor_mock.fetchone.return_value = {"locked": False}
+
+        self.assertFalse(self.sut.try_lock_waitlists())
 
     def test_set_waitlist_email_id(self):
         """The id of the provider is stored apart from the notice itself"""
@@ -681,23 +851,28 @@ class TestRegistrationsRepository(RepositoryTestCase):
                 ),
                 True,
             ),
+            ("lock_tournament", lambda: self.sut.lock_tournament(tournament_id=30), True),
             (
-                "claim_seat",
-                lambda: self.sut.claim_seat(
-                    registration_id=50,
-                    tournament_id=30,
-                    max_players=32,
-                    now=NOW,
-                    status=RegistrationStatus.HELD,
-                    held_until=NOW + timedelta(minutes=15),
+                "list_overdue_checkouts",
+                lambda: self.sut.list_overdue_checkouts(tournament_id=30, now=NOW),
+                False,
+            ),
+            ("count_overdue_among", lambda: self.sut.count_overdue_among(ids=[1], now=NOW), False),
+            ("expire_offers", lambda: self.sut.expire_offers(tournament_id=30, now=NOW), True),
+            (
+                "offer_seats",
+                lambda: self.sut.offer_seats(
+                    30, seats=1, now=NOW, held_until=NOW + timedelta(minutes=20)
                 ),
                 True,
             ),
             (
-                "mark_waitlist_notified",
-                lambda: self.sut.mark_waitlist_notified(registration_id=50, notified_at=NOW),
+                "list_tournament_ids_with_waitlist",
+                lambda: self.sut.list_tournament_ids_with_waitlist(now=NOW),
                 True,
             ),
+            ("try_lock_waitlists", lambda: self.sut.try_lock_waitlists(), True),
+            ("unlock_waitlists", lambda: self.sut.unlock_waitlists(), True),
             (
                 "set_waitlist_email_id",
                 lambda: self.sut.set_waitlist_email_id(
@@ -888,3 +1063,37 @@ class TestRegistrationQueriesCarryTheFormat(TestCase):
         for query in (LIST_REGISTRATIONS_BY_PLAYER, LIST_PLAYED_REGISTRATIONS_BY_PLAYER):
             with self.subTest(query=query[:50]):
                 self.assertIn("t.card_format AS tournament_card_format,", query)
+
+
+class TestWaitlistQueries(TestCase):
+    """The shape of the SQL that decides who gets a seat, which a mocked cursor cannot show."""
+
+    def test_the_offer_goes_to_the_oldest_sign_up_first(self):
+        """FIFO: registered_at, then id, among the waitlisted of the tournament, one per seat"""
+        self.assertIn("status = 'waitlisted'", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("ORDER BY registered_at, id", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("LIMIT %(seats)s", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("status = 'held'", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("waitlist_notified_at = %(now)s", OFFER_SEATS_TO_WAITLIST)
+
+    def test_the_offers_a_payment_holds_are_excluded_from_the_expiry(self):
+        """The keep list is part of the statement"""
+        self.assertIn("NOT (id = ANY(%(keep)s::bigint[]))", EXPIRE_OFFERS)
+
+    def test_the_overdue_checkouts_are_only_the_ones_with_a_deadline_and_a_checkout(self):
+        """held and awaiting_payment, past held_until, with a payment reference"""
+        self.assertIn("r.status IN ('held', 'awaiting_payment')", LIST_OVERDUE_CHECKOUTS)
+        self.assertIn("r.held_until <= %(now)s", LIST_OVERDUE_CHECKOUTS)
+        self.assertIn("r.payment_reference IS NOT NULL", LIST_OVERDUE_CHECKOUTS)
+
+    def test_only_a_held_offer_past_its_deadline_expires(self):
+        """A live offer, a payment due or any other status is never touched"""
+        self.assertIn("status = 'held'", EXPIRE_OFFERS)
+        self.assertIn("held_until <= %(now)s", EXPIRE_OFFERS)
+        self.assertIn("status = 'cancelled'", EXPIRE_OFFERS)
+
+    def test_the_position_in_the_queue_follows_the_same_order_as_the_offer(self):
+        """The number printed to the player is the place the offer will really follow"""
+        self.assertIn("(ahead.registered_at, ahead.id) < (r.registered_at, r.id)", GET_REGISTRATION_BY_ID)
+        self.assertIn("ahead.status = 'waitlisted'", GET_REGISTRATION_BY_ID)
+        self.assertIn("END AS waitlist_position", GET_REGISTRATION_BY_ID)

@@ -18,6 +18,12 @@ ORGANIZER_STATUSES = (RegistrationStatus.CHECKED_IN, RegistrationStatus.CANCELLE
 MAX_BATCH_CHECK_IN = 200
 
 
+class RegistrationCreateRequest(ApiModel):
+    """Body of the sign-up. It is optional: it only matters when the sign-up lands in the queue."""
+
+    accept_waitlist_rules: bool = False
+
+
 class RegistrationUpdateRequest(ApiModel):
     """Body used by the organizer to check a player in or to remove one."""
 

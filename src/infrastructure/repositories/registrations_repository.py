@@ -4,7 +4,7 @@
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Sequence
 
 from psycopg2.extras import Json
 
@@ -17,7 +17,8 @@ from application.domain.models.player_registration import (
     PlayerRegistration,
     TournamentSummary,
 )
-from application.domain.models.registration import Registration
+from application.domain.models.payment_check import PaymentCheck, PaymentCheckList
+from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
     GET_DECKLIST_BY_REGISTRATION,
@@ -27,8 +28,16 @@ from infrastructure.db.queries.registration_queries import (
     CHECK_IN_REGISTRATIONS,
     CONFIRM_REGISTRATION_PAYMENT,
     COUNT_OCCUPIED_SEATS,
+    COUNT_OVERDUE_AMONG,
+    COUNT_OVERDUE_CHECKOUTS,
+    COUNT_SEATS_TAKEN_BY_OTHERS,
     COUNT_WAITLISTED_REGISTRATIONS,
     CREATE_REGISTRATION,
+    EXPIRE_ABANDONED_CHECKOUTS,
+    EXPIRE_OFFERS,
+    LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_FAILED_REFUND_CHECKS,
+    LIST_SEAT_PAYMENT_CHECKS,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
@@ -38,13 +47,17 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
-    LIST_WAITLISTED_REGISTRATIONS,
+    LIST_OVERDUE_CHECKOUTS,
+    LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
-    MARK_WAITLIST_NOTIFIED,
+    OFFER_SEATS_TO_WAITLIST,
     REACTIVATE_REGISTRATION,
+    RELEASE_WAITLIST_LOCK,
     SET_REGISTRATION_PAYMENT_REFERENCE,
+    SET_REGISTRATION_PAYMENT_STATE,
     SET_REGISTRATION_REFUND,
     SET_WAITLIST_EMAIL_ID,
+    TRY_WAITLIST_LOCK,
     UPDATE_REGISTRATION_STATUS,
 )
 from infrastructure.db.queries.tournament_queries import LOCK_TOURNAMENT
@@ -52,6 +65,15 @@ from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
 logger = logging.getLogger(__name__)
+
+_PAYMENT_CHECK_QUERIES = {
+    PaymentCheckList.CANCELLED: LIST_CANCELLED_PAYMENT_CHECKS,
+    PaymentCheckList.FAILED_REFUND: LIST_FAILED_REFUND_CHECKS,
+    PaymentCheckList.SEAT: LIST_SEAT_PAYMENT_CHECKS,
+}
+
+# The key of the advisory lock of the waitlist job: 64 for the task, 1 for the job.
+WAITLIST_LOCK_KEY = 640001
 
 
 class RegistrationsRepository:
@@ -80,6 +102,7 @@ class RegistrationsRepository:
                         "status": registration.status.value,
                         "registered_at": registration.registered_at,
                         "held_until": registration.held_until,
+                        "waitlist_rules_accepted_at": registration.waitlist_rules_accepted_at,
                     },
                 )
                 registration_id = cur.fetchone()["id"]
@@ -359,25 +382,6 @@ class RegistrationsRepository:
                 f"Error while listing the results of a player: {exc}"
             ) from exc
 
-    def list_waitlisted(self, tournament_id: int) -> list[Registration]:
-        """List the waitlist of a tournament, in the order people joined it
-
-        Args:
-            tournament_id (int): tournament id
-        Returns:
-            list[Registration]: waitlisted registrations with their players
-        Raises:
-            RepositoryException: when the query fails
-        """
-        try:
-            with self._conn.cursor() as cur:
-                cur.execute(LIST_WAITLISTED_REGISTRATIONS, {"tournament_id": tournament_id})
-
-                return [self._build_registration(row=row) for row in cur.fetchall()]
-        except Exception as exc:
-            logger.exception(exc)
-            raise RepositoryException(f"Error while listing the waitlist: {exc}") from exc
-
     def count_occupied_seats(self, tournament_id: int, now: datetime) -> int:
         """Count the seats of a tournament that are taken right now
 
@@ -401,6 +405,62 @@ class RegistrationsRepository:
         except Exception as exc:
             logger.exception(exc)
             raise RepositoryException(f"Error while counting seats: {exc}") from exc
+
+    def count_overdue_checkouts(self, tournament_id: int, now: datetime) -> int:
+        """Count the checkouts of a tournament past their deadline that nobody resolved yet
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time
+        Returns:
+            int: held or awaiting payment, with a payment reference, past `held_until`
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    COUNT_OVERDUE_CHECKOUTS, {"tournament_id": tournament_id, "now": now}
+                )
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while counting the overdue checkouts: {exc}"
+            ) from exc
+
+    def count_seats_taken_by_others(
+        self, tournament_id: int, registration_id: int, now: datetime
+    ) -> int:
+        """Count the seats every registration but one takes, overdue checkouts included
+
+        Args:
+            tournament_id (int): tournament id
+            registration_id (int): the registration left out of the count
+            now (datetime): reference time
+        Returns:
+            int: seats the others take
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    COUNT_SEATS_TAKEN_BY_OTHERS,
+                    {
+                        "tournament_id": tournament_id,
+                        "registration_id": registration_id,
+                        "now": now,
+                    },
+                )
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while counting the seats of the others: {exc}"
+            ) from exc
 
     def count_waitlisted(self, tournament_id: int) -> int:
         """Count how many players are waiting in the queue of a tournament
@@ -468,6 +528,7 @@ class RegistrationsRepository:
         registered_at: datetime,
         *,
         held_until: Optional[datetime] = None,
+        waitlist_rules_accepted_at: Optional[datetime] = None,
     ) -> Registration:
         """Bring a cancelled registration, or a payment that ran out of time, back to life
 
@@ -480,6 +541,8 @@ class RegistrationsRepository:
             registered_at (datetime): moment of the new registration
             held_until (Optional[datetime]): payment deadline, None when the
                 player signs up into anything but awaiting payment
+            waitlist_rules_accepted_at (Optional[datetime]): when the player accepted
+                the rules of the waitlist, None when the sign-up skips the queue
         Returns:
             Registration: registration as stored
         Raises:
@@ -494,6 +557,7 @@ class RegistrationsRepository:
                         "status": status.value,
                         "registered_at": registered_at,
                         "held_until": held_until,
+                        "waitlist_rules_accepted_at": waitlist_rules_accepted_at,
                     },
                 )
                 # Same transaction: the registration owes its list again, from scratch.
@@ -518,7 +582,7 @@ class RegistrationsRepository:
         update_status commits — or with release.
 
         The tournament comes first, in the order the start of a tournament
-        and a claim take it, so the paths never wait on each other crosswise.
+        and an offer take it, so the paths never wait on each other crosswise.
 
         Args:
             registration_id (int): registration being paid
@@ -658,16 +722,26 @@ class RegistrationsRepository:
             raise RepositoryException(f"Error while storing the payment: {exc}") from exc
 
     def set_refund(
-        self, *, registration_id: int, payment_id: str, refund_status: RefundStatus
-    ) -> None:
-        """Store how the refund of a payment went
+        self,
+        *,
+        registration_id: int,
+        payment_id: str,
+        refund_status: RefundStatus,
+        refund_reason: Optional[str] = None,
+    ) -> bool:
+        """Store how the refund of a payment went, and why it was made
 
-        Left alone when the row already holds another payment.
+        Left alone when the row already holds another payment, and when it is already
+        refunded: a repeated notification neither turns a refund into a failure nor
+        counts twice.
 
         Args:
             registration_id (int): registration id
             payment_id (str): payment that was refunded
             refund_status (RefundStatus): refunded, or failed
+            refund_reason (Optional[str]): why the back refunded it (RefundReason)
+        Returns:
+            bool: True when the row was changed
         Raises:
             RepositoryException: when the update fails
         """
@@ -679,13 +753,57 @@ class RegistrationsRepository:
                         "id": registration_id,
                         "payment_id": payment_id,
                         "refund_status": refund_status.value,
+                        "refund_reason": refund_reason,
+                    },
+                )
+                changed = cur.rowcount > 0
+                self._conn.commit()
+
+                return changed
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while storing the refund: {exc}") from exc
+
+    def set_payment_state(
+        self,
+        *,
+        registration_id: int,
+        status: str,
+        payment_id: str,
+        created_at: Optional[datetime],
+        expires_at: Optional[datetime],
+    ) -> None:
+        """Store the last state of a payment of a registration, as the webhook reported it
+
+        Commits. A payment older than the one already stored changes nothing.
+
+        Args:
+            registration_id (int): registration id
+            status (str): status of the payment at the gateway
+            payment_id (str): payment id
+            created_at (Optional[datetime]): when the gateway says it was created
+            expires_at (Optional[datetime]): when a Pix expires, None for a card
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_REGISTRATION_PAYMENT_STATE,
+                    {
+                        "id": registration_id,
+                        "status": status,
+                        "payment_id": payment_id,
+                        "created_at": created_at,
+                        "expires_at": expires_at,
                     },
                 )
                 self._conn.commit()
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
-            raise RepositoryException(f"Error while storing the refund: {exc}") from exc
+            raise RepositoryException(f"Error while storing the payment state: {exc}") from exc
 
     def release(self) -> None:
         """End the open transaction without writing, freeing any lock it holds
@@ -773,90 +891,308 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while saving decklist: {exc}") from exc
 
-    def claim_seat(
-        self,
-        *,
-        registration_id: int,
-        tournament_id: int,
-        max_players: int,
-        now: datetime,
-        status: RegistrationStatus,
-        held_until: Optional[datetime],
-    ) -> Optional[Registration]:
-        """Take a free seat for a waitlisted registration, or answer that there is none
+    def lock_tournament(self, tournament_id: int) -> None:
+        """Lock the row of a tournament, which serializes everything that hands out its seats
 
-        The whole decision lives in a single transaction on purpose. The
-        tournament row is locked first, so two players claiming at the same
-        instant are serialized: the second one only counts the seats after the
-        first one already took its own, and finds the tournament full.
+        The transaction is left open on purpose, so the count of the free seats
+        and the offers that follow it happen under the lock: the caller ends it
+        with `commit` or `release`.
 
         Args:
-            registration_id (int): registration claiming the seat
-            tournament_id (int): tournament the seat belongs to
-            max_players (int): player limit of the tournament
-            now (datetime): reference time, which decides whether a hold still counts
-            status (RegistrationStatus): status the seat lands on
-            held_until (Optional[datetime]): deadline the player gets to pay,
-                None when there is nothing to pay
-        Returns:
-            Optional[Registration]: registration with the seat, or None when
-                somebody else took the last one
+            tournament_id (int): tournament id
         Raises:
-            RepositoryException: when the transaction fails
+            RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(LOCK_TOURNAMENT, {"id": tournament_id})
-                cur.execute(
-                    COUNT_OCCUPIED_SEATS, {"tournament_id": tournament_id, "now": now}
-                )
-
-                if cur.fetchone()["total"] >= max_players:
-                    # Nothing was written, and the rollback is what frees the
-                    # lock for whoever is waiting behind this claim.
-                    self._conn.rollback()
-                    return None
-
-                cur.execute(
-                    UPDATE_REGISTRATION_STATUS,
-                    {
-                        "id": registration_id,
-                        "status": status.value,
-                        "held_until": held_until,
-                    },
-                )
-                cur.execute(GET_REGISTRATION_BY_ID, {"id": registration_id})
-                row = cur.fetchone()
-                self._conn.commit()
-
-                return self._build_registration(row=row)
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
-            raise RepositoryException(f"Error while claiming a seat: {exc}") from exc
+            raise RepositoryException(f"Error while locking a tournament: {exc}") from exc
 
-    def mark_waitlist_notified(self, registration_id: int, notified_at: datetime) -> None:
-        """Write down that this player was told a seat opened
+    def expire_offers(
+        self, tournament_id: int, now: datetime, keep_ids: Sequence[int] = ()
+    ) -> list[Registration]:
+        """Cancel the offers of a seat whose time ran out
+
+        An offer with a checkout open waits `PAYMENT_GRACE` more. The cancellation keeps
+        `held_until`: it is how a late payment tells it was the deadline that cost the seat.
+
+        Writes inside the transaction `lock_tournament` opened, without ending it.
 
         Args:
-            registration_id (int): registration id
-            notified_at (datetime): moment of the notice
+            tournament_id (int): tournament id
+            now (datetime): reference time, which decides whether an offer ran out
+            keep_ids (Sequence[int]): offers a live payment is holding, left alone
+        Returns:
+            list[Registration]: the registrations that lost their turn, oldest first
+        Raises:
+            RepositoryException: when the update fails
+        """
+        return self._write_and_read(
+            EXPIRE_OFFERS,
+            {
+                "tournament_id": tournament_id,
+                "now": now,
+                "keep": list(keep_ids),
+                "grace": PAYMENT_GRACE,
+            },
+            tournament_id,
+            "expiring the offers",
+        )
+
+    def expire_abandoned_checkouts(
+        self, tournament_id: int, now: datetime, keep_ids: Sequence[int] = ()
+    ) -> int:
+        """Cancel the payments due that were never paid
+
+        One with a checkout open waits `PAYMENT_GRACE` more, and the cancellation keeps
+        `held_until`, as in `expire_offers`.
+
+        Writes inside the transaction `lock_tournament` opened, without ending it.
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time, which decides whether the deadline passed
+            keep_ids (Sequence[int]): checkouts a live payment is holding, left alone
+        Returns:
+            int: how many registrations were cancelled
         Raises:
             RepositoryException: when the update fails
         """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(
-                    MARK_WAITLIST_NOTIFIED,
-                    {"id": registration_id, "waitlist_notified_at": notified_at},
+                    EXPIRE_ABANDONED_CHECKOUTS,
+                    {
+                        "tournament_id": tournament_id,
+                        "now": now,
+                        "keep": list(keep_ids),
+                        "grace": PAYMENT_GRACE,
+                    },
                 )
-                self._conn.commit()
+
+                return cur.rowcount
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(
-                f"Error while marking the waitlist notice: {exc}"
+                f"Error while expiring the abandoned checkouts: {exc}"
             ) from exc
+
+    def offer_seats(
+        self, tournament_id: int, *, seats: int, now: datetime, held_until: datetime
+    ) -> list[Registration]:
+        """Offer free seats to the first of the waitlist, one each
+
+        Writes inside the transaction `lock_tournament` opened, without ending it.
+
+        Args:
+            tournament_id (int): tournament id
+            seats (int): free seats to offer
+            now (datetime): moment of the offer
+            held_until (datetime): deadline of the offer
+        Returns:
+            list[Registration]: the registrations that received an offer, first in line first
+        Raises:
+            RepositoryException: when the update fails
+        """
+        return self._write_and_read(
+            OFFER_SEATS_TO_WAITLIST,
+            {"tournament_id": tournament_id, "seats": seats, "now": now, "held_until": held_until},
+            tournament_id,
+            "offering the seats",
+        )
+
+    def _write_and_read(
+        self, statement: str, params: dict, tournament_id: int, action: str
+    ) -> list[Registration]:
+        """Run an UPDATE ... RETURNING id and read back the rows it changed.
+
+        Args:
+            statement (str): statement that returns the ids it changed
+            params (dict): its parameters
+            tournament_id (int): tournament the rows belong to
+            action (str): what is being done, for the error
+        Returns:
+            list[Registration]: the changed registrations with their players
+        Raises:
+            RepositoryException: when a statement fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(statement, params)
+                ids = [row["id"] for row in cur.fetchall()]
+
+                if not ids:
+                    return []
+
+                cur.execute(
+                    LIST_REGISTRATIONS_BY_IDS, {"tournament_id": tournament_id, "ids": ids}
+                )
+
+                return [self._build_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while {action}: {exc}") from exc
+
+    def list_overdue_checkouts(self, tournament_id: int, now: datetime) -> list[Registration]:
+        """List the offers and payments due whose deadline passed with a checkout open
+
+        Args:
+            tournament_id (int): tournament id
+            now (datetime): reference time
+        Returns:
+            list[Registration]: held or awaiting payment, with a payment reference
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    LIST_OVERDUE_CHECKOUTS, {"tournament_id": tournament_id, "now": now}
+                )
+
+                return [self._build_registration(row=row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing the overdue checkouts: {exc}") from exc
+
+    def count_overdue_among(self, ids: Sequence[int], now: datetime) -> int:
+        """Count how many of these registrations are still waiting past their deadline
+
+        Reads inside the open transaction, so it agrees with the count of the seats.
+
+        Args:
+            ids (Sequence[int]): registrations a live payment is holding
+            now (datetime): reference time
+        Returns:
+            int: those still held or awaiting payment
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(COUNT_OVERDUE_AMONG, {"ids": list(ids), "now": now})
+
+                return cur.fetchone()["total"]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(f"Error while counting the held seats: {exc}") from exc
+
+    def commit(self) -> None:
+        """End the open transaction writing what it did, which frees its locks
+
+        Raises:
+            RepositoryException: when the commit fails
+        """
+        try:
+            self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while committing: {exc}") from exc
+
+    def list_payment_checks(
+        self, *, which: PaymentCheckList, since: datetime, limit: int
+    ) -> tuple[list[PaymentCheck], int]:
+        """List the paid registrations of one list the daily reconciliation has to look at
+
+        Reads only, and ends the transaction: nothing here holds a lock.
+
+        Args:
+            which (PaymentCheckList): the list
+            since (datetime): only registrations made from this moment on
+            limit (int): how many at most, the newest first
+        Returns:
+            tuple[list[PaymentCheck], int]: the registrations to check, and how many more the
+                limit left out
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since, "limit": limit})
+                rows = cur.fetchall()
+
+            self._conn.commit()
+
+            return (
+                [PaymentCheck.model_validate(row) for row in rows],
+                rows[0]["matching"] - len(rows) if rows else 0,
+            )
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing the payments to check: {exc}") from exc
+
+    def list_tournament_ids_with_waitlist(self, now: datetime) -> list[int]:
+        """List the open tournaments that have somebody queued or holding an offer
+
+        A tournament with a checkout past its deadline that nobody resolved is
+        listed too: the job is what lets that seat go.
+
+        Args:
+            now (datetime): reference time
+        Returns:
+            list[int]: tournament ids, the oldest first
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_TOURNAMENTS_WITH_WAITLIST, {"now": now, "grace": PAYMENT_GRACE})
+                ids = [row["id"] for row in cur.fetchall()]
+
+            self._conn.commit()
+
+            return ids
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while listing the waitlists: {exc}") from exc
+
+    def try_lock_waitlists(self) -> bool:
+        """Take the lock of the waitlist job, if nobody holds it
+
+        The lock belongs to this connection until `unlock_waitlists` or until
+        the connection closes, and survives the commits in between.
+
+        Returns:
+            bool: True when taken, False when another run holds it
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(TRY_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY})
+                locked = cur.fetchone()["locked"]
+
+            self._conn.commit()
+
+            return locked
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while locking the waitlists: {exc}") from exc
+
+    def unlock_waitlists(self) -> None:
+        """Let go of the lock of the waitlist job
+
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(RELEASE_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY})
+
+            self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while unlocking the waitlists: {exc}") from exc
 
     def set_waitlist_email_id(self, registration_id: int, email_id: str) -> None:
         """Store the id the email provider gave to the seat notice

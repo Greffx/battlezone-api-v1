@@ -7,10 +7,7 @@ from unittest import TestCase
 
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
-from application.domain.models.registration import (
-    WAITLIST_NOTICE_COOLDOWN,
-    Registration,
-)
+from application.domain.models.registration import OFFER_DURATION, PAYMENT_DURATION, Registration
 from utils.datetime_utils import now
 
 PLAYER = Player(id=40, user_id=1, name="Gilson", email="gilson@email.com")
@@ -127,26 +124,6 @@ class TestRegistration(TestCase):
         self.assertFalse(registration.is_active())
         self.assertFalse(registration.has_valid_hold(self.now))
 
-    def test_can_be_notified_when_never_told(self):
-        """Nobody told this player about a seat yet"""
-        self.assertTrue(_registration().can_be_notified_about_seat(self.now))
-
-    def test_cannot_be_notified_inside_the_cooldown(self):
-        """A player told minutes ago is not told again"""
-        registration = _registration(
-            waitlist_notified_at=self.now - WAITLIST_NOTICE_COOLDOWN + timedelta(minutes=1)
-        )
-
-        self.assertFalse(registration.can_be_notified_about_seat(self.now))
-
-    def test_can_be_notified_after_the_cooldown(self):
-        """Once the window passed, the next free seat is worth an email"""
-        registration = _registration(
-            waitlist_notified_at=self.now - WAITLIST_NOTICE_COOLDOWN - timedelta(minutes=1)
-        )
-
-        self.assertTrue(registration.can_be_notified_about_seat(self.now))
-
     def test_rules_fall_back_to_the_clock(self):
         """Without a reference time the rules read the platform clock"""
         registration = _registration(
@@ -154,4 +131,93 @@ class TestRegistration(TestCase):
         )
 
         self.assertTrue(registration.occupies_seat(starts_at=now() + timedelta(days=1)))
-        self.assertTrue(registration.can_be_notified_about_seat())
+
+    def test_the_offer_lasts_thirty_minutes_and_a_direct_payment_twenty(self):
+        """The seat reserved for the first of the queue is theirs for 30 minutes, no more; a fresh sign-up has 20 to pay"""
+        self.assertEqual(OFFER_DURATION, timedelta(minutes=30))
+        self.assertEqual(PAYMENT_DURATION, timedelta(minutes=20))
+
+    def test_waitlist_position_is_empty_until_the_read_fills_it(self):
+        """The position comes from the query, and only for a waitlisted registration"""
+        self.assertIsNone(_registration().waitlist_position)
+        self.assertEqual(
+            _registration(
+                status=RegistrationStatus.WAITLISTED, waitlist_position=3
+            ).waitlist_position,
+            3,
+        )
+
+
+class TestLostToDeadline(TestCase):
+    """What tells a cancellation by the deadline from the others"""
+
+    def test_only_a_cancelled_registration_that_kept_its_deadline_lost_to_it(self):
+        """cancelled with a deadline: yes; cancelled without one, or still alive: no"""
+        deadline = now()
+
+        for status, held_until, expected in (
+            (RegistrationStatus.CANCELLED, deadline, True),
+            (RegistrationStatus.CANCELLED, None, False),
+            (RegistrationStatus.HELD, deadline, False),
+            (RegistrationStatus.AWAITING_PAYMENT, deadline, False),
+            (RegistrationStatus.CONFIRMED, None, False),
+        ):
+            with self.subTest(status=status, held_until=held_until):
+                registration = _registration(status=status, held_until=held_until)
+
+                self.assertEqual(registration.lost_to_deadline(), expected)
+
+
+class TestPaymentInProgress(TestCase):
+    """What blocks a second "Pagar": the last state the webhook reported"""
+
+    def test_a_pix_waiting_or_a_card_in_analysis_is_in_progress_until_it_resolves(self):
+        """pending and in_process, on a seat still waiting for the payment"""
+        for state in ("pending", "in_process"):
+            for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+                with self.subTest(state=state, status=status):
+                    registration = _registration(status=status, last_payment_status=state)
+
+                    self.assertTrue(registration.payment_in_progress())
+
+    def test_every_other_state_leaves_the_button_free(self):
+        """Refused, cancelled, expired, refunded, charged back, approved, or never reported"""
+        for state in (
+            "rejected",
+            "cancelled",
+            "expired",
+            "refunded",
+            "charged_back",
+            "approved",
+            None,
+        ):
+            with self.subTest(state=state):
+                registration = _registration(
+                    status=RegistrationStatus.AWAITING_PAYMENT, last_payment_status=state
+                )
+
+                self.assertFalse(registration.payment_in_progress())
+
+    def test_a_pix_past_its_hour_is_no_longer_in_progress(self):
+        """The Pix runs out by itself: the button comes back with no word from the gateway"""
+        moment = now()
+        registration = _registration(
+            status=RegistrationStatus.AWAITING_PAYMENT,
+            last_payment_status="pending",
+            last_payment_expires_at=moment,
+        )
+
+        self.assertTrue(registration.payment_in_progress(moment - timedelta(seconds=1)))
+        self.assertFalse(registration.payment_in_progress(moment))
+
+    def test_a_registration_that_is_not_waiting_for_payment_has_nothing_in_progress(self):
+        """Confirmed, cancelled or queued: no button to block"""
+        for status in (
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.CANCELLED,
+            RegistrationStatus.WAITLISTED,
+        ):
+            with self.subTest(status=status):
+                self.assertFalse(
+                    _registration(status=status, last_payment_status="pending").payment_in_progress()
+                )

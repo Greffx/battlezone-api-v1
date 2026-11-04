@@ -1,0 +1,21 @@
+"""
+@module: refund_reason
+"""
+
+from enum import StrEnum
+
+
+class RefundReason(StrEnum):
+    """Why the back refunded the payment of a registration.
+
+    Stored on the registration (`refund_reason`) and told to the player, in the bell and
+    by email, together with the sentence for it (see RefundNoticesService).
+    """
+
+    LATE_PAYMENT = "late_payment"
+    TOURNAMENT_FULL = "tournament_full"
+    DUPLICATE_PAYMENT = "duplicate_payment"
+    TOURNAMENT_CANCELLED = "tournament_cancelled"
+    SEAT_TAKEN = "seat_taken"
+    WRONG_AMOUNT = "wrong_amount"
+    REGISTRATION_CLOSED = "registration_closed"

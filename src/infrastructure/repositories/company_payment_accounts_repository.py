@@ -120,10 +120,17 @@ class CompanyPaymentAccountsRepository:
 
                 return self._build_account(row) if row else None
         except Exception as exc:
+            # The connection is shared with the writes that follow (a refund loop): a failed
+            # read must not leave the transaction aborted for them.
+            self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while searching payment account by company: {exc}"
             ) from exc
+
+    def release(self) -> None:
+        """End the open transaction without writing, so a failure does not poison the next write"""
+        self._conn.rollback()
 
     @staticmethod
     def _build_account(row: dict) -> PaymentAccount:

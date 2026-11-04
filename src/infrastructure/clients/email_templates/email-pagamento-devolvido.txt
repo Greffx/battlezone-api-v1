@@ -1,0 +1,16 @@
+Seu pagamento foi devolvido
+
+Olá, {nome}!
+
+Devolvemos o pagamento da sua inscrição em {torneio}.
+
+Motivo: {motivo}
+
+{devolucao}
+
+Abra este endereço no navegador:
+{link}
+
+Você recebeu este e-mail porque o pagamento da sua inscrição em {torneio} foi devolvido.
+
+BattleZone, torneios de card game

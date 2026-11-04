@@ -159,7 +159,7 @@ class TestMercadoPagoClient(TestCase):
             marketplace_fee=2.8,
             external_reference="ref-2",
             back_url=back_url,
-            expiration_date_to=datetime(2026, 10, 26, 12, 15, tzinfo=APP_TIMEZONE),
+            expires_at=datetime(2026, 10, 26, 12, 15, tzinfo=APP_TIMEZONE),
             notification_url="https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
         )
 
@@ -181,6 +181,9 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(body["external_reference"], "ref-2")
         self.assertTrue(body["expires"])
         self.assertEqual(body["expiration_date_to"], "2026-10-26T12:15:00.000-03:00")
+        # The Pix and the offline methods have a validity of their own: the same moment,
+        # in the zone of the platform, so the Pix that is not paid expires with the seat.
+        self.assertEqual(body["date_of_expiration"], "2026-10-26T12:15:00.000-03:00")
         self.assertEqual(
             body["notification_url"],
             "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
@@ -298,3 +301,54 @@ class TestMercadoPagoClient(TestCase):
 
         with self.assertRaises(requests.HTTPError):
             MercadoPagoClient().exchange_code(code="bad")
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_search_payments_asks_by_our_reference_with_the_token_of_the_store(
+        self, mock_get, _token
+    ):
+        """GET /v1/payments/search?external_reference=..., newest first, the results come back"""
+        results = [{"id": 1, "status": "in_process", "date_created": "2026-11-03T19:19:50.000-03:00"}]
+        mock_get.return_value = _response(200, {"results": results, "paging": {"total": 1}})
+
+        found = MercadoPagoClient().search_payments(
+            external_reference="ref-1", access_token="STORE-token"
+        )
+
+        self.assertEqual(found, results)
+        args, kwargs = mock_get.call_args
+        self.assertEqual(args[0], "https://api.mercadopago.com/v1/payments/search")
+        self.assertEqual(kwargs["params"]["external_reference"], "ref-1")
+        self.assertEqual(kwargs["params"]["sort"], "date_created")
+        self.assertEqual(kwargs["params"]["criteria"], "desc")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer STORE-token")
+        self.assertIn("timeout", kwargs)
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_search_payments_without_a_payment_answers_an_empty_list(self, mock_get, _token):
+        """A checkout nobody paid is an answer, not an error"""
+        mock_get.return_value = _response(200, {"results": [], "paging": {"total": 0}})
+
+        self.assertEqual(
+            MercadoPagoClient().search_payments(external_reference="ref-1", access_token="t"), []
+        )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_search_payments_of_another_shape_is_a_failed_query(self, mock_get, _token):
+        """The root as a list, or results that are not a list: nothing is said about the
+        payments, so it is an error the service reads as 'could not ask', never 'none'"""
+        for body in ([{"id": 1}], {"results": "x"}, {"results": None}, {}, "text", None):
+            with self.subTest(body=body):
+                mock_get.return_value = _response(200, body)
+
+                with self.assertRaises(requests.RequestException):
+                    MercadoPagoClient().search_payments(
+                        external_reference="ref-1", access_token="t"
+                    )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.get")
+    def test_search_payments_raises_when_the_gateway_fails(self, mock_get, _token):
+        """5xx surfaces as a requests error, which the service reads as 'could not ask'"""
+        mock_get.return_value = _response(503)
+
+        with self.assertRaises(requests.HTTPError):
+            MercadoPagoClient().search_payments(external_reference="ref-1", access_token="t")

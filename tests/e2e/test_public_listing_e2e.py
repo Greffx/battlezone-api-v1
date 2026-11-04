@@ -22,6 +22,7 @@ from tests.e2e.e2e_support import (
     database_available,
     disconnect_test_payment_account,
     purge_tournament,
+    require_token_key,
     shift_tournament_dates,
     stamp,
     tournament_payload,
@@ -47,8 +48,11 @@ class TestPublicListingE2E(TestCase):
         if cls.company_id is None:
             raise unittest.SkipTest(NO_ACTIVE_COMPANY)
 
+        require_token_key()
+
         # A paid tournament needs a store with a Mercado Pago account.
         cls.payment_company_id = cls.company_id
+        disconnect_test_payment_account(cls.company_id)
         cls.connected_account = connect_test_payment_account(cls.company_id)
 
     @classmethod

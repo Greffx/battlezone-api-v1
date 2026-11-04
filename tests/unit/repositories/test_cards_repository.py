@@ -81,6 +81,15 @@ class TestCardsRepository(RepositoryTestCase):
         with self.assertRaises(RepositoryException):
             self.sut.get(CardGame.MAGIC, "s1")
 
+        # The shared connection is not left aborted for the cards that follow.
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_release_ends_the_transaction_of_a_read(self):
+        """So a slow download after it holds no lock on the card table"""
+        self.sut.release()
+
+        self._conn_mock.rollback.assert_called_once()
+
     def test_get_searched_at(self):
         """The moment of the last search of the term in that game"""
         self._cursor_mock.fetchone.return_value = {"searched_at": SEARCHED_AT}

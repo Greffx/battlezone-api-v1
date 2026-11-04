@@ -22,7 +22,7 @@ EXCLUDED_PAYMENT_TYPES = [
     {"id": "prepaid_card"},
 ]
 
-# A registration holds its seat for 15 minutes, so its checkout leaves out
+# A registration holds its seat for a short time, so its checkout leaves out
 # what clears in days (boleto and ATM): it offers Pix and cards.
 REGISTRATION_EXCLUDED_PAYMENT_TYPES = [
     {"id": "ticket"},
@@ -84,7 +84,7 @@ class MercadoPagoClient:
         marketplace_fee: float,
         external_reference: str,
         back_url: str,
-        expiration_date_to: datetime,
+        expires_at: datetime,
         notification_url: Optional[str] = None,
     ) -> dict:
         """Create the Checkout Pro preference of a registration, split with the store
@@ -96,8 +96,9 @@ class MercadoPagoClient:
             marketplace_fee (float): share of the platform, in reais
             external_reference (str): our reference, sent back on the payment
             back_url (str): page the buyer returns to after the checkout
-            expiration_date_to (datetime): when the preference stops taking
-                payments, timezone aware
+            expires_at (datetime): when the registration stops being payable, timezone
+                aware: the preference stops taking payments and the Pix it generates
+                expires with it
             notification_url (Optional[str]): webhook url, when not set on the panel
         Returns:
             dict: the created preference, with the checkout url in init_point
@@ -113,8 +114,11 @@ class MercadoPagoClient:
             excluded_payment_types=REGISTRATION_EXCLUDED_PAYMENT_TYPES,
         )
         body["marketplace_fee"] = marketplace_fee
+        moment = expires_at.isoformat(timespec="milliseconds")
         body["expires"] = True
-        body["expiration_date_to"] = expiration_date_to.isoformat(timespec="milliseconds")
+        body["expiration_date_to"] = moment
+        # Checkout Pro: the validity of the Pix and of the offline methods is its own field
+        body["date_of_expiration"] = moment
 
         return self._post_preference(body, access_token=access_token)
 
@@ -139,6 +143,42 @@ class MercadoPagoClient:
         response.raise_for_status()
 
         return response.json()
+
+    def search_payments(self, *, external_reference: str, access_token: str) -> list[dict]:
+        """List the payments of a checkout, newest first, by our reference
+
+        Args:
+            external_reference (str): the reference sent when the checkout was opened
+            access_token (str): token of the store that received the payments
+        Returns:
+            list[dict]: payments, each with status, date_created (with the zone
+                offset of the gateway) and external_reference; empty when none exists
+        Raises:
+            requests.RequestException: the gateway is unreachable, refused the request
+                or answered with something that is not a list of results
+        """
+        response = requests.get(
+            f"{self._base_url}/v1/payments/search",
+            headers=self._headers(access_token),
+            params={
+                "external_reference": external_reference,
+                "sort": "date_created",
+                "criteria": "desc",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+
+        response.raise_for_status()
+
+        body = response.json()
+        results = body.get("results") if isinstance(body, dict) else None
+
+        # An answer of another shape says nothing about the payments, and "none" would
+        # let go of a seat: it is a failed query.
+        if not isinstance(results, list):
+            raise requests.RequestException("Unexpected answer to the payment search.")
+
+        return results
 
     def refund_payment(
         self, *, access_token: str, payment_id: str, idempotency_key: str

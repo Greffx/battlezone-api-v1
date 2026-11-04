@@ -524,17 +524,17 @@
                 "me"
               ]
             },
-            "description": "Libera a vaga. Todos os da fila sao avisados de uma vez (e-mail + notificacao) e quem agir primeiro leva - por isso existe o `claim` abaixo."
+            "description": "Libera a vaga. Ela e oferecida na hora so ao primeiro da fila (e-mail + notificacao), por 30 minutos - veja `accept` e `decline` abaixo."
           },
           "response": []
         },
         {
-          "name": "Reservar a vaga liberada (claim)",
+          "name": "Aceitar a vaga oferecida (accept)",
           "request": {
             "method": "POST",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/claim",
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/accept",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -543,10 +543,32 @@
                 "{{tournamentId}}",
                 "registrations",
                 "me",
-                "claim"
+                "accept"
               ]
             },
-            "description": "Trava a vaga por 15 minutos enquanto a pessoa paga; os outros da fila veem como ocupada.\n\nUsa `SELECT ... FOR UPDATE` para serializar: dois cliques simultaneos nao viram duas vagas."
+            "description": "Torneio gratuito: aceita a vaga oferecida ao primeiro da fila (status `held`, 30 minutos). Vira `requires_decklist` ou `confirmed`. Torneio pago: 409, a vaga e confirmada pagando (checkout)."
+          },
+          "response": []
+        },
+        {
+          "name": "Recusar a vaga oferecida (decline)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tournaments/{{tournamentId}}/registrations/me/decline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tournaments",
+                "{{tournamentId}}",
+                "registrations",
+                "me",
+                "decline"
+              ]
+            },
+            "description": "Cancela a inscricao `held` (sai da fila) e a vaga passa na hora para o proximo. 204."
           },
           "response": []
         },

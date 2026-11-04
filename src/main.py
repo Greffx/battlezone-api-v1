@@ -6,7 +6,7 @@ import json
 import logging
 from http import HTTPStatus
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -40,11 +40,14 @@ from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
 from logging_config import AccessLogQueryFilter
 # from logging_config import setup_logging
 from utils.exceptions.common_exceptions import BaseApiException
+from utils.sql_db_utils import request_connection
 
 # setup_logging()
 logging.getLogger("uvicorn.access").addFilter(AccessLogQueryFilter())
 
-app = FastAPI(redirect_slashes=False)
+# One connection per request, opened before any route guard (the app comes first in the chain).
+# It must stay async: a sync dependency runs on a thread with a copy of the context.
+app = FastAPI(redirect_slashes=False, dependencies=[Depends(request_connection)])
 
 logger = logging.getLogger(__name__)
 

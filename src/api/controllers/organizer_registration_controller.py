@@ -107,14 +107,14 @@ def patch_tournament_registration(
 ) -> TournamentRegistrationResponse:
     """Check a player in, or remove one, in a tournament of the logged-in organizer
 
-    Removing a player frees the seat, which tells the waitlist the same way a
-    player giving up their own seat does, after this response.
+    Removing a player frees the seat, which is offered to the first of the waitlist
+    the same way a player giving up their own seat does, after this response.
 
     Args:
         tournament_id (int): tournament id
         registration_id (int): registration id
         request (RegistrationUpdateRequest): new status of the registration
-        background_tasks (BackgroundTasks): queue that mails the waitlist
+        background_tasks (BackgroundTasks): queue that mails the player who gets the offer
         organizer (Organizer): logged-in organizer, resolved by the guard
     Returns:
         TournamentRegistrationResponse: registration as stored

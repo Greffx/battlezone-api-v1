@@ -53,6 +53,7 @@ Thumbs.db
 # Python envs
 .env
 .env.*
+!.env.example
 venv/
 .debug/
 

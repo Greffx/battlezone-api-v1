@@ -27,9 +27,24 @@ _REGISTRATION_COLUMNS = """
         r.held_until,
         r.waitlist_notified_at,
         r.waitlist_email_id,
+        r.waitlist_rules_accepted_at,
         r.payment_reference,
         r.payment_id,
         r.refund_status,
+        r.refund_reason,
+        r.last_payment_status,
+        r.last_payment_id,
+        r.last_payment_at,
+        r.last_payment_expires_at,
+        -- Place in the queue, as the ordering that offers the seats reads it:
+        -- registered_at, then id. Only a waitlisted row has one.
+        CASE WHEN r.status = 'waitlisted' THEN (
+            SELECT COUNT(*) + 1
+            FROM registration ahead
+            WHERE ahead.tournament_id = r.tournament_id
+              AND ahead.status = 'waitlisted'
+              AND (ahead.registered_at, ahead.id) < (r.registered_at, r.id)
+        ) END AS waitlist_position,
 
         p.id AS player_id,
         p.user_id AS player_user_id,
@@ -56,14 +71,16 @@ CREATE_REGISTRATION = """
         tournament_id,
         status,
         registered_at,
-        held_until
+        held_until,
+        waitlist_rules_accepted_at
     )
     VALUES (
         %(player_id)s,
         %(tournament_id)s,
         %(status)s,
         %(registered_at)s,
-        %(held_until)s
+        %(held_until)s,
+        %(waitlist_rules_accepted_at)s
     )
     RETURNING id
 """
@@ -324,12 +341,6 @@ CHECK_IN_REGISTRATIONS = """
       AND status = 'confirmed'
 """
 
-LIST_WAITLISTED_REGISTRATIONS = REGISTRATION_WITH_PLAYER + """
-    WHERE r.tournament_id = %(tournament_id)s
-      AND r.status = 'waitlisted'
-    ORDER BY r.registered_at, r.id
-"""
-
 # Mirrors Registration.occupies_seat: whoever is confirmed or checked in holds
 # a seat, and so does a hold or a payment that has not run out yet, and a
 # decklist that is not due yet. An expired deadline holds nothing, which is why
@@ -342,6 +353,37 @@ COUNT_OCCUPIED_SEATS = f"""
         ON t.id = r.tournament_id
     WHERE r.tournament_id = %(tournament_id)s
       AND {occupies_seat("%(now)s")}
+"""
+
+# The checkouts whose deadline passed and that nobody resolved yet. They keep the
+# seat until the job asks the gateway, so a sign-up counts them as taken.
+COUNT_OVERDUE_CHECKOUTS = """
+    SELECT COUNT(*) AS total
+    FROM registration
+    WHERE tournament_id = %(tournament_id)s
+      AND status IN ('held', 'awaiting_payment')
+      AND held_until <= %(now)s
+      AND payment_reference IS NOT NULL
+"""
+
+# The seats the others of a tournament take, which is what a payment about to
+# confirm one more has to fit beside: what the sign-up counts as taken, plus
+# the checkouts past their deadline that the job has not resolved yet.
+COUNT_SEATS_TAKEN_BY_OTHERS = f"""
+    SELECT COUNT(*) AS total
+    FROM registration r
+    JOIN tournament t
+        ON t.id = r.tournament_id
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.id <> %(registration_id)s
+      AND (
+        {occupies_seat("%(now)s")}
+        OR (
+          r.status IN ('held', 'awaiting_payment')
+          AND r.held_until <= %(now)s
+          AND r.payment_reference IS NOT NULL
+        )
+      )
 """
 
 COUNT_WAITLISTED_REGISTRATIONS = """
@@ -370,13 +412,62 @@ REACTIVATE_REGISTRATION = """
         status = %(status)s,
         registered_at = %(registered_at)s,
         held_until = %(held_until)s,
+        waitlist_rules_accepted_at = %(waitlist_rules_accepted_at)s,
         waitlist_notified_at = NULL,
         waitlist_email_id = NULL,
         payment_reference = NULL,
         payment_id = NULL,
-        refund_status = NULL
+        refund_status = NULL,
+        refund_reason = NULL,
+        last_payment_status = NULL,
+        last_payment_id = NULL,
+        last_payment_at = NULL,
+        last_payment_expires_at = NULL
     WHERE id = %(id)s
 """
+
+# What the daily reconciliation looks at, in a paid tournament, in three lists with a limit each
+# (newest first, and `matching` is how many the list holds before the limit): (a) a cancelled
+# registration that never applied a payment and was not refunded, (b) a refund that failed, and
+# (c) a registration holding a seat that was not refunded. A refunded one (a cancelled tournament)
+# and a player who gave a paid seat back (payment_id set, cancelled) are expected states and are
+# not listed.
+_PAYMENT_CHECK_HEAD = """
+    SELECT
+        r.id AS registration_id,
+        r.tournament_id,
+        t.company_id,
+        r.status,
+        r.payment_reference,
+        r.payment_id,
+        r.refund_status,
+        COUNT(*) OVER () AS matching
+    FROM registration r
+    JOIN tournament t
+        ON t.id = r.tournament_id
+    WHERE t.entry_fee > 0
+      AND r.registered_at >= %(since)s
+"""
+_PAYMENT_CHECK_TAIL = """
+    ORDER BY r.registered_at DESC, r.id DESC
+    LIMIT %(limit)s
+"""
+
+LIST_CANCELLED_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status = 'cancelled'
+      AND r.payment_id IS NULL
+      AND r.refund_status IS NULL
+      AND r.payment_reference IS NOT NULL
+""" + _PAYMENT_CHECK_TAIL
+
+LIST_FAILED_REFUND_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.refund_status = 'failed'
+""" + _PAYMENT_CHECK_TAIL
+
+LIST_SEAT_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status IN ('confirmed', 'checked_in', 'requires_decklist')
+      AND r.refund_status IS NULL
+""" + _PAYMENT_CHECK_TAIL
 
 # How the webhook finds the registration an approved payment is for.
 GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """
@@ -398,8 +489,28 @@ CONFIRM_REGISTRATION_PAYMENT = """
         status = %(status)s,
         held_until = NULL,
         payment_id = %(payment_id)s,
-        refund_status = NULL
+        refund_status = NULL,
+        refund_reason = NULL
     WHERE id = %(id)s
+"""
+
+# What the webhook reported about a payment of the registration. A payment created before the
+# one stored does not overwrite it (a webhook of an older checkout arriving late); the same
+# payment always does, since the webhook reads its current state from the gateway.
+SET_REGISTRATION_PAYMENT_STATE = """
+    UPDATE registration
+    SET
+        last_payment_status = %(status)s,
+        last_payment_id = %(payment_id)s,
+        last_payment_at = %(created_at)s,
+        last_payment_expires_at = %(expires_at)s
+    WHERE id = %(id)s
+      AND (
+        last_payment_id IS NULL
+        OR last_payment_id = %(payment_id)s
+        OR last_payment_at IS NULL
+        OR last_payment_at <= %(created_at)s
+      )
 """
 
 # The guard keeps a row that already holds another payment pointing at it: a
@@ -409,9 +520,11 @@ SET_REGISTRATION_REFUND = """
     UPDATE registration
     SET
         payment_id = %(payment_id)s,
-        refund_status = %(refund_status)s
+        refund_status = %(refund_status)s,
+        refund_reason = %(refund_reason)s
     WHERE id = %(id)s
       AND (payment_id IS NULL OR payment_id = %(payment_id)s)
+      AND refund_status IS DISTINCT FROM 'refunded'
 """
 
 # What cancelling a tournament still owes back: paid, not refunded yet, and
@@ -448,14 +561,116 @@ SET_REGISTRATION_AWARD = f"""
       AND status IN {ACTIVE_REGISTRATION_STATUSES}
 """
 
-MARK_WAITLIST_NOTIFIED = """
-    UPDATE registration
-    SET waitlist_notified_at = %(waitlist_notified_at)s
-    WHERE id = %(id)s
-"""
-
 SET_WAITLIST_EMAIL_ID = """
     UPDATE registration
     SET waitlist_email_id = %(waitlist_email_id)s
     WHERE id = %(id)s
+"""
+
+# The offers whose time ran out: the player lost the turn and leaves the queue.
+# The ones named in `keep` have a payment created inside the deadline still alive
+# at the gateway, and wait for it to be resolved. One with a checkout open (a
+# `payment_reference`) waits `grace` more, for the gateway to index a payment made
+# at the last second; one without it ends at `held_until`. `held_until` is kept on
+# the cancelled row: it is what tells a late payment that the deadline cost the seat
+# (Registration.lost_to_deadline). Run under LOCK_TOURNAMENT, together with the
+# count of the free seats.
+EXPIRE_OFFERS = """
+    UPDATE registration
+    SET status = 'cancelled'
+    WHERE tournament_id = %(tournament_id)s
+      AND status = 'held'
+      AND held_until <= %(now)s
+      AND (payment_reference IS NULL OR held_until + %(grace)s < %(now)s)
+      AND NOT (id = ANY(%(keep)s::bigint[]))
+    RETURNING id
+"""
+
+# The next in line takes the seats that are free, oldest sign-up first. One
+# statement, so the order of the queue and the number of seats are decided
+# together; run under LOCK_TOURNAMENT, which is what keeps two runs from
+# offering the same seat.
+OFFER_SEATS_TO_WAITLIST = """
+    UPDATE registration
+    SET status = 'held',
+        held_until = %(held_until)s,
+        waitlist_notified_at = %(now)s
+    WHERE id IN (
+        SELECT id
+        FROM registration
+        WHERE tournament_id = %(tournament_id)s
+          AND status = 'waitlisted'
+        ORDER BY registered_at, id
+        LIMIT %(seats)s
+    )
+    RETURNING id
+"""
+
+# The payment due that nobody paid: past its deadline, with no live payment at the
+# gateway (`keep` lists the ones a payment holds) or with no checkout ever opened, the
+# registration leaves for good instead of being asked about again. A row without a
+# reference is the player who never clicked "Pagar": nothing to ask, nothing to wait
+# for. The same `grace` for a checkout and the same kept `held_until` as EXPIRE_OFFERS.
+# Run under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
+EXPIRE_ABANDONED_CHECKOUTS = """
+    UPDATE registration
+    SET status = 'cancelled'
+    WHERE tournament_id = %(tournament_id)s
+      AND status = 'awaiting_payment'
+      AND held_until <= %(now)s
+      AND (payment_reference IS NULL OR held_until + %(grace)s < %(now)s)
+      AND NOT (id = ANY(%(keep)s::bigint[]))
+"""
+
+# What the job walks through: the tournaments with somebody queued or holding an
+# offer, or with a payment due past its deadline that the job has to resolve (with or
+# without a checkout; one with a checkout is only listed once `grace` has passed, since
+# until then the job leaves it alone). Only open ones: a started or cancelled tournament
+# offers nothing.
+LIST_TOURNAMENTS_WITH_WAITLIST = """
+    SELECT t.id
+    FROM tournament t
+    WHERE t.status = 'open'
+      AND EXISTS (
+          SELECT 1
+          FROM registration r
+          WHERE r.tournament_id = t.id
+            AND (
+              r.status IN ('waitlisted', 'held')
+              OR (
+                r.status = 'awaiting_payment'
+                AND r.held_until <= %(now)s
+                AND (r.payment_reference IS NULL OR r.held_until + %(grace)s < %(now)s)
+              )
+            )
+      )
+    ORDER BY t.id
+"""
+
+# Held by the session of the job, so a second run finds it taken.
+TRY_WAITLIST_LOCK = "SELECT pg_try_advisory_lock(%(key)s) AS locked"
+
+RELEASE_WAITLIST_LOCK = "SELECT pg_advisory_unlock(%(key)s) AS released"
+
+# The checkouts whose deadline passed and that nobody resolved: before they are
+# let go, the gateway is asked whether a payment created inside the deadline is
+# still alive for each of them. Only `held` and `awaiting_payment` have a deadline.
+# No grace here on purpose: the ones still inside it are listed too, so the job keeps
+# them without asking, and they keep counting as taken (see COUNT_OVERDUE_CHECKOUTS).
+LIST_OVERDUE_CHECKOUTS = REGISTRATION_WITH_PLAYER + """
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.status IN ('held', 'awaiting_payment')
+      AND r.held_until <= %(now)s
+      AND r.payment_reference IS NOT NULL
+    ORDER BY r.registered_at, r.id
+"""
+
+# Of those the gateway is holding, the ones still unresolved: each is a seat that
+# no longer counts as occupied (its deadline passed) and still is not free.
+COUNT_OVERDUE_AMONG = """
+    SELECT COUNT(*) AS total
+    FROM registration
+    WHERE id = ANY(%(ids)s::bigint[])
+      AND status IN ('held', 'awaiting_payment')
+      AND held_until <= %(now)s
 """

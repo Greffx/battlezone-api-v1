@@ -1,0 +1,12 @@
+Você perdeu a vez
+
+Olá, {nome}!
+
+O prazo de 30 minutos terminou e sua inscrição em {torneio} saiu da fila. Se ainda quiser jogar, entre na fila de novo.
+
+Abra este endereço no navegador:
+{link}
+
+Você recebeu este e-mail porque tinha a vaga de {torneio} reservada para você.
+
+BattleZone, torneios de card game

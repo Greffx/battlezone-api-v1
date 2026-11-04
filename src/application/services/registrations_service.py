@@ -3,7 +3,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Iterable, NamedTuple, Optional
 from uuid import uuid4
@@ -14,17 +14,20 @@ from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
 from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.refund_reason import RefundReason
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.deck_rules import DECK_RULES
 from application.domain.models.decklist import Decklist, DecklistCard
+from application.domain.models.offer_window import in_quiet_hours, offer_deadline
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
-    HOLD_DURATION,
+    PAYMENT_DURATION,
+    PAYMENT_GRACE,
     BatchCheckIn,
     Registration,
 )
@@ -37,6 +40,7 @@ from application.services.decklist_format_service import DecklistFormatService
 from application.services.notifications_service import NotificationsService
 from application.services.organizers_service import OrganizersService
 from application.services.payment_accounts_service import PaymentAccountsService
+from application.services.refund_notices_service import RefundNoticesService
 from application.services.tournaments_service import TournamentsService
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.clients.resend_client import ResendClient
@@ -49,6 +53,7 @@ from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     ForbiddenException,
     NotFoundException,
+    RepositoryException,
     UnprocessableException,
 )
 
@@ -88,6 +93,51 @@ _DECKLIST_CLOSED_REFUSAL = (
     "The decklist deadline of this tournament has passed and the registration "
     "was cancelled."
 )
+# A payment the gateway still holds for the player: created inside the deadline and not
+# refused, cancelled or refunded. It keeps the seat until it is resolved.
+_LIVE_PAYMENT_STATUSES = ("approved", "pending", "in_process", "authorized")
+# A checkout the gateway cannot be asked about for this long after its deadline is
+# logged as an error, though the seat still is not let go.
+_UNREACHABLE_ERROR_AFTER = timedelta(hours=24)
+# The gateway does not take a Pix that lives less than this, so the checkout of a seat
+# held for less (a direct sign-up has 20 minutes to pay) still is payable for this long. A Pix made
+# inside the deadline keeps the seat until it is paid or runs out.
+_PIX_MINIMUM_VALIDITY = timedelta(minutes=30)
+_PAYMENT_UNDER_REVIEW = (
+    "Seu pagamento ainda está sendo confirmado; a vaga fica reservada até ele ser resolvido."
+)
+# Stable identifier of that refusal: the screen shows its sentence and does not treat
+# the deadline as lost, so it cannot be matching on prose.
+PAYMENT_UNDER_REVIEW_REASON = "payment_under_review"
+_PIX_IN_PROGRESS = (
+    "Você já gerou um PIX para esta inscrição. Pague pelo código que recebeu; ele vale até {until}."
+)
+_PIX_IN_PROGRESS_NO_TIME = (
+    "Você já gerou um PIX para esta inscrição. Pague pelo código que recebeu."
+)
+_CARD_IN_PROGRESS = (
+    "Seu pagamento está em análise no Mercado Pago. Aguarde a confirmação; "
+    "não é preciso pagar de novo."
+)
+# Stable identifier of that refusal: the screen shows the message and keeps the button off.
+PAYMENT_IN_PROGRESS_REASON = "payment_in_progress"
+# A registration that already holds a payment: a second one is a duplicate.
+PAID_STATUSES = (
+    RegistrationStatus.CONFIRMED,
+    RegistrationStatus.CHECKED_IN,
+    RegistrationStatus.REQUIRES_DECKLIST,
+)
+_RULES_NOT_ACCEPTED = "Para entrar na fila de espera, leia e aceite as regras da fila."
+# Stable identifier of that refusal, so the screen opens the rules instead of a toast.
+WAITLIST_RULES_REQUIRED_REASON = "waitlist_rules_required"
+# The refusals of the seat offered from the waitlist that the screen shows as they come.
+_OFFER_EXPIRED = "O prazo para aceitar a vaga terminou e você saiu da fila."
+_NOT_OFFERED = "Não há vaga oferecida para você neste torneio."
+# A cancelled row cannot say whether the 30 minutes ran out or the player declined.
+_OFFER_GONE = (
+    "Esta vaga não está mais reservada para você: o prazo de 30 minutos terminou ou ela "
+    "foi recusada. Se ainda quiser jogar, entre na fila de novo."
+)
 UNPAYABLE_TOURNAMENTS = {
     TournamentStatus.IN_PROGRESS: _STARTED_REFUSAL,
     TournamentStatus.FINISHED: _STARTED_REFUSAL,
@@ -95,6 +145,89 @@ UNPAYABLE_TOURNAMENTS = {
         "This tournament was cancelled and the registration was cancelled too."
     ),
 }
+
+
+class _PaymentRefused(ConflictException):
+    """A payment that cannot pay the seat and is refunded; `refund_reason` says why."""
+
+    def __init__(
+        self, error_message: str, refund_reason: RefundReason, reason: Optional[str] = None
+    ):
+        super().__init__(error_message, reason=reason)
+        self.refund_reason = refund_reason
+
+
+def payment_created_at(payment: dict) -> Optional[datetime]:
+    """When the gateway says a payment was created, on the clock of the platform.
+
+    Args:
+        payment (dict): payment as the gateway answers it
+    Returns:
+        Optional[datetime]: naive wall clock time of the platform, None when the
+            payment carries no readable date
+    """
+    return _gateway_moment(payment, "date_created")
+
+
+def payment_expires_at(payment: dict) -> Optional[datetime]:
+    """When the gateway says a payment (a Pix) expires, on the clock of the platform.
+
+    Args:
+        payment (dict): payment as the gateway answers it
+    Returns:
+        Optional[datetime]: naive wall clock time of the platform, None when the
+            payment carries no readable expiry (a card has none)
+    """
+    return _gateway_moment(payment, "date_of_expiration")
+
+
+def _gateway_moment(payment: dict, key: str) -> Optional[datetime]:
+    """A date field of a payment as the gateway answers it, on the clock of the platform.
+
+    Args:
+        payment (dict): payment as the gateway answers it
+        key (str): name of the field
+    Returns:
+        Optional[datetime]: naive wall clock time of the platform, None when unreadable
+    """
+    raw = payment.get(key)
+
+    if not raw:
+        return None
+
+    try:
+        created = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+
+    if created.tzinfo is None:
+        return created
+
+    return created.astimezone(APP_TIMEZONE).replace(tzinfo=None)
+
+
+def _not_offered(status: RegistrationStatus) -> str:
+    """Why a registration that holds no offer cannot accept or decline one.
+
+    Args:
+        status (RegistrationStatus): status the registration is in
+    Returns:
+        str: the refusal, which for a cancelled row is the one that explains the way back
+    """
+    return _OFFER_GONE if status == RegistrationStatus.CANCELLED else _NOT_OFFERED
+
+
+class WaitlistRun(NamedTuple):
+    """What a pass over the waitlists did: tournaments walked, offers made and ran out.
+
+    `abandoned` counts the checkouts that were opened, never paid and let go.
+    """
+
+    tournaments: int
+    offered: int
+    expired: int
+    failed: int
+    abandoned: int = 0
 
 
 class VerifiedList(NamedTuple):
@@ -165,6 +298,7 @@ class RegistrationsService:
         mercado_pago_client: Optional[MercadoPagoClient] = None,
         card_images_service: Optional[CardImagesService] = None,
         decklist_format_service: Optional[DecklistFormatService] = None,
+        refund_notices_service: Optional[RefundNoticesService] = None,
     ):
         self._repo = repo or RegistrationsRepository()
         self._tournaments_service = tournaments_service or TournamentsService()
@@ -176,8 +310,13 @@ class RegistrationsService:
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
         self._card_images_service = card_images_service or CardImagesService()
         self._decklist_format_service = decklist_format_service or DecklistFormatService()
+        self._refund_notices = refund_notices_service or RefundNoticesService(
+            notifications_service=self._notifications_service, resend_client=self._resend_client
+        )
 
-    def register(self, user: User, tournament_id: int) -> Registration:
+    def register(
+        self, user: User, tournament_id: int, *, accept_waitlist_rules: bool = False
+    ) -> Registration:
         """Sign the logged-in user up for a tournament
 
         The player profile is created here on the first registration, so an
@@ -186,6 +325,8 @@ class RegistrationsService:
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
+            accept_waitlist_rules (bool): the player read and accepted the rules
+                of the queue; required only when the sign-up lands in it
         Returns:
             Registration: registration awaiting payment, or, in a free
                 tournament, requiring a decklist or confirmed; waitlisted
@@ -195,8 +336,9 @@ class RegistrationsService:
                 profiles are mutually exclusive
             NotFoundException: the tournament does not exist
             ConflictException: the tournament is not accepting registrations,
-                the user already has a live registration, or the tournament and
-                its waitlist are both full
+                the user already has a live registration, the tournament and
+                its waitlist are both full, or the sign-up lands in the queue
+                without the rules accepted (reason `waitlist_rules_required`)
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
 
@@ -212,51 +354,69 @@ class RegistrationsService:
             raise ForbiddenException("An organizer account cannot sign up as a player.")
 
         player = self._players_repo.get_or_create_by_user(user=user)
-        existing = self._repo.get_by_player_and_tournament(
-            player_id=player.id, tournament_id=tournament.id
-        )
 
-        reference = now()
+        # The seats are counted and the row written under the lock of the tournament, so
+        # simultaneous sign-ups cannot all see the same free seat, and the queue keeps the
+        # order in which they got the lock. The gateway is never asked while it is held.
+        self._repo.lock_tournament(tournament_id=tournament.id)
 
-        # A payment that ran out of time gave the seat back as surely as a
-        # cancellation did, so it is revived the same way instead of
-        # answering "already registered" for good.
-        if existing and not self._gave_the_seat_back(existing, reference):
-            raise ConflictException("You are already registered for this tournament.")
-
-        status = self._status_for_new_registration(tournament=tournament, reference=reference)
-        held_until = (
-            reference + HOLD_DURATION
-            if status == RegistrationStatus.AWAITING_PAYMENT
-            else None
-        )
-
-        logger.info(
-            "Registering player %s in tournament %s as %s.",
-            player.id,
-            tournament.id,
-            status.value,
-        )
-
-        if existing:
-            # The unique constraint on (player_id, tournament_id) leaves no
-            # room for a second row, so signing up again revives this one.
-            return self._repo.reactivate(
-                registration_id=existing.id,
-                status=status,
-                registered_at=reference,
-                held_until=held_until,
+        try:
+            reference = now()
+            existing = self._repo.get_by_player_and_tournament(
+                player_id=player.id, tournament_id=tournament.id
             )
 
-        return self._repo.create(
-            registration=Registration(
-                player=player,
-                tournament_id=tournament.id,
-                status=status,
-                registered_at=reference,
-                held_until=held_until,
+            # A payment that ran out of time, with no checkout ever opened, gave the seat
+            # back as surely as a cancellation did, so it is revived the same way
+            # instead of answering "already registered" for good.
+            if existing and not self._gave_the_seat_back(existing, reference):
+                raise ConflictException("You are already registered for this tournament.")
+
+            status = self._status_for_new_registration(tournament=tournament, reference=reference)
+
+            if status == RegistrationStatus.WAITLISTED and not accept_waitlist_rules:
+                raise ConflictException(
+                    _RULES_NOT_ACCEPTED, reason=WAITLIST_RULES_REQUIRED_REASON
+                )
+
+            accepted_at = reference if status == RegistrationStatus.WAITLISTED else None
+            held_until = (
+                reference + PAYMENT_DURATION
+                if status == RegistrationStatus.AWAITING_PAYMENT
+                else None
             )
-        )
+
+            logger.info(
+                "Registering player %s in tournament %s as %s.",
+                player.id,
+                tournament.id,
+                status.value,
+            )
+
+            if existing:
+                # The unique constraint on (player_id, tournament_id) leaves no
+                # room for a second row, so signing up again revives this one.
+                return self._repo.reactivate(
+                    registration_id=existing.id,
+                    status=status,
+                    registered_at=reference,
+                    held_until=held_until,
+                    waitlist_rules_accepted_at=accepted_at,
+                )
+
+            return self._repo.create(
+                registration=Registration(
+                    player=player,
+                    tournament_id=tournament.id,
+                    status=status,
+                    registered_at=reference,
+                    held_until=held_until,
+                    waitlist_rules_accepted_at=accepted_at,
+                )
+            )
+        finally:
+            # A refusal that wrote nothing still holds the lock; after the write this is a no-op.
+            self._repo.release()
 
     def get_my_registration(self, user: User, tournament_id: int) -> Registration:
         """Get the registration of the logged-in user in a tournament
@@ -303,13 +463,13 @@ class RegistrationsService:
     ) -> None:
         """Give the seat of the logged-in user back
 
-        Nobody is promoted automatically: the whole waitlist is told at once
-        and the seat goes to whoever claims it first.
+        The seat that opens is offered to the first of the waitlist, at once.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+            tasks (TaskScheduler): scheduler that mails the player who gets the offer
+                after the response
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration was already cancelled
@@ -328,66 +488,95 @@ class RegistrationsService:
         )
 
         if freed_a_seat:
-            self._announce_free_seat(tournament=tournament, tasks=tasks)
+            self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
-    def claim_seat(self, user: User, tournament_id: int) -> Registration:
-        """Take the free seat for the logged-in user
+    def accept_seat(self, user: User, tournament_id: int) -> Registration:
+        """Accept the seat that was offered to the logged-in user, in a free tournament
 
-        A seat of a paid tournament is held until paid. A free one skips the
-        payment and lands where a payment would have taken it, as in `register`.
+        In a paid tournament accepting is paying, through the checkout.
 
         Args:
             user (User): logged-in user
             tournament_id (int): tournament id
         Returns:
-            Registration: registration holding the seat, with its deadline, or,
-                in a free tournament, requiring a decklist or confirmed
+            Registration: registration with the seat, requiring a decklist or confirmed
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the user is not on the waitlist, the decklist
-                deadline closed the sign-ups, or somebody else took the last
-                seat first
+            ConflictException: the registration holds no offer, the tournament is
+                paid, the tournament started, was cancelled or is past its decklist
+                deadline (which cancels the registration), or the 30 minutes ran out
+                (which cancels it too)
+        """
+        own = self._require_own_registration(user=user, tournament_id=tournament_id)
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if own.status != RegistrationStatus.HELD:
+            raise ConflictException(_not_offered(own.status))
+
+        if tournament.entry_fee > 0:
+            raise ConflictException("Neste torneio, a vaga é confirmada com o pagamento.")
+
+        try:
+            registration = self._lock(own)
+
+            if registration.status != RegistrationStatus.HELD:
+                raise ConflictException(_not_offered(registration.status))
+
+            tournament = self._require_payable(registration)
+            status = self._paid_status(tournament)
+
+            logger.info("Registration %s accepted the seat, now %s.", registration.id, status.value)
+            accepted = self._repo.update_status(registration_id=registration.id, status=status)
+        finally:
+            # A refusal that wrote nothing still holds the two locks.
+            self._repo.release()
+
+        if status == RegistrationStatus.CONFIRMED:
+            self._notify_confirmed(registration=accepted, tournament=tournament)
+
+        return accepted
+
+    def decline_seat(self, user: User, tournament_id: int, *, tasks: TaskScheduler) -> None:
+        """Refuse the seat that was offered to the logged-in user
+
+        The player leaves the queue and the seat goes to the next one at once.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+            tasks (TaskScheduler): scheduler that mails the next player after the response
+        Raises:
+            NotFoundException: the tournament or the registration does not exist
+            ConflictException: the registration holds no offer
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
-        registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+        own = self._require_own_registration(user=user, tournament_id=tournament.id)
 
-        if registration.status != RegistrationStatus.WAITLISTED:
-            raise ConflictException("Only a waitlisted player can claim a seat.")
+        try:
+            registration = self._lock(own)
 
-        reference = now()
+            if registration.status != RegistrationStatus.HELD:
+                raise ConflictException(_not_offered(registration.status))
 
-        # The seat a list owed let go in the last minutes is not for sale: the
-        # hold could never be paid, and the player would lose the queue too.
-        if tournament.decklist_closed(reference):
-            raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
-
-        paid = tournament.entry_fee > 0
-        claimed = self._repo.claim_seat(
-            registration_id=registration.id,
-            tournament_id=tournament.id,
-            max_players=tournament.max_players,
-            now=reference,
-            status=RegistrationStatus.HELD if paid else self._paid_status(tournament),
-            held_until=reference + HOLD_DURATION if paid else None,
-        )
-
-        if not claimed:
-            raise ConflictException(
-                "Another player claimed the seat first. You are still on the waitlist."
+            logger.info("Registration %s declined the seat.", registration.id)
+            self._repo.update_status(
+                registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
+        finally:
+            self._repo.release()
 
-        logger.info(
-            "Registration %s claimed a seat as %s.", claimed.id, claimed.status.value
-        )
-        return claimed
+        self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
     def create_checkout(self, user: User, tournament_id: int) -> str:
         """Open the Mercado Pago checkout of the seat of the logged-in user
 
         The player pays the entry fee plus the service fee to the account of
         the store, and the service fee goes to the platform as the marketplace
-        fee. Every checkout gets a new reference, and the preference stops
-        taking payments when the seat stops being held.
+        fee. A registration keeps the reference of its first checkout, so a payment
+        from any of its tabs finds the seat, and the preference stops taking payments
+        (the Pix included) at the later of the end of the hold and 30 minutes from
+        now: the gateway takes no shorter Pix, and one made inside the hold keeps
+        the seat until it is paid or runs out.
 
         The registration is checked under the same locks and with the same
         refusals as the payment itself: a seat that could not be paid now is
@@ -405,8 +594,11 @@ class RegistrationsService:
                 `payment_account_missing`); the registration is neither holding
                 a seat nor awaiting payment; the tournament already started,
                 was cancelled or is past its decklist deadline, which cancels
-                it; or its deadline passed: a hold goes back to the waitlist, a
-                payment due is cancelled
+                it; or its deadline passed: an offer or a payment due is
+                cancelled, unless a payment made inside it is still being
+                confirmed (reason `payment_under_review`); or a payment of the
+                registration is in progress, a Pix waiting or a card in analysis (reason
+                `payment_in_progress`, answered before the gateway is asked anything)
             ExternalServiceException: 503 when the payment gateway is unreachable
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
@@ -415,19 +607,30 @@ class RegistrationsService:
         if tournament.entry_fee == 0:
             raise ConflictException("This tournament takes no payment.")
 
+        # What the webhook last said, never the gateway: a Pix waiting or a card in analysis
+        # is not paid twice.
+        if own.payment_in_progress(now()):
+            raise ConflictException(
+                self._in_progress_message(own), reason=PAYMENT_IN_PROGRESS_REASON
+            )
+
         access_token = self._payment_accounts_service.require_access_token(
             company_id=tournament.company.id
         )
+        # The gateway is asked before the lock, never inside it.
+        dead_reference = self._reference_with_no_live_payment(own, tournament)
 
         try:
             registration = self._lock(own)
-            tournament = self._require_payable(registration)
-            payment_reference = str(uuid4())
+            tournament = self._require_payable(registration, dead_reference=dead_reference)
+            payment_reference = registration.payment_reference or str(uuid4())
 
             logger.info("Opening a checkout for registration %s.", registration.id)
-            registration = self._repo.set_payment_reference(
-                registration_id=registration.id, payment_reference=payment_reference
-            )
+
+            if not registration.payment_reference:
+                registration = self._repo.set_payment_reference(
+                    registration_id=registration.id, payment_reference=payment_reference
+                )
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
@@ -447,7 +650,9 @@ class RegistrationsService:
                     if notification_url
                     else None
                 ),
-                expiration_date_to=registration.held_until.replace(tzinfo=APP_TIMEZONE),
+                expires_at=max(
+                    registration.held_until, now() + _PIX_MINIMUM_VALIDITY
+                ).replace(tzinfo=APP_TIMEZONE),
             )
         except requests.RequestException as exc:
             logger.error("Mercado Pago checkout failed: %s", exc)
@@ -456,6 +661,23 @@ class RegistrationsService:
             ) from exc
 
         return preference["init_point"]
+
+    @staticmethod
+    def _in_progress_message(registration: Registration) -> str:
+        """What to tell a player whose payment is on its way, a Pix or a card.
+
+        Args:
+            registration (Registration): registration with a payment in progress
+        Returns:
+            str: the Pix message with the hour it expires, or the one of the card in analysis
+        """
+        if registration.last_payment_status != "pending":
+            return _CARD_IN_PROGRESS
+
+        if registration.last_payment_expires_at is None:
+            return _PIX_IN_PROGRESS_NO_TIME
+
+        return _PIX_IN_PROGRESS.format(until=f"{registration.last_payment_expires_at:%H:%M}")
 
     def confirm_payment(self, *, company_id: int, payment_id: str) -> Optional[Registration]:
         """Pay for the seat a Mercado Pago payment of a store was made for
@@ -491,7 +713,7 @@ class RegistrationsService:
 
         payment = self._read_payment(payment_id=payment_id, access_token=access_token)
 
-        if not payment or payment.get("status") != "approved":
+        if not payment:
             logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
             return None
 
@@ -499,12 +721,18 @@ class RegistrationsService:
             payment_reference=payment.get("external_reference")
         )
 
+        approved = payment.get("status") == "approved"
+
         if not registration:
-            # A checkout left open in another tab: its reference was replaced
-            # by a newer one, so the money pays for no seat.
-            logger.error("Approved payment %s matches no registration, refunding it.",
-                         payment_id)
-            self._refund_payment(company_id=company_id, payment_id=payment_id)
+            if approved:
+                # A checkout of a registration that was revived since (a revival starts
+                # over with no reference), so the money pays for no seat.
+                logger.error("Approved payment %s matches no registration, refunding it.",
+                             payment_id)
+                self._refund_payment(company_id=company_id, payment_id=payment_id)
+            else:
+                logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
+
             return None
 
         tournament = self._tournaments_service.require_tournament(
@@ -518,6 +746,14 @@ class RegistrationsService:
                          payment_id, company_id, tournament.company.id)
             return None
 
+        self._remember_payment_state(
+            registration=registration, payment=payment, payment_id=payment_id
+        )
+
+        if not approved:
+            logger.info("Payment %s is not approved, nothing to confirm.", payment_id)
+            return None
+
         # In cents, so a float of reais cannot miss by a rounding error. The
         # entry fee cannot change once registrations open, so this is the
         # amount the checkout charged.
@@ -526,24 +762,71 @@ class RegistrationsService:
             logger.error("Payment %s paid %s cents for a seat of %s, refunding it.",
                          payment_id, paid_cents, total_due(tournament.entry_fee))
             self._refund_payment(
-                company_id=company_id, payment_id=payment_id, registration=registration
+                company_id=company_id,
+                payment_id=payment_id,
+                registration=registration,
+                tournament=tournament,
+                reason=RefundReason.WRONG_AMOUNT,
             )
             return None
 
+        paid_at = payment_created_at(payment)
+        # Without the hour of the payment the gateway is asked, before the lock.
+        dead_reference = (
+            self._reference_with_no_live_payment(registration, tournament)
+            if paid_at is None
+            else None
+        )
+
         try:
-            return self._pay(registration, payment_id=payment_id)
+            return self._pay(
+                registration,
+                payment_id=payment_id,
+                paid_at=paid_at,
+                dead_reference=dead_reference,
+            )
         except ConflictException as refusal:
             logger.info("Payment %s refused (%s), refunding it.", payment_id,
                         refusal.error_message)
+            reason = getattr(refusal, "refund_reason", RefundReason.REGISTRATION_CLOSED)
         finally:
             # A refusal that wrote nothing still holds the two locks.
             self._repo.release()
 
         self._refund_payment(
-            company_id=company_id, payment_id=payment_id, registration=registration
+            company_id=company_id,
+            payment_id=payment_id,
+            registration=registration,
+            tournament=tournament,
+            reason=reason,
         )
 
         return None
+
+    def _remember_payment_state(
+        self, *, registration: Registration, payment: dict, payment_id: str
+    ) -> None:
+        """Store the state the webhook found a payment in, whatever it is.
+
+        This is what keeps the "Pagar" button off while a Pix waits or a card is in
+        analysis, and what turns it back on when the payment is refused or runs out. A
+        failure to store is logged and never stops the confirmation.
+
+        Args:
+            registration (Registration): registration the payment's reference belongs to
+            payment (dict): payment as the gateway answers it
+            payment_id (str): payment id
+        """
+        try:
+            self._repo.set_payment_state(
+                registration_id=registration.id,
+                status=str(payment.get("status"))[:16],
+                payment_id=str(payment_id),
+                created_at=payment_created_at(payment),
+                expires_at=payment_expires_at(payment),
+            )
+        except RepositoryException as exc:
+            logger.error("Could not store the state of payment %s: %s", payment_id, exc)
 
     def _refund_payment(
         self,
@@ -551,14 +834,20 @@ class RegistrationsService:
         company_id: int,
         payment_id: str,
         registration: Optional[Registration] = None,
+        tournament: Optional[Tournament] = None,
+        reason: Optional[RefundReason] = None,
     ) -> None:
-        """Refund a payment that pays no seat, and store how it went.
+        """Refund a payment that pays no seat, store how it went and tell the player.
+
+        The player is told only of a refund the gateway accepted.
 
         Args:
             company_id (int): store that received the payment
             payment_id (str): payment to refund
             registration (Optional[Registration]): the registration it was
                 for, None when it matches none
+            tournament (Optional[Tournament]): its tournament
+            reason (Optional[RefundReason]): why it is refunded
         """
         refunded = self._payment_accounts_service.refund(
             company_id=company_id,
@@ -567,11 +856,24 @@ class RegistrationsService:
         )
 
         if registration:
-            self._repo.set_refund(
+            changed = self._repo.set_refund(
                 registration_id=registration.id,
                 payment_id=payment_id,
                 refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
+                refund_reason=reason.value if reason else None,
             )
+
+            # A second delivery of the same notification finds the row already refunded
+            # and changes nothing, so the player is told once. A row that keeps another
+            # payment (a duplicate, a wrong amount, a stale payment after a cancellation)
+            # never changes, so it tells on every delivery that gets its refund through:
+            # it is told once only when Mercado Pago refuses the second refund.
+            other_payment = registration.payment_id and registration.payment_id != payment_id
+
+            if (changed or other_payment) and refunded and reason and tournament:
+                self._refund_notices.tell(
+                    registration=registration, tournament=tournament, reason=reason
+                )
 
     def _read_payment(self, *, payment_id: str, access_token: str) -> Optional[dict]:
         """Read a payment from the gateway with the token of the store.
@@ -626,7 +928,14 @@ class RegistrationsService:
 
         return registration
 
-    def _pay(self, own: Registration, *, payment_id: str) -> Registration:
+    def _pay(
+        self,
+        own: Registration,
+        *,
+        payment_id: str,
+        paid_at: Optional[datetime] = None,
+        dead_reference: Optional[str] = None,
+    ) -> Registration:
         """Pay for a registration under the locks of its tournament and itself.
 
         The tournament row and the registration row are locked before either
@@ -637,11 +946,16 @@ class RegistrationsService:
         Args:
             own (Registration): registration the payment is for, as first read
             payment_id (str): id of the approved payment
+            paid_at (Optional[datetime]): when the gateway says the payment was created;
+                a payment created inside the deadline pays the seat even when the
+                approval comes after it
+            dead_reference (Optional[str]): see _require_payable
         Returns:
             Registration: registration as stored after the payment
         Raises:
             NotFoundException: the registration is gone
-            ConflictException: the payment is refused, see _require_payable
+            ConflictException: the payment is refused, see _require_payable; or the
+                tournament has no seat left for it, which is logged as an error
         """
         registration = self._lock(own)
 
@@ -652,7 +966,34 @@ class RegistrationsService:
             logger.info("Payment %s was already applied.", payment_id)
             return registration
 
-        tournament = self._require_payable(registration)
+        tournament = self._require_payable(
+            registration, paid_at=paid_at, dead_reference=dead_reference
+        )
+
+        # A seat kept for a late payment was counted as taken by every sign-up, so
+        # this never fails unless something let the tournament go over: the money
+        # goes back rather than confirm one player more than the tournament holds.
+        # It does fail for a revived registration whose seat was given to somebody else.
+        taken = self._repo.count_seats_taken_by_others(
+            tournament_id=tournament.id, registration_id=registration.id, now=now()
+        )
+
+        if taken >= tournament.max_players:
+            logger.error(
+                "Tournament %s would exceed its %s seats with the payment %s of "
+                "registration %s, refusing it.",
+                tournament.id,
+                tournament.max_players,
+                payment_id,
+                registration.id,
+            )
+            raise _PaymentRefused(
+                "This tournament has no seat left for this payment.",
+                RefundReason.SEAT_TAKEN
+                if registration.lost_to_deadline()
+                else RefundReason.TOURNAMENT_FULL,
+            )
+
         status = self._paid_status(tournament)
 
         logger.info("Registration %s paid, now %s.", registration.id, status.value)
@@ -665,19 +1006,34 @@ class RegistrationsService:
 
         return paid
 
-    def _require_payable(self, registration: Registration) -> Tournament:
+    def _require_payable(
+        self,
+        registration: Registration,
+        *,
+        paid_at: Optional[datetime] = None,
+        dead_reference: Optional[str] = None,
+    ) -> Tournament:
         """Refuse a registration locked for payment that cannot be paid now.
 
         Args:
             registration (Registration): registration as read under the lock
+            paid_at (Optional[datetime]): when the payment being applied was created,
+                None for a checkout being opened
+            dead_reference (Optional[str]): the checkout reference the gateway was asked
+                about before the lock and found with no live payment, None when it was
+                not asked or one is alive. The gateway is never asked under the lock:
+                a reference that is not this one is treated as under review.
         Returns:
             Tournament: its tournament, read under the lock
         Raises:
             ConflictException: the registration is neither holding a seat nor
                 awaiting payment; the tournament already started, was
                 cancelled or is past its decklist deadline, which cancels it;
-                or its deadline passed: a hold goes back to the waitlist, a
-                payment due is cancelled
+                or its deadline passed: an offer or a payment due is
+                cancelled, unless a checkout is open and the gateway was not found
+                with no live payment before the lock (the answer then says it is
+                under review, reason `payment_under_review`). A registration the job
+                cancelled for its deadline passes when `paid_at` is inside it (revived).
         """
         # Read only now: while the lock is held nothing starts or cancels it.
         tournament = self._tournaments_service.require_tournament(
@@ -689,11 +1045,29 @@ class RegistrationsService:
         # Starting the tournament already cancelled whoever had not paid, so
         # the answer names the start instead of the status it left behind.
         if refusal and registration.status == RegistrationStatus.CANCELLED:
-            raise ConflictException(refusal)
+            raise _PaymentRefused(refusal, self._refusal_reason(tournament))
+
+        # The job cancelled it for the deadline, but the payment was made inside it: the
+        # gateway had not shown the payment to the search yet. The caller checks the seat.
+        if (
+            registration.lost_to_deadline()
+            and paid_at is not None
+            and paid_at <= registration.held_until
+        ):
+            logger.info(
+                "Registration %s was cancelled for its deadline %s, and payment created at %s "
+                "was made inside it: reviving it.",
+                registration.id,
+                registration.held_until,
+                paid_at,
+            )
+
+            return tournament
 
         if registration.status not in DEADLINE_STATUSES:
-            raise ConflictException(
-                "Only a held seat or a registration awaiting payment can be paid."
+            raise _PaymentRefused(
+                "Only a held seat or a registration awaiting payment can be paid.",
+                self._reason_for_a_closed_registration(registration),
             )
 
         if refusal:
@@ -705,12 +1079,138 @@ class RegistrationsService:
             self._repo.update_status(
                 registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException(refusal)
+            raise _PaymentRefused(refusal, self._refusal_reason(tournament))
 
         if not registration.has_valid_hold(reference):
-            self._expire(registration=registration)
+            created_inside = (
+                paid_at is not None
+                and registration.held_until is not None
+                and paid_at <= registration.held_until
+            )
+
+            if created_inside:
+                logger.info(
+                    "Registration %s: payment created at %s, inside the deadline %s.",
+                    registration.id,
+                    paid_at,
+                    registration.held_until,
+                )
+            elif (
+                paid_at is None
+                and registration.payment_reference
+                and registration.held_until is not None
+                and registration.held_until + PAYMENT_GRACE >= reference
+            ):
+                # The click of the player, or a payment with no date: inside the grace the
+                # job still keeps the seat, so nothing is cancelled and a payment made inside
+                # the deadline can still come. The same border as the SQL of the job.
+                raise _PaymentRefused(
+                    _PAYMENT_UNDER_REVIEW, RefundReason.LATE_PAYMENT, PAYMENT_UNDER_REVIEW_REASON
+                )
+            elif (
+                paid_at is None
+                and tournament.entry_fee > 0
+                and registration.payment_reference
+                and registration.payment_reference != dead_reference
+            ):
+                raise ConflictException(
+                    _PAYMENT_UNDER_REVIEW, reason=PAYMENT_UNDER_REVIEW_REASON
+                )
+            else:
+                self._expire(registration=registration)
 
         return tournament
+
+    def _reference_with_no_live_payment(
+        self, registration: Registration, tournament: Tournament
+    ) -> Optional[str]:
+        """Ask the gateway about an overdue checkout, outside any lock.
+
+        Args:
+            registration (Registration): registration as first read
+            tournament (Tournament): its tournament
+        Returns:
+            Optional[str]: its checkout reference when the deadline passed and no
+                payment created inside it is alive; None when there is nothing to
+                ask, or one is alive, or nobody could say
+        """
+        if (
+            registration.status not in DEADLINE_STATUSES
+            or registration.has_valid_hold(now())
+            or self._payment_alive(registration, tournament)
+        ):
+            return None
+
+        return registration.payment_reference
+
+    def _payment_alive(self, registration: Registration, tournament: Tournament) -> bool:
+        """Whether a payment created inside the deadline is still alive for this seat.
+
+        The deadline is the hour of the payment, not the hour of its approval: a
+        Pix or a card under review at the gateway keeps the seat until it is
+        resolved. An approved, pending, in-process or authorized payment created
+        up to `held_until` does; a rejected, cancelled or refunded one does not.
+        When the gateway cannot be asked (it is unreachable, answered something that is not
+        a list of payments, or the renewal of the token of the store was refused) the seat
+        is not let go (the next pass asks again); past 24 hours of that the log says so as
+        an error. Only the job and the player's own click on a checkout ask: the sign-up, a
+        cancellation, a refusal and the removal by the organizer never do.
+
+        Args:
+            registration (Registration): held or awaiting payment, past its deadline
+            tournament (Tournament): its tournament
+        Returns:
+            bool: True when the seat must be kept for a payment still alive, or
+                when nobody could say
+        """
+        if (
+            not registration.payment_reference
+            or registration.held_until is None
+            or tournament.entry_fee == 0
+        ):
+            return False
+
+        try:
+            access_token = self._payment_accounts_service.require_access_token(
+                company_id=tournament.company.id
+            )
+            payments = self._mercado_pago_client.search_payments(
+                external_reference=registration.payment_reference, access_token=access_token
+            )
+        except (requests.RequestException, ExternalServiceException, ConflictException) as exc:
+            # A refused renewal of the token (ConflictException) is a failed query as
+            # well: it must not let go of the seat of somebody who paid.
+            reason = exc.error_message if isinstance(exc, ConflictException) else exc
+            silent_for = now() - registration.held_until
+            level = logging.ERROR if silent_for >= _UNREACHABLE_ERROR_AFTER else logging.WARNING
+            logger.log(
+                level,
+                "Registration %s: the gateway could not be asked about its payments "
+                "for %s, the seat is kept: %s",
+                registration.id,
+                silent_for,
+                reason,
+            )
+            return True
+
+        for payment in payments:
+            if not isinstance(payment, dict):
+                logger.warning(
+                    "Registration %s: the gateway listed a payment that is not an object.",
+                    registration.id,
+                )
+                continue
+
+            created = payment_created_at(payment)
+
+            if (
+                payment.get("status") in _LIVE_PAYMENT_STATUSES
+                and created is not None
+                and created <= registration.held_until
+            ):
+                return True
+
+        return False
 
     def _notify_confirmed(self, registration: Registration, tournament: Tournament) -> None:
         """Tell the player the seat is confirmed, by payment or by the decklist.
@@ -724,8 +1224,40 @@ class RegistrationsService:
             notification_type=NotificationType.REGISTRATION_CONFIRMED,
             title="Inscrição confirmada",
             body=f"Sua vaga em {tournament.name} está confirmada.",
-            link=f"/tournaments/{tournament.id}",
+            link=f"/campeonatos/{tournament.id}",
         )
+
+    @staticmethod
+    def _reason_for_a_closed_registration(registration: Registration) -> RefundReason:
+        """Why a payment for a registration that is not waiting for one goes back.
+
+        Args:
+            registration (Registration): registration neither held nor awaiting payment
+        Returns:
+            RefundReason: a duplicate when it is already paid, late when the job cancelled it
+                for its deadline, otherwise the registration was simply closed
+        """
+        if registration.status in PAID_STATUSES:
+            return RefundReason.DUPLICATE_PAYMENT
+
+        if registration.lost_to_deadline():
+            return RefundReason.LATE_PAYMENT
+
+        return RefundReason.REGISTRATION_CLOSED
+
+    @staticmethod
+    def _refusal_reason(tournament: Tournament) -> RefundReason:
+        """Why a payment the tournament refuses goes back.
+
+        Args:
+            tournament (Tournament): tournament that takes no payment
+        Returns:
+            RefundReason: cancelled by the organizer, or too late (started, past the decklist)
+        """
+        if tournament.status == TournamentStatus.CANCELLED:
+            return RefundReason.TOURNAMENT_CANCELLED
+
+        return RefundReason.LATE_PAYMENT
 
     @staticmethod
     def _payment_refusal(tournament: Tournament, reference: datetime) -> Optional[str]:
@@ -749,11 +1281,15 @@ class RegistrationsService:
     def _gave_the_seat_back(registration: Registration, reference: datetime) -> bool:
         """Whether an existing registration can be revived by signing up again.
 
+        The gateway is never asked here: an overdue registration with a checkout
+        open keeps its seat until the job decides, so signing up again waits for it.
+
         Args:
             registration (Registration): the row the player already has
             reference (datetime): reference time of the new sign-up
         Returns:
             bool: True when it was cancelled, or its payment deadline passed
+                and no checkout was ever opened
         """
         if registration.status == RegistrationStatus.CANCELLED:
             return True
@@ -761,6 +1297,7 @@ class RegistrationsService:
         return (
             registration.status == RegistrationStatus.AWAITING_PAYMENT
             and not registration.has_valid_hold(reference)
+            and not registration.payment_reference
         )
 
     @staticmethod
@@ -779,7 +1316,9 @@ class RegistrationsService:
         return RegistrationStatus.CONFIRMED
 
     def _expire(self, registration: Registration) -> None:
-        """Undo a registration whose deadline to pay passed, and refuse the payment.
+        """Undo a registration whose deadline passed, and refuse the payment or the acceptance.
+
+        A seat offered from the waitlist that ran out leaves the queue.
 
         Args:
             registration (Registration): registration held or awaiting payment
@@ -787,18 +1326,19 @@ class RegistrationsService:
             ConflictException: always, saying where the registration went
         """
         if registration.status == RegistrationStatus.HELD:
-            logger.info("The hold of registration %s expired.", registration.id)
+            logger.info("The offer of registration %s expired.", registration.id)
             self._repo.update_status(
-                registration_id=registration.id, status=RegistrationStatus.WAITLISTED
+                registration_id=registration.id, status=RegistrationStatus.CANCELLED
             )
-            raise ConflictException("The hold expired and you are back on the waitlist.")
+            raise _PaymentRefused(_OFFER_EXPIRED, RefundReason.LATE_PAYMENT)
 
         logger.info("The payment deadline of registration %s passed.", registration.id)
         self._repo.update_status(
             registration_id=registration.id, status=RegistrationStatus.CANCELLED
         )
-        raise ConflictException(
-            "The payment deadline is over and the registration was cancelled."
+        raise _PaymentRefused(
+            "The payment deadline is over and the registration was cancelled.",
+            RefundReason.LATE_PAYMENT,
         )
 
     def get_my_decklist(self, user: User, tournament_id: int) -> Decklist:
@@ -1013,11 +1553,13 @@ class RegistrationsService:
 
         The same refusals the write makes, in the same order, on what is read
         now without a lock: they decide again under the locks, so a tournament
-        that closes in between still answers its own error. The transaction of
-        this service's own repository is ended before the APIs are asked. The
-        tournament is read through the connection of TournamentsService, which
-        stays idle in a transaction until it is closed, so a pending change to
-        the schema can still wait on it.
+        that closes in between still answers its own error. In a request every
+        repository shares the connection of the request, so the `release` below
+        ends the transaction of all of them (this service's and the tournament's)
+        before the card APIs are asked, and nothing waits on a lock or holds a
+        snapshot while they answer. Outside a request (a job, a test) the
+        tournaments service keeps a connection of its own, idle in a transaction
+        until it is closed.
 
         Args:
             own (Registration): registration of the logged-in user
@@ -1418,12 +1960,13 @@ class RegistrationsService:
     def _remove(
         self, registration: Registration, *, tournament: Tournament, tasks: TaskScheduler
     ) -> Registration:
-        """Take the seat of a player back and tell the waitlist about it.
+        """Take the seat of a player back and offer it to the first of the waitlist.
 
         Args:
             registration (Registration): registration of the player
             tournament (Tournament): tournament the seat belongs to
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+            tasks (TaskScheduler): scheduler that mails the player who gets the offer
+                after the response
         Returns:
             Registration: registration as stored
         Raises:
@@ -1440,7 +1983,7 @@ class RegistrationsService:
         )
 
         if freed_a_seat:
-            self._announce_free_seat(tournament=tournament, tasks=tasks)
+            self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
         return removed
 
@@ -1462,11 +2005,16 @@ class RegistrationsService:
             ConflictException: the tournament is full and keeps no waitlist, or
                 the waitlist reached its own limit
         """
+        # A checkout past its deadline keeps its seat until the job asks the gateway
+        # whether a payment is alive: a request never does, so the seat is not free.
         occupied = self._repo.count_occupied_seats(
             tournament_id=tournament.id, now=reference
-        )
+        ) + self._repo.count_overdue_checkouts(tournament_id=tournament.id, now=reference)
+        waiting = self._repo.count_waitlisted(tournament_id=tournament.id)
 
-        if occupied < tournament.max_players:
+        # A seat free while somebody is queued is already promised to the first
+        # of the queue (the offer is on its way), so a newcomer does not take it.
+        if occupied < tournament.max_players and not waiting:
             if tournament.entry_fee > 0:
                 return RegistrationStatus.AWAITING_PAYMENT
 
@@ -1481,89 +2029,358 @@ class RegistrationsService:
         # queue and starts being a promise the tournament cannot keep.
         waitlist_limit = tournament.max_players // 2
 
-        if self._repo.count_waitlisted(tournament_id=tournament.id) >= waitlist_limit:
+        if waiting >= waitlist_limit:
             raise ConflictException("This tournament is full and so is its waitlist.")
 
         return RegistrationStatus.WAITLISTED
 
-    def _announce_free_seat(self, tournament: Tournament, *, tasks: TaskScheduler) -> None:
-        """Tell the whole waitlist, at once, that a seat opened.
+    def advance_waitlists(self) -> Optional[WaitlistRun]:
+        """Hand out the free seats and expire the stale offers of every open tournament
 
-        Everybody hears about it instead of one player being promoted, so the
-        seat goes to whoever shows up first. Players told recently are skipped:
-        a run of cancellations would otherwise mail the same person ten times.
-        Nobody is told inside the decklist deadline, when the seat cannot be
-        claimed.
+        This is what the job of the server runs, once a minute. One run at a
+        time: a run that finds the lock taken leaves at once. A tournament that
+        fails is logged and does not stop the others; the next run tries again.
+
+        Returns:
+            Optional[WaitlistRun]: what the run did, None when another run holds the lock
+        Raises:
+            RepositoryException: when the database failed before any tournament
+        """
+        if not self._repo.try_lock_waitlists():
+            logger.info("Another waitlist run is going; leaving it to that one.")
+
+            return None
+
+        try:
+            tournament_ids = self._repo.list_tournament_ids_with_waitlist(now=now())
+            offered = expired = failed = abandoned = 0
+
+            for tournament_id in tournament_ids:
+                try:
+                    done = self._offer_free_seats(
+                        tournament_id=tournament_id, tasks=None, ask_gateway=True
+                    )
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    failed += 1
+                    logger.error("The waitlist of tournament %s failed: %s", tournament_id, exc)
+                    continue
+
+                offered += done.offered
+                expired += done.expired
+                abandoned += done.abandoned
+
+            return WaitlistRun(
+                tournaments=len(tournament_ids),
+                offered=offered,
+                expired=expired,
+                failed=failed,
+                abandoned=abandoned,
+            )
+        finally:
+            self._repo.unlock_waitlists()
+
+    def _offer_quietly(self, *, tournament_id: int, tasks: Optional[TaskScheduler]) -> None:
+        """Offer the free seats after a write that already worked, without risking the request.
+
+        A failure here is logged: the job runs again in a minute and finds the same seats.
+        The gateway is not asked: a checkout past its deadline keeps its seat until the job
+        decides, so a request never waits on it nor multiplies calls to it.
 
         Args:
-            tournament (Tournament): tournament with the free seat
-            tasks (TaskScheduler): scheduler that mails the waitlist after the response
+            tournament_id (int): tournament that may have a free seat
+            tasks (Optional[TaskScheduler]): scheduler that mails the players after the response
         """
+        try:
+            self._offer_free_seats(tournament_id=tournament_id, tasks=tasks, ask_gateway=False)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not offer the free seats of tournament %s: %s", tournament_id, exc)
+
+    def _offer_free_seats(
+        self, *, tournament_id: int, tasks: Optional[TaskScheduler], ask_gateway: bool
+    ) -> WaitlistRun:
+        """Give every free seat to the first of the waitlist, and expire the stale offers.
+
+        Everything is decided under the lock of the tournament row, so the job
+        and a cancellation happening together never offer more seats than
+        exist: whoever comes second counts the seats after the first one wrote.
+        The notices leave after the commit, and a failure of them never undoes
+        an offer.
+
+        Nothing is offered once the tournament started, was cancelled, closed
+        its sign-ups or passed the decklist deadline, nor at night (22:00 to
+        08:00): the seat waits and the first pass of the morning offers it. An
+        offer that would run into the night is paused until 08:00.
+
+        A seat whose deadline passed with a checkout open is neither taken from its
+        player nor counted as free until the gateway says no payment created inside
+        the deadline is alive. Only the job asks (`ask_gateway`), before the lock; a
+        request keeps every such seat. When the gateway says no, an offer is lost
+        and a payment due that was never paid is cancelled for good.
+
+        Args:
+            tournament_id (int): tournament whose queue moves
+            tasks (Optional[TaskScheduler]): scheduler that mails the players after
+                the response, None to mail them right away (the job)
+            ask_gateway (bool): True to ask the gateway about the overdue checkouts
+                (the job), False to keep them all (a request)
+        Returns:
+            WaitlistRun: how many offers were made and how many ran out (one tournament)
+        Raises:
+            NotFoundException: the tournament does not exist
+            RepositoryException: when the database failed
+        """
+        kept = self._ids_kept_by_a_payment(tournament_id, ask_gateway=ask_gateway)
+
+        try:
+            self._repo.lock_tournament(tournament_id=tournament_id)
+            # Read only now: while the lock is held nothing starts or cancels it.
+            tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+            reference = now()
+
+            if tournament.status != TournamentStatus.OPEN:
+                return WaitlistRun(tournaments=1, offered=0, expired=0, failed=0)
+
+            lost = self._repo.expire_offers(
+                tournament_id=tournament.id, now=reference, keep_ids=kept
+            )
+            abandoned = self._repo.expire_abandoned_checkouts(
+                tournament_id=tournament.id, now=reference, keep_ids=kept
+            )
+            offered = []
+
+            if (
+                tournament.accepts_registrations(reference)
+                and not tournament.decklist_closed(reference)
+                and not in_quiet_hours(reference)
+            ):
+                held_by_payment = (
+                    self._repo.count_overdue_among(ids=kept, now=reference) if kept else 0
+                )
+                free = (
+                    tournament.max_players
+                    - self._repo.count_occupied_seats(tournament_id=tournament.id, now=reference)
+                    - held_by_payment
+                )
+
+                if free > 0:
+                    offered = self._repo.offer_seats(
+                        tournament_id=tournament.id,
+                        seats=free,
+                        now=reference,
+                        held_until=offer_deadline(reference),
+                    )
+
+            self._repo.commit()
+        finally:
+            # A refusal that wrote nothing still holds the lock.
+            self._repo.release()
+
+        if lost or offered or abandoned:
+            logger.info(
+                "Tournament %s: %s offered, %s expired, %s abandoned.",
+                tournament.id,
+                len(offered),
+                len(lost),
+                abandoned,
+            )
+
+        for registration in lost:
+            self._tell_quietly(
+                self._tell_lost_turn, registration=registration, tournament=tournament, tasks=tasks
+            )
+
+        for registration in offered:
+            self._tell_quietly(
+                self._tell_offer, registration=registration, tournament=tournament, tasks=tasks
+            )
+
+        return WaitlistRun(
+            tournaments=1,
+            offered=len(offered),
+            expired=len(lost),
+            failed=0,
+            abandoned=abandoned,
+        )
+
+    def _ids_kept_by_a_payment(self, tournament_id: int, *, ask_gateway: bool) -> list[int]:
+        """The overdue checkouts of a paid tournament that keep their seat for now.
+
+        Every one still inside `PAYMENT_GRACE` of its deadline is kept, whatever the gateway
+        would say; the others are kept when it finds a live payment.
+
+        Asked of the gateway before the lock of the tournament, so no request to
+        it ever waits inside a transaction. Without `ask_gateway` every overdue
+        checkout is kept, whatever the gateway would say.
+
+        Args:
+            tournament_id (int): tournament whose queue moves
+            ask_gateway (bool): whether to ask the gateway which ones a live payment holds
+        Returns:
+            list[int]: ids of the registrations to leave alone, empty for a free
+                or not open tournament
+        """
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if tournament.status != TournamentStatus.OPEN or tournament.entry_fee == 0:
+            return []
+
+        overdue = self._repo.list_overdue_checkouts(tournament_id=tournament_id, now=now())
+
         reference = now()
 
-        if tournament.decklist_closed(reference):
-            return
+        # Inside `PAYMENT_GRACE` the checkout is kept without asking: the gateway may not
+        # have indexed a payment made at the last second yet (the job asks once it is over).
+        return [
+            registration.id
+            for registration in overdue
+            if not ask_gateway
+            or registration.held_until + PAYMENT_GRACE >= reference
+            or self._payment_alive(registration, tournament)
+        ]
 
-        waiting = self._repo.list_waitlisted(tournament_id=tournament.id)
+    @staticmethod
+    def _tell_quietly(
+        tell, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Run one of the notices so that nothing in it can fail the caller.
 
-        for registration in waiting:
-            if not registration.can_be_notified_about_seat(reference):
-                continue
-
-            # The cancellation is already stored, so nothing in here may turn a
-            # request that worked into a 500.
-            try:
-                self._repo.mark_waitlist_notified(
-                    registration_id=registration.id, notified_at=reference
-                )
-                self._notifications_service.notify(
-                    user_id=registration.player.user_id,
-                    notification_type=NotificationType.WAITLIST_SEAT_OPEN,
-                    title="Abriu uma vaga",
-                    body=f"Uma vaga abriu em {tournament.name}. "
-                    f"Quem garantir primeiro fica com ela.",
-                    link=f"/tournaments/{tournament.id}",
-                )
-                tasks.add_task(
-                    self._send_seat_email, registration=registration, tournament=tournament
-                )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.error(
-                    "Could not tell player %s about the free seat: %s",
-                    registration.player.id,
-                    exc,
-                )
-
-    def _send_seat_email(self, registration: Registration, tournament: Tournament) -> None:
-        """Mail one waitlisted player about the free seat, as best effort.
-
-        It runs after the response: the player already has the notification in
-        the bell, and a mail provider outage cannot undo a cancellation that is
-        already stored.
+        The offer or the expiry it talks about is already stored.
 
         Args:
-            registration (Registration): waitlisted registration being told
-            tournament (Tournament): tournament with the free seat
+            tell: the notice to send
+            registration (Registration): registration being told
+            tournament (Tournament): tournament of the registration
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        try:
+            tell(registration=registration, tournament=tournament, tasks=tasks)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error(
+                "Could not tell player %s about the waitlist: %s", registration.player.id, exc
+            )
+
+    def _tell_offer(
+        self, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Tell the player that the seat is theirs: the bell now, the email after the response.
+
+        Args:
+            registration (Registration): registration that received the offer
+            tournament (Tournament): its tournament
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        self._notifications_service.notify(
+            user_id=registration.player.user_id,
+            notification_type=NotificationType.WAITLIST_SEAT_OPEN,
+            title="A vaga é sua",
+            body=f"A vaga em {tournament.name} é sua por 30 minutos. "
+            f"Aceite até {registration.held_until:%H:%M} de {registration.held_until:%d/%m} "
+            "ou ela passa para o próximo da fila.",
+            link=f"/campeonatos/{tournament.id}",
+        )
+        self._schedule(
+            self._send_offer_email, tasks, registration=registration, tournament=tournament
+        )
+
+    def _tell_lost_turn(
+        self, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
+    ) -> None:
+        """Tell the player that the 30 minutes ran out and they left the queue.
+
+        Args:
+            registration (Registration): registration whose offer ran out
+            tournament (Tournament): its tournament
+            tasks (Optional[TaskScheduler]): scheduler that mails after the response
+        """
+        self._notifications_service.notify(
+            user_id=registration.player.user_id,
+            notification_type=NotificationType.WAITLIST_OFFER_EXPIRED,
+            title=f"Você perdeu a vez em {tournament.name}",
+            body="O prazo de 30 minutos terminou e sua inscrição saiu da fila. "
+            "Se ainda quiser jogar, entre na fila de novo.",
+            link=f"/campeonatos/{tournament.id}",
+        )
+        self._schedule(
+            self._send_lost_turn_email, tasks, registration=registration, tournament=tournament
+        )
+
+    @staticmethod
+    def _schedule(send, tasks: Optional[TaskScheduler], **kwargs) -> None:
+        """Queue an email after the response, or send it now when there is no response.
+
+        Args:
+            send: the email sender
+            tasks (Optional[TaskScheduler]): scheduler of the request, None for the job
+            **kwargs: arguments of the sender
+        """
+        if tasks is None:
+            send(**kwargs)
+        else:
+            tasks.add_task(send, **kwargs)
+
+    def _send_offer_email(self, registration: Registration, tournament: Tournament) -> None:
+        """Mail the player that the seat is theirs, as best effort.
+
+        The player already has the notification in the bell, and a mail
+        provider outage cannot undo an offer that is already stored.
+
+        Args:
+            registration (Registration): registration that received the offer
+            tournament (Tournament): its tournament
+        """
+        self._send_email(
+            registration,
+            lambda: self._resend_client.send_waitlist_offer_email(
+                email=registration.player.email,
+                player_name=registration.player.name,
+                tournament_name=tournament.name,
+                tournament_id=tournament.id,
+                held_until=registration.held_until,
+                paid=tournament.entry_fee > 0,
+            ),
+            remember=True,
+        )
+
+    def _send_lost_turn_email(self, registration: Registration, tournament: Tournament) -> None:
+        """Mail the player that they lost their turn, as best effort.
+
+        Args:
+            registration (Registration): registration whose offer ran out
+            tournament (Tournament): its tournament
+        """
+        self._send_email(
+            registration,
+            lambda: self._resend_client.send_waitlist_expired_email(
+                email=registration.player.email,
+                player_name=registration.player.name,
+                tournament_name=tournament.name,
+                tournament_id=tournament.id,
+            ),
+            remember=False,
+        )
+
+    def _send_email(self, registration: Registration, send, *, remember: bool) -> None:
+        """Send one email of the waitlist; its failure is only logged.
+
+        Args:
+            registration (Registration): registration being told
+            send: call that sends the email and answers with the provider id
+            remember (bool): whether the provider id is stored on the registration
         """
         if not registration.player.email:
             logger.warning("Player %s has no email on file.", registration.player.id)
             return
 
         try:
-            email_id = self._resend_client.send_waitlist_seat_email(
-                email=registration.player.email,
-                player_name=registration.player.name,
-                tournament_name=tournament.name,
-                tournament_id=tournament.id,
-            )
+            email_id = send()
 
-            if email_id:
+            if email_id and remember:
                 self._repo.set_waitlist_email_id(
                     registration_id=registration.id, email_id=email_id
                 )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error(
-                "Could not email player %s about the free seat: %s", registration.player.id, exc
+                "Could not email player %s about the waitlist: %s", registration.player.id, exc
             )
 
     def _notify_quietly(

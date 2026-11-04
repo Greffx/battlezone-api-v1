@@ -5,9 +5,13 @@ on:
       - "BP-*"
       - "feature/BP-*"
       - "main"
+  # Todo dia às 06:00 de Brasília (09:00 UTC): a conferência dos pagamentos com o Mercado Pago.
+  schedule:
+    - cron: "0 9 * * *"
 
 jobs:
   TEST:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     steps:
@@ -37,7 +41,7 @@ jobs:
         run: pipenv run cov
 
   MIGRATION:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: TEST
     runs-on: ubuntu-latest
 
@@ -89,7 +93,7 @@ jobs:
           SCRIPT
 
   DEPLOY:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: MIGRATION
     runs-on: ubuntu-latest
 
@@ -167,5 +171,79 @@ jobs:
             crontab "$TMP"
             rm -f "$TMP"
             crontab -l
+          }
+          SCRIPT
+
+      # Uma linha no crontab do usuário ubuntu, a cada minuto: entrega a vaga que
+      # abriu ao primeiro da lista de espera (30 minutos para aceitar) e passa
+      # adiante a oferta que venceu. O job sai na hora se outra execução está
+      # rodando (lock no banco) e só escreve no log quando fez alguma coisa.
+      # Idempotente e com marca própria: só as linhas com a marca saem e entram de
+      # novo, as outras (inclusive a do catálogo) ficam como estão.
+      - name: Instalar o cron das filas de espera (via EC2)
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          {
+            set -e
+            APP=${APP:-/home/ubuntu/projeto/battlezone-api}
+            MARK="# battlezone-advance-waitlists"
+            mkdir -p "$APP/logs"
+            TMP=$(mktemp)
+            # Sem crontab ainda é o começo; qualquer outra falha do crontab -l aborta
+            # antes de gravar, senão o crontab novo apagaria as outras linhas.
+            if CURRENT=$(crontab -l 2>&1); then
+              [ -z "$CURRENT" ] || printf '%s\n' "$CURRENT" | grep -vF "$MARK" > "$TMP" || true
+            elif ! printf '%s\n' "$CURRENT" | grep -q '^no crontab for '; then
+              echo "crontab -l falhou, nada foi alterado: $CURRENT" >&2
+              rm -f "$TMP"
+              exit 1
+            fi
+            echo "$MARK: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 30 minutos" >> "$TMP"
+            echo "* * * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/advance_waitlists.py >> $APP/logs/waitlists.log 2>&1 $MARK" >> "$TMP"
+            crontab "$TMP"
+            rm -f "$TMP"
+            crontab -l
+          }
+          SCRIPT
+
+  # Roda só no agendamento. O job só confere (não estorna nem altera nada) e sai com 1 quando
+  # acha algo; o passo falha, a execução fica vermelha e o dono do repositório recebe o e-mail
+  # do GitHub. O log do job (inscrição, torneio, pagamento e tipo, sem token) fica no passo.
+  RECONCILE:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 10
+
+    steps:
+      - name: Instalar cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
+          sudo dpkg -i cf.deb
+
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          cat >> ~/.ssh/config << 'EOF'
+          Host ec2
+            HostName ssh.battlezone.net.br
+            User ${{ secrets.EC2_USERNAME }}
+            IdentityFile ~/.ssh/id_ed25519
+            ForwardAgent yes
+            StrictHostKeyChecking accept-new
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Conferir os pagamentos com o Mercado Pago (via EC2)
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          {
+            set -e
+            cd /home/ubuntu/projeto/battlezone-api
+            set -a; . ./.env; set +a
+            venv/bin/python src/jobs/reconcile_payments.py < /dev/null
           }
           SCRIPT

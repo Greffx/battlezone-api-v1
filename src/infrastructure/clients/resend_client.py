@@ -5,6 +5,7 @@
 import html
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -15,7 +16,9 @@ from utils.config import ApiConfig
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "email_templates"
-MARKER = re.compile(r"\{(logo_url|link|nome|torneio)\}")
+MARKER = re.compile(
+    r"\{(logo_url|link|link_recusar|nome|torneio|prazo|acao|aviso_pagamento|motivo|devolucao)\}"
+)
 
 
 def _fill(source: str, values: dict, escape) -> str:
@@ -91,10 +94,16 @@ class ResendClient:
         )
 
     @staticmethod
-    def send_waitlist_seat_email(
-        email: str, player_name: str, tournament_name: str, tournament_id: int
+    def send_waitlist_offer_email(
+        email: str,
+        player_name: str,
+        tournament_name: str,
+        tournament_id: int,
+        *,
+        held_until: datetime,
+        paid: bool,
     ) -> Optional[str]:
-        """Tell a waitlisted player that a seat opened
+        """Tell the first of the waitlist that the seat is theirs for 30 minutes
 
         The id the provider answers with is given back because it is stored on
         the registration, so a player saying the email never arrived can be
@@ -104,12 +113,106 @@ class ResendClient:
             email (str): email of the player
             player_name (str): name of the player, used in the greeting
             tournament_name (str): name of the tournament with the free seat
+            tournament_id (int): tournament the links point at
+            held_until (datetime): deadline of the offer, in the platform timezone
+            paid (bool): whether the seat is accepted by paying for it
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
+        link = f"{ApiConfig.app_link()}/campeonatos/{tournament_id}"
+
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=tournament_name,
+            subject_prefix="A vaga é sua em",
+            template="email-vaga-liberada",
+            link=link,
+            link_recusar=f"{link}?acao=recusar",
+            nome=player_name,
+            prazo=f"até {held_until:%H:%M} de {held_until:%d/%m}",
+            acao="Pagar inscrição" if paid else "Aceitar vaga",
+            aviso_pagamento=(
+                "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
+                "mesmo que a confirmação do pagamento chegue depois. "
+                "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
+                "fica reservada para você até ele ser pago ou vencer. "
+                "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+                if paid
+                else "Para ficar com a vaga, basta aceitar dentro do prazo."
+            ),
+        )
+
+    @staticmethod
+    def send_waitlist_expired_email(
+        email: str, player_name: str, tournament_name: str, tournament_id: int
+    ) -> Optional[str]:
+        """Tell a player that the 30 minutes ran out and they left the queue
+
+        Args:
+            email (str): email of the player
+            player_name (str): name of the player, used in the greeting
+            tournament_name (str): name of the tournament
             tournament_id (int): tournament the link points at
         Returns:
             Optional[str]: id of the email at the provider, when it answers with one
         """
-        link = f"{ApiConfig.app_link()}/tournaments/{tournament_id}"
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=tournament_name,
+            subject_prefix="Você perdeu a vez em",
+            template="email-perdeu-a-vez",
+            link=f"{ApiConfig.app_link()}/campeonatos/{tournament_id}",
+            nome=player_name,
+        )
 
+    @staticmethod
+    def send_payment_refunded_email(
+        email: str,
+        player_name: str,
+        tournament_name: str,
+        link_path: str,
+        *,
+        reason_text: str,
+        when_text: str,
+    ) -> Optional[str]:
+        """Tell a player that the payment of their registration was refunded, and why
+
+        Args:
+            email (str): email of the player
+            player_name (str): name of the player, used in the greeting
+            tournament_name (str): name of the tournament
+            link_path (str): path of the page the link opens, on the site of the app
+            reason_text (str): why it was refunded, one sentence
+            when_text (str): when the money is back, one sentence
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=tournament_name,
+            subject_prefix="Seu pagamento foi devolvido em",
+            template="email-pagamento-devolvido",
+            link=f"{ApiConfig.app_link()}{link_path}",
+            nome=player_name,
+            motivo=reason_text,
+            devolucao=when_text,
+        )
+
+    @staticmethod
+    def _send_waitlist_email(
+        *, email: str, tournament_name: str, subject_prefix: str, template: str, **values: str
+    ) -> Optional[str]:
+        """Render and send one of the emails of the waitlist.
+
+        Args:
+            email (str): email of the player
+            tournament_name (str): name of the tournament, for the subject and the body
+            subject_prefix (str): the subject up to the tournament name
+            template (str): file name of the template, without extension
+            **values (str): the markers of the template other than the tournament
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
         # A line break in a header would let the name add headers (Bcc).
         subject_name = re.sub(r"[\r\n]+", " ", tournament_name)
 
@@ -118,13 +221,8 @@ class ResendClient:
             params={
                 "from": ApiConfig.email_sender(),
                 "to": email,
-                "subject": f"Vaga liberada em {subject_name}",
-                **render_email(
-                    "email-vaga-liberada",
-                    link=link,
-                    nome=player_name,
-                    torneio=tournament_name,
-                ),
+                "subject": f"{subject_prefix} {subject_name}",
+                **render_email(template, torneio=tournament_name, **values),
             }
         )
 

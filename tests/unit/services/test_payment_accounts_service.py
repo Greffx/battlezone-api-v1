@@ -370,6 +370,23 @@ class TestPaymentAccountsService(TestCase):
 
         self.assertTrue(logs.output[0].endswith("failed: down"))
 
+    def test_a_failed_refund_ends_the_open_transaction_before_answering(self, _config):
+        """The caller writes the failed mark right after, on the same connection: a failed read
+        of the account must not leave it aborted. A refund that worked touches nothing"""
+        self.client.refund_payment.side_effect = requests.ConnectionError("down")
+
+        self.assertFalse(
+            self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+        )
+        self.repo.release.assert_called_once()
+
+        self.repo.release.reset_mock()
+        self.client.refund_payment.side_effect = None
+        self.assertTrue(
+            self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+        )
+        self.repo.release.assert_not_called()
+
     def test_refund_without_an_account_answers_false(self, _config):
         """No usable token is a failed refund, never an exception"""
         self.repo.get_by_company_id.return_value = None
