@@ -22,7 +22,7 @@ EXCLUDED_PAYMENT_TYPES = [
     {"id": "prepaid_card"},
 ]
 
-# A registration holds its seat for 20 minutes, so its checkout leaves out
+# A registration holds its seat for a short time, so its checkout leaves out
 # what clears in days (boleto and ATM): it offers Pix and cards.
 REGISTRATION_EXCLUDED_PAYMENT_TYPES = [
     {"id": "ticket"},

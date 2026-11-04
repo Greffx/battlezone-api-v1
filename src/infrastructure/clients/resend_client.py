@@ -101,7 +101,7 @@ class ResendClient:
         held_until: datetime,
         paid: bool,
     ) -> Optional[str]:
-        """Tell the first of the waitlist that the seat is theirs for 20 minutes
+        """Tell the first of the waitlist that the seat is theirs for 30 minutes
 
         The id the provider answers with is given back because it is stored on
         the registration, so a player saying the email never arrived can be
@@ -131,7 +131,9 @@ class ResendClient:
             acao="Pagar inscrição" if paid else "Aceitar vaga",
             aviso_pagamento=(
                 "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
-                "mesmo que a confirmação do pagamento chegue depois."
+                "mesmo que a confirmação do pagamento chegue depois. "
+                "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
+                "fica reservada para você até ele ser pago ou vencer."
                 if paid
                 else "Para ficar com a vaga, basta aceitar dentro do prazo."
             ),
@@ -141,7 +143,7 @@ class ResendClient:
     def send_waitlist_expired_email(
         email: str, player_name: str, tournament_name: str, tournament_id: int
     ) -> Optional[str]:
-        """Tell a player that the 20 minutes ran out and they left the queue
+        """Tell a player that the 30 minutes ran out and they left the queue
 
         Args:
             email (str): email of the player

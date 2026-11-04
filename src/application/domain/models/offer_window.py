@@ -3,8 +3,8 @@
 
 When the seat of a waitlist may be offered. Nobody is offered a seat in the
 night: from 22:00 to 07:59:59 of the platform clock the seats wait, and they are
-offered from 08:00. The 20 minutes of an offer only run outside that window, so
-an offer made at 21:50 has 10 minutes until 22:00 and 10 more from 08:00.
+offered from 08:00. The 30 minutes of an offer only run outside that window, so
+an offer made at 21:50 has 10 minutes until 22:00 and 20 more from 08:00.
 """
 
 from datetime import datetime, time, timedelta
@@ -52,7 +52,7 @@ def offer_deadline(start: datetime, duration: timedelta = OFFER_DURATION) -> dat
 
     Args:
         start (datetime): when the offer begins, naive wall clock of the platform
-        duration (timedelta): time the player has, 20 minutes by default
+        duration (timedelta): time the player has, 30 minutes by default
     Returns:
         datetime: the deadline, which is the plain sum when the offer ends before 22:00
     """

@@ -93,9 +93,10 @@ class DbUtils:
     def shared(cls) -> Iterator[None]:
         """Give every repository built inside the block the same connection.
 
-        The connection is returned at the end, an error included. A repository
-        that commits ends the transaction of all the others, so only the flows
-        that never hold a lock across two repositories run inside it.
+        The connection is returned at the end, an error included, and what was
+        not committed is discarded. A repository that commits ends the
+        transaction of all the others, so a flow that holds a lock across two
+        repositories commits only when it is done with both.
 
         Reentrant: inside a scope already open (a request) the block uses that
         scope's connection and leaves closing it to whoever opened it.
@@ -115,10 +116,12 @@ class DbUtils:
 
 
 async def request_connection():
-    """Dependency of the routes that build their repositories on one connection.
+    """Dependency of the app: every route builds its repositories on one connection.
 
     Its exit runs after the response and the background tasks, which is when the
     connection goes back.
     """
+    # Must stay `async`: a sync dependency runs on a thread with a copy of the context,
+    # and the scope set there would die with the copy before the route sees it.
     with DbUtils.shared():
         yield

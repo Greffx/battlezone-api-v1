@@ -32,10 +32,14 @@ def occupies_seat(now: str) -> str:
     """Who takes a seat, in SQL: Registration.occupies_seat for the database.
 
     Every count of seats reads this one condition — the listing of a
-    tournament and the count a sign-up or an offer makes before writing — so
-    the screen can never show a free seat that the sign-up then refuses.
-    The deadlines are read at query time, which is the whole expiry: nothing
-    rewrites a row when its time runs out.
+    tournament and the count a sign-up or an offer makes before writing. It
+    counts the holds and payments still inside their deadline; a checkout
+    past its deadline that nobody resolved yet (a reference to ask the gateway
+    about) is added by COUNT_OVERDUE_CHECKOUTS and COUNT_SEATS_TAKEN_BY_OTHERS,
+    so the listing of a tournament can show a seat free that the sign-up then
+    sends to the queue until the job decides. The deadlines are read at query
+    time, which is the whole expiry: nothing rewrites a row when its time runs
+    out.
 
     Args:
         now (str): SQL for the reference time, a placeholder or LOCALTIMESTAMP

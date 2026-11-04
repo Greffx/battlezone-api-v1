@@ -527,9 +527,11 @@ OFFER_SEATS_TO_WAITLIST = """
     RETURNING id
 """
 
-# The checkout that was opened and never paid: once the gateway has no live payment
-# for it, the registration leaves for good instead of being asked about again. Run
-# under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
+# The payment due that nobody paid: past its deadline, with no live payment at the
+# gateway (`keep` lists the ones a payment holds) or with no checkout ever opened, the
+# registration leaves for good instead of being asked about again. A row without a
+# reference is the player who never clicked "Pagar": nothing to ask, nothing to wait
+# for. Run under LOCK_TOURNAMENT, like EXPIRE_OFFERS.
 EXPIRE_ABANDONED_CHECKOUTS = """
     UPDATE registration
     SET status = 'cancelled',
@@ -537,13 +539,12 @@ EXPIRE_ABANDONED_CHECKOUTS = """
     WHERE tournament_id = %(tournament_id)s
       AND status = 'awaiting_payment'
       AND held_until <= %(now)s
-      AND payment_reference IS NOT NULL
       AND NOT (id = ANY(%(keep)s::bigint[]))
 """
 
 # What the job walks through: the tournaments with somebody queued or holding an
-# offer, or with a checkout past its deadline that the job has to resolve. Only
-# open ones: a started or cancelled tournament offers nothing.
+# offer, or with a payment due past its deadline that the job has to resolve (with or
+# without a checkout). Only open ones: a started or cancelled tournament offers nothing.
 LIST_TOURNAMENTS_WITH_WAITLIST = """
     SELECT t.id
     FROM tournament t
@@ -557,7 +558,6 @@ LIST_TOURNAMENTS_WITH_WAITLIST = """
               OR (
                 r.status = 'awaiting_payment'
                 AND r.held_until <= %(now)s
-                AND r.payment_reference IS NOT NULL
               )
             )
       )

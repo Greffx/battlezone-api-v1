@@ -25,7 +25,7 @@ from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
-    OFFER_DURATION,
+    PAYMENT_DURATION,
     BatchCheckIn,
     Registration,
 )
@@ -95,6 +95,10 @@ _LIVE_PAYMENT_STATUSES = ("approved", "pending", "in_process", "authorized")
 # A checkout the gateway cannot be asked about for this long after its deadline is
 # logged as an error, though the seat still is not let go.
 _UNREACHABLE_ERROR_AFTER = timedelta(hours=24)
+# The gateway does not take a Pix that lives less than this, so the checkout of a seat
+# held for less (a direct sign-up has 20 minutes to pay) still is payable for this long. A Pix made
+# inside the deadline keeps the seat until it is paid or runs out.
+_PIX_MINIMUM_VALIDITY = timedelta(minutes=30)
 _PAYMENT_UNDER_REVIEW = (
     "Seu pagamento ainda está sendo confirmado; a vaga fica reservada até ele ser resolvido."
 )
@@ -107,9 +111,9 @@ WAITLIST_RULES_REQUIRED_REASON = "waitlist_rules_required"
 # The refusals of the seat offered from the waitlist that the screen shows as they come.
 _OFFER_EXPIRED = "O prazo para aceitar a vaga terminou e você saiu da fila."
 _NOT_OFFERED = "Não há vaga oferecida para você neste torneio."
-# A cancelled row cannot say whether the 20 minutes ran out or the player declined.
+# A cancelled row cannot say whether the 30 minutes ran out or the player declined.
 _OFFER_GONE = (
-    "Esta vaga não está mais reservada para você: o prazo de 20 minutos terminou ou ela "
+    "Esta vaga não está mais reservada para você: o prazo de 30 minutos terminou ou ela "
     "foi recusada. Se ainda quiser jogar, entre na fila de novo."
 )
 UNPAYABLE_TOURNAMENTS = {
@@ -317,7 +321,7 @@ class RegistrationsService:
 
             accepted_at = reference if status == RegistrationStatus.WAITLISTED else None
             held_until = (
-                reference + OFFER_DURATION
+                reference + PAYMENT_DURATION
                 if status == RegistrationStatus.AWAITING_PAYMENT
                 else None
             )
@@ -440,7 +444,7 @@ class RegistrationsService:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the registration holds no offer, the tournament is
                 paid, the tournament started, was cancelled or is past its decklist
-                deadline (which cancels the registration), or the 20 minutes ran out
+                deadline (which cancels the registration), or the 30 minutes ran out
                 (which cancels it too)
         """
         own = self._require_own_registration(user=user, tournament_id=tournament_id)
@@ -510,7 +514,9 @@ class RegistrationsService:
         the store, and the service fee goes to the platform as the marketplace
         fee. A registration keeps the reference of its first checkout, so a payment
         from any of its tabs finds the seat, and the preference stops taking payments
-        (the Pix included) when the seat stops being held.
+        (the Pix included) at the later of the end of the hold and 30 minutes from
+        now: the gateway takes no shorter Pix, and one made inside the hold keeps
+        the seat until it is paid or runs out.
 
         The registration is checked under the same locks and with the same
         refusals as the payment itself: a seat that could not be paid now is
@@ -575,7 +581,9 @@ class RegistrationsService:
                     if notification_url
                     else None
                 ),
-                expires_at=registration.held_until.replace(tzinfo=APP_TIMEZONE),
+                expires_at=max(
+                    registration.held_until, now() + _PIX_MINIMUM_VALIDITY
+                ).replace(tzinfo=APP_TIMEZONE),
             )
         except requests.RequestException as exc:
             logger.error("Mercado Pago checkout failed: %s", exc)
@@ -1322,11 +1330,13 @@ class RegistrationsService:
 
         The same refusals the write makes, in the same order, on what is read
         now without a lock: they decide again under the locks, so a tournament
-        that closes in between still answers its own error. The transaction of
-        this service's own repository is ended before the APIs are asked. The
-        tournament is read through the connection of TournamentsService, which
-        stays idle in a transaction until it is closed, so a pending change to
-        the schema can still wait on it.
+        that closes in between still answers its own error. In a request every
+        repository shares the connection of the request, so the `release` below
+        ends the transaction of all of them (this service's and the tournament's)
+        before the card APIs are asked, and nothing waits on a lock or holds a
+        snapshot while they answer. Outside a request (a job, a test) the
+        tournaments service keeps a connection of its own, idle in a transaction
+        until it is closed.
 
         Args:
             own (Registration): registration of the logged-in user
@@ -2031,7 +2041,7 @@ class RegistrationsService:
             user_id=registration.player.user_id,
             notification_type=NotificationType.WAITLIST_SEAT_OPEN,
             title="A vaga é sua",
-            body=f"A vaga em {tournament.name} é sua por 20 minutos. "
+            body=f"A vaga em {tournament.name} é sua por 30 minutos. "
             f"Aceite até {registration.held_until:%H:%M} de {registration.held_until:%d/%m} "
             "ou ela passa para o próximo da fila.",
             link=f"/campeonatos/{tournament.id}",
@@ -2043,7 +2053,7 @@ class RegistrationsService:
     def _tell_lost_turn(
         self, *, registration: Registration, tournament: Tournament, tasks: Optional[TaskScheduler]
     ) -> None:
-        """Tell the player that the 20 minutes ran out and they left the queue.
+        """Tell the player that the 30 minutes ran out and they left the queue.
 
         Args:
             registration (Registration): registration whose offer ran out
@@ -2054,7 +2064,7 @@ class RegistrationsService:
             user_id=registration.player.user_id,
             notification_type=NotificationType.WAITLIST_OFFER_EXPIRED,
             title=f"Você perdeu a vez em {tournament.name}",
-            body="O prazo de 20 minutos terminou e sua inscrição saiu da fila. "
+            body="O prazo de 30 minutos terminou e sua inscrição saiu da fila. "
             "Se ainda quiser jogar, entre na fila de novo.",
             link=f"/campeonatos/{tournament.id}",
         )

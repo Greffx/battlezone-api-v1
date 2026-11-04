@@ -524,7 +524,7 @@
                 "me"
               ]
             },
-            "description": "Libera a vaga. Ela e oferecida na hora so ao primeiro da fila (e-mail + notificacao), por 20 minutos - veja `accept` e `decline` abaixo."
+            "description": "Libera a vaga. Ela e oferecida na hora so ao primeiro da fila (e-mail + notificacao), por 30 minutos - veja `accept` e `decline` abaixo."
           },
           "response": []
         },
@@ -546,7 +546,7 @@
                 "accept"
               ]
             },
-            "description": "Torneio gratuito: aceita a vaga oferecida ao primeiro da fila (status `held`, 20 minutos). Vira `requires_decklist` ou `confirmed`. Torneio pago: 409, a vaga e confirmada pagando (checkout)."
+            "description": "Torneio gratuito: aceita a vaga oferecida ao primeiro da fila (status `held`, 30 minutos). Vira `requires_decklist` ou `confirmed`. Torneio pago: 409, a vaga e confirmada pagando (checkout)."
           },
           "response": []
         },

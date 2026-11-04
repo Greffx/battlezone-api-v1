@@ -658,11 +658,15 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn("r.id <> %(registration_id)s", COUNT_SEATS_TAKEN_BY_OTHERS)
         self.assertIn("tournament_id = %(tournament_id)s", EXPIRE_ABANDONED_CHECKOUTS)
         self.assertIn("status = 'awaiting_payment'", EXPIRE_ABANDONED_CHECKOUTS)
-        self.assertIn("payment_reference IS NOT NULL", EXPIRE_ABANDONED_CHECKOUTS)
+        # The job cancels every unpaid registration past its deadline, with or without a
+        # checkout: asked about only when there is a reference to ask about.
+        self.assertNotIn("payment_reference", EXPIRE_ABANDONED_CHECKOUTS)
+        self.assertNotIn("payment_reference", LIST_TOURNAMENTS_WITH_WAITLIST)
         self.assertIn("held_until = NULL", EXPIRE_OFFERS)
         # The job visits a tournament that has only an offer, or only an abandoned checkout.
         self.assertIn("'waitlisted', 'held'", LIST_TOURNAMENTS_WITH_WAITLIST)
         self.assertIn("'awaiting_payment'", LIST_TOURNAMENTS_WITH_WAITLIST)
+        self.assertIn("payment_reference IS NOT NULL", LIST_OVERDUE_CHECKOUTS)
 
     def test_reactivating_into_the_queue_writes_the_moment_the_rules_were_accepted(self):
         """The moment goes to the statement, which sets the column"""

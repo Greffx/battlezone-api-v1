@@ -2,7 +2,7 @@ A vaga é sua
 
 Olá, {nome}!
 
-A vaga em {torneio} é sua por 20 minutos.
+A vaga em {torneio} é sua por 30 minutos.
 
 Prazo para aceitar: {prazo}
 

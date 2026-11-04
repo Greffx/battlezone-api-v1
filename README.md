@@ -11,16 +11,6 @@ A busca de cartas de Pokémon responde só do banco quando o catálogo inteiro e
 `src/jobs/sync_pokemon_catalog.py`, que baixa tudo do TCGdex (só os endereços das imagens, nunca as
 imagens) e grava em `card` por upsert. Sem catálogo completo a busca continua indo ao TCGdex, como antes.
 
-### Conexões com o banco
-
-Uma requisição das rotas de inscrição (`/tournaments/{id}/registrations...`, as do organizador, o webhook de
-pagamento de inscrição e `/players/me/registrations`) usa **uma** conexão do Postgres: a dependência
-`request_connection` (`utils/sql_db_utils.py`) abre um escopo em que todo `DbUtils.connect()` devolve a mesma
-conexão, aberta na primeira vez que alguém a pede e fechada depois da resposta e das tarefas em segundo plano,
-mesmo com erro. O job faz o mesmo com `DbUtils.shared()`. Fora de um escopo cada chamada abre a sua, como antes.
-Um repositório que faz `commit` encerra a transação de todos os outros do escopo, então só entram nele fluxos
-que não seguram trava entre dois repositórios.
-
 ### Rodar à mão
 
 Da raiz do repositório, com o ambiente da API (venv ativa) e as variáveis do `.env` carregadas
@@ -134,7 +124,7 @@ venv/bin/python src/jobs/sync_pokemon_catalog.py --force`.
 ## Fila de espera (job)
 
 Quando abre uma vaga (cancelamento do jogador, remoção pelo organizador ou recusa), ela é oferecida na hora
-**só ao primeiro da fila** (ordem de `registered_at`), que a tem reservada por 20 minutos (status `held`):
+**só ao primeiro da fila** (ordem de `registered_at`), que a tem reservada por 30 minutos (status `held`):
 `POST /tournaments/{id}/registrations/me/accept` (torneio gratuito) ou o checkout (torneio pago) a confirmam, e
 `.../me/decline` a passa ao próximo. Quem recusa ou deixa vencer sai da fila (inscrição `cancelled`).
 
@@ -153,7 +143,7 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   a partir das 8h, e o prazo de uma oferta só conta o tempo fora da noite (`offer_deadline`: uma oferta às
   21:50 vence às 08:10). O prazo de pagamento da inscrição direta não muda.
 - **Vale a hora do pagamento:** antes de deixar vencer um `held` ou `awaiting_payment` com checkout aberto, o
-  job (só ele: nenhuma requisição consulta o Mercado Pago por isso) consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`). Pagamento criado até o prazo e
+  job consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`); fora dele, só o clique do próprio jogador em "Pagar" (antes do lock do torneio) faz essa consulta: cadastro, cancelamento, recusa e remoção pelo organizador nunca a fazem. Pagamento criado até o prazo e
   `approved`, `pending`, `in_process` ou `authorized` segura a vaga (não conta como livre, ninguém recebe oferta
   por ela); recusado, cancelado ou estornado deixa vencer. O webhook aprovado com `date_created <= held_until`
   confirma mesmo chegando depois; criado depois do prazo é reembolsado. Se o Mercado Pago não responde, nada
@@ -163,18 +153,22 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   passada seguinte do job (até 1 minuto). Um pagamento nunca confirma além de `max_players`: se acontecer, é
   reembolsado e o log registra ERROR.
 - **Uma referência por inscrição:** o segundo checkout reaproveita a `external_reference` do primeiro, então o
-  PIX do primeiro clique continua valendo. A preferência leva o prazo da inscrição em `expiration_date_to` e em
-  `date_of_expiration`, para o PIX não pago expirar junto com a vaga.
+  PIX do primeiro clique continua valendo. A preferência leva o maior entre o prazo da inscrição e daqui a 30 minutos em
+  `expiration_date_to`, `expires` e `date_of_expiration` (o Mercado Pago não aceita PIX mais curto): um PIX gerado
+  dentro do prazo segura a vaga até ser pago ou vencer.
 
 ### Conexões com o banco
 
-Uma requisição das rotas de inscrição (`/tournaments/{id}/registrations...`, as do organizador, o webhook de
-pagamento de inscrição e `/players/me/registrations`) usa **uma** conexão do Postgres: a dependência
-`request_connection` (`utils/sql_db_utils.py`) abre um escopo em que todo `DbUtils.connect()` devolve a mesma
+**Toda** requisição usa **uma** conexão do Postgres: `src/main.py` liga a dependência `request_connection`
+(`utils/sql_db_utils.py`) no app inteiro, e ela abre um escopo em que todo `DbUtils.connect()` devolve a mesma
 conexão, aberta na primeira vez que alguém a pede e fechada depois da resposta e das tarefas em segundo plano,
-mesmo com erro. O job faz o mesmo com `DbUtils.shared()`. Fora de um escopo cada chamada abre a sua, como antes.
-Um repositório que faz `commit` encerra a transação de todos os outros do escopo, então só entram nele fluxos
-que não seguram trava entre dois repositórios.
+mesmo com erro (o que ficou sem `commit` é descartado). A dependência precisa ser `async`: uma síncrona roda
+numa thread com cópia do contexto, e o escopo morreria com a cópia. O escopo é reentrante: um
+`DbUtils.shared()` dentro de uma requisição (o webhook de pagamento) usa a conexão dela e não a fecha. O job faz
+o mesmo com `DbUtils.shared()`; fora de um escopo (scripts, testes) cada chamada abre a sua, como antes.
+Como os repositórios de uma requisição dividem a conexão, o `commit` de um encerra a transação de todos:
+os serviços de fora da fila só leem entre o lock e a escrita, e os da inscrição fazem a contagem, a reativação
+e a gravação dentro do lock do torneio, sem chamar o Mercado Pago.
 
 ### Rodar à mão
 
@@ -188,4 +182,4 @@ python src/jobs/advance_waitlists.py
 O passo "Instalar o cron das filas de espera" do deploy instala no crontab do `ubuntu` uma linha **a cada
 minuto**, com a venv e o `.env` da API, gravando em `/home/ubuntu/projeto/battlezone-api/logs/waitlists.log`.
 A linha leva o comentário `# battlezone-advance-waitlists`; é por ele que o deploy a troca sem duplicar e sem
-tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um minuto depois dos 20 minutos.
+tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um minuto depois dos 30 minutos.

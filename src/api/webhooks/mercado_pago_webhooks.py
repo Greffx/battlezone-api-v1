@@ -45,6 +45,8 @@ def receive_mercado_pago_webhook(
         if company_id is None:
             SubscriptionsService().confirm_payment(payment_id=payment_id)
         else:
+            # Reentrant: the scope of the request (main.py) is already open, so this
+            # reuses its connection and does not close it; it only matters off a request.
             with DbUtils.shared():
                 RegistrationsService().confirm_payment(
                     company_id=company_id, payment_id=payment_id

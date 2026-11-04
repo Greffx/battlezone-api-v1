@@ -143,7 +143,7 @@ def accept_seat(
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
         ConflictException: 409 when no seat was offered, the tournament is paid, the
-            tournament started, was cancelled or closed its decklists, or the 20 minutes
+            tournament started, was cancelled or closed its decklists, or the 30 minutes
             ran out (the registration is cancelled)
     """
     service = RegistrationsService()

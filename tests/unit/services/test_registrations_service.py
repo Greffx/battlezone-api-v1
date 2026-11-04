@@ -47,7 +47,7 @@ MAX_PLAYERS = 32
 TOURNAMENT_ID = 30
 PAYMENT_ID = "123"
 GONE = (
-    "Esta vaga não está mais reservada para você: o prazo de 20 minutos terminou ou ela "
+    "Esta vaga não está mais reservada para você: o prazo de 30 minutos terminou ou ela "
     "foi recusada. Se ainda quiser jogar, entre na fila de novo."
 )
 
@@ -207,7 +207,7 @@ class TestRegistrationsService(TestCase):
         )
         self.deadline_patch = patch(
             "application.services.registrations_service.offer_deadline",
-            side_effect=lambda start: start + timedelta(minutes=20),
+            side_effect=lambda start: start + timedelta(minutes=30),
         )
         self.quiet_patch.start()
         self.deadline_patch.start()
@@ -621,7 +621,7 @@ class TestRegistrationsService(TestCase):
         self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
 
     def test_cancel_own_registration_offers_the_seat_to_the_first_of_the_queue_only(self):
-        """One seat opens, so one player is offered it, for twenty minutes, and told"""
+        """One seat opens, so one player is offered it, for thirty minutes, and told"""
         self._free_seats(1)
         self._offered(41)
 
@@ -633,14 +633,14 @@ class TestRegistrationsService(TestCase):
         self.repo.lock_tournament.assert_called_once_with(tournament_id=TOURNAMENT_ID)
         offer = self.repo.offer_seats.call_args.kwargs
         self.assertEqual(offer["seats"], 1)
-        self.assertEqual(offer["held_until"] - offer["now"], timedelta(minutes=20))
+        self.assertEqual(offer["held_until"] - offer["now"], timedelta(minutes=30))
         self.repo.commit.assert_called_once()
         self.notifications_service.notify.assert_called_once()
         told = self.notifications_service.notify.call_args.kwargs
         self.assertEqual(told["user_id"], 41)
         self.assertEqual(told["notification_type"], NotificationType.WAITLIST_SEAT_OPEN)
         self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
-        self.assertIn("é sua por 20 minutos", told["body"])
+        self.assertIn("é sua por 30 minutos", told["body"])
         self.assertIn("Cup do Bairro", told["body"])
         self.assertRegex(told["body"], r"Aceite até \d\d:\d\d de \d\d/\d\d ou ela passa para o próximo da fila\.")
         self.tasks.add_task.assert_called_once()
@@ -735,7 +735,7 @@ class TestRegistrationsService(TestCase):
             _waiting(
                 41,
                 status=RegistrationStatus.HELD,
-                held_until=now() + timedelta(minutes=20),
+                held_until=now() + timedelta(minutes=30),
                 player=Player(id=41, user_id=41, name="Player 41"),
             )
         ]
@@ -785,7 +785,7 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(told["title"], "Você perdeu a vez em Cup do Bairro")
         self.assertEqual(
             told["body"],
-            "O prazo de 20 minutos terminou e sua inscrição saiu da fila. "
+            "O prazo de 30 minutos terminou e sua inscrição saiu da fila. "
             "Se ainda quiser jogar, entre na fila de novo.",
         )
         self.resend_client.send_waitlist_expired_email.assert_called_once_with(
@@ -1018,7 +1018,7 @@ class TestRegistrationsService(TestCase):
         self.repo.update_status.assert_not_called()
 
     def test_accept_seat_after_the_deadline_cancels_and_says_so(self):
-        """The 20 minutes ran out: the registration is cancelled, the player left the queue"""
+        """The 30 minutes ran out: the registration is cancelled, the player left the queue"""
         self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
         self._offer_to_me(held_until=now() - timedelta(seconds=1))
 
@@ -1662,8 +1662,8 @@ class TestRegistrationsService(TestCase):
         self.repo.commit.assert_called_once()
         self.notifications_service.notify.assert_not_called()
 
-    def test_the_first_pass_of_the_morning_offers_it_with_the_full_20_minutes(self):
-        """08:00: offered, and the deadline is 08:20"""
+    def test_the_first_pass_of_the_morning_offers_it_with_the_full_30_minutes(self):
+        """08:00: offered, and the deadline is 08:30"""
         self._at(datetime(2026, 11, 4, 8, 0))
         self._free_seats(1)
         self._offered(41)
@@ -1673,7 +1673,7 @@ class TestRegistrationsService(TestCase):
         )
 
         self.assertEqual(
-            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 20)
+            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 30)
         )
 
     def test_the_last_second_of_the_night_still_offers_nothing(self):
@@ -1685,7 +1685,7 @@ class TestRegistrationsService(TestCase):
         )
         self.repo.offer_seats.assert_not_called()
 
-    def test_an_offer_made_at_21_50_runs_out_at_08_10_and_the_player_is_told_so(self):
+    def test_an_offer_made_at_21_50_runs_out_at_08_20_and_the_player_is_told_so(self):
         """The deadline is paused through the night, and the bell and the email say the real one"""
         self._at(datetime(2026, 11, 3, 21, 50))
         self._free_seats(1)
@@ -1702,12 +1702,12 @@ class TestRegistrationsService(TestCase):
         )
 
         self.assertEqual(
-            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 10)
+            self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 20)
         )
-        self.assertIn("até 08:10 de 04/11", self.notifications_service.notify.call_args.kwargs["body"])
+        self.assertIn("até 08:20 de 04/11", self.notifications_service.notify.call_args.kwargs["body"])
         self.assertEqual(
             self.resend_client.send_waitlist_offer_email.call_args.kwargs["held_until"],
-            datetime(2026, 11, 4, 8, 10),
+            datetime(2026, 11, 4, 8, 20),
         )
 
     def test_offers_that_ran_out_still_expire_through_the_night_pass(self):
@@ -2113,7 +2113,7 @@ class TestRegistrationsService(TestCase):
 
     def test_checkout_creates_the_split_preference(self):
         """The player pays entry fee plus service fee; the fee is the platform's"""
-        held_until = now() + timedelta(minutes=5)
+        held_until = now() + timedelta(minutes=40)
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT, held_until=held_until
         )
@@ -2148,6 +2148,45 @@ class TestRegistrationsService(TestCase):
         )
         self.repo.release.assert_called_once()
         self.repo.update_status.assert_not_called()
+
+    def test_the_pix_lives_at_least_30_minutes_and_never_less_than_the_seat(self):
+        """The preference expires at the later of the deadline and 30 minutes from now: a seat
+        held for 20 or 5 minutes still gets a Pix of 30, a deadline further than that is kept
+        (45 minutes, and 10 hours for an offer of the night)"""
+        moment = now()
+
+        for label, held_for, lives_for in (
+            ("20 minutes", timedelta(minutes=20), timedelta(minutes=30)),
+            ("5 minutes", timedelta(minutes=5), timedelta(minutes=30)),
+            ("45 minutes", timedelta(minutes=45), timedelta(minutes=45)),
+            ("10 hours", timedelta(hours=10), timedelta(hours=10)),
+        ):
+            with self.subTest(held_until=label):
+                held_until = moment + held_for
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=RegistrationStatus.HELD, held_until=held_until
+                )
+                self.repo.set_payment_reference.side_effect = (
+                    lambda registration_id, payment_reference, kept=held_until: _registration(
+                        id=registration_id,
+                        status=RegistrationStatus.HELD,
+                        held_until=kept,
+                        payment_reference=payment_reference,
+                    )
+                )
+                self.mercado_pago_client.create_registration_preference.reset_mock()
+
+                with patch(
+                    "application.services.registrations_service.now", return_value=moment
+                ), patch("application.services.registrations_service.ApiConfig") as config:
+                    config.mercado_pago_notification_url.return_value = None
+                    config.app_link.return_value = "https://app.test"
+                    self._checkout()
+
+                sent = self.mercado_pago_client.create_registration_preference.call_args.kwargs
+                self.assertEqual(
+                    sent["expires_at"], (moment + lives_for).replace(tzinfo=APP_TIMEZONE)
+                )
 
     def test_checkout_of_a_free_tournament_answers_409(self):
         """A free tournament has nothing to pay: no account, no gateway, no write"""
@@ -2703,6 +2742,58 @@ class TestRegistrationsService(TestCase):
 
         self.assertEqual(order, ["gateway", "lock"])
 
+    def test_a_late_payment_the_gateway_has_no_live_payment_for_is_refused_and_cancels_the_seat(self):
+        """The webhook hands the answer of the gateway (this reference is dead) to the payment,
+        so the seat is let go and the money goes back; without it the answer would be 'under
+        review' and nothing would be written"""
+        registration = _registration(
+            status=RegistrationStatus.HELD,
+            held_until=now() - timedelta(minutes=3),
+            payment_reference="ref-1",
+        )
+
+        self.assertIsNone(self._deliver(registration))
+
+        self.mercado_pago_client.search_payments.assert_called_once()
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+        self.repo.mark_paid.assert_not_called()
+        self.payment_accounts_service.refund.assert_called_once()
+
+    def test_the_gateway_is_not_asked_about_a_registration_that_is_confirmed_or_cancelled(self):
+        """Only a held seat or a payment due has a deadline to ask about: the others never
+        cost a call, whatever date they carry"""
+        for status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CANCELLED):
+            with self.subTest(status=status):
+                registration = _registration(
+                    status=status,
+                    held_until=now() - timedelta(minutes=3),
+                    payment_reference="ref-1",
+                )
+
+                self.assertIsNone(self._deliver(registration))
+
+                self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_a_payment_due_that_never_opened_a_checkout_is_cancelled_by_the_job_without_a_call(self):
+        """No reference, no call to the gateway: the registration is not listed as an overdue
+        checkout, and the job still cancels it and counts it as abandoned"""
+        self.repo.list_overdue_checkouts.return_value = []
+        self.repo.expire_abandoned_checkouts.return_value = 1
+
+        done = self.sut._offer_free_seats(
+            tournament_id=TOURNAMENT_ID, tasks=None, ask_gateway=True
+        )
+
+        self.assertEqual((done.abandoned, done.expired, done.offered), (1, 0, 0))
+        self.assertEqual(
+            self.repo.expire_abandoned_checkouts.call_args.kwargs["keep_ids"], []
+        )
+        self.mercado_pago_client.search_payments.assert_not_called()
+        self.payment_accounts_service.require_access_token.assert_not_called()
+        self.lost_email_not_sent()
+
     def test_a_hold_that_ran_out_between_the_read_and_the_lock_is_not_decided_by_the_gateway(self):
         """Valid when read, over under the lock: the gateway is not asked inside it, the
         answer is 'under review' and nothing is written"""
@@ -2838,8 +2929,9 @@ class TestRegistrationsService(TestCase):
         self.repo.get_by_payment_reference.assert_called_once_with(payment_reference=reference)
 
     def test_the_preference_expires_with_the_seat(self):
-        """The preference carries the deadline of the registration, timezone aware"""
-        held_until = now() + timedelta(minutes=7)
+        """The preference carries the deadline of the registration (when it is further than
+        the 30 minutes of a Pix), timezone aware"""
+        held_until = now() + timedelta(minutes=40)
         row = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT,
             held_until=held_until,

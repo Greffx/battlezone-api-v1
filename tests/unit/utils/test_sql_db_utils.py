@@ -2,6 +2,7 @@
 @module: test_sql_db_utils
 """
 
+import contextvars
 import inspect
 import threading
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -11,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from main import app
-from utils.sql_db_utils import DbUtils, request_connection
+from utils.sql_db_utils import DbUtils, _SharedConnection, request_connection
 
 OPEN = "utils.sql_db_utils.psycopg2.connect"
 
@@ -80,6 +81,43 @@ class TestSharedConnection(TestCase):
 
         self.assertIsNot(late, inside)
         late.close.assert_not_called()
+
+    def test_a_scope_that_ended_hands_out_nothing_even_to_a_context_that_outlived_it(self):
+        """A background task keeps the context it was created in: the scope in it is closed,
+        so it connects on its own instead of receiving the closed connection"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            with DbUtils.shared():
+                inside = DbUtils.connect()
+                outlived = contextvars.copy_context()
+
+            late = outlived.run(DbUtils.connect)
+
+        self.assertIsNot(late, inside)
+        self.assertEqual(connect.call_count, 2)
+        inside.close.assert_called_once()
+        late.close.assert_not_called()
+
+    def test_a_closed_scope_answers_none_and_opens_nothing(self):
+        """The flag is set by close and read by get"""
+        with patch(OPEN, side_effect=_fresh_connection) as connect:
+            scope = _SharedConnection()
+            scope.get()
+            scope.close()
+
+            self.assertIsNone(scope.get())
+
+        self.assertEqual(connect.call_count, 1)
+
+    def test_closing_a_scope_commits_nothing(self):
+        """What a failed request left in the transaction is thrown away by the close, never saved"""
+        with patch(OPEN, side_effect=_fresh_connection):
+            with self.assertRaises(RuntimeError):
+                with DbUtils.shared():
+                    connection = DbUtils.connect()
+                    raise RuntimeError("boom")
+
+        connection.commit.assert_not_called()
+        connection.close.assert_called_once()
 
     def test_two_scopes_do_not_share(self):
         """Another request has its own connection"""

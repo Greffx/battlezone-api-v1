@@ -13,9 +13,12 @@ from application.domain.models.player import Player
 from utils import datetime_utils
 
 # How long the seat that opened is reserved for the first of the waitlist, who
-# accepts it or, in a paid tournament, pays for it inside this time. It is also
-# the time a fresh sign-up of a paid tournament has to pay.
-OFFER_DURATION = timedelta(minutes=20)
+# accepts it or, in a paid tournament, pays for it inside this time.
+OFFER_DURATION = timedelta(minutes=30)
+
+# How long a fresh sign-up of a paid tournament has to pay. It is not an offer of
+# the waitlist, so it does not follow OFFER_DURATION.
+PAYMENT_DURATION = timedelta(minutes=20)
 
 # How long before the start a decklist is due. Until then a registration that
 # still owes one keeps its seat; after it, the seat counts as free.

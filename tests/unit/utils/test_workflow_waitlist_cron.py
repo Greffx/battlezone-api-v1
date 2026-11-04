@@ -48,7 +48,9 @@ class TestWaitlistCronStep(TestCase):
         self.installs = self.dir / "installs"
         self.app = (self.dir / "app").as_posix()
 
-    def _run(self, step: str = STEP, mode: str = "ok") -> subprocess.CompletedProcess:
+    def _run(
+        self, step: str = STEP, mode: str = "ok", mark: str = MARK
+    ) -> subprocess.CompletedProcess:
         """Run one step once, the way `ssh ec2 "bash -s"` does: the script on stdin."""
         env = {
             **os.environ,
@@ -59,7 +61,7 @@ class TestWaitlistCronStep(TestCase):
         }
 
         return subprocess.run(
-            [_bash(), "-s"], input=_script(step), env=env, capture_output=True, text=True,
+            [_bash(), "-s"], input=_script(step).replace(MARK, mark), env=env, capture_output=True, text=True,
             encoding="utf-8", timeout=60, check=False,
         )
 
@@ -83,7 +85,7 @@ class TestWaitlistCronStep(TestCase):
         self.assertEqual(
             self._lines(),
             [
-                f"{MARK}: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 20 minutos",
+                f"{MARK}: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 30 minutos",
                 f"* * * * * cd {self.app} && set -a && . ./.env && set +a && "
                 f"{self.app}/venv/bin/python src/jobs/advance_waitlists.py "
                 f">> {self.app}/logs/waitlists.log 2>&1 {MARK}",
@@ -140,3 +142,43 @@ class TestWaitlistCronStep(TestCase):
         self.assertIn("crontab -l falhou", done.stderr)
         self.assertFalse(self.installs.exists())
         self.assertEqual(self._lines(), ["0 2 * * * /usr/bin/backup"])
+
+    def test_a_crontab_that_refuses_the_install_fails_the_step(self):
+        """With `set -e` the step stops at the install that failed; without it the script goes
+        on to `crontab -l`, ends in 0 and the deploy goes green with nothing installed. Both
+        steps of the workflow"""
+        for step in (STEP, CATALOG_STEP):
+            with self.subTest(step=step):
+                self.store.write_text("0 2 * * * /usr/bin/backup\n", encoding="utf-8")
+
+                done = self._run(step, mode="noinstall")
+
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(self._lines(), ["0 2 * * * /usr/bin/backup"])
+
+    def test_only_the_no_crontab_for_message_is_the_start_of_a_new_crontab(self):
+        """Any other `no crontab...` is a failure of `crontab -l`: abort, install nothing"""
+        self.store.write_text("0 2 * * * /usr/bin/backup\n", encoding="utf-8")
+
+        done = self._run(mode="nocrontabs")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("crontab -l falhou", done.stderr)
+        self.assertFalse(self.installs.exists())
+
+    def test_the_mark_is_a_fixed_string_and_not_a_pattern(self):
+        """The lines to replace are found by the text of the mark: a mark with the characters
+        of a pattern still removes only its own line"""
+        mark = "# bz[x]"
+        self.store.write_text(
+            f"0 2 * * * /opt/xtra\nold {mark}\nold {MARK}\n", encoding="utf-8"
+        )
+
+        done = self._run(mark=mark)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = self._lines()
+        self.assertEqual(sum(mark in line for line in lines), 2)
+        self.assertNotIn(f"old {mark}", lines)
+        self.assertIn("0 2 * * * /opt/xtra", lines)
+        self.assertIn(f"old {MARK}", lines)

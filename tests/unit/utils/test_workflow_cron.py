@@ -30,8 +30,16 @@ if [ "$1" = "-l" ]; then
     echo "crontab: cannot read the spool (no crontab for ubuntu was found yet)" >&2
     exit 1
   fi
+  if [ "$FAKE_CRON_MODE" = "nocrontabs" ]; then
+    echo "no crontabs allowed for this user" >&2
+    exit 1
+  fi
   if [ -f "$STORE" ]; then cat "$STORE"; else echo "no crontab for ubuntu" >&2; exit 1; fi
 else
+  if [ "$FAKE_CRON_MODE" = "noinstall" ]; then
+    echo "crontab: cannot write the spool" >&2
+    exit 1
+  fi
   cp "$1" "$STORE"
   echo installed >> "$FAKE_CRON_DIR/installs"
 fi

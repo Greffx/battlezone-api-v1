@@ -150,8 +150,8 @@ class TestRegisterRaceE2E(E2ETestCase):
                 answers, rows = self._race(entry_fee=0, accepting=accepting)
 
                 self._assert_exactly_the_seats(answers, rows)
-                print(f"\n[bp64e4] free, accepting={accepting}: "
-                      f"{sorted(row['status'] for row in rows)}")
+                statuses = sorted(row["status"] for row in rows)
+                print(f"\n[bp64e4] free, accepting={accepting}: {statuses}")
 
                 if not accepting:
                     self.assertEqual([row for row in rows if row["status"] == "waitlisted"], [])
@@ -166,8 +166,8 @@ class TestRegisterRaceE2E(E2ETestCase):
                 answers, rows = self._race(entry_fee=1000, accepting=accepting)
 
                 self._assert_exactly_the_seats(answers, rows)
-                print(f"\n[bp64e4] paid, accepting={accepting}: "
-                      f"{sorted(row['status'] for row in rows)}")
+                statuses = sorted(row["status"] for row in rows)
+                print(f"\n[bp64e4] paid, accepting={accepting}: {statuses}")
 
                 self._purge_tournament()
                 self.tournament_id = None

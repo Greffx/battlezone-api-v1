@@ -171,7 +171,7 @@ jobs:
           SCRIPT
 
       # Uma linha no crontab do usuário ubuntu, a cada minuto: entrega a vaga que
-      # abriu ao primeiro da lista de espera (20 minutos para aceitar) e passa
+      # abriu ao primeiro da lista de espera (30 minutos para aceitar) e passa
       # adiante a oferta que venceu. O job sai na hora se outra execução está
       # rodando (lock no banco) e só escreve no log quando fez alguma coisa.
       # Idempotente e com marca própria: só as linhas com a marca saem e entram de
@@ -194,7 +194,7 @@ jobs:
               rm -f "$TMP"
               exit 1
             fi
-            echo "$MARK: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 20 minutos" >> "$TMP"
+            echo "$MARK: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 30 minutos" >> "$TMP"
             echo "* * * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/advance_waitlists.py >> $APP/logs/waitlists.log 2>&1 $MARK" >> "$TMP"
             crontab "$TMP"
             rm -f "$TMP"

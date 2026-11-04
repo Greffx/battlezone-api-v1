@@ -13,7 +13,7 @@ from application.domain.models.offer_window import (
 
 
 class TestOfferWindow(TestCase):
-    """No offers from 22:00 to 08:00, and the 20 minutes only run outside the night"""
+    """No offers from 22:00 to 08:00, and the 30 minutes only run outside the night"""
 
     def test_the_night_goes_from_22_to_the_first_second_before_8(self):
         """The edges: 21:59:59 is day, 22:00 is night, 07:59:59 is night, 08:00 is day"""
@@ -41,47 +41,50 @@ class TestOfferWindow(TestCase):
             next_offer_time(datetime(2026, 11, 4, 14, 5)), datetime(2026, 11, 4, 14, 5)
         )
 
-    def test_an_offer_by_day_lasts_20_minutes(self):
-        """08:00 gives 08:20, and 21:40 gives exactly 22:00"""
+    def test_an_offer_by_day_lasts_30_minutes(self):
+        """08:00 gives 08:30, and 21:30 gives exactly 22:00"""
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 4, 8, 0)), datetime(2026, 11, 4, 8, 20)
+            offer_deadline(datetime(2026, 11, 4, 8, 0)), datetime(2026, 11, 4, 8, 30)
         )
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 4, 14, 30)), datetime(2026, 11, 4, 14, 50)
+            offer_deadline(datetime(2026, 11, 4, 14, 30)), datetime(2026, 11, 4, 15, 0)
         )
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 3, 21, 40)), datetime(2026, 11, 3, 22, 0)
+            offer_deadline(datetime(2026, 11, 3, 21, 30)), datetime(2026, 11, 3, 22, 0)
         )
 
     def test_an_offer_that_reaches_the_night_is_paused_until_8(self):
-        """21:50 has 10 minutes until 22:00 and 10 more from 08:00"""
+        """21:50 has 10 minutes until 22:00 and 20 more from 08:00; 21:40 has 20 and 10"""
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 3, 21, 50)), datetime(2026, 11, 4, 8, 10)
+            offer_deadline(datetime(2026, 11, 3, 21, 50)), datetime(2026, 11, 4, 8, 20)
         )
         self.assertEqual(
             offer_deadline(datetime(2026, 11, 3, 21, 59, 30)),
-            datetime(2026, 11, 4, 8, 19, 30),
+            datetime(2026, 11, 4, 8, 29, 30),
+        )
+        self.assertEqual(
+            offer_deadline(datetime(2026, 11, 3, 21, 40)), datetime(2026, 11, 4, 8, 10)
         )
 
     def test_the_pause_crosses_the_end_of_the_month_and_of_the_year(self):
         """The next morning may be another month or another year"""
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 30, 21, 50)), datetime(2026, 12, 1, 8, 10)
+            offer_deadline(datetime(2026, 11, 30, 21, 50)), datetime(2026, 12, 1, 8, 20)
         )
         self.assertEqual(
-            offer_deadline(datetime(2026, 12, 31, 21, 55)), datetime(2027, 1, 1, 8, 15)
+            offer_deadline(datetime(2026, 12, 31, 21, 55)), datetime(2027, 1, 1, 8, 25)
         )
         self.assertEqual(
-            offer_deadline(datetime(2028, 2, 28, 21, 50)), datetime(2028, 2, 29, 8, 10)
+            offer_deadline(datetime(2028, 2, 28, 21, 50)), datetime(2028, 2, 29, 8, 20)
         )
 
     def test_a_start_inside_the_night_is_read_as_8(self):
         """Never made, but the function answers all the same"""
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 3, 23, 0)), datetime(2026, 11, 4, 8, 20)
+            offer_deadline(datetime(2026, 11, 3, 23, 0)), datetime(2026, 11, 4, 8, 30)
         )
         self.assertEqual(
-            offer_deadline(datetime(2026, 11, 4, 2, 0)), datetime(2026, 11, 4, 8, 20)
+            offer_deadline(datetime(2026, 11, 4, 2, 0)), datetime(2026, 11, 4, 8, 30)
         )
 
     def test_the_duration_can_be_given(self):

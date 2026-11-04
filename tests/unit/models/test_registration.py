@@ -7,7 +7,7 @@ from unittest import TestCase
 
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
-from application.domain.models.registration import OFFER_DURATION, Registration
+from application.domain.models.registration import OFFER_DURATION, PAYMENT_DURATION, Registration
 from utils.datetime_utils import now
 
 PLAYER = Player(id=40, user_id=1, name="Gilson", email="gilson@email.com")
@@ -132,9 +132,10 @@ class TestRegistration(TestCase):
 
         self.assertTrue(registration.occupies_seat(starts_at=now() + timedelta(days=1)))
 
-    def test_the_offer_lasts_twenty_minutes(self):
-        """The seat reserved for the first of the queue is theirs for 20 minutes, no more"""
-        self.assertEqual(OFFER_DURATION, timedelta(minutes=20))
+    def test_the_offer_lasts_thirty_minutes_and_a_direct_payment_twenty(self):
+        """The seat reserved for the first of the queue is theirs for 30 minutes, no more; a fresh sign-up has 20 to pay"""
+        self.assertEqual(OFFER_DURATION, timedelta(minutes=30))
+        self.assertEqual(PAYMENT_DURATION, timedelta(minutes=20))
 
     def test_waitlist_position_is_empty_until_the_read_fills_it(self):
         """The position comes from the query, and only for a waitlisted registration"""

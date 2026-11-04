@@ -132,3 +132,40 @@ class TestRequestConnectionsE2E(E2ETestCase):
                 self.assertEqual(refused.status_code, 401)
 
         self.assertEqual(_connections(), before)
+
+    def test_a_scope_that_ends_with_work_pending_saves_none_of_it(self):
+        """The end of a request throws away what nobody committed: a row written inside the
+        scope and never committed is not in the table afterwards"""
+        email = "bp64e5-uncommitted@example.com"
+
+        def forget() -> None:
+            connection = DbUtils.open()
+
+            try:
+                with connection.cursor() as cur:
+                    cur.execute("DELETE FROM users WHERE email = %(email)s", {"email": email})
+                    connection.commit()
+            finally:
+                connection.close()
+
+        self.addCleanup(forget)
+
+        with DbUtils.shared():
+            with DbUtils.connect().cursor() as cur:
+                cur.execute(
+                    "INSERT INTO users (name, email, phone, status, password) "
+                    "VALUES ('BP64 e5', %(email)s, '11999990000', TRUE, 'not-a-usable-hash')",
+                    {"email": email},
+                )
+
+        connection = DbUtils.open()
+
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) AS n FROM users WHERE email = %(email)s", {"email": email}
+                )
+
+                self.assertEqual(cur.fetchone()["n"], 0)
+        finally:
+            connection.close()

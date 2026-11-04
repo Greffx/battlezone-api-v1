@@ -68,7 +68,7 @@ class TestResendClient(TestCase):
         self.assertIn(">A vaga é sua</h1>", params["html"])
         self.assertIn("até 14:05 de 03/11", params["html"])
         self.assertIn("até 14:05 de 03/11", params["text"])
-        self.assertIn("é sua por 20 minutos", params["html"])
+        self.assertIn("é sua por 30 minutos", params["html"])
 
     def test_offer_email_highlights_the_deadline_above_the_button(self):
         """The deadline has a block of its own, before the button, with its label"""
@@ -106,7 +106,7 @@ class TestResendClient(TestCase):
         self.assertIn(">Olá, Ana!</p>", self._sent()["html"])
         self.assertIn("Olá, Ana!\n", self._sent()["text"])
         self.assertIn(
-            "O prazo de 20 minutos terminou e sua inscrição em Copa saiu da fila. "
+            "O prazo de 30 minutos terminou e sua inscrição em Copa saiu da fila. "
             "Se ainda quiser jogar, entre na fila de novo.",
             self._sent()["text"],
         )
@@ -116,7 +116,9 @@ class TestResendClient(TestCase):
         self._offer(paid=True)
         sentence = (
             "Em torneio pago, a vaga é garantida pelo pagamento feito dentro do prazo, "
-            "mesmo que a confirmação do pagamento chegue depois."
+            "mesmo que a confirmação do pagamento chegue depois. "
+            "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
+            "fica reservada para você até ele ser pago ou vencer."
         )
 
         self.assertIn(sentence, self._sent()["html"])
@@ -128,6 +130,7 @@ class TestResendClient(TestCase):
 
         self.assertIn("basta aceitar dentro do prazo", self._sent()["html"])
         self.assertNotIn("Em torneio pago", self._sent()["html"])
+        self.assertNotIn("PIX", self._sent()["html"])
 
     def test_offer_email_button_is_accept_in_a_free_tournament_and_pay_in_a_paid_one(self):
         """The button changes with the tournament, the links do not"""
@@ -152,7 +155,7 @@ class TestResendClient(TestCase):
         text = self._sent()["text"]
 
         self.assertIn("https://app.test/campeonatos/7\n", text)
-        self.assertIn(f"A vaga em {MALICIOUS} é sua por 20 minutos.", text)
+        self.assertIn(f"A vaga em {MALICIOUS} é sua por 30 minutos.", text)
 
     def test_a_value_that_looks_like_a_marker_is_not_filled_in_again(self):
         """The name {link} stays the literal text {link}"""
@@ -177,7 +180,7 @@ class TestResendClient(TestCase):
             self.assertNotIn("\n", subject)
 
     def test_the_lost_turn_email_is_short_and_escaped(self):
-        """No deadline, no button to accept: it says the 20 minutes ended and the way back"""
+        """No deadline, no button to accept: it says the 30 minutes ended and the way back"""
         result = ResendClient.send_waitlist_expired_email(
             email="p@example.com", player_name=MALICIOUS, tournament_name=MALICIOUS, tournament_id=7
         )
@@ -185,7 +188,7 @@ class TestResendClient(TestCase):
         params = self._sent()
         self.assertEqual(result, "provider-id")
         self.assertIn(">Você perdeu a vez</h1>", params["html"])
-        self.assertIn("O prazo de 20 minutos terminou", params["html"])
+        self.assertIn("O prazo de 30 minutos terminou", params["html"])
         self.assertIn("entre na fila de novo", params["html"])
         self.assertNotIn("<b>x</b>", params["html"])
         self.assertIn(f"<title>Você perdeu a vez em {ESCAPED}</title>", params["html"])

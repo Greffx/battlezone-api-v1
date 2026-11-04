@@ -2,7 +2,7 @@
 @module: advance waitlists
 
 Command line job: hand the free seats of the tournaments to the first of each
-waitlist and expire the offers whose 20 minutes ran out (see
+waitlist and expire the offers whose 30 minutes ran out (see
 RegistrationsService.advance_waitlists). Run it by hand or from cron, once a
 minute:
 
