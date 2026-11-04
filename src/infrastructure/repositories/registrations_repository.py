@@ -17,7 +17,7 @@ from application.domain.models.player_registration import (
     PlayerRegistration,
     TournamentSummary,
 )
-from application.domain.models.payment_check import PaymentCheck
+from application.domain.models.payment_check import PaymentCheck, PaymentCheckList
 from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
@@ -35,6 +35,9 @@ from infrastructure.db.queries.registration_queries import (
     CREATE_REGISTRATION,
     EXPIRE_ABANDONED_CHECKOUTS,
     EXPIRE_OFFERS,
+    LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_FAILED_REFUND_CHECKS,
+    LIST_SEAT_PAYMENT_CHECKS,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
@@ -45,7 +48,6 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
     LIST_OVERDUE_CHECKOUTS,
-    LIST_PAYMENT_CHECKS,
     LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
     OFFER_SEATS_TO_WAITLIST,
@@ -63,6 +65,12 @@ from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
 logger = logging.getLogger(__name__)
+
+_PAYMENT_CHECK_QUERIES = {
+    PaymentCheckList.CANCELLED: LIST_CANCELLED_PAYMENT_CHECKS,
+    PaymentCheckList.FAILED_REFUND: LIST_FAILED_REFUND_CHECKS,
+    PaymentCheckList.SEAT: LIST_SEAT_PAYMENT_CHECKS,
+}
 
 # The key of the advisory lock of the waitlist job: 64 for the task, 1 for the job.
 WAITLIST_LOCK_KEY = 640001
@@ -720,16 +728,20 @@ class RegistrationsRepository:
         payment_id: str,
         refund_status: RefundStatus,
         refund_reason: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         """Store how the refund of a payment went, and why it was made
 
-        Left alone when the row already holds another payment.
+        Left alone when the row already holds another payment, and when it is already
+        refunded: a repeated notification neither turns a refund into a failure nor
+        counts twice.
 
         Args:
             registration_id (int): registration id
             payment_id (str): payment that was refunded
             refund_status (RefundStatus): refunded, or failed
             refund_reason (Optional[str]): why the back refunded it (RefundReason)
+        Returns:
+            bool: True when the row was changed
         Raises:
             RepositoryException: when the update fails
         """
@@ -744,7 +756,10 @@ class RegistrationsRepository:
                         "refund_reason": refund_reason,
                     },
                 )
+                changed = cur.rowcount > 0
                 self._conn.commit()
+
+                return changed
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
@@ -1080,27 +1095,34 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while committing: {exc}") from exc
 
-    def list_payment_checks(self, *, since: datetime, limit: int) -> list[PaymentCheck]:
-        """List the paid registrations the daily reconciliation has to look at
+    def list_payment_checks(
+        self, *, which: PaymentCheckList, since: datetime, limit: int
+    ) -> tuple[list[PaymentCheck], int]:
+        """List the paid registrations of one list the daily reconciliation has to look at
 
         Reads only, and ends the transaction: nothing here holds a lock.
 
         Args:
+            which (PaymentCheckList): the list
             since (datetime): only registrations made from this moment on
             limit (int): how many at most, the newest first
         Returns:
-            list[PaymentCheck]: the registrations to check
+            tuple[list[PaymentCheck], int]: the registrations to check, and how many more the
+                limit left out
         Raises:
             RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(LIST_PAYMENT_CHECKS, {"since": since, "limit": limit})
+                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since, "limit": limit})
                 rows = cur.fetchall()
 
             self._conn.commit()
 
-            return [PaymentCheck.model_validate(row) for row in rows]
+            return (
+                [PaymentCheck.model_validate(row) for row in rows],
+                rows[0]["matching"] - len(rows) if rows else 0,
+            )
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)

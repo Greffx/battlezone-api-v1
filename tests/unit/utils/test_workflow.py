@@ -38,3 +38,28 @@ class TestWorkflow(TestCase):
         reconcile = self._job("RECONCILE")
         self.assertIn("if: github.event_name == 'schedule'", reconcile)
         self.assertIn("src/jobs/reconcile_payments.py", reconcile)
+
+    def test_the_reconciliation_fails_the_step_when_the_job_exits_with_1(self):
+        """The remote script is the python command last, with nothing swallowing its exit code:
+        the failed step is what warns the owner"""
+        reconcile = self._job("RECONCILE")
+
+        self.assertIn(
+            "            set -e\n"
+            "            cd /home/ubuntu/projeto/battlezone-api\n"
+            "            set -a; . ./.env; set +a\n"
+            "            venv/bin/python src/jobs/reconcile_payments.py < /dev/null\n"
+            "          }\n",
+            reconcile,
+        )
+        self.assertNotIn("|| true", reconcile)
+        self.assertNotIn("exit 0", reconcile)
+
+    def test_the_reconciliation_waits_for_nothing_and_is_bounded_and_unprivileged(self):
+        """A scheduled run does not run TEST (it is for pushes), so waiting for it would never
+        start; it takes no permission of the repository and does not run forever"""
+        reconcile = self._job("RECONCILE")
+
+        self.assertNotIn("needs:", reconcile)
+        self.assertIn("\n    permissions: {}\n", reconcile)
+        self.assertRegex(reconcile, r"\n    timeout-minutes: \d+\n")

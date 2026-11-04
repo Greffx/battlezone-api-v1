@@ -150,8 +150,10 @@ UNPAYABLE_TOURNAMENTS = {
 class _PaymentRefused(ConflictException):
     """A payment that cannot pay the seat and is refunded; `refund_reason` says why."""
 
-    def __init__(self, error_message: str, refund_reason: RefundReason):
-        super().__init__(error_message)
+    def __init__(
+        self, error_message: str, refund_reason: RefundReason, reason: Optional[str] = None
+    ):
+        super().__init__(error_message, reason=reason)
         self.refund_reason = refund_reason
 
 
@@ -854,14 +856,16 @@ class RegistrationsService:
         )
 
         if registration:
-            self._repo.set_refund(
+            changed = self._repo.set_refund(
                 registration_id=registration.id,
                 payment_id=payment_id,
                 refund_status=RefundStatus.REFUNDED if refunded else RefundStatus.FAILED,
                 refund_reason=reason.value if reason else None,
             )
 
-            if refunded and reason and tournament:
+            # A second delivery of the same notification finds the row already refunded
+            # and changes nothing, so the player is told once.
+            if changed and refunded and reason and tournament:
                 self._refund_notices.tell(
                     registration=registration, tournament=tournament, reason=reason
                 )
@@ -1088,6 +1092,17 @@ class RegistrationsService:
                 )
             elif (
                 paid_at is None
+                and registration.payment_reference
+                and registration.held_until + PAYMENT_GRACE >= reference
+            ):
+                # The click of the player, or a payment with no date: inside the grace the
+                # job still keeps the seat, so nothing is cancelled and a payment made inside
+                # the deadline can still come. The same border as the SQL of the job.
+                raise _PaymentRefused(
+                    _PAYMENT_UNDER_REVIEW, RefundReason.LATE_PAYMENT, PAYMENT_UNDER_REVIEW_REASON
+                )
+            elif (
+                paid_at is None
                 and tournament.entry_fee > 0
                 and registration.payment_reference
                 and registration.payment_reference != dead_reference
@@ -1203,7 +1218,7 @@ class RegistrationsService:
             notification_type=NotificationType.REGISTRATION_CONFIRMED,
             title="Inscrição confirmada",
             body=f"Sua vaga em {tournament.name} está confirmada.",
-            link=f"/tournaments/{tournament.id}",
+            link=f"/campeonatos/{tournament.id}",
         )
 
     @staticmethod

@@ -212,6 +212,8 @@ jobs:
   RECONCILE:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 10
 
     steps:
       - name: Instalar cloudflared

@@ -170,7 +170,7 @@ class ResendClient:
         email: str,
         player_name: str,
         tournament_name: str,
-        tournament_id: int,
+        link_path: str,
         *,
         reason_text: str,
         when_text: str,
@@ -181,7 +181,7 @@ class ResendClient:
             email (str): email of the player
             player_name (str): name of the player, used in the greeting
             tournament_name (str): name of the tournament
-            tournament_id (int): tournament the link points at
+            link_path (str): path of the page the link opens, on the site of the app
             reason_text (str): why it was refunded, one sentence
             when_text (str): when the money is back, one sentence
         Returns:
@@ -192,7 +192,7 @@ class ResendClient:
             tournament_name=tournament_name,
             subject_prefix="Seu pagamento foi devolvido em",
             template="email-pagamento-devolvido",
-            link=f"{ApiConfig.app_link()}/campeonatos/{tournament_id}",
+            link=f"{ApiConfig.app_link()}{link_path}",
             nome=player_name,
             motivo=reason_text,
             devolucao=when_text,

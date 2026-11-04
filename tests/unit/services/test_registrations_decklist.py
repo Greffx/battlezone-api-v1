@@ -815,7 +815,7 @@ class TestRegistrationsDecklist(TestCase):
             notification_type=NotificationType.REGISTRATION_CONFIRMED,
             title="Inscrição confirmada",
             body="Sua vaga em Cup do Bairro está confirmada.",
-            link=f"/tournaments/{TOURNAMENT_ID}",
+            link=f"/campeonatos/{TOURNAMENT_ID}",
         )
 
     def test_a_draft_notifies_nobody(self, unused_now):

@@ -8,12 +8,15 @@ import pytest
 
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.payment_check import PaymentCheckList
 from infrastructure.db.queries.registration_queries import (
-    LIST_PAYMENT_CHECKS,
     CONFIRM_REGISTRATION_PAYMENT,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
+    LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_FAILED_REFUND_CHECKS,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
+    LIST_SEAT_PAYMENT_CHECKS,
     REACTIVATE_REGISTRATION,
     SET_REGISTRATION_PAYMENT_REFERENCE,
     SET_REGISTRATION_PAYMENT_STATE,
@@ -153,12 +156,16 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
 
     def test_set_refund_writes_and_commits(self):
         """The refund outcome is stored with the payment it is about"""
-        self.sut.set_refund(
+        self._cursor_mock.rowcount = 1
+
+        changed = self.sut.set_refund(
             registration_id=50,
             payment_id="123",
             refund_status=RefundStatus.FAILED,
             refund_reason="late_payment",
         )
+
+        self.assertTrue(changed)
 
         self.assertEqual(
             self._executed(SET_REGISTRATION_REFUND),
@@ -171,6 +178,17 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
                 }
             ],
         )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_set_refund_says_when_it_changed_nothing(self):
+        """A row already refunded, or holding another payment, is left alone and says so"""
+        self._cursor_mock.rowcount = 0
+
+        changed = self.sut.set_refund(
+            registration_id=50, payment_id="123", refund_status=RefundStatus.REFUNDED
+        )
+
+        self.assertFalse(changed)
         self._conn_mock.commit.assert_called_once()
 
     def test_set_payment_state_writes_and_commits(self):
@@ -221,32 +239,76 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
     def test_list_payment_checks_reads_and_ends_the_transaction(self):
         """The rows come back as checks, and the read holds nothing open"""
         since = datetime(2099, 8, 1)
-        self._cursor_mock.fetchall.return_value = [
-            {
-                "registration_id": 50,
-                "tournament_id": 30,
-                "company_id": 10,
-                "status": "cancelled",
-                "payment_reference": "ref-1",
-                "payment_id": None,
-                "refund_status": None,
-            }
-        ]
+        row = {
+            "registration_id": 50,
+            "tournament_id": 30,
+            "company_id": 10,
+            "status": "cancelled",
+            "payment_reference": "ref-1",
+            "payment_id": None,
+            "refund_status": None,
+            "matching": 1,
+        }
+        self._cursor_mock.fetchall.return_value = [row]
 
-        checks = self.sut.list_payment_checks(since=since, limit=200)
+        checks, left_out = self.sut.list_payment_checks(
+            which=PaymentCheckList.CANCELLED, since=since, limit=200
+        )
 
         self.assertEqual([check.registration_id for check in checks], [50])
+        self.assertEqual(left_out, 0)
         self.assertEqual(
-            self._executed(LIST_PAYMENT_CHECKS), [{"since": since, "limit": 200}]
+            self._executed(LIST_CANCELLED_PAYMENT_CHECKS), [{"since": since, "limit": 200}]
         )
         self._conn_mock.commit.assert_called_once()
+
+    def test_each_list_runs_its_own_query(self):
+        """The three lists are three queries"""
+        self._cursor_mock.fetchall.return_value = []
+
+        for which, query in (
+            (PaymentCheckList.CANCELLED, LIST_CANCELLED_PAYMENT_CHECKS),
+            (PaymentCheckList.FAILED_REFUND, LIST_FAILED_REFUND_CHECKS),
+            (PaymentCheckList.SEAT, LIST_SEAT_PAYMENT_CHECKS),
+        ):
+            with self.subTest(which=which):
+                self._cursor_mock.execute.reset_mock()
+
+                self.sut.list_payment_checks(which=which, since=datetime(2099, 8, 1), limit=5)
+
+                self.assertEqual(len(self._executed(query)), 1)
+
+    def test_the_limit_counts_what_it_left_out(self):
+        """`matching` is the size of the list before the limit"""
+        base = {
+            "tournament_id": 30,
+            "company_id": 10,
+            "status": "confirmed",
+            "payment_reference": "ref",
+            "payment_id": "1",
+            "refund_status": None,
+            "matching": 7,
+        }
+        self._cursor_mock.fetchall.return_value = [
+            {**base, "registration_id": 50},
+            {**base, "registration_id": 51},
+        ]
+
+        checks, left_out = self.sut.list_payment_checks(
+            which=PaymentCheckList.SEAT, since=datetime(2099, 8, 1), limit=2
+        )
+
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(left_out, 5)
 
     def test_list_payment_checks_rolls_back_on_error(self):
         """A failing read is rolled back"""
         self._cursor_mock.execute.side_effect = Exception("db down")
 
         with self.assertRaises(RepositoryException):
-            self.sut.list_payment_checks(since=datetime(2099, 8, 1), limit=200)
+            self.sut.list_payment_checks(
+                which=PaymentCheckList.SEAT, since=datetime(2099, 8, 1), limit=200
+            )
 
         self._conn_mock.rollback.assert_called_once()
 
@@ -265,7 +327,27 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
         """The statement only writes a row with no payment or with this same one"""
         self.assertIn("payment_id IS NULL OR payment_id = %(payment_id)s", SET_REGISTRATION_REFUND)
 
+    def test_set_refund_never_writes_over_a_refunded_row(self):
+        """A failure of a repeated notification does not undo a refund, nor a second one count"""
+        self.assertIn("refund_status IS DISTINCT FROM 'refunded'", SET_REGISTRATION_REFUND)
+
     def test_reactivate_starts_with_no_payment(self):
         """A revived row is a new attempt: no reference, payment or refund"""
-        for column in ("payment_reference = NULL", "payment_id = NULL", "refund_status = NULL"):
-            self.assertIn(column, REACTIVATE_REGISTRATION)
+        for column in (
+            "payment_reference = NULL",
+            "payment_id = NULL",
+            "refund_status = NULL",
+            "refund_reason = NULL",
+            "last_payment_status = NULL",
+            "last_payment_id = NULL",
+            "last_payment_at = NULL",
+            "last_payment_expires_at = NULL",
+        ):
+            with self.subTest(column=column):
+                self.assertIn(column, REACTIVATE_REGISTRATION)
+
+    def test_a_confirmed_payment_clears_the_refund_it_may_have_had(self):
+        """A revived seat that was marked refunded or failed is a paid seat again"""
+        for column in ("refund_status = NULL", "refund_reason = NULL", "held_until = NULL"):
+            with self.subTest(column=column):
+                self.assertIn(column, CONFIRM_REGISTRATION_PAYMENT)

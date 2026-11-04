@@ -56,13 +56,22 @@ class TestRefundNoticesService(TestCase):
                 self.assertEqual(bell["user_id"], self.registration.player.user_id)
                 self.assertEqual(bell["notification_type"], NotificationType.PAYMENT_REFUNDED)
                 self.assertEqual(bell["title"], "Seu pagamento foi devolvido")
-                self.assertEqual(bell["body"], f"{text} {WHEN}")
-                self.assertEqual(bell["link"], f"/campeonatos/{self.tournament.id}")
+                self.assertEqual(
+                    bell["body"], f"Seu pagamento em Cup do Bairro foi devolvido. {text} {WHEN}"
+                )
+                link = (
+                    "/minhas-inscricoes"
+                    if reason == RefundReason.TOURNAMENT_CANCELLED
+                    else f"/campeonatos/{self.tournament.id}"
+                )
+                self.assertEqual(bell["link"], link)
                 mail = self.resend.send_payment_refunded_email.call_args.kwargs
                 self.assertEqual(mail["email"], self.registration.player.email)
+                self.assertEqual(mail["player_name"], self.registration.player.name)
+                self.assertEqual(mail["tournament_name"], "Cup do Bairro")
                 self.assertEqual(mail["reason_text"], text)
                 self.assertEqual(mail["when_text"], WHEN)
-                self.assertEqual(mail["tournament_id"], self.tournament.id)
+                self.assertEqual(mail["link_path"], link)
 
     def test_the_type_of_the_notification_is_payment_refunded(self):
         """The name the screen reads"""

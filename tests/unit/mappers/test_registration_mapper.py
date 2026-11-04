@@ -5,10 +5,15 @@
 from datetime import timedelta
 from unittest import TestCase
 
-from api.mappers.registration_mapper import to_response, to_tournament_response
+from api.mappers.registration_mapper import (
+    to_player_registration_response,
+    to_response,
+    to_tournament_response,
+)
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.player import Player
 from application.domain.models.registration import Registration
+from tests.unit.services.test_registrations_service import _player_registration
 from utils.datetime_utils import now
 
 PLAYER = Player(id=40, user_id=1, name="Gilson", email="gilson@email.com")
@@ -66,3 +71,39 @@ class TestPaymentInProgressOfTheResponse(TestCase):
         self.assertFalse(to_response(refused).payment_in_progress)
         self.assertTrue(to_response(waiting).model_dump(by_alias=True)["paymentInProgress"])
         self.assertNotIn("paymentInProgress", to_tournament_response(waiting).model_dump(by_alias=True))
+
+
+class TestPlayerRegistrationResponse(TestCase):
+    """The row of "Minhas inscrições": the card takes its pay button state from here"""
+
+    def test_it_carries_the_deadline_of_a_seat_that_waits_and_none_for_a_cancelled_one(self):
+        """The deadline the job kept to revive a late payment is not published"""
+        held_until = now() + timedelta(minutes=5)
+        cases = (
+            (RegistrationStatus.AWAITING_PAYMENT, held_until, held_until),
+            (RegistrationStatus.HELD, held_until, held_until),
+            (RegistrationStatus.CANCELLED, held_until, None),
+        )
+        for status, kept, shown in cases:
+            with self.subTest(status=status):
+                response = to_player_registration_response(
+                    _player_registration(status=status, held_until=kept)
+                )
+
+                self.assertEqual(response.held_until, shown)
+                self.assertEqual(response.model_dump(by_alias=True)["heldUntil"], shown)
+
+    def test_it_says_when_a_payment_is_in_progress(self):
+        """True for a Pix waiting, false once it is refused, in the key the front reads"""
+        for state, expected in (("pending", True), ("in_process", True), ("rejected", False)):
+            with self.subTest(state=state):
+                response = to_player_registration_response(
+                    _player_registration(
+                        status=RegistrationStatus.AWAITING_PAYMENT,
+                        held_until=now() + timedelta(minutes=5),
+                        last_payment_status=state,
+                    )
+                )
+
+                self.assertIs(response.payment_in_progress, expected)
+                self.assertIs(response.model_dump(by_alias=True)["paymentInProgress"], expected)

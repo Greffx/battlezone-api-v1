@@ -141,7 +141,7 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   em `registration.waitlist_rules_accepted_at`. Quem pega vaga direto não precisa.
 - **Sem ofertas das 22h às 8h** (horário de Brasília): a vaga que abre à noite é oferecida na primeira passada
   a partir das 8h, e o prazo de uma oferta só conta o tempo fora da noite (`offer_deadline`: uma oferta às
-  21:50 vence às 08:10). O prazo de pagamento da inscrição direta não muda.
+  21:50 vence às 08:20). O prazo de pagamento da inscrição direta não muda.
 - **Vale a hora do pagamento:** antes de deixar vencer um `held` ou `awaiting_payment` com checkout aberto, o
   job consulta o Mercado Pago pela `external_reference` (`/v1/payments/search`); fora dele, só o clique do próprio jogador em "Pagar" (antes do lock do torneio) faz essa consulta: cadastro, cancelamento, recusa e remoção pelo organizador nunca a fazem. Pagamento criado até o prazo e
   `approved`, `pending`, `in_process` ou `authorized` segura a vaga (não conta como livre, ninguém recebe oferta
@@ -155,7 +155,8 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
 - **Pagamento no último segundo:** o Mercado Pago demora um pouco para mostrar na busca um pagamento recém-criado.
   Por isso o job só vence um `held` ou `awaiting_payment` **com checkout aberto** depois de `held_until` + 5 minutos
   (`PAYMENT_GRACE`); sem checkout vence no `held_until`. Nesses 5 minutos a vaga continua ocupada e a oferta
-  seguinte não sai. Se mesmo assim o job cancelar (a inscrição fica `cancelled` e **guarda o `held_until`**, que
+  seguinte não sai, e o clique do jogador em "Pagar" também não cancela: responde 409 `payment_under_review` (a fronteira
+  é a do SQL do job: até `held_until` + 5 minutos, inclusive). Se mesmo assim o job cancelar (a inscrição fica `cancelled` e **guarda o `held_until`**, que
   a API não devolve), um webhook aprovado com `date_created <= held_until` revive e confirma a inscrição, sem
   reembolso, desde que ainda haja vaga (mesma contagem de `_pay`); sem vaga, reembolsa e registra ERROR. Recusa,
   cancelamento do jogador, remoção pelo organizador e cancelamento do torneio limpam o `held_until` e não revivem.
@@ -184,13 +185,15 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   ao próximo) e, além dos cinco do contrato, `wrong_amount` e `registration_closed`. Estorno que falhou não avisa
   como devolvido (a inscrição fica `refund_status = failed`).
 - **Conferência diária** (`src/jobs/reconcile_payments.py`, 06:00 de Brasília, job `RECONCILE` do `workflow.yml`
-  por `schedule`): só confere, não estorna nem altera nada. Para as inscrições pagas dos últimos 60 dias (até 200
-  por execução, as mais novas primeiro) procura (a) pagamento aprovado em inscrição cancelada, sem estorno e sem
-  pagamento aplicado; (b) estorno marcado `failed`; (c) inscrição confirmada sem pagamento aprovado ou cujo
-  pagamento está `refunded`, `charged_back` ou `cancelled` no Mercado Pago. Cada achado é uma linha ERROR (inscrição,
+  por `schedule`): só confere, não estorna nem altera nada. Procura, nas inscrições pagas, (a) pagamento aprovado em
+  inscrição cancelada, sem estorno e sem pagamento aplicado (últimos 7 dias, até 200); (b) estorno marcado `failed`
+  (últimos 60 dias, até 100); (c) inscrição confirmada sem pagamento aprovado ou cujo pagamento está `refunded`,
+  `charged_back` ou `cancelled` no Mercado Pago (últimos 60 dias e só as feitas desde `CHECKOUT_LIVE_SINCE`, 28/10/2026
+  20:15 -03:00, o merge da BP-55: provisório, está no serviço; até 300). As mais novas vêm primeiro e cada lista tem o
+  próprio limite. Cada achado é uma linha ERROR (inscrição,
   torneio, pagamento e tipo, sem token); loja sem token ou Mercado Pago fora do ar também é achado
-  (`could_not_check`). Com achado sai com código 1 e a execução do GitHub Actions fica vermelha; sem achado sai com 0
-  e escreve um resumo. Rodar à mão: `python src/jobs/reconcile_payments.py`.
+  (`could_not_check`). Com achado, ou com um limite atingido (ERROR "cobertura parcial, N inscrições não conferidas"), sai com
+  código 1 e a execução do GitHub Actions fica vermelha; sem achado sai com 0 e escreve um resumo. Rodar à mão: `python src/jobs/reconcile_payments.py`.
 
 ### Conexões com o banco
 

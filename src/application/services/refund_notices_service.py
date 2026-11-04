@@ -60,14 +60,20 @@ class RefundNoticesService:
         """
         why = REFUND_REASON_TEXT[reason]
         player = registration.player
+        # A cancelled tournament is not open to a visitor: the player lands on their registrations.
+        link_path = (
+            "/minhas-inscricoes"
+            if reason == RefundReason.TOURNAMENT_CANCELLED
+            else f"/campeonatos/{tournament.id}"
+        )
 
         try:
             self._notifications_service.notify(
                 user_id=player.user_id,
                 notification_type=NotificationType.PAYMENT_REFUNDED,
                 title="Seu pagamento foi devolvido",
-                body=f"{why} {REFUND_WHEN_TEXT}",
-                link=f"/campeonatos/{tournament.id}",
+                body=f"Seu pagamento em {tournament.name} foi devolvido. {why} {REFUND_WHEN_TEXT}",
+                link=link_path,
             )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error("Could not notify user %s of the refund: %s", player.user_id, exc)
@@ -81,7 +87,7 @@ class RefundNoticesService:
                 email=player.email,
                 player_name=player.name,
                 tournament_name=tournament.name,
-                tournament_id=tournament.id,
+                link_path=link_path,
                 reason_text=why,
                 when_text=REFUND_WHEN_TEXT,
             )

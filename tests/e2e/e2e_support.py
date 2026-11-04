@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import os
+import threading
 import unittest
 from datetime import datetime, timedelta
 from typing import Optional
@@ -19,6 +20,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import psycopg2
+import requests
 from fastapi.testclient import TestClient
 from psycopg2 import errors
 from httpx import Response
@@ -352,6 +354,27 @@ def _purge_notifications(cur, tournament_id: int) -> None:
     cur.execute(
         "DELETE FROM notification WHERE link = ANY(%(links)s)",
         {"links": [f"/tournaments/{tournament_id}", f"/campeonatos/{tournament_id}"]},
+    )
+    # The refund of a cancelled tournament links to the registrations of the player, not to
+    # the tournament: it is found by its type, its link and the name of the tournament in the
+    # sentence, for the players who were in it. Compared by equality, never by a pattern.
+    cur.execute(
+        """
+        DELETE FROM notification n
+        USING tournament t
+        WHERE t.id = %(id)s
+          AND n.type = 'payment_refunded'
+          AND n.link = '/minhas-inscricoes'
+          AND left(n.body, length('Seu pagamento em ' || t.name || ' foi devolvido.'))
+              = 'Seu pagamento em ' || t.name || ' foi devolvido.'
+          AND n.user_id IN (
+              SELECT p.user_id
+              FROM registration r
+              JOIN player p ON p.id = r.player_id
+              WHERE r.tournament_id = t.id
+          )
+        """,
+        {"id": tournament_id},
     )
 
 
@@ -1134,6 +1157,10 @@ class FakeMercadoPago:
         self.overrides: dict[str, dict] = {}
         # A failure to answer the refund with, when a test wants the gateway to refuse it.
         self.refund_error: Optional[Exception] = None
+        # When set, a payment already refunded cannot be refunded again: the gateway refuses it,
+        # as the real one does for a second notification that gets past the first.
+        self.reject_repeated_refunds = False
+        self._refund_lock = threading.Lock()
         # What the search by our reference answers, per reference; and a failure to answer.
         self.searchable: dict[str, list[dict]] = {}
         self.search_error: Optional[Exception] = None
@@ -1190,7 +1217,14 @@ class FakeMercadoPago:
         if self.refund_error:
             raise self.refund_error
 
-        self.refunds.append(refund)
+        with self._refund_lock:
+            if self.reject_repeated_refunds and any(
+                done["payment_id"] == refund["payment_id"] for done in self.refunds
+            ):
+                raise requests.HTTPError("The payment was already refunded.")
+
+            self.refunds.append(refund)
+
         return {"id": len(self.refunds), "status": "approved"}
 
     def pay_last_checkout(self, created: Optional[datetime] = None) -> str:

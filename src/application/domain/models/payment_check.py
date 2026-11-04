@@ -2,12 +2,21 @@
 @module: payment check domain
 """
 
+from enum import Enum
 from typing import Optional
 
 from pydantic import BaseModel
 
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
+
+
+class PaymentCheckList(str, Enum):
+    """The three lists of registrations the reconciliation reads, each with its own window"""
+
+    CANCELLED = "cancelled"
+    FAILED_REFUND = "failed_refund"
+    SEAT = "seat"
 
 
 class PaymentCheck(BaseModel):

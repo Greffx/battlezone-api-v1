@@ -3,7 +3,7 @@
 """
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import NamedTuple, Optional
 
@@ -11,7 +11,7 @@ import requests
 
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
-from application.domain.models.payment_check import PaymentCheck
+from application.domain.models.payment_check import PaymentCheck, PaymentCheckList
 from application.services.payment_accounts_service import PaymentAccountsService
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
@@ -20,10 +20,22 @@ from utils.exceptions.common_exceptions import ConflictException, ExternalServic
 
 logger = logging.getLogger(__name__)
 
-# Only the registrations of this many days are checked, and at most this many per run (so a run
-# makes a bounded number of calls to the gateway).
+# Each of the three lists has its own window and its own limit, so that a run makes a bounded
+# number of calls to the gateway and a crowded list cannot hide another. (b) a failed refund and
+# (c) a seat are checked for 60 days; (a) a cancelled checkout, which piles up with every
+# abandoned one, for 7.
 CHECK_WINDOW = timedelta(days=60)
-CHECK_LIMIT = 200
+CANCELLED_CHECK_WINDOW = timedelta(days=7)
+CHECK_LIMITS = {
+    PaymentCheckList.CANCELLED: 200,
+    PaymentCheckList.FAILED_REFUND: 100,
+    PaymentCheckList.SEAT: 300,
+}
+
+# PROVISIONAL: when the checkout went live in production (merge of BP-55, 28/10/2026 20:15
+# -03:00). A seat confirmed before it was paid at the counter or before the Mercado Pago
+# integration and has no payment id, so (c) would report it every day. Change it here only.
+CHECKOUT_LIVE_SINCE = datetime(2026, 10, 28, 20, 15)
 
 # What the gateway says about a payment that no longer pays the seat.
 _DEAD_PAYMENT_STATUSES = ("refunded", "charged_back", "cancelled")
@@ -49,7 +61,12 @@ class Reconciliation(NamedTuple):
 
     checked: int
     findings: list[Finding]
-    truncated: bool
+    unchecked: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        """Whether a limit left registrations out of the run"""
+        return self.unchecked > 0
 
 
 class PaymentReconciliationService:
@@ -69,21 +86,37 @@ class PaymentReconciliationService:
         self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
 
-    def reconcile(self, *, limit: int = CHECK_LIMIT) -> Reconciliation:
+    def reconcile(self, *, limit: Optional[int] = None) -> Reconciliation:
         """Check the paid registrations of the last days against the gateway
 
         A store whose token cannot be had, or a gateway that does not answer, is a finding
         too: a check that could not be made must not read as a clean one.
 
         Args:
-            limit (int): how many registrations at most
+            limit (Optional[int]): how many registrations at most per list, CHECK_LIMITS when
+                None
         Returns:
-            Reconciliation: how many were checked, what was found, and whether the limit cut
-                the list short
+            Reconciliation: how many were checked, what was found, and how many the limits
+                left out
         Raises:
             RepositoryException: when the registrations cannot be listed
         """
-        checks = self._repo.list_payment_checks(since=now() - CHECK_WINDOW, limit=limit)
+        reference = now()
+        windows = {
+            PaymentCheckList.CANCELLED: reference - CANCELLED_CHECK_WINDOW,
+            PaymentCheckList.FAILED_REFUND: reference - CHECK_WINDOW,
+            PaymentCheckList.SEAT: max(reference - CHECK_WINDOW, CHECKOUT_LIVE_SINCE),
+        }
+        checks = []
+        unchecked = 0
+
+        for which, since in windows.items():
+            listed, left_out = self._repo.list_payment_checks(
+                which=which, since=since, limit=limit or CHECK_LIMITS[which]
+            )
+            checks += listed
+            unchecked += left_out
+
         tokens: dict[int, Optional[str]] = {}
         findings = []
 
@@ -102,7 +135,7 @@ class PaymentReconciliationService:
                 )
 
         return Reconciliation(
-            checked=len(checks), findings=findings, truncated=len(checks) >= limit
+            checked=len(checks), findings=findings, unchecked=unchecked
         )
 
     def _check(self, check: PaymentCheck, tokens: dict) -> tuple:

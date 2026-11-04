@@ -145,7 +145,7 @@ class TestResendClient(TestCase):
             email="p@example.com",
             player_name=MALICIOUS,
             tournament_name=MALICIOUS,
-            tournament_id=7,
+            link_path="/campeonatos/7",
             reason_text="O organizador cancelou o torneio.",
             when_text="No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura.",
         )
@@ -166,6 +166,46 @@ class TestResendClient(TestCase):
         self.assertNotIn("<b>x</b>", sent["html"])
         self.assertIn(f"Olá, {ESCAPED}!", sent["html"])
         self.assertIn(f"Olá, {MALICIOUS}!", sent["text"])
+
+    def test_refund_email_names_the_tournament_in_the_title_the_body_and_the_text(self):
+        """The three places of the name, escaped in the html and as typed in the text, and the
+        button and the plain link both go where the notice says"""
+        ResendClient.send_payment_refunded_email(
+            email="p@example.com",
+            player_name="Ana",
+            tournament_name=MALICIOUS,
+            link_path="/campeonatos/7",
+            reason_text="r",
+            when_text="w",
+        )
+
+        html, text = self._sent()["html"], self._sent()["text"]
+
+        self.assertIn(f"<title>Seu pagamento foi devolvido: {ESCAPED}</title>", html)
+        self.assertIn(
+            f'Devolvemos o pagamento da sua inscrição em <strong style="color:#ffffff">{ESCAPED}</strong>.',
+            html,
+        )
+        self.assertIn(f"Devolvemos o pagamento da sua inscrição em {MALICIOUS}.", text)
+        self.assertIn('href="https://app.test/campeonatos/7" style="display:inline-block', html)
+        self.assertIn(">https://app.test/campeonatos/7</a>", html)
+        self.assertIn("Olá, Ana!", html)
+
+    def test_refund_email_opens_the_page_it_is_given(self):
+        """A cancelled tournament does not open to a visitor: the link is the registrations"""
+        ResendClient.send_payment_refunded_email(
+            email="p@example.com",
+            player_name="Ana",
+            tournament_name="Copa",
+            link_path="/minhas-inscricoes",
+            reason_text="r",
+            when_text="w",
+        )
+
+        for kind in ("html", "text"):
+            with self.subTest(kind=kind):
+                self.assertIn("https://app.test/minhas-inscricoes", self._sent()[kind])
+                self.assertNotIn("/campeonatos/", self._sent()[kind])
 
     def test_offer_email_of_a_free_seat_says_accepting_is_enough(self):
         """Nothing about payment where there is none"""
@@ -231,8 +271,12 @@ class TestResendClient(TestCase):
         params = self._sent()
         self.assertEqual(result, "provider-id")
         self.assertIn(">Você perdeu a vez</h1>", params["html"])
-        self.assertIn("O prazo de 30 minutos terminou", params["html"])
-        self.assertIn("entre na fila de novo", params["html"])
+        self.assertIn(">O prazo de 30 minutos terminou.&nbsp;", params["html"])
+        self.assertIn(
+            f'O prazo de 30 minutos terminou e sua inscrição em <strong style="color:#ffffff">'
+            f"{ESCAPED}</strong> saiu da fila. Se ainda quiser jogar, entre na fila de novo.",
+            params["html"],
+        )
         self.assertNotIn("<b>x</b>", params["html"])
         self.assertIn(f"<title>Você perdeu a vez em {ESCAPED}</title>", params["html"])
         self.assertNotIn("Recusar", params["html"])

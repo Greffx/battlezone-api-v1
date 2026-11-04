@@ -23,7 +23,9 @@ from fastapi.testclient import TestClient
 
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.models.payment_check import PaymentCheckList
 from application.services.notifications_service import NotificationsService
+from application.services.payment_reconciliation_service import PaymentReconciliationService
 from application.services.registrations_service import RegistrationsService
 from application.services.tournaments_service import TournamentsService
 from infrastructure.clients.resend_client import ResendClient
@@ -223,8 +225,8 @@ class TestWaitlistFifoE2E(E2ETestCase):
     def _status(self, name: str) -> str:
         return self._row(name)["status"]
 
-    def _bell(self, name: str) -> list[dict]:
-        """The notifications of a player about this tournament, oldest first."""
+    def _bell(self, name: str, link: str = None) -> list[dict]:
+        """The notifications of a player about this tournament (or at this link), oldest first."""
         return _execute(
             """
             SELECT type, title, body, link
@@ -234,7 +236,7 @@ class TestWaitlistFifoE2E(E2ETestCase):
             """,
             {
                 "user": self.people[name]["user_id"],
-                "link": f"/campeonatos/{self.tournament_id}",
+                "link": link or f"/campeonatos/{self.tournament_id}",
             },
         )
 
@@ -1822,9 +1824,20 @@ class TestWaitlistFifoE2E(E2ETestCase):
         when = "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura."
         for name in names:
             with self.subTest(player=name):
-                [notice] = [n for n in self._bell(name) if n["type"] == "payment_refunded"]
+                # The tournament is cancelled: the link opens the registrations of the player.
+                [notice] = [
+                    n
+                    for n in self._bell(name, "/minhas-inscricoes")
+                    if n["type"] == "payment_refunded"
+                ]
                 self.assertEqual(notice["title"], "Seu pagamento foi devolvido")
-                self.assertEqual(notice["body"], f"{text} {when}")
+                self.assertEqual(
+                    notice["body"],
+                    f"Seu pagamento em E2E - torneio de teste foi devolvido. {text} {when}",
+                )
+                self.assertEqual(
+                    [n for n in self._bell(name) if n["type"] == "payment_refunded"], []
+                )
                 self.assertEqual(self._refund_status(name), "refunded")
                 [row] = _execute(
                     "SELECT refund_reason FROM registration WHERE tournament_id = %(t)s "
@@ -1864,8 +1877,16 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self._notify_late_payment(deadline + timedelta(seconds=1))
 
         [notice] = [n for n in self._bell("q1") if n["type"] == "payment_refunded"]
-        self.assertTrue(notice["body"].startswith("O pagamento foi feito depois do prazo"))
+        self.assertEqual(
+            notice["body"],
+            "Seu pagamento em E2E - torneio de teste foi devolvido. O pagamento foi feito "
+            "depois do prazo da inscrição. No PIX, o valor volta em instantes. No cartão, "
+            "aparece conforme a sua fatura.",
+        )
         mail.assert_called_once()
+        self.assertEqual(
+            mail.call_args.kwargs["link_path"], f"/campeonatos/{self.tournament_id}"
+        )
 
     def test_the_daily_reconciliation_lists_one_of_each_kind_and_exits_1(self):
         """Against the fake gateway: (a) an approved payment on a cancelled registration with no
@@ -1931,6 +1952,359 @@ class TestWaitlistFifoE2E(E2ETestCase):
             ),
         )
         self.assertEqual(self.gateway.refunds, [])
+
+    # -- Emenda 8: the click inside the grace, a notification twice, the reconciliation ----------
+
+    def _click_pay(self, name: str = "q1"):
+        """The player clicks "Pagar" on the checkout of their seat."""
+        return self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations/me/checkout",
+            headers=self.people[name]["headers"],
+        )
+
+    def test_the_click_on_pay_inside_the_grace_cancels_nothing_and_the_payment_still_confirms(self):
+        """A minute past the deadline, the gateway does not show the payment yet: the click is
+        answered 'under review' and leaves the seat as it is, so the webhook of the payment
+        created 5 seconds before the deadline confirms it, with no refund"""
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=60)
+        deadline = self._row("q1")["held_until"]
+
+        clicked = self._click_pay()
+
+        self.assertEqual(clicked.status_code, 409, clicked.text)
+        self.assertEqual(clicked.json()["resultData"]["reason"], "payment_under_review")
+        self.assertEqual(self._status("q1"), "awaiting_payment")
+        self.assertEqual(self._row("q1")["held_until"], deadline)
+        notified = self._notify_late_payment(deadline - timedelta(seconds=5))
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._status("q1"), "confirmed")
+        self.assertIsNone(self._row("q1")["held_until"])
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertIsNone(self._refund_status("q1"))
+        self.assertEqual(self._confirmed(), MAX_PLAYERS)
+
+    def test_the_click_on_pay_after_the_grace_cancels_the_registration(self):
+        """Six minutes past the deadline, with nothing alive at the gateway: the deadline wins"""
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=360)
+
+        clicked = self._click_pay()
+
+        self.assertEqual(clicked.status_code, 409, clicked.text)
+        self.assertNotEqual(clicked.json()["resultData"].get("reason"), "payment_under_review")
+        self.assertEqual(self._status("q1"), "cancelled")
+
+    def _late_payment_of_a_cancelled_seat(self) -> str:
+        """A direct checkout the job cancelled, and a payment created a second after the deadline.
+
+        Returns:
+            str: the payment id, to be notified
+        """
+        self._direct_checkout()
+        self._expire_the_offer("q1")
+        deadline = self._row("q1")["held_until"]
+        self.assertEqual(self._job(), 0)
+
+        return self.gateway.pay_last_checkout(created=deadline + timedelta(seconds=1))
+
+    def _refund_notices(self, name: str = "q1") -> list:
+        """The bell notices of a refund of a player, in this tournament."""
+        return [n for n in self._bell(name) if n["type"] == "payment_refunded"]
+
+    def test_a_notification_delivered_twice_refunds_once_and_tells_once(self):
+        """The gateway refuses the second refund of the same payment; that failure does not
+        overwrite the first refund and does not come with a second notice"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self.gateway.reject_repeated_refunds = True
+        payment_id = self._late_payment_of_a_cancelled_seat()
+
+        for _ in range(2):
+            notified = notify_payment(
+                self.client, company_id=self.company_id, payment_id=payment_id
+            )
+            self.assertEqual(notified.status_code, 200, notified.text)
+
+        self.assertEqual(self._refund_status("q1"), "refunded")
+        self.assertEqual(len(self.gateway.refunds), 1)
+        self.assertEqual(len(self._refund_notices()), 1)
+        mail.assert_called_once()
+
+    def test_two_notifications_of_one_payment_at_the_same_time_end_refunded_and_told_once(self):
+        """Run together, one of them may be refused by the gateway first: whichever order they
+        write in, the registration ends refunded, with one notice in the bell and one email"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self.gateway.reject_repeated_refunds = True
+        payment_id = self._late_payment_of_a_cancelled_seat()
+        barrier = threading.Barrier(2)
+        failures, answers = [], []
+        workers = [
+            threading.Thread(
+                target=_the_notification,
+                args=(barrier, failures, answers, self.company_id, payment_id),
+            )
+            for _ in range(2)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+
+        self.assertEqual(failures, [])
+        self.assertEqual(answers, [200, 200])
+        self.assertEqual(self._refund_status("q1"), "refunded")
+        self.assertEqual(len(self.gateway.refunds), 1)
+        self.assertEqual(len(self._refund_notices()), 1)
+        mail.assert_called_once()
+
+    def test_a_refund_the_gateway_refuses_is_stored_as_failed_and_not_announced(self):
+        """The webhook path: a failure with nothing refunded before it still writes `failed`"""
+        mail = self._mock_mail("send_payment_refunded_email")
+        self.gateway.refund_error = requests.ConnectionError("down")
+        payment_id = self._late_payment_of_a_cancelled_seat()
+
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._refund_status("q1"), "failed")
+        self.assertEqual(self._refund_notices(), [])
+        mail.assert_not_called()
+
+    def _paid_tournament_rows(self, rows: dict, *, entry_fee: int = 1000) -> int:
+        """A tournament and these registrations in it, straight through SQL.
+
+        Args:
+            rows (dict): player name -> columns of the registration (status, registered_at,
+                payment_reference, payment_id, refund_status)
+            entry_fee (int): the fee the tournament is left with
+        Returns:
+            int: the tournament id
+        """
+        tournament_id = self._another_tournament()
+        _execute(
+            "UPDATE tournament SET entry_fee = %(fee)s WHERE id = %(t)s",
+            {"fee": entry_fee, "t": tournament_id},
+        )
+        for name, columns in rows.items():
+            _execute(
+                """
+                INSERT INTO registration
+                    (player_id, tournament_id, status, registered_at, payment_reference,
+                     payment_id, refund_status)
+                VALUES
+                    (%(player)s, %(tournament)s, %(status)s, %(registered_at)s,
+                     %(payment_reference)s, %(payment_id)s, %(refund_status)s)
+                """,
+                {
+                    "player": self.people[name]["player_id"],
+                    "tournament": tournament_id,
+                    "payment_reference": None,
+                    "payment_id": None,
+                    "refund_status": None,
+                    **columns,
+                    # The reference is unique in the table.
+                    **{
+                        key: f"{columns[key]}-{tournament_id}-{name}"
+                        for key in ("payment_reference", "payment_id")
+                        if key in columns
+                    },
+                },
+            )
+
+        return tournament_id
+
+    def _listed(self, which: PaymentCheckList, since: datetime, tournament_id: int, limit=500):
+        """Who of this tournament one list of the reconciliation reads, newest first."""
+        listed, left_out = RegistrationsRepository().list_payment_checks(
+            which=which, since=since, limit=limit
+        )
+        by_id = {
+            row["id"]: name
+            for name, person in self.people.items()
+            for row in _execute(
+                "SELECT id FROM registration WHERE tournament_id = %(t)s AND player_id = %(p)s",
+                {"t": tournament_id, "p": person["player_id"]},
+            )
+        }
+
+        return [by_id[c.registration_id] for c in listed if c.registration_id in by_id], left_out
+
+    def test_the_list_of_cancelled_checkouts_reads_the_last_7_days_and_only_the_unpaid(self):
+        """(a) Six days old is read, eight is not; a seat given back after paying, one with no
+        checkout, one already refunded, and a seat that is not cancelled are expected states"""
+        moment = datetime_utils.now()
+        reference = {"payment_reference": "bp64e8-ref"}
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {
+                    "status": "cancelled",
+                    "registered_at": moment - timedelta(days=6),
+                    **reference,
+                },
+                "s2": {
+                    "status": "cancelled",
+                    "registered_at": moment - timedelta(days=8),
+                    **reference,
+                },
+                "s3": {
+                    "status": "cancelled",
+                    "registered_at": moment - timedelta(days=1),
+                    "payment_id": "1",
+                    **reference,
+                },
+                "s4": {"status": "cancelled", "registered_at": moment - timedelta(days=1)},
+                "s5": {
+                    "status": "cancelled",
+                    "registered_at": moment - timedelta(days=1),
+                    "refund_status": "refunded",
+                    **reference,
+                },
+                "s6": {"status": "held", "registered_at": moment - timedelta(days=1), **reference},
+            }
+        )
+
+        listed, _ = self._listed(
+            PaymentCheckList.CANCELLED, moment - timedelta(days=7), tournament_id
+        )
+        wider, _ = self._listed(
+            PaymentCheckList.CANCELLED, moment - timedelta(days=9), tournament_id
+        )
+
+        self.assertEqual(listed, ["s1"])
+        self.assertEqual(sorted(wider), ["s1", "s2"])
+
+    def test_the_list_of_failed_refunds_reads_the_last_60_days_and_only_the_failed(self):
+        """(b) A refund that failed 30 days ago is read, one 61 days old is not; a refunded one
+        and a clean seat are not failures"""
+        moment = datetime_utils.now()
+        failed = {"status": "cancelled", "refund_status": "failed"}
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {"registered_at": moment - timedelta(days=30), "payment_id": "1", **failed},
+                "s2": {"registered_at": moment - timedelta(days=61), "payment_id": "2", **failed},
+                "s3": {
+                    "status": "cancelled",
+                    "registered_at": moment - timedelta(days=1),
+                    "payment_id": "3",
+                    "refund_status": "refunded",
+                },
+                "s4": {
+                    "status": "confirmed",
+                    "registered_at": moment - timedelta(days=1),
+                    "payment_id": "4",
+                },
+            }
+        )
+
+        listed, _ = self._listed(
+            PaymentCheckList.FAILED_REFUND, moment - timedelta(days=60), tournament_id
+        )
+
+        self.assertEqual(listed, ["s1"])
+
+    def test_the_list_of_seats_reads_the_paid_seats_from_the_cut_and_not_the_refunded(self):
+        """(c) From the moment of the cut on (the cut itself included), and only a seat that
+        holds a place: confirmed, checked in and waiting for the decklist. A refunded seat, a
+        seat still waiting for payment and the queue are not listed"""
+        cut = datetime_utils.now() - timedelta(days=10)
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {"status": "confirmed", "registered_at": cut - timedelta(minutes=1)},
+                "s2": {"status": "confirmed", "registered_at": cut},
+                "s3": {"status": "checked_in", "registered_at": cut + timedelta(minutes=1)},
+                "s4": {"status": "requires_decklist", "registered_at": cut + timedelta(minutes=2)},
+                "s5": {
+                    "status": "confirmed",
+                    "registered_at": cut + timedelta(minutes=3),
+                    "payment_id": "5",
+                    "refund_status": "refunded",
+                },
+                "s6": {"status": "awaiting_payment", "registered_at": cut + timedelta(minutes=4)},
+                "s7": {"status": "waitlisted", "registered_at": cut + timedelta(minutes=5)},
+                "s8": {"status": "held", "registered_at": cut + timedelta(minutes=6)},
+                "q1": {"status": "cancelled", "registered_at": cut + timedelta(minutes=7)},
+            }
+        )
+
+        listed, _ = self._listed(PaymentCheckList.SEAT, cut, tournament_id)
+
+        self.assertEqual(listed, ["s4", "s3", "s2"])
+
+    def test_a_free_tournament_is_in_none_of_the_lists(self):
+        """Nothing was paid, so there is nothing to compare"""
+        moment = datetime_utils.now() - timedelta(hours=1)
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {"status": "cancelled", "registered_at": moment, "payment_reference": "r"},
+                "s2": {
+                    "status": "cancelled",
+                    "registered_at": moment,
+                    "payment_id": "2",
+                    "refund_status": "failed",
+                },
+                "s3": {"status": "confirmed", "registered_at": moment},
+            },
+            entry_fee=0,
+        )
+        since = moment - timedelta(days=1)
+
+        for which in PaymentCheckList:
+            with self.subTest(which=which):
+                self.assertEqual(self._listed(which, since, tournament_id)[0], [])
+
+    def test_each_list_is_cut_at_its_limit_newest_first_and_says_how_many_it_left_out(self):
+        """Three of each kind with the limit at two: the two newest, and one left out"""
+        first = datetime(2099, 1, 1)
+        reference = {"status": "cancelled", "payment_reference": "bp64e8-ref"}
+        failed = {"status": "cancelled", "payment_id": "9", "refund_status": "failed"}
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {"registered_at": first + timedelta(minutes=1), **reference},
+                "s2": {"registered_at": first + timedelta(minutes=2), **reference},
+                "s3": {"registered_at": first + timedelta(minutes=3), **reference},
+                "s4": {"registered_at": first + timedelta(minutes=4), **failed},
+                "s5": {"registered_at": first + timedelta(minutes=5), **failed},
+                "s6": {"registered_at": first + timedelta(minutes=6), **failed},
+                "s7": {"status": "confirmed", "registered_at": first + timedelta(minutes=7)},
+                "s8": {"status": "confirmed", "registered_at": first + timedelta(minutes=8)},
+                "q1": {"status": "confirmed", "registered_at": first + timedelta(minutes=9)},
+            }
+        )
+        expected = {
+            PaymentCheckList.CANCELLED: ["s3", "s2"],
+            PaymentCheckList.FAILED_REFUND: ["s6", "s5"],
+            PaymentCheckList.SEAT: ["q1", "s8"],
+        }
+
+        for which, names in expected.items():
+            with self.subTest(which=which):
+                listed, left_out = self._listed(which, first, tournament_id, limit=2)
+
+                self.assertEqual((listed, left_out), (names, 1))
+
+    def test_the_reconciliation_reads_no_seat_from_before_the_checkout_went_live(self):
+        """The cut of the seats: a confirmed seat with no payment made before it is not a
+        finding, the same seat made after it is"""
+        cut = datetime_utils.now() - timedelta(days=1)
+        tournament_id = self._paid_tournament_rows(
+            {
+                "s1": {"status": "confirmed", "registered_at": cut - timedelta(hours=1)},
+                "s2": {"status": "confirmed", "registered_at": cut + timedelta(hours=1)},
+            }
+        )
+        patcher = patch.object(reconcile_payments.logging, "basicConfig")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        with patch(
+            "application.services.payment_reconciliation_service.CHECKOUT_LIVE_SINCE", cut
+        ), self.assertLogs("application.services.payment_reconciliation_service", "ERROR") as logs:
+            PaymentReconciliationService().reconcile()
+
+        ours = [line for line in logs.output if f"tournament={tournament_id} " in line]
+        self.assertEqual(len(ours), 1, ours)
+        self.assertIn("type=confirmed_without_payment", ours[0])
 
     # -- the Pix lives at least 30 minutes ---------------------------------------
 
@@ -2199,6 +2573,16 @@ def _the_cancellation(barrier, failures, tournament_id, headers) -> None:
             f"/tournaments/{tournament_id}/registrations/me", headers=headers
         )
         assert cancelled.status_code == 204, cancelled.text
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        failures.append(exc)
+
+
+def _the_notification(barrier, failures, answers, company_id, payment_id) -> None:
+    """The notification of a payment, delivered together with another one."""
+    try:
+        barrier.wait(timeout=30)
+        sent = notify_payment(TestClient(app), company_id=company_id, payment_id=payment_id)
+        answers.append(sent.status_code)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         failures.append(exc)
 

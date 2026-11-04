@@ -426,12 +426,13 @@ REACTIVATE_REGISTRATION = """
     WHERE id = %(id)s
 """
 
-# What the daily reconciliation looks at, newest first and capped: in a paid tournament,
-# (a) a cancelled registration that never applied a payment and was not refunded, (b) a refund
-# that failed, and (c) a registration holding a seat that was not refunded. A refunded one
-# (a cancelled tournament) and a player who gave a paid seat back (payment_id set, cancelled)
-# are expected states and are not listed.
-LIST_PAYMENT_CHECKS = """
+# What the daily reconciliation looks at, in a paid tournament, in three lists with a limit each
+# (newest first, and `matching` is how many the list holds before the limit): (a) a cancelled
+# registration that never applied a payment and was not refunded, (b) a refund that failed, and
+# (c) a registration holding a seat that was not refunded. A refunded one (a cancelled tournament)
+# and a player who gave a paid seat back (payment_id set, cancelled) are expected states and are
+# not listed.
+_PAYMENT_CHECK_HEAD = """
     SELECT
         r.id AS registration_id,
         r.tournament_id,
@@ -439,28 +440,34 @@ LIST_PAYMENT_CHECKS = """
         r.status,
         r.payment_reference,
         r.payment_id,
-        r.refund_status
+        r.refund_status,
+        COUNT(*) OVER () AS matching
     FROM registration r
     JOIN tournament t
         ON t.id = r.tournament_id
     WHERE t.entry_fee > 0
       AND r.registered_at >= %(since)s
-      AND (
-        (
-          r.status = 'cancelled'
-          AND r.payment_id IS NULL
-          AND r.refund_status IS NULL
-          AND r.payment_reference IS NOT NULL
-        )
-        OR r.refund_status = 'failed'
-        OR (
-          r.status IN ('confirmed', 'checked_in', 'requires_decklist')
-          AND r.refund_status IS NULL
-        )
-      )
+"""
+_PAYMENT_CHECK_TAIL = """
     ORDER BY r.registered_at DESC, r.id DESC
     LIMIT %(limit)s
 """
+
+LIST_CANCELLED_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status = 'cancelled'
+      AND r.payment_id IS NULL
+      AND r.refund_status IS NULL
+      AND r.payment_reference IS NOT NULL
+""" + _PAYMENT_CHECK_TAIL
+
+LIST_FAILED_REFUND_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.refund_status = 'failed'
+""" + _PAYMENT_CHECK_TAIL
+
+LIST_SEAT_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status IN ('confirmed', 'checked_in', 'requires_decklist')
+      AND r.refund_status IS NULL
+""" + _PAYMENT_CHECK_TAIL
 
 # How the webhook finds the registration an approved payment is for.
 GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """
@@ -517,6 +524,7 @@ SET_REGISTRATION_REFUND = """
         refund_reason = %(refund_reason)s
     WHERE id = %(id)s
       AND (payment_id IS NULL OR payment_id = %(payment_id)s)
+      AND refund_status IS DISTINCT FROM 'refunded'
 """
 
 # What cancelling a tournament still owes back: paid, not refunded yet, and

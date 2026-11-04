@@ -9,10 +9,13 @@ never changes a registration.
 
 It looks for (a) an approved payment on a cancelled registration that was not refunded,
 (b) a refund that failed, and (c) a registration holding a seat in a paid tournament with no
-approved payment, or whose payment was refunded, charged back or cancelled. Each finding is one
+approved payment, or whose payment was refunded, charged back or cancelled. Each of the three
+has its own window and limit, and (c) only looks at registrations made since the checkout went
+live (CHECKOUT_LIVE_SINCE). Each finding is one
 ERROR line (registration, tournament, payment and type, no token and no personal data). It exits
-1 when there is any finding, which makes the run of the scheduler fail and warn the owner,
-and 0 when everything matches, writing a summary.
+1 when there is any finding, or when a limit left registrations unchecked (the run covered only
+part of what it should), which makes the run of the scheduler fail and warn the owner, and 0 when
+everything matches, writing a summary.
 """
 
 import argparse
@@ -56,7 +59,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     if run.truncated:
-        logger.warning("The limit of the run was reached: older registrations were not checked.")
+        logger.error(
+            "Reconciliation: cobertura parcial, %s inscrições não conferidas.", run.unchecked
+        )
 
     if run.findings:
         logger.error(
@@ -65,6 +70,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             len(run.findings),
         )
 
+    if run.findings or run.truncated:
         return 1
 
     logger.info("Reconciliation: %s registration(s) checked, nothing found.", run.checked)

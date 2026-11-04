@@ -12,6 +12,7 @@ import requests
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.notification_type import NotificationType
+from application.domain.enums.refund_reason import RefundReason
 from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
@@ -1755,6 +1756,21 @@ class TestRegistrationsService(TestCase):
         self.repo.lock_for_payment.assert_not_called()
         self.repo.set_payment_reference.assert_not_called()
 
+    def test_a_pix_waiting_with_no_expiry_is_refused_without_an_hour(self):
+        """The webhook did not say when the Pix ends: the message has no time to give"""
+        self.repo.get_by_player_and_tournament.return_value = self._awaiting(
+            last_payment_status="pending", last_payment_id="999"
+        )
+
+        with self.assertRaises(ConflictException) as raised:
+            self._checkout()
+
+        self.assertEqual(
+            raised.exception.error_message,
+            "Você já gerou um PIX para esta inscrição. Pague pelo código que recebeu.",
+        )
+        self.assertEqual(raised.exception.reason, "payment_in_progress")
+
     def test_a_pay_with_a_card_in_analysis_is_refused_with_its_own_message(self):
         """in_process: nothing to pay again, wait for the confirmation"""
         self.repo.get_by_player_and_tournament.return_value = self._awaiting(
@@ -1874,8 +1890,17 @@ class TestRegistrationsService(TestCase):
 
                 bell, mail = self._refunded(registration, **payment)
 
-                self.assertEqual(bell.kwargs["body"], f"{text} {when}")
+                self.assertEqual(
+                    bell.kwargs["body"], f"Seu pagamento em Cup do Bairro foi devolvido. {text} {when}"
+                )
                 self.assertEqual(bell.kwargs["title"], "Seu pagamento foi devolvido")
+                self.assertEqual(
+                    bell.kwargs["link"],
+                    "/minhas-inscricoes"
+                    if reason == "tournament_cancelled"
+                    else f"/campeonatos/{TOURNAMENT_ID}",
+                )
+                self.assertEqual(mail.kwargs["link_path"], bell.kwargs["link"])
                 self.assertEqual(mail.kwargs["reason_text"], text)
                 self.assertEqual(mail.kwargs["when_text"], when)
                 self.assertEqual(self.repo.set_refund.call_args.kwargs["refund_reason"], reason)
@@ -1900,6 +1925,109 @@ class TestRegistrationsService(TestCase):
                 self._deliver(registration, date_created=late)
 
                 self.assertEqual(self.repo.set_refund.call_args.kwargs["refund_reason"], reason)
+
+    def _reason_of_the_refund(self, registration: Registration, tournament: Tournament, **payment):
+        """The reason stored when this payment is delivered for this registration."""
+        self.tournaments_service.require_tournament.return_value = tournament
+        self.repo.set_refund.reset_mock()
+
+        self._deliver(registration, **payment)
+
+        return self.repo.set_refund.call_args.kwargs["refund_reason"]
+
+    def test_a_late_payment_of_a_cancelled_tournament_is_told_as_that(self):
+        """The job had cancelled the seat for its deadline, and then the organizer cancelled
+        the tournament: the money goes back because of the tournament, not of the deadline"""
+        held_until = now() - timedelta(minutes=6)
+        by_the_job = _registration(
+            status=RegistrationStatus.CANCELLED, held_until=held_until, payment_reference="ref-1"
+        )
+
+        reason = self._reason_of_the_refund(
+            by_the_job,
+            _tournament(status=TournamentStatus.CANCELLED),
+            date_created=self._created(held_until - timedelta(seconds=5)),
+        )
+
+        self.assertEqual(reason, "tournament_cancelled")
+
+    def test_a_payment_after_the_tournament_started_is_late_and_not_a_cancellation(self):
+        """Started or finished, or past the deadline of the decklist: late, whatever the status
+        the registration was left in, and the tournament is not said to be cancelled"""
+        held_until = now() - timedelta(minutes=6)
+        for status in (TournamentStatus.IN_PROGRESS, TournamentStatus.FINISHED):
+            for registration in (
+                _registration(
+                    status=RegistrationStatus.CANCELLED,
+                    held_until=held_until,
+                    payment_reference="ref-1",
+                ),
+                self._awaiting(),
+            ):
+                with self.subTest(tournament=status, registration=registration.status):
+                    reason = self._reason_of_the_refund(registration, _tournament(status=status))
+
+                    self.assertEqual(reason, "late_payment")
+
+    def test_a_second_payment_of_a_paid_seat_is_a_duplicate_in_every_paid_status(self):
+        """Confirmed, checked in, and waiting for the decklist"""
+        for status in (
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.CHECKED_IN,
+            RegistrationStatus.REQUIRES_DECKLIST,
+        ):
+            with self.subTest(status=status):
+                reason = self._reason_of_the_refund(
+                    _registration(status=status, payment_id="999"), _tournament()
+                )
+
+                self.assertEqual(reason, "duplicate_payment")
+
+    def test_a_payment_the_registration_was_not_open_for_is_told_as_that(self):
+        """No deadline kept: the player or the organizer ended it, which is not 'late'. The
+        default of the reason is the closed registration for a refusal that names none"""
+        refusal = ConflictException("closed")
+
+        with patch.object(self.sut, "_pay", side_effect=refusal):
+            self.repo.get_by_payment_reference.return_value = _registration(
+                status=RegistrationStatus.AWAITING_PAYMENT, payment_reference="ref-1"
+            )
+            self.mercado_pago_client.get_payment.return_value = _payment(
+                date_created=self._created(now())
+            )
+
+            self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID)
+
+        self.assertEqual(
+            self.repo.set_refund.call_args.kwargs["refund_reason"], "registration_closed"
+        )
+
+    def test_a_payment_that_is_not_approved_and_matches_nothing_is_not_refunded(self):
+        """A pending payment of a stale checkout has no money to give back yet"""
+        self.repo.get_by_payment_reference.return_value = None
+        self.mercado_pago_client.get_payment.return_value = _payment(status="pending")
+
+        self.assertIsNone(self.sut.confirm_payment(company_id=10, payment_id=PAYMENT_ID))
+
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_a_refund_that_changed_nothing_is_not_told_again(self):
+        """The second delivery of the same notification finds the row already refunded"""
+        self.payment_accounts_service.refund.return_value = True
+        held_until = now() - timedelta(minutes=3)
+        registration = self._awaiting(held_until=held_until)
+        late = {"date_created": self._created(held_until + timedelta(seconds=30))}
+
+        for changed, told in ((True, 1), (False, 0)):
+            with self.subTest(changed=changed):
+                self.repo.set_refund.return_value = changed
+                self.notifications_service.reset_mock()
+                self.resend_client.reset_mock()
+
+                self._deliver(registration, **late)
+
+                self.assertEqual(self.notifications_service.notify.call_count, told)
+                self.assertEqual(self.resend_client.send_payment_refunded_email.call_count, told)
 
     def test_a_refund_that_failed_is_not_told_as_returned(self):
         """The gateway refused: the registration is marked for a person, the player hears nothing"""
@@ -3126,7 +3254,7 @@ class TestRegistrationsService(TestCase):
     def test_opening_a_checkout_asks_the_gateway_before_the_lock(self):
         """Overdue with a checkout: the question comes first, the lock after it"""
         order = []
-        held_until = now() - timedelta(minutes=3)
+        held_until = now() - timedelta(minutes=6)
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.HELD, held_until=held_until, payment_reference="ref-1"
         )
@@ -3168,7 +3296,7 @@ class TestRegistrationsService(TestCase):
         review' and nothing would be written"""
         registration = _registration(
             status=RegistrationStatus.HELD,
-            held_until=now() - timedelta(minutes=3),
+            held_until=now() - timedelta(minutes=6),
             payment_reference="ref-1",
         )
 
@@ -3396,7 +3524,7 @@ class TestRegistrationsService(TestCase):
         """The gateway says no payment is alive: the deadline wins and the registration goes"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
             status=RegistrationStatus.AWAITING_PAYMENT,
-            held_until=now() - timedelta(minutes=3),
+            held_until=now() - timedelta(minutes=6),
             payment_reference="ref-1",
         )
 
@@ -3410,6 +3538,85 @@ class TestRegistrationsService(TestCase):
         self.assertIsNone(refusal.exception.reason)
         self.assertEqual(
             self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+
+    # -- the click of the player inside the grace --------------------------------
+
+    def _click_after_the_deadline(self, seconds: float, *, status=RegistrationStatus.HELD,
+                                  payment_reference="ref-1"):
+        """Open a checkout this long after the deadline, on a frozen clock, and say what came."""
+        moment = datetime(2026, 11, 3, 12, 0, 0)
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=status,
+            held_until=moment - timedelta(seconds=seconds),
+            payment_reference=payment_reference,
+        )
+
+        with patch("application.services.registrations_service.now", return_value=moment):
+            with self.assertRaises(ConflictException) as refusal:
+                self._checkout()
+
+        return refusal.exception
+
+    def test_a_click_inside_the_grace_is_under_review_and_cancels_nothing(self):
+        """A minute past the deadline, no payment found yet: the registration stays as it is,
+        so the payment that was made inside the deadline can still pay for it"""
+        for status in (RegistrationStatus.HELD, RegistrationStatus.AWAITING_PAYMENT):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+
+                refusal = self._click_after_the_deadline(60, status=status)
+
+                self.assertEqual(refusal.reason, "payment_under_review")
+                self.assertEqual(
+                    refusal.error_message,
+                    "Seu pagamento ainda está sendo confirmado; a vaga fica reservada até ele "
+                    "ser resolvido.",
+                )
+                self.repo.update_status.assert_not_called()
+                self.repo.release.assert_called()
+                self.mercado_pago_client.create_registration_preference.assert_not_called()
+
+    def test_the_grace_of_the_click_ends_where_the_one_of_the_job_ends(self):
+        """At 5:00 after the deadline the seat is still kept (the job's `held_until + grace <
+        now` does not cancel it), at 5:01 the click cancels it"""
+        for seconds, kept in ((299, True), (300, True), (301, False), (3600, False)):
+            with self.subTest(seconds=seconds):
+                self.repo.update_status.reset_mock()
+
+                refusal = self._click_after_the_deadline(seconds)
+
+                self.assertEqual(refusal.reason == "payment_under_review", kept)
+                self.assertEqual(self.repo.update_status.called, not kept)
+
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+
+    def test_a_click_past_the_deadline_with_no_checkout_open_has_no_grace(self):
+        """Without a reference there is no payment to wait for: it ends at the deadline"""
+        refusal = self._click_after_the_deadline(60, payment_reference=None)
+
+        self.assertIsNone(refusal.reason)
+        self.assertEqual(
+            self.repo.update_status.call_args.kwargs["status"], RegistrationStatus.CANCELLED
+        )
+
+    def test_a_payment_with_no_date_inside_the_grace_is_not_a_closed_registration(self):
+        """Nothing says it was made inside the deadline, so it goes back, as late; but the seat
+        is left to the job and the reason is not 'the registration was not open'"""
+        registration = _registration(
+            status=RegistrationStatus.HELD,
+            held_until=now() - timedelta(seconds=60),
+            payment_reference="ref-1",
+        )
+
+        self.assertIsNone(self._deliver(registration))
+
+        self.repo.update_status.assert_not_called()
+        self.repo.mark_paid.assert_not_called()
+        self.assertEqual(
+            self.repo.set_refund.call_args.kwargs["refund_reason"], RefundReason.LATE_PAYMENT.value
         )
 
     # -- what the gateway answers that is not an answer ----------------------
