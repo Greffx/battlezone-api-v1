@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from application.domain.enums.card_game import CardGame
-from infrastructure.clients.card_results import Pace
+from infrastructure.clients.card_results import Pace, QueueFull
 from infrastructure.clients.scryfall_client import ScryfallClient
 from infrastructure.clients.tcgdex_client import TcgdexClient, TcgdexSet
 
@@ -278,7 +278,7 @@ class TestPace(TestCase):
     def test_waits_out_the_interval(self, clock, sleep):
         """A call 0.03 s after the last sleeps the 0.07 s left; one after the
         interval does not"""
-        clock.side_effect = [1000.0, 1000.0, 1000.03, 1000.1, 1000.5, 1000.5]
+        clock.side_effect = [1000.0, 1000.03, 1000.5]
         pace = Pace(0.1)
 
         for _ in range(3):
@@ -317,6 +317,97 @@ class TestPace(TestCase):
 
         first, second = sorted(passed)
         self.assertGreaterEqual(second - first, 0.1)
+
+
+class TestPaceQueue(TestCase):
+    """The turn is reserved under the lock and slept outside it, and the queue has a ceiling"""
+
+    @patch("infrastructure.clients.card_results.time.sleep")
+    @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
+    def test_the_turns_are_one_interval_apart_and_the_stamp_is_the_turn(self, _clock, sleep):
+        """Five callers at the same instant take turns at 0, 0.1, 0.2... and sleep that long"""
+        pace = Pace(0.1)
+
+        stamps = [pace.wait() for _ in range(5)]
+
+        self.assertEqual([round(s - 1000.0, 3) for s in stamps], [0.0, 0.1, 0.2, 0.3, 0.4])
+        self.assertEqual([round(c.args[0], 3) for c in sleep.call_args_list], [0.1, 0.2, 0.3, 0.4])
+
+    @patch("infrastructure.clients.card_results.time.sleep")
+    @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
+    def test_past_the_ceiling_a_caller_is_refused_without_sleeping_or_taking_a_turn(
+        self, _clock, sleep
+    ):
+        """Interval 0.7 and a ceiling of 5 s: 8 calls fit (0 to 4.9 s), the 9th is
+        refused at once; the refusals do not push the line further"""
+        pace = Pace(0.7, max_wait=5.0)
+
+        granted = [pace.wait() for _ in range(8)]
+        refused = 0
+        for _ in range(52):
+            with self.assertRaises(QueueFull):
+                pace.wait()
+            refused += 1
+
+        self.assertEqual(refused, 52)
+        self.assertAlmostEqual(granted[-1] - 1000.0, 4.9)
+        self.assertEqual(sleep.call_count, 7)
+        self.assertLessEqual(max(call.args[0] for call in sleep.call_args_list), 5.0)
+        # Time passes and the line moves: a refused caller that tries later is served.
+        with patch("infrastructure.clients.card_results.time.monotonic", return_value=1010.0):
+            self.assertEqual(pace.wait(), 1010.0)
+
+    def test_the_wait_of_one_thread_does_not_hold_the_lock(self):
+        """While a thread sleeps for its turn another can still take the next one"""
+        pace = Pace(0.3)
+        pace.wait()
+        sleeping = threading.Event()
+        real_sleep = time.sleep
+
+        def slow_sleep(seconds):
+            sleeping.set()
+            real_sleep(seconds)
+
+        with patch("infrastructure.clients.card_results.time.sleep", slow_sleep):
+            thread = threading.Thread(target=pace.wait)
+            thread.start()
+            self.assertTrue(sleeping.wait(timeout=2))
+            started = time.monotonic()
+            # The lock is free: reserving the next turn is instant, whatever it sleeps after.
+            self.assertTrue(pace._lock.acquire(timeout=0.1))  # pylint: disable=protected-access
+            pace._lock.release()  # pylint: disable=protected-access
+            self.assertLess(time.monotonic() - started, 0.1)
+            thread.join(timeout=5)
+
+    def test_sixty_threads_at_once_none_is_held_past_the_ceiling(self):
+        """The searches of a crowd: some are served, the rest fail at once, nobody waits more
+        than the ceiling (scaled: interval 20 ms, ceiling 100 ms)"""
+        pace = Pace(0.02, max_wait=0.1)
+        barrier = threading.Barrier(60)
+        results = []
+
+        def call():
+            barrier.wait()
+            started = time.monotonic()
+            try:
+                pace.wait()
+                outcome = "served"
+            except QueueFull:
+                outcome = "refused"
+            results.append((outcome, time.monotonic() - started))
+
+        threads = [threading.Thread(target=call) for _ in range(60)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        outcomes = [outcome for outcome, _ in results]
+        self.assertEqual(len(results), 60)
+        self.assertGreaterEqual(outcomes.count("served"), 1)
+        self.assertLessEqual(outcomes.count("served"), 8)
+        self.assertGreaterEqual(outcomes.count("refused"), 50)
+        self.assertLess(max(elapsed for _, elapsed in results), 0.1 + 0.15)
 
 
 class TestScryfallPace(TestCase):

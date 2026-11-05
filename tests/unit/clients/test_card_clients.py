@@ -770,8 +770,8 @@ class TestYgoprodeckPace(TestCase):
         """A call 0.03 s after the last one sleeps the 0.07 s left; one after
         the interval does not sleep"""
         mock_get.return_value = _response(400)
-        # Each call reads the clock twice: to measure the wait, then to stamp itself.
-        mock_clock.side_effect = [1000.0, 1000.0, 1000.03, 1000.1, 1000.5, 1000.5]
+        # Each call reads the clock once: the turn is reserved from that reading.
+        mock_clock.side_effect = [1000.0, 1000.03, 1000.5]
 
         for _ in range(3):
             YgoprodeckClient().search("dark")

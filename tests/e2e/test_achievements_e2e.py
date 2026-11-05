@@ -16,9 +16,13 @@ from datetime import datetime
 from itertools import count
 from unittest.mock import patch
 
+from application.domain.enums.card_game import CardGame
+from application.domain.models.card import Card
 from application.services.achievements_service import AchievementsService
 from application.services.annual_awards_service import AnnualAwardsService
+from infrastructure.clients.digimon_client import DigimonClient
 from infrastructure.repositories.achievement_rules_repository import AchievementRulesRepository
+from jobs import grant_annual_award
 from tests.e2e.e2e_support import (
     E2ETestCase,
     active_company_id,
@@ -484,6 +488,11 @@ class TestAnnualAwardE2E(_FixtureCase):
                     {"ids": self.fx.player_ids},
                 )
                 self.assertEqual([row["variant"] for row in cur.fetchall()], [str(AWARD_YEAR)])
+                cur.execute(
+                    "SELECT DISTINCT source FROM player_item WHERE player_id = ANY(%(ids)s)",
+                    {"ids": self.fx.player_ids},
+                )
+                self.assertEqual([row["source"] for row in cur.fetchall()], ["award"])
         finally:
             connection.close()
 
@@ -498,6 +507,26 @@ class TestAnnualAwardE2E(_FixtureCase):
         real = self._run("2088-12-20 10:00")
 
         self.assertEqual(len(real.granted), 12)
+
+    def test_the_command_in_november_prints_the_top_3_on_a_dry_run_and_refuses_the_real_one(self):
+        """05/11 is outside the window: --dry-run prints the winners and writes nothing (exit 0);
+        without it the command is refused (exit 1) and nothing is written either"""
+        winners = [self.players[0], self.players[1], self.players[4]]
+
+        with patch(
+            "application.services.annual_awards_service.now",
+            return_value=datetime(2026, 11, 5, 10, 0),
+        ), patch("builtins.print") as printed:
+            dry = grant_annual_award.main(["--year", str(AWARD_YEAR), "--dry-run"])
+            real = grant_annual_award.main(["--year", str(AWARD_YEAR)])
+
+        text = " ".join(str(call.args) for call in printed.call_args_list)
+        self.assertEqual((dry, real), (0, 1))
+        for player in winners:
+            self.assertIn(f"player {player} ", text)
+        self.assertIn("DRY RUN", text)
+        for player in self.players:
+            self.assertEqual(self.fx.owned_slugs(player), set())
 
     def test_the_award_is_hidden_in_the_catalog_until_it_is_won(self):
         """Nobody sees the items before; the winner sees all four afterwards, with the year"""
@@ -644,6 +673,10 @@ class TestPublicProfileE2E(_FixtureCase):
 
         self.assertIsNone(body["customization"])
         self.assertEqual(body["tournamentsPlayed"], 2)
+        # The level does not depend on the page: 2 played and 2 podiums are 70 XP.
+        self.assertEqual(
+            body["prestige"], {"level": 1, "xp": 70, "levelXp": 70, "nextLevelXp": 100}
+        )
 
     def test_the_dressed_page_shows_equipped_items_visible_sections_and_a_cut_decklist(self):
         """Frame with the year, title, only the visible sections in order, 4 cards of 8, and the
@@ -678,7 +711,7 @@ class TestPublicProfileE2E(_FixtureCase):
         self.assertEqual([c["id"] for c in favorite["cards"]], ["id1", "id2", "id3", "id4"])
         # 2 played (20) + 2 podiums (50) + wins of the row (0): the player row was not scored.
         self.assertEqual(
-            custom["prestige"], {"level": 1, "xp": 70, "levelXp": 70, "nextLevelXp": 100}
+            body["prestige"], {"level": 1, "xp": 70, "levelXp": 70, "nextLevelXp": 100}
         )
         for forbidden in ("@example.com", "coins", "playerItemId", "price"):
             self.assertNotIn(forbidden, response.text)
@@ -734,3 +767,219 @@ class TestDigimonE2E(E2ETestCase):
         self.assertEqual(listing.status_code, 200, listing.text)
         self.assertIn(self.tournament_id, [t["id"] for t in listing.json()])
         self.assertEqual({t["game"] for t in listing.json()}, {"digimon"})
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestRulesOfTheCountE2E(_FixtureCase):
+    """The edges of the count: who is a podium, what a win is, what is active, in what order"""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = AchievementRulesRepository()
+        self.addCleanup(self.repo._conn.close)  # pylint: disable=protected-access
+
+    def _current(self, player_id) -> dict:
+        """The raw count behind each rule, by item slug."""
+        return {p.slug: p.current for p in self.repo.list_progress(player_id)}
+
+    def test_only_the_first_three_places_are_a_podium(self):
+        """1st, 2nd and 3rd count; 4th and 5th do not"""
+        player = self.fx.player()
+        for place in (1, 2, 3, 4, 5):
+            self.fx.register(player, self.fx.tournament(), placement=place, points=10)
+
+        current = self._current(player)
+
+        self.assertEqual(current["frame-podio"], 3)
+        self.assertEqual(current["title-estreante"], 5)
+        self.assertEqual(current["title-campeao"], 1)
+
+    def test_only_a_first_place_is_a_win_of_a_game(self):
+        """Three seconds at Magic are not wins: the emblem count stays at the 2 real ones"""
+        player = self.fx.player()
+        self.fx.won(player, 2, game="magic")
+        for _ in range(3):
+            self.fx.register(player, self.fx.tournament(game="magic"), placement=2, points=10)
+
+        self.assertEqual(self._current(player)["arcano-emblem"], 2)
+        self.assertNotIn("arcano-emblem", {item.slug for item in self.repo.grant([player])})
+
+    def test_an_inactive_item_is_not_given_listed_or_counted(self):
+        """is_active false: no possession, and the rule is gone from the progress"""
+        player = self.fx.player()
+        self.fx.won(player, 1)
+        self._set_active("title-estreante", False)
+
+        granted = {item.slug for item in self.repo.grant([player])}
+        listed = {p.slug for p in self.repo.list_progress(player)}
+
+        self.assertNotIn("title-estreante", granted)
+        self.assertIn("title-campeao", granted)
+        self.assertNotIn("title-estreante", listed)
+        self.assertEqual(len(listed), 13)
+        self.assertNotIn("title-estreante", self.fx.owned_slugs(player))
+
+    def _set_active(self, slug: str, active: bool) -> None:
+        """Turn an item on or off for the length of the test; it is put back afterwards."""
+        self.addCleanup(self._put_back, slug)
+        connection = DbUtils.connect()
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "UPDATE customization_item SET is_active = %(value)s WHERE slug = %(slug)s",
+                    {"value": active, "slug": slug},
+                )
+                connection.commit()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _put_back(slug: str) -> None:
+        """Make the item active again."""
+        connection = DbUtils.connect()
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "UPDATE customization_item SET is_active = TRUE WHERE slug = %(slug)s",
+                    {"slug": slug},
+                )
+                connection.commit()
+        finally:
+            connection.close()
+
+    def test_what_is_given_is_an_achievement_possession_with_no_year_and_no_price(self):
+        """source achievement, variant empty, price_paid 0"""
+        player = self.fx.player()
+        self.fx.won(player, 1)
+        self.repo.grant([player])
+
+        connection = DbUtils.connect()
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "SELECT DISTINCT source, variant, price_paid FROM player_item "
+                    "WHERE player_id = %(id)s",
+                    {"id": player},
+                )
+                self.assertEqual(
+                    [dict(row) for row in cur.fetchall()],
+                    [{"source": "achievement", "variant": "", "price_paid": 0}],
+                )
+        finally:
+            connection.close()
+
+    def test_the_progress_comes_in_the_order_of_the_shop(self):
+        """By sort_order, the order of the screen: not by id and not reversed"""
+        self.assertEqual(
+            [p.slug for p in self.repo.list_progress(None)],
+            [
+                "draconic-border-mythic",
+                "cosmic-frame-mythic",
+                "trilha-emblem",
+                "rede-emblem",
+                "farao-emblem",
+                "arcano-emblem",
+                "corsarios-emblem",
+                "title-estreante",
+                "title-campeao",
+                "frame-podio",
+                "border-veterana",
+                "title-lenda-arena",
+                "title-imortal",
+                "border-imortal",
+            ],
+        )
+
+    def test_a_tie_for_the_third_place_of_the_year_goes_to_the_lower_player_id(self):
+        """Same score, same wins: the ranking breaks it by id, so the 3rd is the older player"""
+        a, b, c, d = (self.fx.player() for _ in range(4))
+        for player, points in ((a, 900), (b, 500), (c, 300), (d, 300)):
+            tournament = self.fx.tournament(starts_at="2087-06-01 12:00")
+            self.fx.register(player, tournament, placement=1, points=points)
+
+        top = self.repo.list_top_of_year(2087, 3)
+
+        self.assertEqual([entry.player_id for entry in top], [a, b, c])
+        self.assertEqual([entry.position for entry in top], [1, 2, 3])
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestDigimonDecklistE2E(E2ETestCase):
+    """The send of a Digimon list: the Main is exact and the Digi-Egg Deck takes 5"""
+
+    @staticmethod
+    def _card(api_id: str, section: str, qty: int) -> dict:
+        """A card as the screen sends it."""
+        return {"apiId": api_id, "name": api_id, "imageUrl": "", "section": section, "qty": qty}
+
+    def _main(self, copies: int = 50) -> list:
+        """A Main of `copies` cards, four of each number and the rest on one more."""
+        rows = [self._card(f"BT1-{n:03d}", "main", 4) for n in range(10, 10 + copies // 4)]
+        if copies % 4:
+            rows.append(self._card("BT1-099", "main", copies % 4))
+
+        return rows
+
+    def _eggs(self, total: int) -> list:
+        """`total` distinct Digi-Eggs."""
+        return [self._card(f"BT1-{n:03d}", "extra", 1) for n in range(1, total + 1)]
+
+    def setUp(self):
+        super().setUp()
+        self.tournament_id = self.open_tournament(game="digimon", requiresDecklist=True)
+        self.seat_player()
+        self.url = f"/tournaments/{self.tournament_id}/registrations/me/decklist"
+
+    def _api(self, cards: list) -> list:
+        """What digimoncard.io would say of these cards, with no call to it."""
+        return [
+            Card(
+                game=CardGame.DIGIMON,
+                api_id=card["apiId"],
+                name=card["apiId"],
+                image_url="",
+                type="Digi-Egg" if card["section"] == "extra" else "Digimon",
+                set_name="BT-01",
+            )
+            for card in cards
+        ]
+
+    def test_six_digi_eggs_are_refused_on_the_send_but_kept_in_the_draft(self):
+        """The draft takes them (200); sending is 409 digi_egg_deck_too_big with the count; the
+        registration is not confirmed"""
+        cards = [*self._main(), *self._eggs(6)]
+
+        draft = self.client.put(self.url, json={"cards": cards}, headers=self.player)
+        sent = self.client.post(f"{self.url}/submit", json={"cards": cards}, headers=self.player)
+
+        self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertEqual(sent.status_code, 409, sent.text)
+        result = sent.json()["resultData"]
+        self.assertEqual(result["reason"], "digi_egg_deck_too_big")
+        self.assertEqual(result["details"], {"maximum": 5, "current": 6})
+        status = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        self.assertEqual(status.json()["status"], "requires_decklist")
+
+    def test_five_digi_eggs_and_fifty_cards_are_sent(self):
+        """With the upstream replaced, the list of the rules is confirmed"""
+        cards = [*self._main(), *self._eggs(5)]
+
+        with patch.object(DigimonClient, "get_cards", return_value=self._api(cards)):
+            sent = self.client.post(
+                f"{self.url}/submit", json={"cards": cards}, headers=self.player
+            )
+
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertIsNotNone(sent.json()["submittedAt"])
+
+    def test_a_main_of_fifty_one_is_refused(self):
+        """decklist_too_big with the ceiling and the count"""
+        cards = [*self._main(51), *self._eggs(5)]
+
+        sent = self.client.post(f"{self.url}/submit", json={"cards": cards}, headers=self.player)
+
+        self.assertEqual(sent.status_code, 409, sent.text)
+        self.assertEqual(sent.json()["resultData"]["reason"], "decklist_too_big")
+        self.assertEqual(sent.json()["resultData"]["details"], {"maximum": 50, "current": 51})

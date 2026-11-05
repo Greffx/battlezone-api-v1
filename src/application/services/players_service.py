@@ -235,19 +235,15 @@ class PlayersService:
             history=self._registrations_repo.list_played_by_player(
                 player_id=player.id, limit=PROFILE_HISTORY_SIZE
             ),
-            customization=self._public_customization(
-                player.id,
-                prestige=Prestige.of(
-                    tournaments_played=len(results),
-                    podiums=sum(1 for result in results if result.is_podium()),
-                    wins=player.wins,
-                ),
+            customization=self._public_customization(player.id),
+            prestige=Prestige.of(
+                tournaments_played=len(results),
+                podiums=sum(1 for result in results if result.is_podium()),
+                wins=player.wins,
             ),
         )
 
-    def _public_customization(
-        self, player_id: int, *, prestige: Prestige
-    ) -> Optional[PublicCustomization]:
+    def _public_customization(self, player_id: int) -> Optional[PublicCustomization]:
         """How a visitor sees the page of a player
 
         Only what is equipped comes, and only the sections the player left visible. The
@@ -256,7 +252,6 @@ class PlayersService:
 
         Args:
             player_id (int): player id
-            prestige (Prestige): the level, worked out from the counters of the profile
         Returns:
             Optional[PublicCustomization]: None when the player never saved a customization
         """
@@ -301,7 +296,6 @@ class PlayersService:
             accent=saved.accent,
             showcases=showcases,
             favorite_decklist=favorite,
-            prestige=prestige,
         )
 
     def _favorite_decklist(self, decklist_id: int, player_id: int) -> Optional[FavoriteDecklist]:

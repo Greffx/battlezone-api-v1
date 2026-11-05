@@ -21,7 +21,10 @@ from infrastructure.clients.card_results import (
 # past that: one call every 0.7 s keeps under it with room to spare.
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 MIN_INTERVAL_SECONDS = 0.7
-_PACE = Pace(MIN_INTERVAL_SECONDS)
+# A search whose turn is further away than this fails at once (502 card_api_unavailable)
+# instead of holding its thread: seven calls fit, which is plenty for a deck builder.
+MAX_QUEUE_SECONDS = 5.0
+_PACE = Pace(MIN_INTERVAL_SECONDS, max_wait=MAX_QUEUE_SECONDS)
 
 SERIES = "Digimon Card Game"
 IMAGE_URL = "https://images.digimoncard.io/images/cards/{card_id}.jpg"
@@ -108,7 +111,9 @@ class DigimonClient:
         Returns:
             list: cards as the API sent them
         Raises:
-            requests.RequestException: the API is unreachable or failed
+            requests.RequestException: the API is unreachable or failed, or the queue for
+                its pace is full
+            ValueError: the API answered 200 with something that is not a list
         """
         _PACE.wait()
         response = requests.get(
@@ -122,5 +127,11 @@ class DigimonClient:
             return []
 
         response.raise_for_status()
+        body = response.json()
 
-        return response.json()
+        # A 200 that is not a list (an error object, a string) is a failed answer, never
+        # "no cards": the caller would store it as a complete, empty search.
+        if not isinstance(body, list):
+            raise ValueError(f"digimoncard.io answered {type(body).__name__}, not a list")
+
+        return body

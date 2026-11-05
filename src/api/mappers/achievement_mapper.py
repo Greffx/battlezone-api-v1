@@ -25,9 +25,9 @@ def to_response(progress: AchievementProgress) -> AchievementProgressResponse:
         rarity=progress.rarity.value,
         metric=progress.metric.value,
         target=progress.target,
-        # Cut at the target when it is won: the possession does not depend on the
-        # count staying up, and the bar of a won item is full.
-        current=progress.target if progress.unlocked else progress.current,
+        # Cut at the target: the bar never reads 12/10. A won item is full whatever the
+        # count says, because the possession does not depend on the count staying up.
+        current=progress.target if progress.unlocked else min(progress.current, progress.target),
         game=progress.game,
         unlocked=progress.unlocked,
         acquired_at=progress.acquired_at,

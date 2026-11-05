@@ -217,7 +217,6 @@ class PublicCustomizationResponse(ApiModel):
     accent: int
     showcases: list[PublicShowcaseResponse]
     favorite_decklist: Optional[FavoriteDecklistResponse] = None
-    prestige: PrestigeResponse
 
 
 class PlayerProfileResponse(ApiModel):
@@ -258,6 +257,8 @@ class PlayerProfileResponse(ApiModel):
     history: list[PlayerHistoryEntryResponse] = []
     # Null for who never personalized the page: the screen shows the default.
     customization: Optional[PublicCustomizationResponse] = None
+    # There for everybody, personalized or not.
+    prestige: PrestigeResponse
 
 
 class PlayerSearchResultResponse(ApiModel):

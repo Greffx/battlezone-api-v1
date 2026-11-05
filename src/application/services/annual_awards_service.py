@@ -68,7 +68,7 @@ class AnnualAwardsService:
         """Hand the Champion set of a year to its top 3
 
         Running twice gives nothing new and tells nobody again; a dry run writes
-        and tells nothing and answers what a real one would do.
+        and tells nothing, answers what a real one would do, and works on any day.
 
         Args:
             year (int): year of the award
@@ -76,13 +76,14 @@ class AnnualAwardsService:
         Returns:
             AnnualAwardRun: the winners, the possessions written and the users told
         Raises:
-            ConflictException: today, in America/Sao_Paulo, is not in the last 14 days of
-                `year`; nothing was written
+            ConflictException: not a dry run, and today, in America/Sao_Paulo, is not in the
+                last 14 days of `year`; nothing was written
         """
         first, last = self.window(year)
         today = now().date()
 
-        if not first <= today <= last:
+        # The window is for writing: a dry run writes nothing, so it may be tried any day.
+        if not dry_run and not first <= today <= last:
             raise ConflictException(
                 f"The award of {year} is handed out from {first:%d/%m/%Y} to {last:%d/%m/%Y}.",
                 reason=AWARD_WINDOW_CLOSED_REASON,

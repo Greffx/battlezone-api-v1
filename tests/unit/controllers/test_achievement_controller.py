@@ -37,6 +37,31 @@ def _progress(**overrides) -> AchievementProgress:
     return AchievementProgress(**data)
 
 
+class TestAchievementCurrent(ApiTestCase):
+    """The bar never reads 12/10, and a count that reached the target is not a possession"""
+
+    overrides = {get_current_user: lambda: LOGGED_USER}
+
+    @patch("api.controllers.achievement_controller.AchievementsService")
+    def test_a_locked_item_with_a_count_past_the_target_reads_the_target(self, mock_service_cls):
+        """Locked 12 of 10 answers 10, still locked (the possession is what unlocks);
+        locked 3 of 10 answers 3; unlocked 0 of 10 answers 10"""
+        service_mock(
+            mock_service_cls,
+            list_my_achievements=[
+                _progress(item_id=1, target=10, current=12),
+                _progress(item_id=2, target=10, current=3),
+                _progress(item_id=3, target=10, current=0, unlocked=True),
+                _progress(item_id=4, target=10, current=10),
+            ],
+        )
+
+        body = self.client.get("/players/me/achievements").json()
+
+        self.assertEqual([(i["current"], i["unlocked"]) for i in body],
+                         [(10, False), (3, False), (10, True), (10, False)])
+
+
 class TestAchievementController(ApiTestCase):
     """GET /players/me/achievements"""
 

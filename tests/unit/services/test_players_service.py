@@ -531,6 +531,40 @@ class TestPublicCustomization(_PlayersServiceTestCase):
             _possession(15, CustomizationKind.EMBLEM),
         ]
 
+    def test_the_prestige_is_there_for_who_never_personalized(self):
+        """customization is null and prestige is not: the level does not depend on the page"""
+        profile = self.sut.get_public_profile(player_id=3)
+
+        self.assertIsNone(profile.customization)
+        self.assertEqual(
+            (profile.prestige.xp, profile.prestige.level, profile.prestige.level_xp), (245, 3, 45)
+        )
+
+    def test_every_slot_and_the_three_emblems_come_each_in_its_own_place(self):
+        """Background, border, frame and title are four different items; the emblems are three,
+        in the saved order (the third is not cut)"""
+        self._saved(
+            background_id=11, border_id=13, frame_id=12, title_id=14, emblem_ids=[17, 15, 16]
+        )
+        self.customization_repo.find_owned.return_value = [
+            _possession(11, CustomizationKind.BACKGROUND),
+            _possession(12, CustomizationKind.FRAME),
+            _possession(13, CustomizationKind.BORDER),
+            _possession(14, CustomizationKind.TITLE),
+            _possession(15, CustomizationKind.EMBLEM),
+            _possession(16, CustomizationKind.EMBLEM),
+            _possession(17, CustomizationKind.EMBLEM),
+        ]
+
+        equipped = self.sut.get_public_profile(player_id=3).customization.equipped
+
+        self.assertEqual(
+            (equipped.background.id, equipped.border.id, equipped.frame.id, equipped.title.id),
+            (11, 13, 12, 14),
+        )
+        self.assertEqual([e.id for e in equipped.emblems], [17, 15, 16])
+        self.customization_repo.find_owned.assert_called_once_with(3, [11, 13, 12, 14, 17, 15, 16])
+
     def test_who_never_personalized_has_none(self):
         """Null, so the screen shows the default; nothing else is read"""
         profile = self.sut.get_public_profile(player_id=3)
@@ -577,7 +611,7 @@ class TestPublicCustomization(_PlayersServiceTestCase):
         """Two played, one podium, wins from the player row (4): 20 + 25 + 200 = 245"""
         self._saved()
 
-        prestige = self.sut.get_public_profile(player_id=3).customization.prestige
+        prestige = self.sut.get_public_profile(player_id=3).prestige
 
         self.assertEqual(
             (prestige.xp, prestige.level, prestige.level_xp, prestige.next_level_xp),

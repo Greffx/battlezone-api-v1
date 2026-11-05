@@ -151,6 +151,8 @@ class TestAchievementsService(TestCase):
 
         unlocks = self.sut.unlocks(5)
 
+        self.repo.list_progress.assert_called_once_with(5)
+
         self.assertEqual(
             {item_id: unlock.current for item_id, unlock in unlocks.items()}, {1: 3, 2: 5, 3: 5}
         )
@@ -196,6 +198,9 @@ class TestAnnualAwardsService(TestCase):
                     self.sut.run(2026)
 
                 self.assertEqual(refusal.exception.reason, "award_window_closed")
+                self.assertEqual(
+                    refusal.exception.details, {"from": "2026-12-18", "to": "2026-12-31"}
+                )
 
         self.repo.list_top_of_year.assert_not_called()
         self.repo.grant_annual_award.assert_not_called()
@@ -241,6 +246,24 @@ class TestAnnualAwardsService(TestCase):
         self.repo.grant_annual_award.assert_called_once_with([7, 8, 9], 2026, dry_run=True)
         self.achievements.tell_awarded.assert_not_called()
         self.assertEqual((len(run.granted), run.notified), (3, []))
+
+    def test_a_dry_run_works_on_any_day_and_the_real_run_is_still_refused(self, mock_now):
+        """On 05/11 the dry run prints the top 3 and writes nothing; the real run is refused"""
+        mock_now.return_value = datetime(2026, 11, 5, 10, 0)
+
+        dry = self.sut.run(2026, dry_run=True)
+
+        self.assertEqual([w.player_id for w in dry.winners], [7, 8, 9])
+        self.repo.grant_annual_award.assert_called_once_with([7, 8, 9], 2026, dry_run=True)
+        self.assertEqual(dry.notified, [])
+        self.achievements.tell_awarded.assert_not_called()
+
+        self.repo.grant_annual_award.reset_mock()
+
+        with self.assertRaises(ConflictException):
+            self.sut.run(2026)
+
+        self.repo.grant_annual_award.assert_not_called()
 
     def test_a_year_nobody_scored_in_has_no_winner(self, mock_now):
         """No ranking, no write"""

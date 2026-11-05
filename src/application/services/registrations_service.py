@@ -76,6 +76,8 @@ DECKLIST_CLOSED_REASON = "decklist_closed"
 # is only the far end of it. `details` carries `minimum` and `current`.
 DECKLIST_TOO_SMALL_REASON = "decklist_too_small"
 DECKLIST_TOO_BIG_REASON = "decklist_too_big"
+# The Digi-Egg Deck takes 5 cards at most; `details` carries `maximum` and `current`.
+DIGI_EGG_DECK_TOO_BIG_REASON = "digi_egg_deck_too_big"
 # A draft over a list already sent would swap what the store reads as sent for
 # something never sent. Once confirmed, the list only changes by sending again.
 DECKLIST_ALREADY_SENT_REASON = "decklist_already_sent"
@@ -1634,9 +1636,10 @@ class RegistrationsService:
             cards (list[DecklistCard]): list being sent
         Raises:
             ConflictException: too few copies in the Main (reason
-                `decklist_too_small`, details `minimum` and `current`), or more than
+                `decklist_too_small`, details `minimum` and `current`), more than
                 the game takes where the size is exact (reason `decklist_too_big`,
-                details `maximum` and `current`)
+                details `maximum` and `current`), or more than the Digi-Egg Deck takes
+                (reason `digi_egg_deck_too_big`, details `maximum` and `current`)
         """
         rules = DECK_RULES[tournament.game]
         current = rules.main_size(cards)
@@ -1656,6 +1659,18 @@ class RegistrationsService:
                 reason=DECKLIST_TOO_BIG_REASON,
                 details={"maximum": rules.main_minimum, "current": current},
             )
+
+        for section in rules.send_capped:
+            size = rules.section_size(cards, section)
+            ceiling = rules.maximum(section)
+
+            if ceiling is not None and size > ceiling:
+                raise ConflictException(
+                    f"The {section.value} deck has {size} cards and a {tournament.game.value} "
+                    f"deck takes at most {ceiling}.",
+                    reason=DIGI_EGG_DECK_TOO_BIG_REASON,
+                    details={"maximum": ceiling, "current": size},
+                )
 
     @staticmethod
     def _require_decklist_tournament(tournament: Tournament) -> None:

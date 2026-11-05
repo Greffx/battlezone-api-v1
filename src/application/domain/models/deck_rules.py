@@ -40,6 +40,9 @@ class DeckRules(BaseModel):
     maximums: dict[DecklistSection, int] = {}
     # True when the Main takes exactly `main_minimum` cards, no more (Digimon).
     main_exact: bool = False
+    # Sections whose maximum is also a ceiling on send (Digimon's Digi-Egg Deck); for the
+    # others it only holds for the import.
+    send_capped: tuple[DecklistSection, ...] = ()
 
     def allows(self, section: DecklistSection) -> bool:
         """Whether a deck of this game has the section.
@@ -60,6 +63,17 @@ class DeckRules(BaseModel):
             Optional[int]: the ceiling, None when the section has none
         """
         return self.maximums.get(section)
+
+    def section_size(self, cards: list[DecklistCard], section: DecklistSection) -> int:
+        """How many copies a section of a list holds: the sum of their `qty`.
+
+        Args:
+            cards (list[DecklistCard]): the list
+            section (DecklistSection): section to count
+        Returns:
+            int: copies in the section
+        """
+        return sum(card.qty for card in cards if card.section == section)
 
     def main_size(self, cards: list[DecklistCard]) -> int:
         """How many copies the Main of a list holds: the sum of their `qty`.
@@ -94,6 +108,7 @@ DECK_RULES: dict[CardGame, DeckRules] = {
         main_minimum=50,
         maximums={MAIN: 50, EXTRA: 5},
         main_exact=True,
+        send_capped=(EXTRA,),
     ),
 }
 

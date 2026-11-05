@@ -278,12 +278,6 @@ def _to_public_customization(
             if favorite
             else None
         ),
-        prestige=PrestigeResponse(
-            level=custom.prestige.level,
-            xp=custom.prestige.xp,
-            level_xp=custom.prestige.level_xp,
-            next_level_xp=custom.prestige.next_level_xp,
-        ),
     )
 
 
@@ -322,6 +316,12 @@ def to_profile_response(profile: PlayerProfile) -> PlayerProfileResponse:
         ],
         history=[_to_history_entry_response(played) for played in profile.history],
         customization=_to_public_customization(profile.customization),
+        prestige=PrestigeResponse(
+            level=profile.prestige.level,
+            xp=profile.prestige.xp,
+            level_xp=profile.prestige.level_xp,
+            next_level_xp=profile.prestige.next_level_xp,
+        ),
     )
 
 

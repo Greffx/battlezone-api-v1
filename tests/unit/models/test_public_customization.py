@@ -109,6 +109,62 @@ class TestPublicProfileDoesNotLeak(TestCase):
             self.assertNotIn(forbidden, text)
         self.assertEqual(set(body["favoriteDecklist"]), {"id", "name", "game", "cardCount", "cards"})
 
+    def test_each_slot_answers_its_own_item_and_the_three_emblems_come(self):
+        """Background, border, frame, title and emblems are not mixed up or cut"""
+
+        def worn(kind, slug):
+            item = CustomizationItem(
+                id=1,
+                style_id=1,
+                style_slug="steel",
+                kind=kind,
+                slug=slug,
+                name=slug,
+                rarity=ItemRarity.COMMON,
+            )
+            return PlayerItem(
+                id=1, player_id=3, item_id=1, source=ItemSource.PURCHASE, item=item
+            )
+
+        profile = PlayerProfile(
+            player_id=3,
+            customization=PublicCustomization(
+                equipped=PublicEquipped(
+                    background=worn(CustomizationKind.BACKGROUND, "bg"),
+                    border=worn(CustomizationKind.BORDER, "bd"),
+                    frame=worn(CustomizationKind.FRAME, "fr"),
+                    title=worn(CustomizationKind.TITLE, "ti"),
+                    emblems=[worn(CustomizationKind.EMBLEM, f"em{n}") for n in (1, 2, 3)],
+                ),
+                dim_percent=35,
+                motion=ProfileMotion.LIVE,
+                accent=0,
+            ),
+        )
+
+        equipped = to_profile_response(profile).model_dump(by_alias=True)["customization"][
+            "equipped"
+        ]
+
+        self.assertEqual(
+            [equipped[slot]["slug"] for slot in ("background", "border", "frame", "title")],
+            ["bg", "bd", "fr", "ti"],
+        )
+        self.assertEqual([e["slug"] for e in equipped["emblems"]], ["em1", "em2", "em3"])
+
+    def test_the_prestige_is_a_field_of_the_profile_for_everybody(self):
+        """At the top, with the XP of the level apart from the total, personalized or not"""
+        profile = PlayerProfile(
+            player_id=3, prestige=Prestige.of(tournaments_played=12, podiums=5, wins=2)
+        )
+
+        body = to_profile_response(profile).model_dump(by_alias=True)
+
+        self.assertIsNone(body["customization"])
+        self.assertEqual(
+            body["prestige"], {"level": 4, "xp": 345, "levelXp": 45, "nextLevelXp": 100}
+        )
+
     def test_a_profile_without_customization_answers_null(self):
         """The screen shows the default"""
         body = to_profile_response(PlayerProfile(player_id=3)).model_dump(by_alias=True)

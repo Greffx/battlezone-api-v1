@@ -100,6 +100,7 @@ class TestGrantAnnualAwardJob(TestCase):
         text = " ".join(str(call.args) for call in printed.call_args_list)
         self.assertIn("player 7 Ash", text)
         self.assertIn("award-frame", text)
+        self.assertIn("notified players: [7]", text)
 
     def test_a_dry_run_is_passed_on_and_said(self, unused_shared, mock_service, _log):
         """--dry-run reaches the service and the output says nothing was written"""

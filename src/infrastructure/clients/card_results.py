@@ -8,7 +8,7 @@ items of an API into the cards the deck builder shows.
 import logging
 import threading
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Optional
 
 import requests
 
@@ -110,30 +110,52 @@ def to_cards(
     return cards
 
 
+class QueueFull(requests.RequestException):
+    """The wait for the pace of an API is longer than the caller may be kept: try again later.
+
+    A `RequestException` on purpose: for the services it is one more way the card API
+    is unavailable (502 `card_api_unavailable`), and it is raised without any sleeping.
+    """
+
+
 class Pace:
     """Spaces the calls to one API across every thread of the process.
 
+    The next free slot is reserved under the lock and the sleep happens outside it, so a
+    thread waiting for its turn holds nothing that another thread, or a call that does not
+    need the API, could be waiting for. With `max_wait`, a caller whose turn is further
+    away than that is refused at once and takes no slot: the queue has a ceiling.
+
     Args:
         interval (float): fewest seconds between two calls
+        max_wait (Optional[float]): longest a caller may be kept waiting for its turn;
+            None for no ceiling
     """
 
-    def __init__(self, interval: float):
+    def __init__(self, interval: float, *, max_wait: Optional[float] = None):
         self._interval = interval
+        self._max_wait = max_wait
         self._lock = threading.Lock()
         self._last = 0.0
 
     def wait(self) -> float:
-        """Hold the caller until the interval since the last call has passed.
+        """Hold the caller until its turn, one interval after the previous one.
 
         Returns:
-            float: the moment stamped for this call, on the monotonic clock
+            float: the moment reserved for this call, on the monotonic clock
+        Raises:
+            QueueFull: the turn is further away than `max_wait`; nothing was reserved
         """
         with self._lock:
-            wait = self._last + self._interval - time.monotonic()
+            now = time.monotonic()
+            slot = max(now, self._last + self._interval)
 
-            if wait > 0:
-                time.sleep(wait)
+            if self._max_wait is not None and slot - now > self._max_wait:
+                raise QueueFull(f"The card API is busy: the next turn is {slot - now:.1f}s away.")
 
-            self._last = time.monotonic()
+            self._last = slot
 
-            return self._last
+        if slot > now:
+            time.sleep(slot - now)
+
+        return slot

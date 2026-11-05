@@ -95,4 +95,3 @@ class PublicCustomization(BaseModel):
     # Only the visible sections, in the order the player saved.
     showcases: list[Showcase] = Field(default_factory=list)
     favorite_decklist: Optional[FavoriteDecklist] = None
-    prestige: Prestige
