@@ -13,8 +13,10 @@ from application.domain.models.achievement_rule import (
 )
 from application.domain.models.user import User
 from application.services.notifications_service import NotificationsService
+from application.services.organizers_service import OrganizersService
 from infrastructure.repositories.achievement_rules_repository import AchievementRulesRepository
 from infrastructure.repositories.players_repository import PlayersRepository
+from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +39,12 @@ class AchievementsService:
         *,
         players_repo: Optional[PlayersRepository] = None,
         notifications_service: Optional[NotificationsService] = None,
+        organizers_service: Optional[OrganizersService] = None,
     ):
         self._repo = repo or AchievementRulesRepository()
         self._players_repo = players_repo or PlayersRepository()
         self._notifications_service = notifications_service or NotificationsService()
+        self._organizers_service = organizers_service or OrganizersService()
 
     def grant_for_players(self, player_ids: list[int]) -> list[UnlockedItem]:
         """Count the players and give them what they earned, telling each one of every new item
@@ -92,7 +96,12 @@ class AchievementsService:
             user (User): logged-in user; with no player row yet, everything is at zero
         Returns:
             list[AchievementProgress]: in the order of the shop
+        Raises:
+            NotFoundException: the account is an organizer
         """
+        if self._organizers_service.get_profile(user=user):
+            raise NotFoundException("Player profile not found.")
+
         player = self._players_repo.get_by_user_id(user_id=user.id)
 
         return self._repo.list_progress(player.id if player else None)

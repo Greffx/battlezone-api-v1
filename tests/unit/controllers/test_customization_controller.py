@@ -6,10 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
+from application.domain.enums.achievement_metric import AchievementMetric
 from application.domain.enums.customization_kind import CustomizationKind
 from application.domain.enums.item_rarity import ItemRarity
 from application.domain.enums.item_source import ItemSource
 from application.domain.enums.item_state import ItemState
+from application.domain.models.achievement_rule import ItemUnlock
 from application.domain.models.customization_catalog import (
     Catalog,
     CatalogEntry,
@@ -97,6 +99,50 @@ class TestCatalogRoutes(ApiTestCase):
             (kwargs["kind"], kwargs["rarity"], kwargs["collection"]),
             ("border", "common", "regular"),
         )
+
+    @patch(SHOP)
+    def test_catalog_answers_the_progress_of_an_item_won_by_playing(self, mock_service_cls):
+        """unlock is metric, target, current and game, in camel case"""
+        unlock = ItemUnlock(
+            metric=AchievementMetric.GAME_WINS, target=5, current=2, game="pokemon"
+        )
+        service_mock(
+            mock_service_cls,
+            list_catalog=Catalog(
+                coins=0,
+                styles=[CustomizationStyle(slug="steel", name="Aço")],
+                entries=[CatalogEntry(item=ITEM, state=ItemState.LOCKED, unlock=unlock)],
+            ),
+        )
+
+        body = self.client.get("/customization/catalog").json()
+
+        self.assertEqual(
+            body["items"][0]["unlock"],
+            {"metric": "game_wins", "target": 5, "current": 2, "game": "pokemon"},
+        )
+
+    @patch(PROFILE)
+    def test_my_customization_answers_the_progress_of_the_possessions(self, mock_service_cls):
+        """A possession of an item with a rule carries unlock, in the list and in the slot"""
+        unlock = ItemUnlock(metric=AchievementMetric.PODIUMS, target=10, current=10)
+        service_mock(
+            mock_service_cls,
+            get_my_customization=MyCustomization(
+                name="Gilson",
+                coins=0,
+                customization=PlayerCustomization(player_id=40, border_id=9),
+                equipped=EquippedItems(border=POSSESSION),
+                owned=[POSSESSION],
+                unlocks={3: unlock},
+            ),
+        )
+
+        body = self.client.get("/players/me/customization").json()
+
+        expected = {"metric": "podiums", "target": 10, "current": 10, "game": None}
+        self.assertEqual(body["owned"][0]["unlock"], expected)
+        self.assertEqual(body["equipped"]["border"]["unlock"], expected)
 
     @patch(SHOP)
     def test_catalog_refuses_a_filter_value_that_does_not_exist(self, mock_service_cls):

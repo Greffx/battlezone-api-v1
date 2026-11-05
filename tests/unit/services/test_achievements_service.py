@@ -22,7 +22,7 @@ from application.domain.models.ranking_entry import RankingEntry
 from application.domain.models.user import User
 from application.services.achievements_service import AchievementsService
 from application.services.annual_awards_service import AnnualAwardsService
-from utils.exceptions.common_exceptions import ConflictException
+from utils.exceptions.common_exceptions import ConflictException, NotFoundException
 
 USER = User(id=9, name="Ash", email="ash@example.com", phone="5551999999999", status=True)
 
@@ -62,8 +62,13 @@ class TestAchievementsService(TestCase):
         self.repo = MagicMock()
         self.players_repo = MagicMock()
         self.notifications = MagicMock()
+        self.organizers_service = MagicMock()
+        self.organizers_service.get_profile.return_value = None
         self.sut = AchievementsService(
-            self.repo, players_repo=self.players_repo, notifications_service=self.notifications
+            self.repo,
+            players_repo=self.players_repo,
+            notifications_service=self.notifications,
+            organizers_service=self.organizers_service,
         )
 
     def test_each_new_item_is_told_with_its_name_and_the_link(self):
@@ -126,6 +131,15 @@ class TestAchievementsService(TestCase):
         self.sut.list_my_achievements(USER)
 
         self.repo.list_progress.assert_called_with(None)
+
+    def test_an_organizer_gets_404_and_nothing_is_read(self):
+        """Same as the shop: an organizer account has no player profile"""
+        self.organizers_service.get_profile.return_value = MagicMock()
+
+        with self.assertRaises(NotFoundException):
+            self.sut.list_my_achievements(USER)
+
+        self.repo.list_progress.assert_not_called()
 
     def test_the_unlocks_are_cut_at_the_target_and_full_for_what_is_owned(self):
         """current never passes target; an owned item is full whatever the count says"""

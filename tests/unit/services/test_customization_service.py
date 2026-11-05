@@ -5,11 +5,13 @@
 from unittest import TestCase
 from unittest.mock import MagicMock
 
+from application.domain.enums.achievement_metric import AchievementMetric
 from application.domain.enums.catalog_collection import CatalogCollection
 from application.domain.enums.customization_kind import CustomizationKind
 from application.domain.enums.item_rarity import ItemRarity
 from application.domain.enums.item_source import ItemSource
 from application.domain.enums.item_state import ItemState
+from application.domain.models.achievement_rule import ItemUnlock
 from application.domain.models.customization_catalog import CustomizationChanges
 from application.domain.models.customization_item import CustomizationItem
 from application.domain.models.organizer import Organizer
@@ -77,11 +79,14 @@ class CustomizationServiceCase(TestCase):
         self.players_repo.get_by_user_id.return_value = _player()
         self.repo.get_customization.return_value = None
         self.repo.list_owned.return_value = []
+        self.achievements_service = MagicMock()
+        self.achievements_service.unlocks.return_value = {}
         self.sut = CustomizationService(
             repo=self.repo,
             players_repo=self.players_repo,
             decklists_repo=self.decklists_repo,
             organizers_service=self.organizers_service,
+            achievements_service=self.achievements_service,
         )
 
 
@@ -331,6 +336,27 @@ class TestCatalog(CustomizationServiceCase):
         with self.assertRaises(NotFoundException):
             self.sut.list_catalog(USER)
 
+    def test_the_items_with_a_rule_carry_the_progress_and_the_others_do_not(self):
+        """unlock comes from the achievements, by item id; no rule, no unlock"""
+        progress = ItemUnlock(
+            metric=AchievementMetric.GAME_WINS, target=5, current=2, game="pokemon"
+        )
+        self.achievements_service.unlocks.return_value = {2: progress}
+        self.repo.list_catalog.return_value = [_item(1), _item(2, price=None)]
+
+        catalog = self.sut.list_catalog(USER)
+
+        self.assertEqual([e.unlock for e in catalog.entries], [None, progress])
+        self.achievements_service.unlocks.assert_called_once_with(40)
+
+    def test_who_has_no_player_row_asks_the_progress_with_none(self):
+        """Everything at zero, and still no row created"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        self.sut.list_catalog(USER)
+
+        self.achievements_service.unlocks.assert_called_once_with(None)
+
 
 class TestMyCustomization(CustomizationServiceCase):
     """What the screen to edit the profile reads"""
@@ -370,6 +396,16 @@ class TestMyCustomization(CustomizationServiceCase):
 
         with self.assertRaises(NotFoundException):
             self.sut.get_my_customization(USER)
+
+    def test_the_view_carries_the_progress_of_the_possessions(self):
+        """unlocks by item id, for the mapper to put next to each possession"""
+        progress = ItemUnlock(metric=AchievementMetric.PODIUMS, target=10, current=10)
+        self.achievements_service.unlocks.return_value = {3: progress}
+        self.repo.list_owned.return_value = [_possession(10)]
+
+        view = self.sut.get_my_customization(USER)
+
+        self.assertEqual(view.unlocks, {3: progress})
 
 
 class TestUpdate(CustomizationServiceCase):
