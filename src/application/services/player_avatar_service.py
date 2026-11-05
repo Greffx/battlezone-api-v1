@@ -112,6 +112,10 @@ class PlayerAvatarService:
         (self._folder / f"{player.id}.{extension}").write_bytes(content)
 
         try:
+            # The same order as the purchase and the save of the profile: the row of the
+            # player first, then the row of customization. The other way round, a new
+            # player with the three at once would deadlock.
+            self._repo.lock_player(player.id)
             self._repo.save_avatar_ext(player.id, extension)
             self._repo.commit()
         except Exception:
@@ -138,6 +142,8 @@ class PlayerAvatarService:
             return
 
         try:
+            # Same lock order as the upload.
+            self._repo.lock_player(player.id)
             self._repo.save_avatar_ext(player.id, None)
             self._repo.commit()
         except Exception:
