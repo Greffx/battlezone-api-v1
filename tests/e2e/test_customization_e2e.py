@@ -229,13 +229,16 @@ class TestSeed(CustomizationE2ETestCase):
         self.assertEqual(rows["kawaii-title"]["name"], "Pura Fofura")
         self.assertEqual(rows["pixel-title"]["name"], "PLAYER 1")
 
-    def test_every_mythic_has_no_price_and_only_the_award_is_hidden(self):
+    def test_every_mythic_has_no_price_but_the_draconic_border_and_only_the_award_is_hidden(self):
         mythic = _execute(
             "SELECT slug, price, is_hidden FROM customization_item WHERE rarity = 'mythic'"
         )
 
         self.assertEqual(len(mythic), 5 + 11 + 2)
-        self.assertTrue(all(row["price"] is None for row in mythic))
+        self.assertEqual(
+            {row["slug"]: row["price"] for row in mythic if row["price"] is not None},
+            {"draconic-border-mythic": 5000},
+        )
         self.assertEqual(
             sorted(row["slug"] for row in mythic if row["is_hidden"]),
             ["award-background", "award-border", "award-frame", "award-title"],
@@ -529,6 +532,34 @@ class TestPurchaseE2E(CustomizationE2ETestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+    def test_the_draconic_mythic_border_is_bought_with_5000_coins_and_equipped(self):
+        account = self._user(coins=5000)
+
+        response = self._buy(account, "draconic-border-mythic")
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((body["coins"], body["equipped"]), (0, True))
+        [possession] = self._possessions(account)
+        self.assertEqual((possession["source"], possession["price_paid"]), ("purchase", 5000))
+        mine = self.client.get("/players/me/customization", headers=account["headers"]).json()
+        self.assertEqual(mine["equipped"]["border"]["slug"], "draconic-border-mythic")
+        self.assertEqual(self._state(account, "draconic-border-mythic")["state"], "equipped")
+
+    def test_the_draconic_mythic_border_with_4999_coins_is_short_by_one(self):
+        account = self._user(coins=4999)
+
+        response = self._buy(account, "draconic-border-mythic")
+
+        result = response.json()["resultData"]
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            (result["reason"], result["details"]), ("insufficient_coins", {"missing": 1})
+        )
+        item = self._state(account, "draconic-border-mythic")
+        self.assertEqual((item["state"], item["missing"], item["price"]), ("short", 1, 5000))
+        self.assertEqual((self._coins(account), self._possessions(account)), (4999, []))
 
     def test_the_fourth_emblem_stays_in_the_possessions(self):
         account = self._user(coins=1000)

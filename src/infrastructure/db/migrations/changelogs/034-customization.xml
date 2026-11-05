@@ -359,7 +359,7 @@
         ('champion', 'frame', 'award-frame', 'Coroa do Campeão', 'mythic', NULL, true, 190),
         ('champion', 'title', 'award-title', 'Campeão do Ano', 'mythic', NULL, true, 191),
         ('cosmic', 'frame', 'cosmic-frame-mythic', 'Moldura Cósmica Mítica', 'mythic', NULL, false, 86),
-        ('draconic', 'border', 'draconic-border-mythic', 'Borda Dracônica Mítica', 'mythic', NULL, false, 76)
+        ('draconic', 'border', 'draconic-border-mythic', 'Borda Dracônica Mítica', 'mythic', 5000, false, 76)
       ) AS v (style_slug, kind, slug, name, rarity, price, is_hidden, sort_order)
       JOIN customization_style s ON s.slug = v.style_slug;
     </sql>
