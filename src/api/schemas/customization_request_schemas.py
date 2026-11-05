@@ -2,6 +2,7 @@
 @module: customization request schemas
 """
 
+import unicodedata
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, field_validator
@@ -17,23 +18,22 @@ from application.domain.models.player_customization import (
     MIN_NAME_LENGTH,
 )
 
-# What prints as nothing or bends the text around it: the C1 controls, the line and paragraph
-# separators, the zero-width characters, the bidi overrides and isolates, and the BOM. The zero
-# width joiner (U+200D) is not here: the compound emojis are built with it.
-INVISIBLE_RANGES = (
-    (0x7F, 0x9F),  # DEL and the C1 controls
-    (0x200B, 0x200C),  # zero width space and non-joiner
-    (0x200E, 0x200F),  # left-to-right and right-to-left marks
-    (0x2028, 0x202E),  # line and paragraph separators, bidi embeddings and overrides
-    (0x2060, 0x2060),  # word joiner
-    (0x2066, 0x2069),  # bidi isolates
-    (0xFEFF, 0xFEFF),  # byte order mark
-)
+# What prints as nothing or bends the text around it is found by the Unicode category, not by a
+# list of ranges: Cc (controls, the C1 ones too), Cf (zero width, soft hyphen, bidi, BOM, the
+# tags), Zl and Zp (line and paragraph separators). The zero width joiner is a Cf as well, but
+# the compound emojis are built with it, so it is the one exception.
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 ZERO_WIDTH_JOINER = chr(0x200D)
+# A character counts as visible when it is a letter, a number, a punctuation or a symbol. These
+# are letters that print as blank (the Hangul and Khmer fillers) or a symbol that is all dots
+# off (the braille blank), so they do not count.
+VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
+FILLERS = frozenset(chr(code) for code in (0x3164, 0xFFA0, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800))
+MIN_BIO_VISIBLE = 1
 
 
 def refuse_hidden(value: object) -> object:
-    """Refuse a text with an invisible or text-direction character.
+    """Refuse a text with a control, an invisible or a text-direction character.
 
     The name and the bio are printed on the profile and in the rankings, so a name made of
     nothing, or one that flips the text around it, hurts whoever reads the list.
@@ -47,28 +47,47 @@ def refuse_hidden(value: object) -> object:
     Returns:
         object: the same value
     Raises:
-        ValueError: the text has one of those characters
+        ValueError: the text has a character of the category Cc, Cf (but the joiner), Zl or Zp
     """
     if not isinstance(value, str):
         return value
 
-    if any(low <= ord(char) <= high for char in value for low, high in INVISIBLE_RANGES):
-        raise ValueError("The text has an invisible or text-direction character.")
+    for char in value:
+        if char != ZERO_WIDTH_JOINER and unicodedata.category(char) in HIDDEN_CATEGORIES:
+            raise ValueError("The text has an invisible or text-direction character.")
 
     return value
 
 
+def count_visible(value: str) -> int:
+    """How many characters of a text print as something.
+
+    The combining marks, the variation selectors, the combining grapheme joiner and the joiner
+    are not counted: alone they print nothing, and after a letter they are not another character.
+
+    Args:
+        value (str): the text
+    Returns:
+        int: the characters that are letters, numbers, punctuation or symbols, fillers apart
+    """
+    return sum(
+        1
+        for char in value
+        if unicodedata.category(char)[0] in VISIBLE_CATEGORIES and char not in FILLERS
+    )
+
+
 def refuse_empty_name(value: str) -> str:
-    """Refuse a name that, without the joiners, has fewer characters than the minimum.
+    """Refuse a name with fewer visible characters than the minimum.
 
     Args:
         value (str): name already trimmed
     Returns:
         str: the same name
     Raises:
-        ValueError: the name is too short once the zero width joiners are not counted
+        ValueError: the name has fewer than MIN_NAME_LENGTH visible characters
     """
-    if len(value.replace(ZERO_WIDTH_JOINER, "")) < MIN_NAME_LENGTH:
+    if count_visible(value) < MIN_NAME_LENGTH:
         raise ValueError(f"The name must have at least {MIN_NAME_LENGTH} visible characters.")
 
     return value
@@ -127,7 +146,7 @@ class CustomizationUpdateRequest(ApiModel):
         Returns:
             Optional[str]: the trimmed text, None when it is blank
         Raises:
-            ValueError: the trimmed text is longer than the limit
+            ValueError: the trimmed text is longer than the limit, or has no visible character
         """
         if value is None:
             return None
@@ -138,4 +157,9 @@ class CustomizationUpdateRequest(ApiModel):
         if len(value) > MAX_BIO_LENGTH:
             raise ValueError(f"The bio must have at most {MAX_BIO_LENGTH} characters.")
 
-        return refuse_control(value) or None
+        value = refuse_control(value)
+
+        if value and count_visible(value) < MIN_BIO_VISIBLE:
+            raise ValueError("The bio must have a visible character, or be empty.")
+
+        return value or None
