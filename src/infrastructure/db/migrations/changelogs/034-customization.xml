@@ -1,0 +1,372 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The shop of the profile. A style is a theme of the front (`slug` is its id there);
+       an item is one cosmetic of a style; a player_item is the possession of one item;
+       player_customization is what a player has equipped and the settings of the profile.
+
+       The price lives in the row, never in the code: it changes with an UPDATE. Coins are
+       player.coins, and a purchase writes its debit in player_item.price_paid. -->
+  <changeSet id="057-create-customization-style" author="matheus">
+    <createTable tableName="customization_style">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="slug" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="name" type="VARCHAR(60)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- A CardGame value; only the cardgame collections have one. Deliberately not checked
+           against the enum here: a game enters the enum before it needs a migration. -->
+      <column name="game" type="VARCHAR(30)"/>
+      <column name="is_launch" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+      <column name="sort_order" type="SMALLINT">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addUniqueConstraint tableName="customization_style" columnNames="slug"
+      constraintName="uq_customization_style_slug"/>
+
+    <rollback>
+      <dropTable tableName="customization_style"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="058-create-customization-item" author="matheus">
+    <createTable tableName="customization_item">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="style_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_customization_item_style"
+          references="customization_style(id)"/>
+      </column>
+      <!-- The banner of the card comes with the border and is not an item. -->
+      <column name="kind" type="VARCHAR(20)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="slug" type="VARCHAR(40)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- In a title, the name is the text itself. -->
+      <column name="name" type="VARCHAR(60)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="rarity" type="VARCHAR(12)">
+        <constraints nullable="false"/>
+      </column>
+      <!-- NULL: it cannot be bought (an achievement or an award). -->
+      <column name="price" type="INTEGER"/>
+      <!-- Inactive shows to nobody, not even to who owns it. -->
+      <column name="is_active" type="BOOLEAN" defaultValueBoolean="true">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Hidden shows only to who owns it (the yearly Champion award). -->
+      <column name="is_hidden" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+      <column name="sort_order" type="SMALLINT">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addUniqueConstraint tableName="customization_item" columnNames="slug"
+      constraintName="uq_customization_item_slug"/>
+    <sql>
+      ALTER TABLE customization_item ADD CONSTRAINT ck_customization_item_kind
+        CHECK (kind IN ('background', 'border', 'frame', 'title', 'emblem'));
+      ALTER TABLE customization_item ADD CONSTRAINT ck_customization_item_rarity
+        CHECK (rarity IN ('common', 'rare', 'epic', 'legendary', 'mythic'));
+      ALTER TABLE customization_item ADD CONSTRAINT ck_customization_item_price
+        CHECK (price IS NULL OR price > 0);
+    </sql>
+    <createIndex tableName="customization_item" indexName="idx_customization_item_style_id">
+      <column name="style_id"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="customization_item"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="059-create-player-item" author="matheus">
+    <createTable tableName="player_item">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="player_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_player_item_player"
+          references="player(id)"/>
+      </column>
+      <column name="item_id" type="BIGINT">
+        <constraints
+          nullable="false"
+          foreignKeyName="fk_player_item_item"
+          references="customization_item(id)"/>
+      </column>
+      <!-- The year of the Champion award; empty in every other item. NOT NULL on purpose:
+           with NULL the UNIQUE below would let a duplicate through in Postgres. -->
+      <column name="variant" type="VARCHAR(10)" defaultValue="">
+        <constraints nullable="false"/>
+      </column>
+      <column name="source" type="VARCHAR(12)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="price_paid" type="INTEGER" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <column name="acquired_at" type="TIMESTAMP" defaultValueComputed="now()">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addUniqueConstraint tableName="player_item" columnNames="player_id, item_id, variant"
+      constraintName="uq_player_item_player_id_item_id_variant"/>
+    <sql>
+      ALTER TABLE player_item ADD CONSTRAINT ck_player_item_source
+        CHECK (source IN ('purchase', 'achievement', 'award'));
+    </sql>
+    <createIndex tableName="player_item" indexName="idx_player_item_item_id">
+      <column name="item_id"/>
+    </createIndex>
+
+    <rollback>
+      <dropTable tableName="player_item"/>
+    </rollback>
+  </changeSet>
+
+  <!-- One row per player, created by the first save. What is equipped is a possession
+       (player_item), not an item, so the year of the award goes with it. -->
+  <changeSet id="060-create-player-customization" author="matheus">
+    <createTable tableName="player_customization">
+      <column name="player_id" type="BIGINT">
+        <constraints
+          primaryKey="true"
+          nullable="false"
+          foreignKeyName="fk_player_customization_player"
+          references="player(id)"/>
+      </column>
+      <column name="background_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_customization_background"
+          references="player_item(id)"/>
+      </column>
+      <column name="border_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_customization_border"
+          references="player_item(id)"/>
+      </column>
+      <column name="frame_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_customization_frame"
+          references="player_item(id)"/>
+      </column>
+      <column name="title_id" type="BIGINT">
+        <constraints foreignKeyName="fk_player_customization_title"
+          references="player_item(id)"/>
+      </column>
+      <!-- Ordered list of up to 3 player_item ids. -->
+      <column name="emblem_ids" type="JSONB" defaultValueComputed="'[]'::jsonb">
+        <constraints nullable="false"/>
+      </column>
+      <column name="dim_percent" type="SMALLINT" defaultValueNumeric="35">
+        <constraints nullable="false"/>
+      </column>
+      <column name="motion" type="VARCHAR(8)" defaultValue="live">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Index of the accent color of the style of the background. -->
+      <column name="accent" type="SMALLINT" defaultValueNumeric="0">
+        <constraints nullable="false"/>
+      </column>
+      <!-- Ordered list of {"key", "visible"} with emblems, stats, decklist and results,
+           each once. The default is set below. -->
+      <column name="showcases" type="JSONB">
+        <constraints nullable="false"/>
+      </column>
+      <column name="favorite_decklist_id" type="BIGINT"/>
+      <column name="bio" type="VARCHAR(160)"/>
+      <!-- Extension of the photo on disk; NULL = no photo. -->
+      <column name="avatar_ext" type="VARCHAR(5)"/>
+      <column name="updated_at" type="TIMESTAMP" defaultValueComputed="now()">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+
+    <addForeignKeyConstraint baseTableName="player_customization"
+      baseColumnNames="favorite_decklist_id"
+      constraintName="fk_player_customization_decklist"
+      referencedTableName="saved_decklist" referencedColumnNames="id"
+      onDelete="SET NULL"/>
+    <sql>
+      ALTER TABLE player_customization ALTER COLUMN showcases SET DEFAULT
+        '[{"key": "emblems", "visible": true}, {"key": "stats", "visible": true},
+          {"key": "decklist", "visible": true}, {"key": "results", "visible": true}]'::jsonb;
+      ALTER TABLE player_customization ADD CONSTRAINT ck_player_customization_dim
+        CHECK (dim_percent BETWEEN 0 AND 80);
+      ALTER TABLE player_customization ADD CONSTRAINT ck_player_customization_motion
+        CHECK (motion IN ('live', 'calm', 'still'));
+      ALTER TABLE player_customization ADD CONSTRAINT ck_player_customization_accent
+        CHECK (accent BETWEEN 0 AND 2);
+    </sql>
+
+    <rollback>
+      <dropTable tableName="player_customization"/>
+    </rollback>
+  </changeSet>
+
+  <!-- Catalog seed. The names come from the artboards of the design (Estilo-*) and the prices
+       from the contract of BP-67. Item slug = <style>-<kind>, but for the Champion style and the
+       two mythics of other styles. -->
+  <changeSet id="061-seed-customization-style" author="matheus">
+    <sql>
+      INSERT INTO customization_style (slug, name, game, is_launch, sort_order) VALUES
+        ('steel', 'Aço', NULL, false, 1),
+        ('crystal', 'Cristal', NULL, false, 2),
+        ('royal', 'Realeza', NULL, false, 3),
+        ('pixel', '8 bits', NULL, false, 4),
+        ('grove', 'Bosque', NULL, false, 5),
+        ('neon', 'Neon', NULL, false, 6),
+        ('draconic', 'Dracônico', NULL, false, 7),
+        ('cosmic', 'Cósmico', NULL, false, 8),
+        ('kawaii', 'Doce Sonho', NULL, false, 9),
+        ('gelido', 'Inverno Eterno', NULL, false, 10),
+        ('gotico', 'Réquiem', NULL, false, 11),
+        ('kpop', 'Encore', NULL, false, 12),
+        ('trilha', 'Trilha Selvagem', 'pokemon', true, 13),
+        ('rede', 'Rede Viva', 'digimon', true, 14),
+        ('farao', 'Câmara do Faraó', 'yugioh', true, 15),
+        ('arcano', 'Pacto Arcano', 'magic', true, 16),
+        ('corsarios', 'Rota dos Corsários', 'one_piece', true, 17),
+        ('champion', 'Campeão', NULL, false, 18);
+    </sql>
+
+    <rollback>
+      DELETE FROM customization_style;
+    </rollback>
+  </changeSet>
+
+  <changeSet id="062-seed-customization-item" author="matheus">
+    <sql>
+      INSERT INTO customization_item
+        (style_id, kind, slug, name, rarity, price, is_hidden, sort_order)
+      SELECT s.id, v.kind, v.slug, v.name, v.rarity, v.price, v.is_hidden, v.sort_order
+      FROM (VALUES
+        ('steel', 'background', 'steel-background', 'Forja de Aço', 'common', 300, false, 11),
+        ('steel', 'emblem', 'steel-emblem', 'Rebite de Aço', 'common', 200, false, 12),
+        ('steel', 'border', 'steel-border', 'Borda Aço', 'common', 120, false, 13),
+        ('steel', 'frame', 'steel-frame', 'Moldura Aço', 'common', 80, false, 14),
+        ('steel', 'title', 'steel-title', 'Duelista de Aço', 'common', 40, false, 15),
+        ('crystal', 'background', 'crystal-background', 'Caverna de Gelo', 'rare', 800, false, 21),
+        ('crystal', 'emblem', 'crystal-emblem', 'Coração de Gelo', 'rare', 600, false, 22),
+        ('crystal', 'border', 'crystal-border', 'Borda Cristal', 'rare', 350, false, 23),
+        ('crystal', 'frame', 'crystal-frame', 'Moldura Cristal', 'rare', 250, false, 24),
+        ('crystal', 'title', 'crystal-title', 'Toque Glacial', 'rare', 150, false, 25),
+        ('royal', 'background', 'royal-background', 'Salão Real', 'rare', 800, false, 31),
+        ('royal', 'emblem', 'royal-emblem', 'Selo Real', 'rare', 600, false, 32),
+        ('royal', 'border', 'royal-border', 'Borda Realeza', 'rare', 350, false, 33),
+        ('royal', 'frame', 'royal-frame', 'Moldura Realeza', 'rare', 250, false, 34),
+        ('royal', 'title', 'royal-title', 'Majestade da Mesa', 'rare', 150, false, 35),
+        ('pixel', 'background', 'pixel-background', 'Fase 8 bits', 'rare', 800, false, 41),
+        ('pixel', 'emblem', 'pixel-emblem', 'Cartucho Dourado', 'rare', 600, false, 42),
+        ('pixel', 'border', 'pixel-border', 'Borda 8 bits', 'rare', 350, false, 43),
+        ('pixel', 'frame', 'pixel-frame', 'Moldura 8 bits', 'rare', 250, false, 44),
+        ('pixel', 'title', 'pixel-title', 'PLAYER 1', 'rare', 150, false, 45),
+        ('grove', 'background', 'grove-background', 'Floresta Antiga', 'epic', 2000, false, 51),
+        ('grove', 'emblem', 'grove-emblem', 'Semente Ancestral', 'epic', 1500, false, 52),
+        ('grove', 'border', 'grove-border', 'Borda Bosque', 'epic', 750, false, 53),
+        ('grove', 'frame', 'grove-frame', 'Moldura Bosque', 'epic', 500, false, 54),
+        ('grove', 'title', 'grove-title', 'Espírito do Bosque', 'epic', 300, false, 55),
+        ('neon', 'background', 'neon-background', 'Cidade em Neon', 'epic', 2000, false, 61),
+        ('neon', 'emblem', 'neon-emblem', 'Circuito Vivo', 'epic', 1500, false, 62),
+        ('neon', 'border', 'neon-border', 'Borda Neon', 'epic', 750, false, 63),
+        ('neon', 'frame', 'neon-frame', 'Moldura Neon', 'epic', 500, false, 64),
+        ('neon', 'title', 'neon-title', 'Sinal Fantasma', 'epic', 300, false, 65),
+        ('draconic', 'background', 'draconic-background', 'Covil do Dragão', 'legendary', 4000, false, 71),
+        ('draconic', 'emblem', 'draconic-emblem', 'Coroa do Dragão', 'legendary', 3500, false, 72),
+        ('draconic', 'border', 'draconic-border', 'Borda Dracônico', 'legendary', 1500, false, 73),
+        ('draconic', 'frame', 'draconic-frame', 'Moldura Dracônico', 'legendary', 1000, false, 74),
+        ('draconic', 'title', 'draconic-title', 'Coração de Dragão', 'legendary', 600, false, 75),
+        ('cosmic', 'background', 'cosmic-background', 'Céu Estrelado', 'legendary', 4000, false, 81),
+        ('cosmic', 'emblem', 'cosmic-emblem', 'Olho da Galáxia', 'legendary', 3000, false, 82),
+        ('cosmic', 'border', 'cosmic-border', 'Borda Cósmico', 'legendary', 1500, false, 83),
+        ('cosmic', 'frame', 'cosmic-frame', 'Moldura Cósmico', 'legendary', 1000, false, 84),
+        ('cosmic', 'title', 'cosmic-title', 'Viajante Estelar', 'legendary', 600, false, 85),
+        ('kawaii', 'background', 'kawaii-background', 'Reino de Algodão-Doce', 'legendary', 4000, false, 91),
+        ('kawaii', 'emblem', 'kawaii-emblem', 'Estrelinha Sorridente', 'legendary', 3500, false, 92),
+        ('kawaii', 'border', 'kawaii-border', 'Borda Doce Sonho', 'legendary', 1500, false, 93),
+        ('kawaii', 'frame', 'kawaii-frame', 'Moldura Doce Sonho', 'legendary', 1000, false, 94),
+        ('kawaii', 'title', 'kawaii-title', 'Pura Fofura', 'legendary', 600, false, 95),
+        ('gelido', 'background', 'gelido-background', 'Uivo da Nevasca', 'legendary', 4000, false, 101),
+        ('gelido', 'emblem', 'gelido-emblem', 'Floco Eterno', 'legendary', 3500, false, 102),
+        ('gelido', 'border', 'gelido-border', 'Borda Inverno Eterno', 'legendary', 1500, false, 103),
+        ('gelido', 'frame', 'gelido-frame', 'Moldura Inverno Eterno', 'legendary', 1000, false, 104),
+        ('gelido', 'title', 'gelido-title', 'Senhor do Inverno', 'legendary', 600, false, 105),
+        ('gotico', 'background', 'gotico-background', 'Catedral das Almas', 'legendary', 4000, false, 111),
+        ('gotico', 'emblem', 'gotico-emblem', 'Caveira Coroada', 'legendary', 3500, false, 112),
+        ('gotico', 'border', 'gotico-border', 'Borda Réquiem', 'legendary', 1500, false, 113),
+        ('gotico', 'frame', 'gotico-frame', 'Moldura Réquiem', 'legendary', 1000, false, 114),
+        ('gotico', 'title', 'gotico-title', 'Alma Sombria', 'legendary', 600, false, 115),
+        ('kpop', 'background', 'kpop-background', 'Arena Encore', 'legendary', 4000, false, 121),
+        ('kpop', 'emblem', 'kpop-emblem', 'Photocard Holográfico', 'legendary', 3500, false, 122),
+        ('kpop', 'border', 'kpop-border', 'Borda Encore', 'legendary', 1500, false, 123),
+        ('kpop', 'frame', 'kpop-frame', 'Moldura Encore', 'legendary', 1000, false, 124),
+        ('kpop', 'title', 'kpop-title', 'Era de Ouro', 'legendary', 600, false, 125),
+        ('trilha', 'background', 'trilha-background', 'Campos da Trilha', 'legendary', 6000, false, 131),
+        ('trilha', 'emblem', 'trilha-emblem', 'Selo da Trilha', 'mythic', NULL, false, 132),
+        ('trilha', 'border', 'trilha-border', 'Borda Trilha Selvagem', 'legendary', 2500, false, 133),
+        ('trilha', 'frame', 'trilha-frame', 'Moldura Trilha Selvagem', 'legendary', 1800, false, 134),
+        ('trilha', 'title', 'trilha-title', 'Domador de Feras', 'legendary', 1000, false, 135),
+        ('rede', 'background', 'rede-background', 'Mundo em Dados', 'legendary', 6000, false, 141),
+        ('rede', 'emblem', 'rede-emblem', 'Núcleo de Dados', 'mythic', NULL, false, 142),
+        ('rede', 'border', 'rede-border', 'Borda Rede Viva', 'legendary', 2500, false, 143),
+        ('rede', 'frame', 'rede-frame', 'Moldura Rede Viva', 'legendary', 1800, false, 144),
+        ('rede', 'title', 'rede-title', 'Forma Final', 'legendary', 1000, false, 145),
+        ('farao', 'background', 'farao-background', 'Vale dos Duelos', 'legendary', 6000, false, 151),
+        ('farao', 'emblem', 'farao-emblem', 'Escaravelho Solar', 'mythic', NULL, false, 152),
+        ('farao', 'border', 'farao-border', 'Borda Câmara do Faraó', 'legendary', 2500, false, 153),
+        ('farao', 'frame', 'farao-frame', 'Moldura Câmara do Faraó', 'legendary', 1800, false, 154),
+        ('farao', 'title', 'farao-title', 'Soberano das Sombras', 'legendary', 1000, false, 155),
+        ('arcano', 'background', 'arcano-background', 'Fenda dos Planos', 'legendary', 6000, false, 161),
+        ('arcano', 'emblem', 'arcano-emblem', 'Grimório das Cinco', 'mythic', NULL, false, 162),
+        ('arcano', 'border', 'arcano-border', 'Borda Pacto Arcano', 'legendary', 2500, false, 163),
+        ('arcano', 'frame', 'arcano-frame', 'Moldura Pacto Arcano', 'legendary', 1800, false, 164),
+        ('arcano', 'title', 'arcano-title', 'Arquimago', 'legendary', 1000, false, 165),
+        ('corsarios', 'background', 'corsarios-background', 'Mar ao Entardecer', 'legendary', 6000, false, 171),
+        ('corsarios', 'emblem', 'corsarios-emblem', 'Bússola dos Sete Mares', 'mythic', NULL, false, 172),
+        ('corsarios', 'border', 'corsarios-border', 'Borda Rota dos Corsários', 'legendary', 2500, false, 173),
+        ('corsarios', 'frame', 'corsarios-frame', 'Moldura Rota dos Corsários', 'legendary', 1800, false, 174),
+        ('corsarios', 'title', 'corsarios-title', 'Terror dos Mares', 'legendary', 1000, false, 175),
+        ('champion', 'title', 'title-estreante', 'Estreante', 'mythic', NULL, false, 181),
+        ('champion', 'title', 'title-campeao', 'Campeão', 'mythic', NULL, false, 182),
+        ('champion', 'frame', 'frame-podio', 'Moldura do Pódio', 'mythic', NULL, false, 183),
+        ('champion', 'border', 'border-veterana', 'Borda Veterana', 'mythic', NULL, false, 184),
+        ('champion', 'title', 'title-lenda-arena', 'Lenda da Arena', 'mythic', NULL, false, 185),
+        ('champion', 'title', 'title-imortal', 'Imortal', 'mythic', NULL, false, 186),
+        ('champion', 'border', 'border-imortal', 'Borda Imortal', 'mythic', NULL, false, 187),
+        ('champion', 'background', 'award-background', 'Campeão do Ano', 'mythic', NULL, true, 188),
+        ('champion', 'border', 'award-border', 'Campeão do Ano', 'mythic', NULL, true, 189),
+        ('champion', 'frame', 'award-frame', 'Coroa do Campeão', 'mythic', NULL, true, 190),
+        ('champion', 'title', 'award-title', 'Campeão do Ano', 'mythic', NULL, true, 191),
+        ('cosmic', 'frame', 'cosmic-frame-mythic', 'Moldura Cósmica Mítica', 'mythic', NULL, false, 86),
+        ('draconic', 'border', 'draconic-border-mythic', 'Borda Dracônica Mítica', 'mythic', NULL, false, 76)
+      ) AS v (style_slug, kind, slug, name, rarity, price, is_hidden, sort_order)
+      JOIN customization_style s ON s.slug = v.style_slug;
+    </sql>
+
+    <rollback>
+      DELETE FROM customization_item;
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
