@@ -32,7 +32,10 @@ class TestPaymentStateChangelog(TestCase):
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
-        self.assertEqual(files[-2:], ["033-payment-state.xml", "034-customization.xml"])
+        self.assertEqual(
+            files[: files.index("034-customization.xml") + 1][-2:],
+            ["033-payment-state.xml", "034-customization.xml"],
+        )
         self.assertEqual(files.count("033-payment-state.xml"), 1)
 
     def test_it_is_the_one_changeset_056_after_055(self):

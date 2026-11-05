@@ -164,6 +164,14 @@ _RANKING_TOTALS_UNTIL = f"""
 
 _RANKING_TOTALS = _RANKING_TOTALS_UNTIL.format(cutoff="")
 
+# The same totals cut to one year: the tournaments whose `starts_at` falls in it. The
+# column is wall clock time of America/Sao_Paulo (see datetime_utils), so the year is
+# read off it as it is and 23:59 of 31/12 is still that year, whatever the server zone.
+# Not a public filter: the yearly Champion award reads it (grant_annual_award).
+_RANKING_TOTALS_OF_YEAR = _RANKING_TOTALS_UNTIL.format(
+    cutoff="AND EXTRACT(YEAR FROM t.starts_at) = %(year)s"
+)
+
 # The public ranking. Only players who scored: someone on zero has not placed
 # in anything yet, and padding the table with them would bury the ranking.
 # With a filter on, "zero" means zero in that game or in that state, which is
@@ -184,6 +192,25 @@ LIST_RANKING = """
         totals.wins
     FROM (
 """ + _RANKING_TOTALS + """
+    ) totals
+    ORDER BY position
+    LIMIT %(limit)s
+"""
+
+# The overall ranking of one year, from the top: `year` and `limit` are the parameters
+# (`game` and `state` are sent as NULL, the overall slice), and the order is the one of
+# the listing above, ties included.
+LIST_RANKING_OF_YEAR = """
+    SELECT
+        ROW_NUMBER() OVER (
+            ORDER BY totals.score DESC, totals.wins DESC, totals.player_id ASC
+        ) AS position,
+        totals.player_id,
+        totals.name,
+        totals.score,
+        totals.wins
+    FROM (
+""" + _RANKING_TOTALS_OF_YEAR + """
     ) totals
     ORDER BY position
     LIMIT %(limit)s

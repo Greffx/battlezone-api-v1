@@ -26,7 +26,7 @@ class TestWaitlistRulesChangelog(TestCase):
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(
-            files[-3:],
+            files[: files.index("034-customization.xml") + 1][-3:],
             ["032-waitlist-rules.xml", "033-payment-state.xml", "034-customization.xml"],
         )
         self.assertEqual(files.count("032-waitlist-rules.xml"), 1)

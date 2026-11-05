@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The rule that gives an item for playing: a metric counted over the finished
+       tournaments a player really played, and the target that unlocks the item. An item
+       without a row here is not an achievement (the shop items and the yearly award).
+       `game` is read only by game_wins. Like customization_style.game it is not checked
+       against the enum: a game enters the enum before it needs a migration. -->
+  <changeSet id="063-create-achievement-rule" author="matheus">
+    <createTable tableName="achievement_rule">
+      <column name="item_id" type="BIGINT">
+        <constraints
+          primaryKey="true"
+          nullable="false"
+          foreignKeyName="fk_achievement_rule_item"
+          references="customization_item(id)"/>
+      </column>
+      <column name="metric" type="VARCHAR(30)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="target" type="INTEGER">
+        <constraints nullable="false"/>
+      </column>
+      <column name="game" type="VARCHAR(30)"/>
+    </createTable>
+
+    <sql>
+      ALTER TABLE achievement_rule ADD CONSTRAINT ck_achievement_rule_metric
+        CHECK (metric IN (
+          'tournaments_played', 'tournaments_won', 'podiums',
+          'distinct_games_won', 'regional_won', 'game_wins'
+        ));
+      ALTER TABLE achievement_rule ADD CONSTRAINT ck_achievement_rule_target
+        CHECK (target &gt; 0);
+    </sql>
+
+    <rollback>
+      <dropTable tableName="achievement_rule"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="064-seed-achievement-rule" author="matheus">
+    <sql>
+      INSERT INTO achievement_rule (item_id, metric, target, game)
+      SELECT i.id, v.metric, v.target, v.game
+      FROM (VALUES
+        ('title-estreante', 'tournaments_played', 1, NULL),
+        ('title-campeao', 'tournaments_won', 1, NULL),
+        ('frame-podio', 'podiums', 10, NULL),
+        ('border-veterana', 'tournaments_played', 50, NULL),
+        ('title-lenda-arena', 'tournaments_won', 10, NULL),
+        ('cosmic-frame-mythic', 'distinct_games_won', 3, NULL),
+        ('draconic-border-mythic', 'regional_won', 1, NULL),
+        ('title-imortal', 'tournaments_won', 100, NULL),
+        ('border-imortal', 'tournaments_won', 100, NULL),
+        ('trilha-emblem', 'game_wins', 5, 'pokemon'),
+        ('rede-emblem', 'game_wins', 5, 'digimon'),
+        ('farao-emblem', 'game_wins', 5, 'yugioh'),
+        ('arcano-emblem', 'game_wins', 5, 'magic'),
+        ('corsarios-emblem', 'game_wins', 5, 'one_piece')
+      ) AS v (slug, metric, target, game)
+      JOIN customization_item i ON i.slug = v.slug;
+    </sql>
+
+    <rollback>
+      DELETE FROM achievement_rule;
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
