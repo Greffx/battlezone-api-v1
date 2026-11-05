@@ -38,6 +38,8 @@ class DeckRules(BaseModel):
     sections: tuple[DecklistSection, ...]
     main_minimum: int
     maximums: dict[DecklistSection, int] = {}
+    # True when the Main takes exactly `main_minimum` cards, no more (Digimon).
+    main_exact: bool = False
 
     def allows(self, section: DecklistSection) -> bool:
         """Whether a deck of this game has the section.
@@ -86,6 +88,13 @@ DECK_RULES: dict[CardGame, DeckRules] = {
     # shortcut: sending a list counts the Leader inside the Main (minimum 50), so a
     # Leader + 49 passes the send; split the Leader off the Main when the send learns it.
     CardGame.ONE_PIECE: DeckRules(sections=(MAIN,), main_minimum=50, maximums={MAIN: 50}),
+    # The Digi-Egg Deck is the EXTRA section: 0 to 5 cards, and only Digi-Eggs.
+    CardGame.DIGIMON: DeckRules(
+        sections=(MAIN, EXTRA),
+        main_minimum=50,
+        maximums={MAIN: 50, EXTRA: 5},
+        main_exact=True,
+    ),
 }
 
 # The formats of cards of each game, the default one first.
@@ -102,6 +111,7 @@ CARD_FORMATS: dict[CardGame, tuple[CardFormat, ...]] = {
     CardGame.LORCANA: (CardFormat.LORCANA_CORE,),
     CardGame.ONE_PIECE: (CardFormat.ONE_PIECE_STANDARD,),
     CardGame.RIFTBOUND: (CardFormat.RIFTBOUND_STANDARD,),
+    CardGame.DIGIMON: (CardFormat.DIGIMON_STANDARD,),
 }
 
 

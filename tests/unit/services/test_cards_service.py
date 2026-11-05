@@ -603,6 +603,7 @@ class TestCardsServiceInPortuguese(TestCase):
                 CardGame.LORCANA: ("en",),
                 CardGame.ONE_PIECE: ("en",),
                 CardGame.RIFTBOUND: ("en",),
+                CardGame.DIGIMON: ("en",),
             },
         )
 

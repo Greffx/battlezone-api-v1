@@ -478,6 +478,8 @@ class TestCardsImportLimits(TestCase):
             (CardGame.ONE_PIECE, "main", 50),
             (CardGame.MAGIC, "side", 15),
             (CardGame.RIFTBOUND, "side", 8),
+            (CardGame.DIGIMON, "main", 50),
+            (CardGame.DIGIMON, "extra", 5),
         ):
             with self.subTest(game=game.value, section=section):
                 at_limit = f"{section}\n{limit} Kuriboh"

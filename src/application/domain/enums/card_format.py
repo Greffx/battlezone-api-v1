@@ -23,3 +23,4 @@ class CardFormat(StrEnum):
     LORCANA_CORE = "lorcana_core"
     ONE_PIECE_STANDARD = "one_piece_standard"
     RIFTBOUND_STANDARD = "riftbound_standard"
+    DIGIMON_STANDARD = "digimon_standard"

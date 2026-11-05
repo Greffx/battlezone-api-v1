@@ -53,12 +53,14 @@ class TestDecklistFormatService(TestCase):
         self.tcgdex = MagicMock()
         self.scryfall = MagicMock()
         self.ygoprodeck = MagicMock()
+        self.digimon = MagicMock()
         self.cards_repo = MagicMock()
         self.cards_repo.get_many.return_value = {}
         self.sut = DecklistFormatService(
             tcgdex=self.tcgdex,
             scryfall=self.scryfall,
             ygoprodeck=self.ygoprodeck,
+            digimon=self.digimon,
             cards_repo=self.cards_repo,
         )
         self.tcgdex.get_legal_names.return_value = set()
@@ -258,6 +260,47 @@ class TestDecklistFormatService(TestCase):
 
         for client in (self.tcgdex, self.scryfall, self.ygoprodeck):
             self.assertEqual(client.method_calls, [])
+
+    @staticmethod
+    def _digimon_card(api_id: str, name: str, card_type: str) -> Card:
+        """What digimoncard.io answers of a card."""
+        return Card(
+            game=CardGame.DIGIMON,
+            api_id=api_id,
+            name=name,
+            image_url="",
+            type=card_type,
+            set_name="BT-01",
+        )
+
+    def test_digimon_a_digi_egg_in_the_main_and_five_copies_are_refused(self):
+        """The API says which card is a Digi-Egg; both refusals come in one 409"""
+        self.digimon.get_cards.return_value = [
+            self._digimon_card("BT1-001", "Yokomon", "Digi-Egg"),
+            self._digimon_card("BT1-010", "Agumon", "Digimon"),
+        ]
+
+        refusal = self._refusal(
+            self._tournament(CardGame.DIGIMON, CardFormat.DIGIMON_STANDARD),
+            [_card("BT1-001", "Yokomon", 4), _card("BT1-010", "Agumon", 5)],
+        )
+
+        self.assertEqual(
+            [(c["apiId"], c["reason"]) for c in refusal.details["cards"]],
+            [("BT1-001", "digi_egg_in_main"), ("BT1-010", "over_copy_limit")],
+        )
+        self.digimon.get_cards.assert_called_once_with(["BT1-001", "BT1-010"])
+
+    def test_digimon_a_legal_deck_passes_with_the_api_name(self):
+        """No refusal, and a card the cache lacks takes the name of the API"""
+        self.digimon.get_cards.return_value = [self._digimon_card("BT1-010", "Agumon", "Digimon")]
+
+        known = self.sut.verify(
+            self._tournament(CardGame.DIGIMON, CardFormat.DIGIMON_STANDARD),
+            [_card("BT1-010", "typed by the client", 4)],
+        )
+
+        self.assertEqual([card.name for card in known], ["Agumon"])
 
     def test_the_api_down_is_a_502_card_api_unavailable(self):
         """A failure of any of the three, of any shape, is the same answer"""
