@@ -32,6 +32,7 @@ class CustomizationItem(BaseModel):
     id: Optional[int] = None
     style_id: int
     style_slug: str
+    style_name: str = ""
     game: Optional[str] = None
     is_launch: bool = False
     kind: CustomizationKind

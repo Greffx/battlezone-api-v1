@@ -41,6 +41,12 @@ GET_PLAYER_BY_ID = """
     WHERE id = %(id)s
 """
 
+UPDATE_PLAYER_NAME = """
+    UPDATE player
+    SET name = %(name)s
+    WHERE id = %(id)s
+"""
+
 CREATE_PLAYER = """
     INSERT INTO player (
         user_id,
