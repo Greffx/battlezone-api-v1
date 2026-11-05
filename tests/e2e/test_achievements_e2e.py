@@ -240,13 +240,15 @@ class TestMetricsE2E(_FixtureCase):
         self.assertEqual(current["title-campeao"], 3)
         self.assertEqual(current["frame-podio"], 4)
         self.assertEqual(current["cosmic-frame-mythic"], 2)
-        self.assertEqual(current["draconic-border-mythic"], 1)
+        # The Dracônica border is sold now: a regional win is no rule of any item.
+        self.assertNotIn("draconic-border-mythic", current)
         self.assertEqual(current["arcano-emblem"], 2)
         self.assertEqual(current["trilha-emblem"], 1)
         self.assertEqual(current["farao-emblem"], 0)
 
     def test_grant_gives_what_was_reached_and_a_second_run_gives_nothing(self):
-        """Estreante, Campeão and the regional border; not the podium frame (4 of 10)"""
+        """Estreante and Campeão; not the podium frame (4 of 10), and not the Dracônica border,
+        which a regional win no longer gives"""
         player = self.fx.player()
         self.fx.won(player, 2, game="magic")
         self.fx.won(player, 1, game="pokemon", category="regional")
@@ -256,7 +258,7 @@ class TestMetricsE2E(_FixtureCase):
 
         self.assertEqual(
             {item.slug for item in first},
-            {"title-estreante", "title-campeao", "draconic-border-mythic"},
+            {"title-estreante", "title-campeao"},
         )
         self.assertEqual(self.fx.owned_slugs(player), {item.slug for item in first})
         self.assertEqual(self.repo.grant([player]), [])
@@ -279,6 +281,44 @@ class TestMetricsE2E(_FixtureCase):
 
         self.assertEqual(emblems & granted, {"arcano-emblem"})
         self.assertEqual(emblems & self.fx.owned_slugs(player), {"arcano-emblem"})
+
+    def test_the_regional_metric_still_counts_for_a_rule_that_uses_it(self):
+        """No seed rule uses regional_won, but the metric works: with a rule on an item, a win of
+        a cup is not enough and a win of a regional gives it"""
+        player = self.fx.player()
+        self._temporary_rule("draconic-border-mythic", "regional_won", 1)
+        self.fx.won(player, 1, game="magic")
+
+        self.assertNotIn("draconic-border-mythic", {i.slug for i in self.repo.grant([player])})
+
+        self.fx.won(player, 1, game="pokemon", category="regional")
+
+        self.assertIn("draconic-border-mythic", {i.slug for i in self.repo.grant([player])})
+
+    def _temporary_rule(self, slug: str, metric: str, target: int) -> None:
+        """A rule on an item for the length of the test; it is deleted afterwards."""
+        self._run_sql(
+            "INSERT INTO achievement_rule (item_id, metric, target) "
+            "SELECT id, %(metric)s, %(target)s FROM customization_item WHERE slug = %(slug)s",
+            {"slug": slug, "metric": metric, "target": target},
+        )
+        self.addCleanup(
+            self._run_sql,
+            "DELETE FROM achievement_rule WHERE item_id = "
+            "(SELECT id FROM customization_item WHERE slug = %(slug)s)",
+            {"slug": slug},
+        )
+
+    @staticmethod
+    def _run_sql(sql: str, params: dict) -> None:
+        """One statement on its own connection, committed."""
+        connection = DbUtils.connect()
+        try:
+            with connection.cursor() as cur:
+                cur.execute(sql, params)
+                connection.commit()
+        finally:
+            connection.close()
 
     def test_digimon_wins_unlock_the_core_of_data(self):
         """Digimon is a game like the others: 5 wins, the Núcleo de Dados"""
@@ -304,7 +344,7 @@ class TestMetricsE2E(_FixtureCase):
         """None asks for nobody: every active rule, all at zero"""
         progress = self.repo.list_progress(None)
 
-        self.assertEqual(len(progress), 14)
+        self.assertEqual(len(progress), 13)
         self.assertEqual({p.current for p in progress}, {0})
         self.assertFalse(any(p.unlocked for p in progress))
 
@@ -819,7 +859,7 @@ class TestRulesOfTheCountE2E(_FixtureCase):
         self.assertNotIn("title-estreante", granted)
         self.assertIn("title-campeao", granted)
         self.assertNotIn("title-estreante", listed)
-        self.assertEqual(len(listed), 13)
+        self.assertEqual(len(listed), 12)
         self.assertNotIn("title-estreante", self.fx.owned_slugs(player))
 
     def _set_active(self, slug: str, active: bool) -> None:
@@ -876,7 +916,6 @@ class TestRulesOfTheCountE2E(_FixtureCase):
         self.assertEqual(
             [p.slug for p in self.repo.list_progress(None)],
             [
-                "draconic-border-mythic",
                 "cosmic-frame-mythic",
                 "trilha-emblem",
                 "rede-emblem",

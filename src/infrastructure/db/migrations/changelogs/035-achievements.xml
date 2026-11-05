@@ -43,6 +43,8 @@
     </rollback>
   </changeSet>
 
+  <!-- No rule uses regional_won today (the Dracônica border is sold); the metric and its
+       CHECK stay so that a future item can be won by a regional. -->
   <changeSet id="064-seed-achievement-rule" author="matheus">
     <sql>
       INSERT INTO achievement_rule (item_id, metric, target, game)
@@ -54,7 +56,6 @@
         ('border-veterana', 'tournaments_played', 50, NULL),
         ('title-lenda-arena', 'tournaments_won', 10, NULL),
         ('cosmic-frame-mythic', 'distinct_games_won', 3, NULL),
-        ('draconic-border-mythic', 'regional_won', 1, NULL),
         ('title-imortal', 'tournaments_won', 100, NULL),
         ('border-imortal', 'tournaments_won', 100, NULL),
         ('trilha-emblem', 'game_wins', 5, 'pokemon'),

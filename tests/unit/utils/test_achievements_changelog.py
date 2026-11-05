@@ -20,7 +20,6 @@ RULES = {
     "border-veterana": ("tournaments_played", 50, None),
     "title-lenda-arena": ("tournaments_won", 10, None),
     "cosmic-frame-mythic": ("distinct_games_won", 3, None),
-    "draconic-border-mythic": ("regional_won", 1, None),
     "title-imortal": ("tournaments_won", 100, None),
     "border-imortal": ("tournaments_won", 100, None),
     "trilha-emblem": ("game_wins", 5, "pokemon"),
@@ -79,9 +78,12 @@ class TestAchievementsChangelog(TestCase):
         self.assertIn("target &gt; 0", self.xml)
 
     def test_the_seed_is_the_table_of_the_contract(self):
-        """Fourteen rules, each with its metric, target and game"""
+        """Thirteen rules, each with its metric, target and game; the Dracônica border is sold,
+        so no rule is left for regional_won, which stays in the CHECK"""
         rows = re.findall(r"\('([\w-]+)', '(\w+)', (\d+), (NULL|'\w+')\)", self.xml)
 
+        self.assertEqual(len(rows), 13)
+        self.assertNotIn("draconic-border-mythic", {slug for slug, *_ in rows})
         self.assertEqual(
             {
                 slug: (metric, int(target), None if game == "NULL" else game.strip("'"))
