@@ -74,7 +74,11 @@ _OWNED_SELECT = f"""
       AND i.is_active
 """
 
-LIST_OWNED_ITEMS = _OWNED_SELECT + "    ORDER BY s.sort_order, i.sort_order, pi.variant, pi.id\n"
+# The latest year first: of the Champion award a player may own one per year, and the first
+# possession of an item is the one a screen equips.
+LIST_OWNED_ITEMS = (
+    _OWNED_SELECT + "    ORDER BY s.sort_order, i.sort_order, pi.variant DESC, pi.id DESC\n"
+)
 
 # A possession the player does own and that is still on sale or equippable. Used to check
 # what a save equips: another player's id, or an inactive item, is simply not here.

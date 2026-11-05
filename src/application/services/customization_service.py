@@ -20,7 +20,7 @@ from application.domain.models.customization_catalog import (
     PurchaseResult,
     item_state,
 )
-from application.domain.models.customization_item import CustomizationStyle
+from application.domain.models.customization_item import CustomizationItem, CustomizationStyle
 from application.domain.models.player import Player
 from application.domain.models.player_customization import (
     MAX_EMBLEMS,
@@ -139,6 +139,10 @@ class CustomizationService:
             item_id (int): item id
         Returns:
             PurchaseResult: balance left, the new possession and whether it was equipped
+        Who has no player row has a balance of 0 and nothing to spend, so the purchase is
+        refused without creating the player: that row would close the onboarding of an
+        account that is still to become an organizer.
+
         Raises:
             ForbiddenException: the account is an organizer, or the item is not for sale
                 (reason `not_for_sale`)
@@ -146,19 +150,15 @@ class CustomizationService:
             ConflictException: the player has the item already (reason `already_owned`) or
                 lacks coins (reason `insufficient_coins`, `details.missing`)
         """
-        player = self._player_for_write(user)
+        player = self._player(user, create=False)
+
+        if player is None:
+            item = self._for_sale(self._repo.get_item(item_id))
+            raise self._insufficient(item.price)
 
         try:
             coins = self._repo.lock_player(player.id)
-            item = self._repo.get_item(item_id)
-
-            if item is None or not item.is_active or item.is_hidden:
-                raise NotFoundException("Item not found.")
-
-            if item.price is None:
-                raise ForbiddenException(
-                    "This item is not for sale.", reason=NOT_FOR_SALE_REASON
-                )
+            item = self._for_sale(self._repo.get_item(item_id))
 
             if self._repo.has_item(player.id, item.id):
                 raise ConflictException("You already own this item.", reason=ALREADY_OWNED_REASON)
@@ -239,7 +239,7 @@ class CustomizationService:
             NotFoundException: a possession that is not his, or a decklist that is not his
             UnprocessableException: wrong kind, too many or repeated emblems, bad showcases
         """
-        player = self._player_for_write(user)
+        player = self._player(user, create=True)
         sent = changes.model_fields_set
 
         try:
@@ -460,13 +460,14 @@ class CustomizationService:
 
         return self._players_repo.get_by_user_id(user_id=user.id)
 
-    def _player_for_write(self, user: User) -> Player:
-        """The player of the user, created when the user has none.
+    def _player(self, user: User, *, create: bool) -> Optional[Player]:
+        """The player of the user, for the routes that write.
 
         Args:
             user (User): logged-in user
+            create (bool): whether to create the player when there is none
         Returns:
-            Player: the player
+            Optional[Player]: the player, None when there is none and `create` is False
         Raises:
             ForbiddenException: the account is an organizer
         """
@@ -475,4 +476,27 @@ class CustomizationService:
         if self._organizers_service.get_profile(user=user):
             raise ForbiddenException("An organizer account has no player profile.")
 
-        return self._players_repo.get_or_create_by_user(user=user)
+        if create:
+            return self._players_repo.get_or_create_by_user(user=user)
+
+        return self._players_repo.get_by_user_id(user_id=user.id)
+
+    @staticmethod
+    def _for_sale(item: Optional[CustomizationItem]) -> CustomizationItem:
+        """The item, when a player can see it and it has a price.
+
+        Args:
+            item (Optional[CustomizationItem]): the item as the repository answered
+        Returns:
+            CustomizationItem: the same item
+        Raises:
+            NotFoundException: no such item, or it is inactive or hidden
+            ForbiddenException: the item has no price (reason `not_for_sale`)
+        """
+        if item is None or not item.is_active or item.is_hidden:
+            raise NotFoundException("Item not found.")
+
+        if item.price is None:
+            raise ForbiddenException("This item is not for sale.", reason=NOT_FOR_SALE_REASON)
+
+        return item
