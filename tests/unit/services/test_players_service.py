@@ -9,10 +9,21 @@ from datetime import datetime
 
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.customization_kind import CustomizationKind
+from application.domain.enums.decklist_section import DecklistSection
+from application.domain.enums.item_rarity import ItemRarity
+from application.domain.enums.item_source import ItemSource
+from application.domain.enums.profile_motion import ProfileMotion
+from application.domain.enums.showcase_key import ShowcaseKey
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.models.customization_item import CustomizationItem
+from application.domain.models.decklist import DecklistCard
 from application.domain.models.player import Player
+from application.domain.models.player_customization import PlayerCustomization, Showcase
+from application.domain.models.player_item import PlayerItem
+from application.domain.models.saved_decklist import SavedDecklist
 from application.domain.models.player_registration import (
     PlayedResult,
     PlayerRegistration,
@@ -62,10 +73,15 @@ class _PlayersServiceTestCase(TestCase):
         self.repo = MagicMock()
         self.registrations_repo = MagicMock()
         self.achievements_repo = MagicMock()
+        self.customization_repo = MagicMock()
+        self.customization_repo.get_customization.return_value = None
+        self.decklists_repo = MagicMock()
         self.sut = PlayersService(
             repo=self.repo,
             registrations_repo=self.registrations_repo,
             achievements_repo=self.achievements_repo,
+            customization_repo=self.customization_repo,
+            decklists_repo=self.decklists_repo,
         )
 
 
@@ -451,6 +467,171 @@ def _month(month: str, points: int, total: int, position: int) -> PlayerMonthEnt
 
 OVERALL_SERIES = [_month("2026-09", 200, 200, 3), _month("2026-10", 0, 200, 4)]
 MAGIC_SERIES = [_month("2026-09", 200, 200, 1), _month("2026-10", 0, 200, 2)]
+
+
+def _possession(possession_id: int, kind: CustomizationKind, variant: str = "") -> PlayerItem:
+    """A possession of an item of the champion style."""
+    return PlayerItem(
+        id=possession_id,
+        player_id=3,
+        item_id=possession_id * 10,
+        variant=variant,
+        source=ItemSource.AWARD,
+        item=CustomizationItem(
+            id=possession_id * 10,
+            style_id=1,
+            style_slug="champion",
+            kind=kind,
+            slug=f"award-{kind.value}",
+            name="Campeão do Ano",
+            rarity=ItemRarity.MYTHIC,
+        ),
+    )
+
+
+def _showcases(**visible: bool) -> list[Showcase]:
+    """The four sections in the default order, the named ones with their visibility."""
+    return [Showcase(key=key, visible=visible.get(key.value, True)) for key in ShowcaseKey]
+
+
+class TestPublicCustomization(_PlayersServiceTestCase):
+    """The page of a player as a visitor sees it: only what was equipped and left visible"""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.get_by_id.return_value = PLAYER
+        self.repo.list_positions.return_value = []
+        self.registrations_repo.list_played_by_player.return_value = []
+        self.registrations_repo.list_played_results_by_player.return_value = [
+            _result(starts_at=datetime(2026, 10, 3, 8, 43), placement=1, points=200),
+            _result(starts_at=datetime(2026, 10, 10, 8, 43), placement=5, points=10),
+        ]
+        self.achievements_repo.list_by_player.return_value = []
+
+    def _saved(self, **overrides) -> PlayerCustomization:
+        """The row of the player, with the champion award in the frame."""
+        data = {
+            "player_id": 3,
+            "frame_id": 12,
+            "title_id": 14,
+            "emblem_ids": [15],
+            "bio": "Duelista de domingo",
+            "avatar_ext": "webp",
+            "dim_percent": 50,
+            "motion": ProfileMotion.CALM,
+            "accent": 2,
+            "showcases": _showcases(),
+            "updated_at": datetime(2026, 11, 1, 10),
+        }
+        data.update(overrides)
+        self.customization_repo.get_customization.return_value = PlayerCustomization(**data)
+        self.customization_repo.find_owned.return_value = [
+            _possession(12, CustomizationKind.FRAME, "2026"),
+            _possession(14, CustomizationKind.TITLE),
+            _possession(15, CustomizationKind.EMBLEM),
+        ]
+
+    def test_who_never_personalized_has_none(self):
+        """Null, so the screen shows the default; nothing else is read"""
+        profile = self.sut.get_public_profile(player_id=3)
+
+        self.assertIsNone(profile.customization)
+        self.customization_repo.find_owned.assert_not_called()
+
+    def test_the_equipped_items_come_with_the_year_of_the_award(self):
+        """Slots and emblems resolved against the possessions, the variant kept"""
+        self._saved()
+
+        custom = self.sut.get_public_profile(player_id=3).customization
+
+        self.assertEqual(custom.equipped.frame.variant, "2026")
+        self.assertEqual(custom.equipped.title.item.kind, CustomizationKind.TITLE)
+        self.assertIsNone(custom.equipped.background)
+        self.assertEqual([e.id for e in custom.equipped.emblems], [15])
+        self.assertEqual(
+            (custom.bio, custom.has_avatar, custom.dim_percent, custom.motion, custom.accent),
+            ("Duelista de domingo", True, 50, ProfileMotion.CALM, 2),
+        )
+        self.assertEqual(custom.avatar_version, int(datetime(2026, 11, 1, 10).timestamp() * 1000))
+        self.customization_repo.find_owned.assert_called_once_with(3, [12, 14, 15])
+
+    def test_only_the_visible_sections_come_in_the_saved_order(self):
+        """A hidden section is gone, not marked"""
+        self._saved(
+            showcases=[
+                Showcase(key=ShowcaseKey.RESULTS),
+                Showcase(key=ShowcaseKey.STATS, visible=False),
+                Showcase(key=ShowcaseKey.EMBLEMS),
+                Showcase(key=ShowcaseKey.DECKLIST),
+            ]
+        )
+
+        custom = self.sut.get_public_profile(player_id=3).customization
+
+        self.assertEqual(
+            [entry.key for entry in custom.showcases],
+            [ShowcaseKey.RESULTS, ShowcaseKey.EMBLEMS, ShowcaseKey.DECKLIST],
+        )
+
+    def test_prestige_is_ten_per_tournament_25_per_podium_and_50_per_win(self):
+        """Two played, one podium, wins from the player row (4): 20 + 25 + 200 = 245"""
+        self._saved()
+
+        prestige = self.sut.get_public_profile(player_id=3).customization.prestige
+
+        self.assertEqual(
+            (prestige.xp, prestige.level, prestige.level_xp, prestige.next_level_xp),
+            (245, 3, 45, 100),
+        )
+
+    def test_the_favorite_decklist_is_four_cards_and_a_count_never_the_list(self):
+        """A visible decklist section shows the decklist of the player, cut"""
+        self._saved(favorite_decklist_id=77)
+        cards = [
+            DecklistCard(
+                api_id=f"c{n}", name=f"Card {n}", image_url="", section=DecklistSection.MAIN, qty=4
+            )
+            for n in range(1, 8)
+        ]
+        self.decklists_repo.get.return_value = SavedDecklist(
+            id=77, player_id=3, game=CardGame.MAGIC, name="Azorius", cards=cards
+        )
+
+        favorite = self.sut.get_public_profile(player_id=3).customization.favorite_decklist
+
+        self.decklists_repo.get.assert_called_once_with(77, 3)
+        self.assertEqual(
+            (favorite.id, favorite.name, favorite.game, favorite.card_count),
+            (77, "Azorius", CardGame.MAGIC, 28),
+        )
+        self.assertEqual([c.id for c in favorite.cards], ["c1", "c2", "c3", "c4"])
+
+    def test_a_hidden_decklist_section_hides_the_favorite_and_does_not_read_it(self):
+        """The player chose to hide it: null, and not even a read"""
+        self._saved(favorite_decklist_id=77, showcases=_showcases(decklist=False))
+
+        custom = self.sut.get_public_profile(player_id=3).customization
+
+        self.assertIsNone(custom.favorite_decklist)
+        self.decklists_repo.get.assert_not_called()
+
+    def test_a_favorite_that_is_gone_is_null(self):
+        """The decklist was deleted or is not the player's"""
+        self._saved(favorite_decklist_id=77)
+        self.decklists_repo.get.return_value = None
+
+        self.assertIsNone(self.sut.get_public_profile(player_id=3).customization.favorite_decklist)
+
+    def test_an_equipped_item_gone_inactive_reads_as_empty(self):
+        """find_owned only answers the active ones"""
+        self._saved()
+        self.customization_repo.find_owned.return_value = [_possession(14, CustomizationKind.TITLE)]
+
+        custom = self.sut.get_public_profile(player_id=3).customization
+
+        self.assertIsNone(custom.equipped.frame)
+        self.assertEqual(custom.equipped.emblems, [])
+        self.assertIsNotNone(custom.equipped.title)
 
 
 class TestMonthlyRanking(_PlayersServiceTestCase):

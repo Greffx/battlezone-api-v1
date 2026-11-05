@@ -150,6 +150,76 @@ class PlayerAchievementResponse(ApiModel):
     acquired_at: Optional[datetime] = None
 
 
+class PublicItemResponse(ApiModel):
+    """An item a player has equipped, as a visitor reads it: no possession id, no price."""
+
+    slug: str
+    style_slug: str
+    kind: str
+    name: str
+    rarity: str
+    # The year of the yearly Champion award; empty in every other item.
+    variant: str
+
+
+class PublicEquippedResponse(ApiModel):
+    """What is equipped on a public profile: one item per slot and up to three emblems."""
+
+    background: Optional[PublicItemResponse] = None
+    border: Optional[PublicItemResponse] = None
+    frame: Optional[PublicItemResponse] = None
+    title: Optional[PublicItemResponse] = None
+    emblems: list[PublicItemResponse] = []
+
+
+class PublicShowcaseResponse(ApiModel):
+    """A section of the profile that is shown; the hidden ones are not in the list."""
+
+    key: str
+    visible: bool
+
+
+class FavoriteCardResponse(ApiModel):
+    """A card of the favorite decklist: its id on the API of the game, to find the picture."""
+
+    id: str
+    name: str
+
+
+class FavoriteDecklistResponse(ApiModel):
+    """The decklist a player shows: a handful of cards, never the whole list."""
+
+    id: int
+    name: str
+    game: str
+    card_count: int
+    cards: list[FavoriteCardResponse]
+
+
+class PrestigeResponse(ApiModel):
+    """The level of a player: the XP inside the level over the XP the level takes."""
+
+    level: int
+    xp: int
+    level_xp: int
+    next_level_xp: int
+
+
+class PublicCustomizationResponse(ApiModel):
+    """How a player dressed the public page. No balance and no unequipped possession."""
+
+    bio: Optional[str] = None
+    has_avatar: bool
+    avatar_version: int
+    equipped: PublicEquippedResponse
+    dim_percent: int
+    motion: str
+    accent: int
+    showcases: list[PublicShowcaseResponse]
+    favorite_decklist: Optional[FavoriteDecklistResponse] = None
+    prestige: PrestigeResponse
+
+
 class PlayerProfileResponse(ApiModel):
     """The public profile of a player, with the tournaments they played.
 
@@ -186,6 +256,8 @@ class PlayerProfileResponse(ApiModel):
     monthly_ranking: PlayerMonthlyRankingResponse = PlayerMonthlyRankingResponse()
     achievements: list[PlayerAchievementResponse] = []
     history: list[PlayerHistoryEntryResponse] = []
+    # Null for who never personalized the page: the screen shows the default.
+    customization: Optional[PublicCustomizationResponse] = None
 
 
 class PlayerSearchResultResponse(ApiModel):

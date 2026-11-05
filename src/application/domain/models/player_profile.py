@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from application.domain.enums.card_game import CardGame
 from application.domain.models.achievement import Achievement
 from application.domain.models.player_registration import PlayerRegistration
+from application.domain.models.public_customization import PublicCustomization
 
 
 class PlayerGamePosition(BaseModel):
@@ -126,6 +127,9 @@ class PlayerProfile(BaseModel):
     # capped by the service. Empty for an account that exists but never
     # played, which is a valid profile and not a missing one.
     history: list[PlayerRegistration] = []
+    # How the player dressed the page, None for who never personalized it (the screen
+    # then shows the default).
+    customization: Optional[PublicCustomization] = None
 
 
 class PlayerSearchResult(BaseModel):
