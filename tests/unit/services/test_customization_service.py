@@ -210,6 +210,38 @@ class TestPurchase(CustomizationServiceCase):
         self.repo.commit.assert_not_called()
         self.repo.release.assert_called_once()
 
+    def test_who_has_no_player_is_refused_for_lack_of_coins_and_no_player_is_created(self):
+        """The balance of who never played is 0: the price is what is missing"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        with self.assertRaises(ConflictException) as caught:
+            self.sut.purchase(USER, 3)
+
+        self.assertEqual(caught.exception.reason, "insufficient_coins")
+        self.assertEqual(caught.exception.details, {"missing": 500})
+        self.players_repo.get_or_create_by_user.assert_not_called()
+        self.repo.lock_player.assert_not_called()
+        self.repo.create_player_item.assert_not_called()
+        self.repo.debit.assert_not_called()
+        self.repo.commit.assert_not_called()
+
+    def test_who_has_no_player_still_gets_the_404_and_the_403_of_the_item(self):
+        self.players_repo.get_by_user_id.return_value = None
+
+        for item, error in (
+            (None, NotFoundException),
+            (_item(is_hidden=True), NotFoundException),
+            (_item(is_active=False), NotFoundException),
+            (_item(price=None), ForbiddenException),
+        ):
+            with self.subTest(item=item):
+                self.repo.get_item.return_value = item
+
+                with self.assertRaises(error):
+                    self.sut.purchase(USER, 3)
+
+        self.players_repo.get_or_create_by_user.assert_not_called()
+
     def test_an_organizer_cannot_buy(self):
         self.organizers_service.get_profile.return_value = ORGANIZER
 
@@ -491,6 +523,36 @@ class TestUpdate(CustomizationServiceCase):
 
         self.players_repo.update_name.assert_called_once_with(40, "Novo Nome")
         self.assertIsNone(saved.bio)
+
+    def test_a_save_of_the_bio_alone_keeps_the_emblems_and_the_slots(self):
+        self.repo.get_customization.return_value = PlayerCustomization(
+            player_id=40, emblem_ids=[5, 6], border_id=10, title_id=4, motion="calm"
+        )
+
+        saved = self._save(bio="new")
+
+        self.assertEqual(saved.emblem_ids, [5, 6])
+        self.assertEqual((saved.border_id, saved.title_id, saved.motion), (10, 4, "calm"))
+        self.assertEqual(saved.bio, "new")
+
+    def test_zero_is_written_to_the_dim_percent_and_to_the_accent(self):
+        """A falsy value is a value: 0 is a valid dim and the first accent"""
+        self.repo.get_customization.return_value = PlayerCustomization(
+            player_id=40, dim_percent=60, accent=2
+        )
+
+        saved = self._save(dim_percent=0, accent=0)
+
+        self.assertEqual((saved.dim_percent, saved.accent), (0, 0))
+
+    def test_the_row_of_the_player_is_locked_before_anything_is_read_or_written(self):
+        self.repo.find_owned.return_value = []
+
+        self._save(accent=1)
+
+        names = [call[0] for call in self.repo.method_calls]
+        self.assertEqual(names[0], "lock_player")
+        self.assertLess(names.index("lock_player"), names.index("save_customization"))
 
     def test_an_organizer_cannot_save(self):
         self.organizers_service.get_profile.return_value = ORGANIZER

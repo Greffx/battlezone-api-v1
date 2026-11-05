@@ -242,6 +242,60 @@ class TestCustomizationRoutes(ApiTestCase):
         mock_service_cls.assert_not_called()
 
     @patch(PROFILE)
+    def test_patch_refuses_null_where_there_is_nothing_to_clear(self, mock_service_cls):
+        """Before: a 500 in four of them and a NULL name in the fifth"""
+        for field in ("name", "dimPercent", "accent", "motion", "showcases"):
+            with self.subTest(field):
+                self.assertEqual(self.client.patch(self.URL, json={field: None}).status_code, 422)
+
+        mock_service_cls.assert_not_called()
+
+    @patch(PROFILE)
+    def test_patch_still_accepts_null_in_the_slots_emblems_bio_and_favorite(
+        self, mock_service_cls
+    ):
+        service = service_mock(mock_service_cls, update_my_customization=self._view())
+        body = {
+            "background": None,
+            "border": None,
+            "frame": None,
+            "title": None,
+            "emblems": None,
+            "bio": None,
+            "favoriteDecklistId": None,
+        }
+
+        response = self.client.patch(self.URL, json=body)
+
+        self.assertEqual(response.status_code, 200)
+        changes = service.update_my_customization.call_args.args[1]
+        self.assertEqual(len(changes.model_fields_set), 7)
+
+    @patch(PROFILE)
+    def test_patch_refuses_a_name_or_a_bio_with_invisible_characters(self, mock_service_cls):
+        zero_width = chr(0x200B)
+        for body in (
+            {"name": zero_width * 2},
+            {"name": "ab" + chr(0x202E)},
+            {"name": chr(0x85) + "ab"},
+            {"name": "a" + zero_width + "b"},
+            {"bio": "oi" + chr(0x202E)},
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.patch(self.URL, json=body).status_code, 422)
+
+        mock_service_cls.assert_not_called()
+
+    @patch(PROFILE)
+    def test_patch_accepts_an_accented_name_and_a_compound_emoji(self, mock_service_cls):
+        service_mock(mock_service_cls, update_my_customization=self._view())
+        family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
+
+        for name in ("João", "Ana Lú", family):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.patch(self.URL, json={"name": name}).status_code, 200)
+
+    @patch(PROFILE)
     def test_patch_accepts_the_limits(self, mock_service_cls):
         service_mock(mock_service_cls, update_my_customization=self._view())
         good = [

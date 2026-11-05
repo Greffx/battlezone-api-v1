@@ -114,9 +114,10 @@ class CustomizationE2ETestCase(unittest.TestCase):
             [player] = _execute(
                 "INSERT INTO player (user_id, name, email, coins) "
                 "VALUES (%(id)s, %(name)s, %(email)s, %(coins)s) RETURNING id",
-                {"id": user["id"], "name": f"BP67E {n}", "email": email, "coins": coins},
+                {"id": user["id"], "name": f"Jogador {n}", "email": email, "coins": coins},
             )
             account["player_id"] = player["id"]
+            account["player_name"] = f"Jogador {n}"
 
         return account
 
@@ -307,6 +308,24 @@ class TestCatalogE2E(CustomizationE2ETestCase):
         self.assertTrue(all(item["game"] is None for item in regular["items"]))
         self.assertFalse({"trilha", "rede"} & {style["slug"] for style in regular["styles"]})
 
+    def test_the_items_come_style_by_style_in_the_order_of_the_seed(self):
+        account = self._user(coins=0)
+
+        items = self._catalog(account)["items"]
+
+        expected = [
+            row["slug"]
+            for row in _execute(
+                "SELECT i.slug FROM customization_item i JOIN customization_style s "
+                "ON s.id = i.style_id WHERE i.is_active AND NOT i.is_hidden "
+                "ORDER BY s.sort_order, i.sort_order, i.id"
+            )
+        ]
+        self.assertEqual([item["slug"] for item in items], expected)
+        self.assertEqual(items[0]["slug"], "steel-background")
+        self.assertEqual(items[1]["slug"], "steel-emblem")
+        self.assertEqual(items[2]["slug"], "steel-border")
+
     def test_a_filter_value_that_does_not_exist_is_422(self):
         account = self._user(coins=0)
 
@@ -392,17 +411,49 @@ class TestPurchaseE2E(CustomizationE2ETestCase):
         self.assertEqual(mine["equipped"]["background"]["playerItemId"], body["playerItemId"])
         self.assertEqual(mine["equipped"]["background"]["slug"], "steel-background")
 
-    def test_creates_the_player_of_a_user_who_has_none(self):
+    def test_who_has_no_player_is_refused_for_lack_of_coins_and_no_player_is_created(self):
+        """Creating it would close the onboarding of an account that may become an organizer"""
         account = self._user()
 
         response = self._buy(account, "steel-title")
 
+        result = response.json()["resultData"]
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["resultData"]["details"], {"missing": 40})
         self.assertEqual(
-            len(self._players_of(account)),
-            1,
+            (result["reason"], result["details"]), ("insufficient_coins", {"missing": 40})
         )
+        self.assertEqual(self._players_of(account), [])
+
+    def test_who_has_no_player_still_gets_404_and_403_for_the_item(self):
+        account = self._user()
+
+        mythic = self._buy(account, "title-estreante")
+        hidden = self._buy(account, "award-frame")
+        missing = self.client.post(
+            "/customization/items/999999999/purchase", headers=account["headers"]
+        )
+
+        self.assertEqual(
+            (mythic.status_code, hidden.status_code, missing.status_code), (403, 404, 404)
+        )
+        self.assertEqual(self._players_of(account), [])
+
+    def test_the_possessions_come_with_the_latest_year_first(self):
+        """Of the Champion award there is one possession per year; the screens equip the first"""
+        account = self._user(coins=0)
+        crown = _item_id("award-frame")
+        for year in ("2025", "2026"):
+            _execute(
+                "INSERT INTO player_item (player_id, item_id, variant, source) "
+                "VALUES (%(p)s, %(i)s, %(v)s, 'award')",
+                {"p": account["player_id"], "i": crown, "v": year},
+            )
+
+        catalog = next(i for i in self._catalog(account)["items"] if i["slug"] == "award-frame")
+        mine = self.client.get("/players/me/customization", headers=account["headers"]).json()
+
+        self.assertEqual([o["variant"] for o in catalog["owned"]], ["2026", "2025"])
+        self.assertEqual([o["variant"] for o in mine["owned"]], ["2026", "2025"])
 
     def test_without_enough_coins_it_says_how_many_are_missing_and_writes_nothing(self):
         account = self._user(coins=299)
@@ -581,7 +632,10 @@ class TestUpdateE2E(CustomizationE2ETestCase):
     URL = "/players/me/customization"
 
     def _patch(self, account: dict, body: dict):
-        return self.client.patch(self.URL, headers=account["headers"], json=body)
+        return self._patch_with(account, body, self.client)
+
+    def _patch_with(self, account: dict, body: dict, client):
+        return client.patch(self.URL, headers=account["headers"], json=body)
 
     def test_a_user_with_no_player_reads_the_defaults_and_nothing_is_created(self):
         account = self._user()
@@ -590,7 +644,7 @@ class TestUpdateE2E(CustomizationE2ETestCase):
 
         body = response.json()
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(body["name"].startswith("BP67E"))
+        self.assertTrue(body["name"].startswith("BP67E"))  # the account: there is no player yet
         self.assertEqual(
             (body["coins"], body["dimPercent"], body["motion"], body["accent"], body["hasAvatar"]),
             (0, 35, "live", 0, False),
@@ -655,6 +709,185 @@ class TestUpdateE2E(CustomizationE2ETestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.client.get(self.URL, headers=mine["headers"]).json()["accent"], 0)
+
+    def test_the_name_read_is_the_one_of_the_player_not_the_one_of_the_account(self):
+        account = self._user(coins=0)
+
+        body = self.client.get(self.URL, headers=account["headers"]).json()
+        saved = self._patch(account, {"accent": 1}).json()
+
+        self.assertTrue(account["player_name"].startswith("Jogador"))
+        self.assertEqual(body["name"], account["player_name"])
+        self.assertEqual(saved["name"], account["player_name"])
+
+    def test_null_where_there_is_nothing_to_clear_is_422_and_nothing_is_written(self):
+        """Before: a 500 in four of them and a NULL name in the fifth"""
+        account = self._user(coins=0)
+        self._patch(account, {"dimPercent": 50, "accent": 2, "motion": "calm"})
+        before = self.client.get(self.URL, headers=account["headers"]).json()
+
+        for field in ("name", "dimPercent", "accent", "motion", "showcases"):
+            with self.subTest(field):
+                response = self._patch(account, {field: None})
+
+                self.assertEqual(response.status_code, 422)
+
+        after = self.client.get(self.URL, headers=account["headers"]).json()
+        self.assertEqual(after, before)
+        self.assertEqual((after["name"], after["dimPercent"]), (account["player_name"], 50))
+
+    def test_null_still_clears_the_bio_the_emblems_the_slots_and_the_favorite(self):
+        account = self._user(coins=100000)
+        self._buy(account, "steel-emblem")
+        self._buy(account, "steel-border")
+        self._patch(account, {"bio": "oi"})
+
+        response = self._patch(
+            account,
+            {"bio": None, "emblems": None, "border": None, "favoriteDecklistId": None},
+        )
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(body["bio"])
+        self.assertEqual(body["equipped"]["emblems"], [])
+        self.assertIsNone(body["equipped"]["border"])
+
+    def test_a_name_or_a_bio_with_invisible_characters_is_422_and_the_name_stays(self):
+        account = self._user(coins=0)
+        zero_width, override, nel = chr(0x200B), chr(0x202E), chr(0x85)
+
+        for body in (
+            {"name": zero_width * 2},
+            {"name": "ab" + override},
+            {"name": nel + "ab"},
+            {"name": "a" + zero_width + "b"},
+            {"bio": "oi" + override},
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._patch(account, body).status_code, 422)
+
+        self.assertEqual(
+            _execute("SELECT name FROM player WHERE id = %(id)s", {"id": account["player_id"]})[0][
+                "name"
+            ],
+            account["player_name"],
+        )
+
+    def test_an_accented_name_and_a_compound_emoji_are_saved(self):
+        account = self._user(coins=0)
+        family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
+
+        for name in ("João", "Ana Lú", family):
+            with self.subTest(name=name):
+                response = self._patch(account, {"name": name})
+
+                self.assertEqual((response.status_code, response.json()["name"]), (200, name))
+
+    def test_a_save_of_the_bio_alone_keeps_the_emblems_and_the_other_slots(self):
+        account = self._user(coins=100000)
+        first = self._buy(account, "steel-emblem").json()["playerItemId"]
+        second = self._buy(account, "crystal-emblem").json()["playerItemId"]
+        self._buy(account, "steel-border")
+
+        body = self._patch(account, {"bio": "so a bio"}).json()
+
+        self.assertEqual([e["playerItemId"] for e in body["equipped"]["emblems"]], [first, second])
+        self.assertEqual(body["equipped"]["border"]["slug"], "steel-border")
+        self.assertEqual(body["bio"], "so a bio")
+
+    def test_zero_is_saved_in_the_dim_percent_and_in_the_accent(self):
+        account = self._user(coins=0)
+        self._patch(account, {"dimPercent": 60, "accent": 2})
+
+        body = self._patch(account, {"dimPercent": 0, "accent": 0}).json()
+        read = self.client.get(self.URL, headers=account["headers"]).json()
+
+        self.assertEqual((body["dimPercent"], body["accent"]), (0, 0))
+        self.assertEqual((read["dimPercent"], read["accent"]), (0, 0))
+
+    def test_seventeen_showcases_are_422(self):
+        account = self._user(coins=0)
+
+        response = self._patch(account, {"showcases": [{"key": "stats", "visible": True}] * 17})
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_the_save_waits_for_the_lock_on_the_player_and_then_reads_what_the_other_wrote(self):
+        """Another connection holds the row of the player and writes the bio before letting go.
+
+        The save reads the row of customization under the lock, so it finds that bio and keeps
+        it. Without the lock it would read the bio as it was and write it back over the other.
+        """
+        account = self._user(coins=0)
+        self._patch(account, {"accent": 1})
+        holder = DbUtils.open()
+        done = threading.Event()
+        answers = []
+
+        def save():
+            answers.append(self._patch_with(account, {"accent": 2}, TestClient(app)))
+            done.set()
+
+        try:
+            with holder.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM player WHERE id = %(id)s FOR UPDATE",
+                    {"id": account["player_id"]},
+                )
+            thread = threading.Thread(target=save)
+            thread.start()
+
+            self.assertFalse(done.wait(timeout=1.5), "the save went through a locked row")
+            with holder.cursor() as cur:
+                cur.execute(
+                    "UPDATE player_customization SET bio = 'from the other' "
+                    "WHERE player_id = %(id)s",
+                    {"id": account["player_id"]},
+                )
+            holder.commit()
+            self.assertTrue(done.wait(timeout=30))
+            thread.join(timeout=30)
+        finally:
+            holder.close()
+
+        self.assertEqual(answers[0].status_code, 200)
+        body = self.client.get(self.URL, headers=account["headers"]).json()
+        self.assertEqual((body["accent"], body["bio"]), (2, "from the other"))
+
+    def test_a_title_saved_while_an_emblem_is_bought_loses_neither(self):
+        """Both read-modify-write the same row of customization, under the same player lock"""
+        for _ in range(3):
+            account = self._user(coins=1000)
+            self._buy(account, "steel-title")
+
+            answers = self._together(
+                lambda client, acc=account: self._buy(acc, "steel-emblem", client=client),
+                lambda client, acc=account: self._patch_with(acc, {"title": None}, client),
+            )
+
+            mine = self.client.get(self.URL, headers=account["headers"]).json()
+            self.assertEqual(sorted(r.status_code for r in answers), [200, 200])
+            self.assertEqual([e["slug"] for e in mine["equipped"]["emblems"]], ["steel-emblem"])
+            self.assertIsNone(mine["equipped"]["title"])
+
+    @staticmethod
+    def _together(*calls) -> list:
+        """Run each call on a thread and a client of its own, released at the same instant."""
+        barrier = threading.Barrier(len(calls))
+        answers = []
+
+        def run(call):
+            barrier.wait(timeout=30)
+            answers.append(call(TestClient(app)))
+
+        threads = [threading.Thread(target=run, args=(call,)) for call in calls]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        return answers
 
     def test_a_possession_that_does_not_exist_is_404(self):
         account = self._user(coins=0)

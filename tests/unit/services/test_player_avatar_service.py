@@ -42,6 +42,15 @@ class TestSignatures(TestCase):
         self.assertFalse(matches_signature("image/webp", b"RIFF\x00\x00\x00\x00WAVEfmt "))
         self.assertFalse(matches_signature("image/gif", b"GIF89a"))
 
+    def test_the_whole_signature_counts_not_its_first_bytes(self):
+        """FF D8 without the third byte is not a JPEG, 89 50 4E without the G is not a PNG"""
+        self.assertTrue(matches_signature("image/jpeg", b"\xff\xd8\xff"))
+        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8\x00"))
+        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8"))
+        self.assertTrue(matches_signature("image/png", b"\x89PNG"))
+        self.assertFalse(matches_signature("image/png", b"\x89PN\x00"))
+        self.assertFalse(matches_signature("image/png", b"\x89PN"))
+
     def test_text_is_not_an_image(self):
         for content_type in ("image/png", "image/jpeg", "image/webp"):
             with self.subTest(content_type):
