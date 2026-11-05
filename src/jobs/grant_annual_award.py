@@ -7,9 +7,10 @@ year the award is for:
 
     python src/jobs/grant_annual_award.py --year 2026 [--dry-run]
 
-Outside 18/12 to 31/12 of that year (America/Sao_Paulo) it refuses, writes nothing and
-exits 1. Running it twice gives nothing new and tells nobody again. With --dry-run it
-prints what it would do and writes nothing. It also exits 1 when the database failed.
+Only the real run is bound to 18/12 to 31/12 of that year (America/Sao_Paulo): outside it
+the command refuses, writes nothing and exits 1. With --dry-run it prints what it would do,
+writes nothing and tells nobody, on any day. Running it twice gives nothing new and tells
+nobody again. It also exits 1 when the database failed.
 """
 
 import argparse

@@ -316,7 +316,8 @@ class TestPace(TestCase):
                 thread.join(timeout=5)
 
         first, second = sorted(passed)
-        self.assertGreaterEqual(second - first, 0.1)
+        # The turns are one float apart: on Linux the sum can fall a hair under 0.1.
+        self.assertGreaterEqual(second - first, 0.1 - 1e-6)
 
 
 class TestPaceQueue(TestCase):
