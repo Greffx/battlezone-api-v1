@@ -133,6 +133,22 @@ class TestPlayerAvatarService(TestCase):
 
         self.assertEqual(caught.exception.reason, "too_large")
 
+    def test_the_row_of_the_player_is_locked_before_the_photo_is_recorded(self):
+        """The order of the purchase and of the save of the profile; the other way round, a new
+        player doing the three at once deadlocks"""
+        self.sut.save(USER, PNG, "image/png")
+        self.sut.delete(USER)
+
+        names = [call[0] for call in self.repo.method_calls]
+        self.assertEqual(
+            names,
+            [
+                "lock_player", "save_avatar_ext", "commit",
+                "lock_player", "save_avatar_ext", "commit",
+            ],
+        )
+        self.repo.lock_player.assert_called_with(40)
+
     def test_a_failure_writing_the_row_rolls_back(self):
         self.repo.save_avatar_ext.side_effect = RuntimeError("down")
 

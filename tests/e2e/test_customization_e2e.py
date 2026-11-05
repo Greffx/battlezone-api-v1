@@ -20,6 +20,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from application.domain.models.player_customization import PlayerCustomization
+from infrastructure.repositories.customization_repository import CustomizationRepository
 from main import app
 from tests.e2e.e2e_support import ORGANIZER_EMAIL, auth_header, database_available, table_exists
 from utils.sql_db_utils import DbUtils
@@ -808,6 +810,21 @@ class TestUpdateE2E(CustomizationE2ETestCase):
             account["player_name"],
         )
 
+    def test_a_lone_surrogate_in_the_bio_is_422_and_the_profile_is_unchanged(self):
+        """Raw JSON: the escape is what a client can send, and it used to end in a 500"""
+        account = self._user(coins=0)
+        self._patch(account, {"bio": "antes"})
+        before = self.client.get(self.URL, headers=account["headers"]).json()
+
+        response = self.client.patch(
+            self.URL,
+            headers={**account["headers"], "Content-Type": "application/json"},
+            content=b'{"bio": "ab\\ud800"}',
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get(self.URL, headers=account["headers"]).json(), before)
+
     def test_an_accented_name_and_a_compound_emoji_are_saved(self):
         account = self._user(coins=0)
         family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
@@ -1169,6 +1186,80 @@ class TestAvatarE2E(CustomizationE2ETestCase):
 
         self.assertEqual(self.client.get(self._avatar_url(account)).status_code, 404)
         self.assertEqual(self.client.get("/players/999999999/avatar").status_code, 404)
+
+    def _against_a_held_player(self, account: dict, send) -> tuple:
+        """Another connection holds the row of a new player and then writes its customization.
+
+        `send` makes the request under test on a client of its own. The other connection locks
+        the player, waits for the request to be on its way, writes the first row of customization
+        (the bio) and commits: the order a purchase or a save of the profile has. A request that
+        writes the same row without taking the lock first meets that one halfway, and Postgres
+        gives up on one of the two (`deadlock detected`).
+
+        Returns:
+            tuple: the answer of the request, the errors of the other connection and the final row
+        """
+        player_id = account["player_id"]
+        holder = DbUtils.open()
+        repo = CustomizationRepository(connection=holder)
+        answers, errors, done = [], [], threading.Event()
+
+        def request():
+            answers.append(send(TestClient(app)))
+            done.set()
+
+        repo.lock_player(player_id)
+        thread = threading.Thread(target=request)
+        thread.start()
+
+        went_through = done.wait(timeout=0.5)
+
+        try:
+            repo.save_customization(PlayerCustomization(player_id=player_id, bio="from the other"))
+            repo.commit()
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            errors.append(repr(exc))
+        finally:
+            holder.close()
+
+        thread.join(timeout=60)
+        self.assertFalse(went_through, "the request went through a locked player")
+        row = _execute(
+            "SELECT avatar_ext, bio FROM player_customization WHERE player_id = %(id)s",
+            {"id": player_id},
+        )
+
+        return answers, errors, row
+
+    def test_a_new_player_uploading_while_another_connection_writes_does_not_deadlock(self):
+        """Before: the upload wrote the row without the lock of the player, and one of the two
+        died with `deadlock detected` (a 500 for the upload, or an error in the other)"""
+        account = self._user(coins=0)
+
+        answers, errors, row = self._against_a_held_player(
+            account,
+            lambda client: client.put(
+                "/players/me/avatar",
+                headers=account["headers"],
+                files={"file": ("photo", PNG, "image/png")},
+            ),
+        )
+
+        self.assertEqual(errors, [])
+        self.assertEqual([a.status_code for a in answers], [204])
+        self.assertEqual([(r["avatar_ext"], r["bio"]) for r in row], [("png", "from the other")])
+
+    def test_a_new_player_deleting_while_another_connection_writes_does_not_deadlock(self):
+        account = self._user(coins=0)
+
+        answers, errors, row = self._against_a_held_player(
+            account,
+            lambda client: client.delete("/players/me/avatar", headers=account["headers"]),
+        )
+
+        self.assertEqual(errors, [])
+        self.assertEqual([a.status_code for a in answers], [204])
+        self.assertEqual([(r["avatar_ext"], r["bio"]) for r in row], [(None, "from the other")])
 
     def test_saving_the_profile_does_not_undo_the_photo(self):
         account = self._user(coins=0)

@@ -123,6 +123,15 @@ class TestNameAndBio(TestCase):
                 with self.assertRaises(ValidationError):
                     CustomizationUpdateRequest.model_validate({"bio": text})
 
+    def test_a_lone_surrogate_in_the_bio_or_in_the_name_is_refused(self):
+        """It is not a character: storing it fails with a UnicodeEncodeError, a 500"""
+        lone = chr(0xD800)
+
+        for body in ({"bio": "ab" + lone}, {"bio": lone + "ab"}, {"name": "ab" + lone}):
+            with self.subTest(body=body):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate(body)
+
     def test_a_name_with_no_visible_character_is_refused(self):
         for label, text in HOLLOW_TEXTS.items():
             with self.subTest(label):
