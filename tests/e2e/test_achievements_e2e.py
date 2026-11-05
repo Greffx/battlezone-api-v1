@@ -516,7 +516,10 @@ class TestAnnualAwardE2E(_FixtureCase):
         with patch(
             "application.services.annual_awards_service.now",
             return_value=datetime(2026, 11, 5, 10, 0),
-        ), patch("builtins.print") as printed:
+        ), patch("builtins.print") as printed, patch(
+            # The command configures the root logger; that must not outlive the test.
+            "jobs.grant_annual_award.logging.basicConfig"
+        ):
             dry = grant_annual_award.main(["--year", str(AWARD_YEAR), "--dry-run"])
             real = grant_annual_award.main(["--year", str(AWARD_YEAR)])
 

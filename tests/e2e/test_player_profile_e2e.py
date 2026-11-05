@@ -215,6 +215,7 @@ class TestPlayerProfileE2E(E2ETestCase):
                 "pointsOverTime",
                 "position",
                 "positions",
+                "prestige",
                 "score",
                 "tournamentsPlayed",
                 "wins",
