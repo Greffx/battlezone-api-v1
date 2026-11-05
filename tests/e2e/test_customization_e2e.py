@@ -439,21 +439,32 @@ class TestPurchaseE2E(CustomizationE2ETestCase):
         self.assertEqual(self._players_of(account), [])
 
     def test_the_possessions_come_with_the_latest_year_first(self):
-        """Of the Champion award there is one possession per year; the screens equip the first"""
-        account = self._user(coins=0)
+        """Of the Champion award there is one possession per year; the screens equip the first.
+
+        Written in both orders: 2026 inserted before 2025 tells the year from the id descending,
+        and 2025 before 2026 tells it from the id ascending.
+        """
         crown = _item_id("award-frame")
-        for year in ("2025", "2026"):
-            _execute(
-                "INSERT INTO player_item (player_id, item_id, variant, source) "
-                "VALUES (%(p)s, %(i)s, %(v)s, 'award')",
-                {"p": account["player_id"], "i": crown, "v": year},
-            )
 
-        catalog = next(i for i in self._catalog(account)["items"] if i["slug"] == "award-frame")
-        mine = self.client.get("/players/me/customization", headers=account["headers"]).json()
+        for years in (("2026", "2025"), ("2025", "2026")):
+            with self.subTest(inserted=years):
+                account = self._user(coins=0)
+                for year in years:
+                    _execute(
+                        "INSERT INTO player_item (player_id, item_id, variant, source) "
+                        "VALUES (%(p)s, %(i)s, %(v)s, 'award')",
+                        {"p": account["player_id"], "i": crown, "v": year},
+                    )
 
-        self.assertEqual([o["variant"] for o in catalog["owned"]], ["2026", "2025"])
-        self.assertEqual([o["variant"] for o in mine["owned"]], ["2026", "2025"])
+                catalog = next(
+                    i for i in self._catalog(account)["items"] if i["slug"] == "award-frame"
+                )
+                mine = self.client.get(
+                    "/players/me/customization", headers=account["headers"]
+                ).json()
+
+                self.assertEqual([o["variant"] for o in catalog["owned"]], ["2026", "2025"])
+                self.assertEqual([o["variant"] for o in mine["owned"]], ["2026", "2025"])
 
     def test_without_enough_coins_it_says_how_many_are_missing_and_writes_nothing(self):
         account = self._user(coins=299)
@@ -767,6 +778,29 @@ class TestUpdateE2E(CustomizationE2ETestCase):
             with self.subTest(body=body):
                 self.assertEqual(self._patch(account, body).status_code, 422)
 
+        self.assertEqual(
+            _execute("SELECT name FROM player WHERE id = %(id)s", {"id": account["player_id"]})[0][
+                "name"
+            ],
+            account["player_name"],
+        )
+
+    def test_a_name_or_a_bio_that_prints_as_nothing_is_422_and_the_profile_is_unchanged(self):
+        account = self._user(coins=0)
+        self._patch(account, {"bio": "antes", "accent": 1})
+        before = self.client.get(self.URL, headers=account["headers"]).json()
+
+        for body in (
+            {"name": chr(0x3164) * 2},  # Hangul fillers: a letter that prints as blank
+            {"name": chr(0x2800) * 2},  # braille blank
+            {"name": "a" + chr(0xFE0F)},  # one letter and a variation selector
+            {"bio": chr(0xFE0F) * 2},  # not empty, with nothing to see
+            {"bio": chr(0x85) + "ab"},  # NEL at the edge, where the trim would hide it
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._patch(account, body).status_code, 422)
+
+        self.assertEqual(self.client.get(self.URL, headers=account["headers"]).json(), before)
         self.assertEqual(
             _execute("SELECT name FROM player WHERE id = %(id)s", {"id": account["player_id"]})[0][
                 "name"

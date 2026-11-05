@@ -36,6 +36,36 @@ INVISIBLE_TEXTS = {
     "DEL": "a" + chr(0x7F) + "b",
     "C0 control": "a" + chr(7) + "b",
     "tab": "a\tb",
+    # The edges of the ranges the first version listed, and what a list of ranges missed.
+    "last C1 control": "a" + chr(0x9F) + "b",
+    "right-to-left mark": "a" + chr(0x200F) + "b",
+    "last bidi isolate": "a" + chr(0x2069) + "b",
+    "soft hyphen": "a" + chr(0xAD) + "b",
+    "arabic letter mark": "a" + chr(0x61C) + "b",
+    "invisible times": "a" + chr(0x2061) + "b",
+    "deprecated format": "a" + chr(0x206A) + "b",
+    "mongolian vowel separator": "a" + chr(0x180E) + "b",
+    "tag letter": "a" + chr(0xE0041) + "b",
+    "cancel tag": "a" + chr(0xE007F) + "b",
+    "NEL at the edge": "ab" + NEL,
+    "line separator at the edge": chr(0x2028) + "ab",
+    "paragraph separator at the edge": "ab" + chr(0x2029),
+}
+
+# Not a control, not a format: each one is a letter, a mark or a symbol that prints as nothing.
+HOLLOW_TEXTS = {
+    "hangul filler": chr(0x3164) * 2,
+    "halfwidth hangul filler": chr(0xFFA0) * 2,
+    "hangul choseong and jungseong fillers": chr(0x115F) + chr(0x1160),
+    "khmer inherent vowels": chr(0x17B4) + chr(0x17B5),
+    "braille blank": chr(0x2800) * 2,
+    "soft hyphens": chr(0xAD) * 2,
+    "combining grapheme joiners": chr(0x34F) * 2,
+    "variation selectors": chr(0xFE0F) * 2,
+    "tags": chr(0xE0020) + chr(0xE0041),
+    "combining marks": chr(0x301) * 2,
+    "joiners": ZWJ * 2,
+    "zero width spaces": ZWSP * 2,
 }
 
 
@@ -86,6 +116,54 @@ class TestNameAndBio(TestCase):
             with self.subTest(label):
                 with self.assertRaises(ValidationError):
                     CustomizationUpdateRequest.model_validate({"bio": "oi " + text})
+
+    def test_the_bio_refuses_them_at_the_edge_where_the_trim_would_take_them_off(self):
+        for text in (NEL + "ab", chr(0x2028) + "ab", "ab" + chr(0x2029), chr(0x200F) + "ab"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate({"bio": text})
+
+    def test_a_name_with_no_visible_character_is_refused(self):
+        for label, text in HOLLOW_TEXTS.items():
+            with self.subTest(label):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate({"name": text})
+
+    def test_a_name_needs_two_visible_characters_not_one_and_a_mark(self):
+        for text in ("a" + chr(0xFE0F), "a" + chr(0x301), "a" + chr(0x34F), "a" + ZWJ):
+            with self.subTest(text=text):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate({"name": text})
+
+    def test_a_bio_with_no_visible_character_is_refused_and_not_stored_as_empty(self):
+        for label, text in HOLLOW_TEXTS.items():
+            with self.subTest(label):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate({"bio": text})
+
+    def test_a_blank_bio_is_still_a_way_to_clear_it(self):
+        for text in ("", "   ", None):
+            with self.subTest(text=text):
+                request = CustomizationUpdateRequest.model_validate({"bio": text})
+
+                self.assertIsNone(request.bio)
+                self.assertIn("bio", request.model_fields_set)
+
+    def test_one_visible_character_is_enough_for_a_bio_and_two_for_a_name(self):
+        heart = chr(0x2764) + chr(0xFE0F)
+        grin = chr(0x1F600)
+
+        self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": "a"}).bio, "a")
+        self.assertEqual(
+            CustomizationUpdateRequest.model_validate({"bio": "a" + chr(0xFE0F)}).bio,
+            "a" + chr(0xFE0F),
+        )
+        self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": heart}).bio, heart)
+        for name in (heart + "a", grin + grin, "Zé da Conceição", "日本", "42", "a!"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    CustomizationUpdateRequest.model_validate({"name": name}).name, name
+                )
 
     def test_the_name_needs_two_visible_characters_even_with_joiners(self):
         for text in (ZWJ * 2, "a" + ZWJ, " a ", "a", ""):
