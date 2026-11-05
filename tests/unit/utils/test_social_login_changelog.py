@@ -28,8 +28,13 @@ class TestSocialLoginChangelog(TestCase):
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(
-            files[-3:],
-            ["031-social-login.xml", "032-waitlist-rules.xml", "033-payment-state.xml"],
+            files[-4:],
+            [
+                "031-social-login.xml",
+                "032-waitlist-rules.xml",
+                "033-payment-state.xml",
+                "034-customization.xml",
+            ],
         )
         self.assertEqual(files.count("031-social-login.xml"), 1)
 
