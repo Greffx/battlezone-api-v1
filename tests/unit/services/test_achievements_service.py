@@ -163,6 +163,34 @@ class TestAchievementsService(TestCase):
         self.assertTrue(unlocks[3].is_met())
         self.assertFalse(unlocks[1].is_met())
 
+    def test_the_award_notice_says_the_year_and_links_to_the_editor(self):
+        """cosmetic_awarded, the sentence of the contract with the year, and /perfil/editar"""
+        self.sut.tell_awarded(_unlocked(1, "award-title"), 2026)
+
+        kwargs = self.notifications.notify.call_args.kwargs
+        self.assertEqual(kwargs["user_id"], 101)
+        self.assertEqual(kwargs["notification_type"], NotificationType.COSMETIC_AWARDED)
+        self.assertEqual(
+            kwargs["title"], "Você ficou no top 3 do Brasil em 2026 e ganhou o conjunto Campeão!"
+        )
+        self.assertEqual(kwargs["link"], "/perfil/editar")
+
+    def test_the_year_of_the_notice_is_the_year_of_the_award(self):
+        """Another year, another sentence"""
+        self.sut.tell_awarded(_unlocked(1, "award-title"), 2031)
+
+        self.assertIn("em 2031 e", self.notifications.notify.call_args.kwargs["title"])
+
+    def test_a_player_with_no_user_is_not_told(self):
+        """Nobody to put the bell on"""
+        item = _unlocked(1, "a")
+        item.user_id = None
+        self.repo.grant.return_value = [item]
+
+        self.sut.grant_for_players([1])
+
+        self.notifications.notify.assert_not_called()
+
 
 @patch("application.services.annual_awards_service.now")
 class TestAnnualAwardsService(TestCase):
