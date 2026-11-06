@@ -222,6 +222,7 @@ class TestCardImagesService(TestCase):
                 CardGame.LORCANA: "cards.lorcast.io",
                 CardGame.ONE_PIECE: "optcgapi.com",
                 CardGame.RIFTBOUND: "cmsassets.rgpub.io",
+                CardGame.DIGIMON: "images.digimoncard.io",
             },
         )
 

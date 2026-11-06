@@ -66,6 +66,7 @@ MAIN_MINIMUM = {
     CardGame.LORCANA: 60,
     CardGame.ONE_PIECE: 50,
     CardGame.RIFTBOUND: 40,
+    CardGame.DIGIMON: 50,
 }
 # Item 25 of the contract, written out here so a change to DECK_RULES shows up.
 GAME_SECTIONS = {
@@ -75,6 +76,7 @@ GAME_SECTIONS = {
     CardGame.POKEMON: ("main",),
     CardGame.LORCANA: ("main",),
     CardGame.ONE_PIECE: ("main",),
+    CardGame.DIGIMON: ("main", "extra"),
 }
 
 
@@ -660,6 +662,104 @@ class TestRegistrationsDecklist(TestCase):
                 )
 
                 self.assertEqual(result.cards, [card])
+
+    def test_submit_of_a_digimon_main_over_50_is_refused(self, unused_now):
+        """Digimon takes exactly 50: 51 is decklist_too_big, 50 and a Digi-Egg Deck go"""
+        self._in_game(CardGame.DIGIMON)
+        egg = SIDE_CARD.model_copy(update={"section": "extra", "qty": 5})
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(
+                USER,
+                tournament_id=TOURNAMENT_ID,
+                cards=[CARD.model_copy(update={"qty": 51}), egg],
+            )
+
+        self.assertEqual(refusal.exception.reason, "decklist_too_big")
+        self.assertEqual(refusal.exception.details, {"maximum": 50, "current": 51})
+
+        result = self.sut.submit_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD.model_copy(update={"qty": 50}), egg]
+        )
+
+        self.assertEqual(sum(card.qty for card in result.cards), 55)
+
+    def _eggs(self, count: int) -> list:
+        """`count` distinct Digi-Egg rows of one copy each, in the Digi-Egg Deck."""
+        return [
+            SIDE_CARD.model_copy(update={"api_id": f"BT1-{n:03d}", "section": "extra", "qty": 1})
+            for n in range(1, count + 1)
+        ]
+
+    def test_submit_of_a_digimon_with_six_digi_eggs_is_refused_and_with_five_goes(
+        self, unused_now
+    ):
+        """Main 50 and 6 eggs: 409 digi_egg_deck_too_big with the ceiling and the count; with 5
+        it is sent. The check comes before any API is asked"""
+        self._in_game(CardGame.DIGIMON)
+        main = CARD.model_copy(update={"qty": 50})
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(
+                USER, tournament_id=TOURNAMENT_ID, cards=[main, *self._eggs(6)]
+            )
+
+        self.assertEqual(refusal.exception.status_code, 409)
+        self.assertEqual(refusal.exception.reason, "digi_egg_deck_too_big")
+        self.assertEqual(refusal.exception.details, {"maximum": 5, "current": 6})
+        self.format_service.verify.assert_not_called()
+        self.repo.save_decklist.assert_not_called()
+
+        result = self.sut.submit_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[main, *self._eggs(5)]
+        )
+
+        self.assertEqual(sum(card.qty for card in result.cards), 55)
+
+    def test_the_digi_egg_deck_counts_the_copies_and_not_the_rows(self, unused_now):
+        """One row of 6 copies is 6 cards"""
+        self._in_game(CardGame.DIGIMON)
+        egg = SIDE_CARD.model_copy(update={"section": "extra", "qty": 6})
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.submit_my_decklist(
+                USER,
+                tournament_id=TOURNAMENT_ID,
+                cards=[CARD.model_copy(update={"qty": 50}), egg],
+            )
+
+        self.assertEqual(refusal.exception.details, {"maximum": 5, "current": 6})
+
+    def test_a_draft_with_six_digi_eggs_is_still_saved(self, unused_now):
+        """Saving is not sending: the draft stays free"""
+        self._in_game(CardGame.DIGIMON)
+
+        self.sut.save_my_decklist(USER, tournament_id=TOURNAMENT_ID, cards=self._eggs(6))
+
+        self.repo.save_decklist.assert_called_once()
+
+    def test_the_extra_of_the_other_games_is_not_capped_on_send(self, unused_now):
+        """Yu-Gi-Oh! with 16 in the Extra goes as it always did: its ceiling is for the import"""
+        self._in_game(CardGame.YUGIOH)
+        extra = SIDE_CARD.model_copy(update={"section": "extra", "qty": 16})
+
+        result = self.sut.submit_my_decklist(
+            USER,
+            tournament_id=TOURNAMENT_ID,
+            cards=[CARD.model_copy(update={"qty": 40}), extra],
+        )
+
+        self.assertEqual(sum(card.qty for card in result.cards), 56)
+
+    def test_the_other_games_take_more_than_their_minimum_in_the_main(self, unused_now):
+        """Only Digimon is exact: Magic at 61 is sent as it always was"""
+        self._in_game(CardGame.MAGIC)
+
+        result = self.sut.submit_my_decklist(
+            USER, tournament_id=TOURNAMENT_ID, cards=[CARD.model_copy(update={"qty": 61})]
+        )
+
+        self.assertEqual(result.cards[0].qty, 61)
 
     def test_submit_counts_only_the_main(self, unused_now):
         """Copies in the other sections do not make up for a short Main"""

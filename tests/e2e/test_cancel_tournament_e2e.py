@@ -51,6 +51,9 @@ HAS_DATABASE = database_available()
 class TestCancelTournamentE2E(E2ETestCase):
     """Calling a tournament off, and the start being what makes it too late"""
 
+    # It closes tournaments, which pays and hands out achievements to the seeded players.
+    snapshots_players = True
+
     @classmethod
     def setUpClass(cls):
         create_stranger_organizer()

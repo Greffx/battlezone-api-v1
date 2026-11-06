@@ -45,14 +45,20 @@ class TestSearchKey(TestCase):
     """The term as it is remembered"""
 
     def test_the_games_whose_api_ignores_accents_fold_the_term(self, unused_now):
-        """The four checked on the real APIs; the others keep the accents"""
+        """The five checked on the real APIs (Digimon on 05/11/2026); the others keep the accents"""
         self.assertEqual(
             {game for game in CardGame if search_key(game, "relâmpago") == "relampago"},
             ACCENT_BLIND,
         )
         self.assertEqual(
             ACCENT_BLIND,
-            {CardGame.MAGIC, CardGame.YUGIOH, CardGame.LORCANA, CardGame.ONE_PIECE},
+            {
+                CardGame.MAGIC,
+                CardGame.YUGIOH,
+                CardGame.LORCANA,
+                CardGame.ONE_PIECE,
+                CardGame.DIGIMON,
+            },
         )
         self.assertEqual(search_key(CardGame.RIFTBOUND, "jínx"), "jínx")
         self.assertEqual(search_key(CardGame.POKEMON, "pokémon"), "pokémon")

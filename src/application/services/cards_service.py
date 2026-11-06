@@ -24,6 +24,7 @@ from application.domain.models.decklist_import import (
 )
 from application.services.card_printings_service import CardPrintingsService
 from infrastructure.clients.card_results import API_ERRORS
+from infrastructure.clients.digimon_client import DigimonClient
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient
@@ -58,7 +59,13 @@ ENGLISH_ONLY = ("en",)
 # Riftcodex matches approximately and answers other cards for "jínx" than for
 # "jinx", and TCGdex takes "pokémon" and "pokemon" for different names: those
 # keep the accents in the term.
-ACCENT_BLIND = {CardGame.MAGIC, CardGame.YUGIOH, CardGame.LORCANA, CardGame.ONE_PIECE}
+ACCENT_BLIND = {
+    CardGame.MAGIC,
+    CardGame.YUGIOH,
+    CardGame.LORCANA,
+    CardGame.ONE_PIECE,
+    CardGame.DIGIMON,
+}
 
 # The games whose API matches a name that contains the term and answers all of
 # them, or says when it cut them: a term that holds a shorter one already
@@ -70,6 +77,7 @@ CONTAINS_SEARCH = {
     CardGame.LORCANA,
     CardGame.ONE_PIECE,
     CardGame.POKEMON,
+    CardGame.DIGIMON,
 }
 
 # The games with a whole catalog in the database (see CardCatalogService).
@@ -203,6 +211,7 @@ class CardsService:
             CardGame.LORCANA: LorcastClient(),
             CardGame.ONE_PIECE: OptcgClient(),
             CardGame.RIFTBOUND: RiftcodexClient(),
+            CardGame.DIGIMON: DigimonClient(),
         }
 
     def search(self, game: CardGame, query: str, offset: int = 0) -> list[Card]:

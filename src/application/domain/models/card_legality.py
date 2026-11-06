@@ -13,7 +13,8 @@ from typing import Optional
 from pydantic import BaseModel
 
 from application.domain.enums.card_format import CardFormat
-from application.domain.models.card import fold
+from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.card import Card, fold
 from application.domain.models.decklist import DecklistCard
 
 # Stable identifiers of why a card is refused, as the screen reads them.
@@ -24,6 +25,10 @@ OVER_COPY_LIMIT_REASON = "over_copy_limit"
 # The API has no card of that id: nothing to judge it by, and a made-up id
 # must not be a way around the check.
 UNKNOWN_CARD_REASON = "unknown_card"
+# The Digimon sections: a Digi-Egg lives in the Digi-Egg Deck (the EXTRA section) and
+# nothing else does.
+DIGI_EGG_IN_MAIN_REASON = "digi_egg_in_main"
+NOT_DIGI_EGG_IN_EXTRA_REASON = "not_digi_egg_in_extra"
 
 POKEMON_CATEGORY = "Pokemon"
 # How TCGdex tells a basic energy from a special one.
@@ -34,6 +39,11 @@ BASIC_ENERGY = "Normal"
 RESTRICTED = "restricted"
 YUGIOH_COPIES = {"Limited": 1, "Semi-Limited": 2}
 YUGIOH_FORBIDDEN = "Forbidden"
+
+# digimoncard.io's type of a Digi-Egg, and the most copies of one card number
+# the Digimon decks take together.
+DIGI_EGG_TYPE = "Digi-Egg"
+DIGIMON_COPIES = 4
 
 
 def format_key(card_format: CardFormat) -> str:
@@ -290,6 +300,55 @@ def yugioh_out_of_format(
                     name=card.name,
                     reason=OVER_COPY_LIMIT_REASON,
                     allowed=allowed,
+                ),
+            )
+
+    return list(refused.values())
+
+
+def digimon_out_of_format(
+    cards: list[DecklistCard], found: dict[str, Card]
+) -> list[OutOfFormatCard]:
+    """The Digimon cards the deck rules refuse.
+
+    A Digi-Egg sits in the Digi-Egg Deck (EXTRA) and no other card does; a card
+    number takes 4 copies at most, over the Main and the Digi-Egg Deck together.
+
+    Args:
+        cards (list[DecklistCard]): the deck
+        found (dict[str, Card]): what digimoncard.io said, by card number
+    Returns:
+        list[OutOfFormatCard]: one per card number, in the order of the deck
+    """
+    refused: dict[str, OutOfFormatCard] = {}
+    copies: Counter = Counter()
+
+    for card in cards:
+        known = found.get(card.api_id)
+
+        if known is None:
+            refused.setdefault(card.api_id, _unknown(card))
+            continue
+
+        is_egg = known.type == DIGI_EGG_TYPE
+        in_extra = card.section == DecklistSection.EXTRA
+        copies[card.api_id] += card.qty
+
+        if is_egg != in_extra:
+            reason = NOT_DIGI_EGG_IN_EXTRA_REASON if in_extra else DIGI_EGG_IN_MAIN_REASON
+            refused.setdefault(
+                card.api_id, OutOfFormatCard(api_id=card.api_id, name=card.name, reason=reason)
+            )
+
+    for card in cards:
+        if copies[card.api_id] > DIGIMON_COPIES and card.api_id in found:
+            refused.setdefault(
+                card.api_id,
+                OutOfFormatCard(
+                    api_id=card.api_id,
+                    name=card.name,
+                    reason=OVER_COPY_LIMIT_REASON,
+                    allowed=DIGIMON_COPIES,
                 ),
             )
 

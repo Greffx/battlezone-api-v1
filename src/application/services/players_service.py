@@ -6,6 +6,7 @@ import logging
 from typing import Optional
 
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.showcase_key import ShowcaseKey
 from application.domain.models.player_profile import (
     PlayerGamePosition,
     PlayerMonthlyRanking,
@@ -14,11 +15,21 @@ from application.domain.models.player_profile import (
     PlayerSearchResult,
 )
 from application.domain.models.player_registration import PlayedResult
+from application.domain.models.public_customization import (
+    FAVORITE_CARDS,
+    FavoriteCard,
+    FavoriteDecklist,
+    Prestige,
+    PublicCustomization,
+    PublicEquipped,
+)
 from application.domain.models.ranking_entry import PlayerStanding, RankingEntry
 from application.domain.models.user import User
 from infrastructure.repositories.achievements_repository import AchievementsRepository
+from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
+from infrastructure.repositories.saved_decklists_repository import SavedDecklistsRepository
 from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
@@ -98,10 +109,14 @@ class PlayersService:
         repo: Optional[PlayersRepository] = None,
         registrations_repo: Optional[RegistrationsRepository] = None,
         achievements_repo: Optional[AchievementsRepository] = None,
+        customization_repo: Optional[CustomizationRepository] = None,
+        decklists_repo: Optional[SavedDecklistsRepository] = None,
     ):
         self._repo = repo or PlayersRepository()
         self._registrations_repo = registrations_repo or RegistrationsRepository()
         self._achievements_repo = achievements_repo or AchievementsRepository()
+        self._customization_repo = customization_repo or CustomizationRepository()
+        self._decklists_repo = decklists_repo or SavedDecklistsRepository()
 
     def list_ranking(
         self, *, game: Optional[CardGame] = None, state: Optional[str] = None
@@ -220,6 +235,92 @@ class PlayersService:
             history=self._registrations_repo.list_played_by_player(
                 player_id=player.id, limit=PROFILE_HISTORY_SIZE
             ),
+            customization=self._public_customization(player.id),
+            prestige=Prestige.of(
+                tournaments_played=len(results),
+                podiums=sum(1 for result in results if result.is_podium()),
+                wins=player.wins,
+            ),
+        )
+
+    def _public_customization(self, player_id: int) -> Optional[PublicCustomization]:
+        """How a visitor sees the page of a player
+
+        Only what is equipped comes, and only the sections the player left visible. The
+        favorite decklist comes as its name, its size and a few cards, and only when its
+        section is visible: the whole list is never public.
+
+        Args:
+            player_id (int): player id
+        Returns:
+            Optional[PublicCustomization]: None when the player never saved a customization
+        """
+        saved = self._customization_repo.get_customization(player_id)
+
+        if saved is None:
+            return None
+
+        showcases = [entry for entry in saved.showcases if entry.visible]
+        slots = {
+            "background": saved.background_id,
+            "border": saved.border_id,
+            "frame": saved.frame_id,
+            "title": saved.title_id,
+        }
+        ids = [slot for slot in (*slots.values(), *saved.emblem_ids) if slot is not None]
+        # An equipped item that is no longer active is not among the possessions found.
+        owned = {}
+
+        if ids:
+            owned = {
+                item.id: item for item in self._customization_repo.find_owned(player_id, ids)
+            }
+
+        favorite = None
+
+        if saved.favorite_decklist_id and any(
+            entry.key == ShowcaseKey.DECKLIST for entry in showcases
+        ):
+            favorite = self._favorite_decklist(saved.favorite_decklist_id, player_id)
+
+        return PublicCustomization(
+            bio=saved.bio,
+            has_avatar=saved.avatar_ext is not None,
+            avatar_version=int(saved.updated_at.timestamp() * 1000) if saved.updated_at else 0,
+            equipped=PublicEquipped(
+                **{slot: owned.get(item_id) for slot, item_id in slots.items()},
+                emblems=[owned[item_id] for item_id in saved.emblem_ids if item_id in owned],
+            ),
+            dim_percent=saved.dim_percent,
+            motion=saved.motion,
+            accent=saved.accent,
+            showcases=showcases,
+            favorite_decklist=favorite,
+        )
+
+    def _favorite_decklist(self, decklist_id: int, player_id: int) -> Optional[FavoriteDecklist]:
+        """The decklist a player shows, cut down to what the public may see.
+
+        Args:
+            decklist_id (int): the saved decklist
+            player_id (int): its owner
+        Returns:
+            Optional[FavoriteDecklist]: None when it is gone or is not the player's
+        """
+        decklist = self._decklists_repo.get(decklist_id, player_id)
+
+        if decklist is None:
+            return None
+
+        return FavoriteDecklist(
+            id=decklist.id,
+            name=decklist.name,
+            game=decklist.game,
+            card_count=sum(card.qty for card in decklist.cards),
+            cards=[
+                FavoriteCard(id=card.api_id, name=card.name)
+                for card in decklist.cards[:FAVORITE_CARDS]
+            ],
         )
 
     def _monthly_ranking(

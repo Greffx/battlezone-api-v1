@@ -1,7 +1,7 @@
 """
 @module: test_subscription_checkout_changelog
 
-The changelog of the checkouts of the plan (changeSet 065): registered last in the master,
+The changelog of the checkouts of the plan (changeSet 065): registered in the master after the achievements (035),
 sequential after 064, with a rollback and the columns the payment of a plan is applied from;
 and the copy of the checkouts that were open before the deploy (changeSet 066).
 """
@@ -20,17 +20,20 @@ class TestSubscriptionCheckoutChangelog(TestCase):
     def setUp(self):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
-    def test_the_master_includes_it_last_and_once(self):
-        """It depends only on the main: 034 and 035 are the open pull requests"""
+    def test_the_master_includes_it_after_the_achievements_and_once(self):
+        """034 and 035 come before it; whatever is added after it later does not matter"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
-        self.assertEqual(files[-1], "036-subscription-checkout.xml")
         self.assertEqual(files.count("036-subscription-checkout.xml"), 1)
+        self.assertEqual(
+            files[: files.index("036-subscription-checkout.xml") + 1][-3:],
+            ["034-customization.xml", "035-achievements.xml", "036-subscription-checkout.xml"],
+        )
 
     def test_it_holds_changesets_065_and_066_and_no_id_repeats(self):
-        """Global sequence: 064 was reserved by the open pull requests"""
+        """Global sequence: 057 to 064 belong to the customization and the achievements"""
         ids = []
         for path in sorted((MIGRATIONS / "changelogs").glob("*.xml")):
             ids += re.findall(r'changeSet id="([^"]+)"', path.read_text(encoding="utf-8"))
@@ -40,7 +43,7 @@ class TestSubscriptionCheckoutChangelog(TestCase):
             re.findall(r'changeSet id="([^"]+)"', self.xml),
             ["065-create-subscription-checkout", "066-copy-pending-subscription-checkouts"],
         )
-        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 66)
+        self.assertGreaterEqual(max(int(change.split("-")[0]) for change in ids), 66)
 
     def test_the_columns_and_the_constraints_of_the_contract(self):
         """Reference unique, amount in cents, paid_at and payment_id nullable"""

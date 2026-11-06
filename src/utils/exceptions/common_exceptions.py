@@ -283,3 +283,29 @@ class UnprocessableException(BaseApiException):
         details: Optional[dict] = None,
     ):
         super().__init__(error_message, HTTPStatus.UNPROCESSABLE_ENTITY, reason, details)
+
+
+class PayloadTooLargeException(BaseApiException):
+    """
+    PayloadTooLargeException class, raised when an upload is bigger than the limit.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        reason: Optional[str] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, reason)
+
+
+class UnsupportedMediaTypeException(BaseApiException):
+    """
+    UnsupportedMediaTypeException class, raised when an upload is not a format the API takes.
+    """
+
+    def __init__(
+        self,
+        error_message: str,
+        reason: Optional[str] = None,
+    ):
+        super().__init__(error_message, HTTPStatus.UNSUPPORTED_MEDIA_TYPE, reason)

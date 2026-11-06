@@ -9,12 +9,15 @@ Magic by status and restricted copy, Yu-Gi-Oh! by banlist and copies.
 from unittest import TestCase
 
 from application.domain.enums.card_format import CardFormat
+from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.card import Card
 from application.domain.models.card_legality import (
     MagicCard,
     OutOfFormatCard,
     PokemonPrinting,
     YugiohCard,
+    digimon_out_of_format,
     format_key,
     magic_out_of_format,
     pokemon_names_to_reprint,
@@ -454,4 +457,75 @@ class TestYugioh(TestCase):
         """YGOPRODeck had no card of that id"""
         self.assertEqual(
             yugioh_out_of_format([_card("1", "Made Up")], {})[0].reason, "unknown_card"
+        )
+
+
+def _digimon(api_id: str, card_type: str) -> Card:
+    """What digimoncard.io says of a card."""
+    return Card(
+        game=CardGame.DIGIMON,
+        api_id=api_id,
+        name=api_id,
+        image_url="https://images.digimoncard.io/x.jpg",
+        type=card_type,
+        set_name="BT1",
+    )
+
+
+class TestDigimon(TestCase):
+    """The Digi-Eggs stay in the Digi-Egg Deck, and a card number takes four copies"""
+
+    FOUND = {
+        "BT1-010": _digimon("BT1-010", "Digimon"),
+        "BT1-001": _digimon("BT1-001", "Digi-Egg"),
+    }
+
+    def test_a_clean_deck_is_not_refused(self):
+        """Digimon in the Main, Digi-Egg in the EXTRA, four copies each"""
+        deck = [_card("BT1-010", qty=4), _card("BT1-001", qty=4, section="extra")]
+
+        self.assertEqual(digimon_out_of_format(deck, self.FOUND), [])
+
+    def test_a_digi_egg_in_the_main_is_refused(self):
+        """digi_egg_in_main, with the id and the name"""
+        refused = digimon_out_of_format([_card("BT1-001", "Yokomon", 2)], self.FOUND)
+
+        self.assertEqual(
+            [(c.api_id, c.name, c.reason) for c in refused],
+            [("BT1-001", "Yokomon", "digi_egg_in_main")],
+        )
+
+    def test_a_card_that_is_not_a_digi_egg_in_the_extra_is_refused(self):
+        """not_digi_egg_in_extra"""
+        refused = digimon_out_of_format([_card("BT1-010", section="extra")], self.FOUND)
+
+        self.assertEqual([c.reason for c in refused], ["not_digi_egg_in_extra"])
+
+    def test_five_copies_of_a_number_are_refused_with_the_limit(self):
+        """over_copy_limit, allowed 4"""
+        refused = digimon_out_of_format([_card("BT1-010", qty=5)], self.FOUND)
+
+        self.assertEqual([(c.reason, c.allowed) for c in refused], [("over_copy_limit", 4)])
+
+    def test_a_card_in_the_wrong_section_is_listed_once_with_the_section_reason(self):
+        """3 in the Main and 2 in the EXTRA of one Digi-Egg is 5 copies and one wrong
+        section: one refusal, the section one, which comes first"""
+        deck = [_card("BT1-001", qty=3), _card("BT1-001", qty=2, section="extra")]
+
+        refused = digimon_out_of_format(deck, self.FOUND)
+
+        self.assertEqual([c.reason for c in refused], ["digi_egg_in_main"])
+
+    def test_the_copies_of_a_number_add_over_both_rows(self):
+        """Two rows of one number, 3 and 2: 5 copies"""
+        deck = [_card("BT1-010", qty=3), _card("BT1-010", qty=2)]
+
+        self.assertEqual(
+            [c.reason for c in digimon_out_of_format(deck, self.FOUND)], ["over_copy_limit"]
+        )
+
+    def test_an_unknown_card_is_refused(self):
+        """digimoncard.io had no card of that number"""
+        self.assertEqual(
+            digimon_out_of_format([_card("BT9-999")], self.FOUND)[0].reason, "unknown_card"
         )

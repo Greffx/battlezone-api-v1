@@ -67,8 +67,14 @@ class TestCardFormatChangelog(TestCase):
         """The CASE of the update says what default_card_format says"""
         filled = dict(re.findall(r"WHEN '(\w+)' THEN '(\w+)'", self.xml))
 
+        # Digimon came after this migration: no tournament of it existed to fill.
         self.assertEqual(
-            filled, {game.value: default_card_format(game).value for game in CardGame}
+            filled,
+            {
+                game.value: default_card_format(game).value
+                for game in CardGame
+                if game != CardGame.DIGIMON
+            },
         )
 
 

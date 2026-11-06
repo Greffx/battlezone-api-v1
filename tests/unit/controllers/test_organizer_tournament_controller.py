@@ -381,7 +381,7 @@ class TestOrganizerTournamentController(ApiTestCase):
     def test_post_tournament_rejects_unknown_game(self):
         """A game outside the enum never reaches the service"""
         response = self.client.post(
-            "/organizers/me/tournaments", json={**PAYLOAD, "game": "digimon"}
+            "/organizers/me/tournaments", json={**PAYLOAD, "game": "duelmasters"}
         )
 
         self.assertEqual(response.status_code, 422)

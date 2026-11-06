@@ -17,6 +17,7 @@ from api.controllers.auth_controller import auth_controller
 from api.controllers.card_controller import card_controller
 from api.controllers.company_controller import company_controller
 from api.controllers.organizer_controller import organizer_controller
+from api.controllers.achievement_controller import achievement_controller
 from api.controllers.address_controller import address_controller
 from api.controllers.mercado_pago_oauth_controller import mercado_pago_oauth_controller
 from api.controllers.notification_controller import notification_controller
@@ -27,7 +28,9 @@ from api.controllers.organizer_registration_controller import (
 )
 from api.controllers.organizer_tournament_controller import organizer_tournament_controller
 from api.controllers.plan_controller import plan_controller
+from api.controllers.customization_controller import customization_controller
 from api.controllers.player_controller import player_controller
+from api.controllers.player_customization_controller import player_customization_controller
 from api.controllers.registration_controller import registration_controller
 from api.controllers.saved_decklist_controller import saved_decklist_controller
 from api.controllers.social_auth_controller import social_auth_controller
@@ -74,7 +77,10 @@ app.include_router(organizer_company_controller)
 app.include_router(organizer_audit_controller)
 app.include_router(registration_controller)
 app.include_router(saved_decklist_controller)
+app.include_router(customization_controller)
+app.include_router(player_customization_controller)
 app.include_router(player_controller)
+app.include_router(achievement_controller)
 app.include_router(organizer_registration_controller)
 app.include_router(notification_controller)
 app.include_router(card_controller)

@@ -206,6 +206,7 @@ class TestPlayerProfileE2E(E2ETestCase):
             sorted(body),
             [
                 "achievements",
+                "customization",
                 "history",
                 "monthlyRanking",
                 "name",
@@ -214,6 +215,7 @@ class TestPlayerProfileE2E(E2ETestCase):
                 "pointsOverTime",
                 "position",
                 "positions",
+                "prestige",
                 "score",
                 "tournamentsPlayed",
                 "wins",

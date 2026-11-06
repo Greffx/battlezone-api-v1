@@ -17,6 +17,7 @@ from application.services.cards_service import (
     normalize_term,
     same_card,
 )
+from infrastructure.clients.card_results import QueueFull
 from utils.exceptions.common_exceptions import BadGatewayException
 
 NOW = datetime(2026, 10, 23, 12, 0)
@@ -228,6 +229,49 @@ def _by_lang(portuguese, english):
         return answer
 
     return search
+
+
+@patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
+class TestDigimonSearchFailures(TestCase):
+    """The failures of the Digimon API are 502s that leave nothing in the cache"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.client = MagicMock()
+        self.sut = CardsService(repo=self.repo, clients={CardGame.DIGIMON: self.client})
+        self.repo.get_searched_at.return_value = None
+        self.repo.get_catalog.return_value = {}
+        self.repo.has_complete_search_contained.return_value = False
+        self.repo.list_by_name.return_value = []
+
+    def test_an_answer_that_is_not_a_list_stores_nothing_and_the_next_search_asks_again(
+        self, _now
+    ):
+        """The upstream said 200 with an error object: 502 card_api_unavailable, no term and no
+        card saved, and the same search a moment later goes to the upstream once more"""
+        self.client.search.side_effect = [ValueError("not a list"), [_card("BT1-010", "Agumon")]]
+
+        with self.assertRaises(BadGatewayException) as raised:
+            self.sut.search(game=CardGame.DIGIMON, query="agumon")
+
+        self.assertEqual(raised.exception.reason, "card_api_unavailable")
+        self.repo.save_search.assert_not_called()
+
+        self.sut.search(game=CardGame.DIGIMON, query="agumon")
+
+        self.assertEqual(self.client.search.call_count, 2)
+        self.repo.save_search.assert_called_once()
+
+    def test_a_full_queue_is_a_502_too_and_stores_nothing(self, _now):
+        """QueueFull is one more way the upstream is unavailable: try again"""
+        self.client.search.side_effect = QueueFull("busy")
+
+        with self.assertRaises(BadGatewayException) as raised:
+            self.sut.search(game=CardGame.DIGIMON, query="agumon")
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(raised.exception.reason, "card_api_unavailable")
+        self.repo.save_search.assert_not_called()
 
 
 @patch("application.services.cards_service.datetime_utils.now", return_value=NOW)
@@ -603,6 +647,7 @@ class TestCardsServiceInPortuguese(TestCase):
                 CardGame.LORCANA: ("en",),
                 CardGame.ONE_PIECE: ("en",),
                 CardGame.RIFTBOUND: ("en",),
+                CardGame.DIGIMON: ("en",),
             },
         )
 

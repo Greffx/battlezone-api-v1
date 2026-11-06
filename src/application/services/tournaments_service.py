@@ -35,6 +35,7 @@ from application.domain.models.subscription import Subscription
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_coins import coins_for
 from application.domain.models.tournament_prize import TournamentPrize
+from application.services.achievements_service import AchievementsService
 from application.services.companies_service import CompaniesService
 from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.refund_notices_service import RefundNoticesService
@@ -135,6 +136,7 @@ class TournamentsService:
         payment_accounts_service: Optional[PaymentAccountsService] = None,
         *,
         refund_notices_service: Optional[RefundNoticesService] = None,
+        achievements_service: Optional[AchievementsService] = None,
     ):
         self._repo = repo or TournamentsRepository()
         self._companies_service = companies_service or CompaniesService()
@@ -146,6 +148,8 @@ class TournamentsService:
         self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
         # Opened on first use: only cancelling a tournament that refunds somebody needs it.
         self._refund_notices = refund_notices_service
+        # Opened on first use too: only closing a tournament gives items.
+        self._achievements = achievements_service
 
     def list_open(
         self,
@@ -731,7 +735,26 @@ class TournamentsService:
             # the update is what caught it, so nothing was paid twice.
             raise ConflictException("This tournament was already finished.")
 
+        self._grant_achievements(tournament_id, [award.player_id for award in awards])
+
         return finished
+
+    def _grant_achievements(self, tournament_id: int, player_ids: list[int]) -> None:
+        """Count the players of a tournament just closed and give them what they earned.
+
+        Runs after the commit of the close, outside its transaction, and never raises:
+        a failure here is logged and the tournament stays closed. The job of the past
+        (`grant_achievements`) gives whatever this missed.
+
+        Args:
+            tournament_id (int): tournament that was closed
+            player_ids (list[int]): players who played it
+        """
+        try:
+            self._achievements = self._achievements or AchievementsService()
+            self._achievements.grant_for_players(player_ids)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not count achievements of tournament %s: %s", tournament_id, exc)
 
     def cancel_tournament(self, organizer: Organizer, tournament_id: int) -> None:
         """Cancel a tournament of the logged-in organizer

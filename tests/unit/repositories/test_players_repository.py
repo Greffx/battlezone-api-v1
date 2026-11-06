@@ -181,6 +181,7 @@ class TestListPositions(RepositoryTestCase):
             None,
             None,
             None,
+            None,
         ]
 
         positions = self.sut.list_positions(player_id=4)
@@ -191,7 +192,8 @@ class TestListPositions(RepositoryTestCase):
         )
         self.assertEqual(
             self._games_asked(),
-            [None, "pokemon", "yugioh", "magic", "one_piece", "riftbound", "lorcana"],
+            [None, "pokemon", "yugioh", "magic", "one_piece", "riftbound", "lorcana",
+             "digimon"],
         )
 
     def test_a_player_on_zero_is_in_no_slice_at_all(self):
