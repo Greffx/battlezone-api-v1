@@ -928,6 +928,19 @@ class TestRevertCompanyAuditEntry(_CompaniesServiceTestCase):
 
         self.repo.reactivate.assert_not_called()
 
+    def test_an_expired_plan_cannot_undo_an_edit(self):
+        """Undoing an edit writes to the store, like PUT: the same 403 with an expired plan"""
+        subscription = self._on_plan(GOLD)
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
+
+        with self.assertRaises(ForbiddenException) as refused:
+            self.sut.revert_audit_entry(
+                organizer=self.organizer, company=_company(), entry=self._edit()
+            )
+
+        self.assertEqual(refused.exception.reason, "subscription_inactive")
+        self.repo.restore_field.assert_not_called()
+
     def test_the_store_that_comes_back_alone_becomes_the_headquarters(self):
         """An organizer with stores has exactly one active headquarters"""
         self.repo.count_active_by_organizer.return_value = 0

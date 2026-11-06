@@ -196,7 +196,8 @@ fazer em cada estado:
 
 Continuam liberados tudo o que leva um torneio já existente adiante (iniciar,
 check-in, rodadas, resultados, finalizar, cancelar, ver inscritos e as ações
-sobre inscrições), desativar loja e **conectar a loja ao Mercado Pago**.
+sobre inscrições), desativar loja, **lançar crédito de loja** para um jogador
+(ele já pagou no balcão) e **conectar a loja ao Mercado Pago**.
 
 Pagamentos do mesmo organizador aplicados ao mesmo tempo somam todos: o
 vencimento novo é calculado pelo próprio `UPDATE`, na linha da assinatura

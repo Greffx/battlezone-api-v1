@@ -45,6 +45,7 @@ from utils.sql_db_utils import DbUtils
 HAS_DATABASE = database_available()
 
 EMAIL = "e2e-bp69-plan@example.com"
+NEIGHBOUR = "e2e-bp69-neighbour@example.com"
 NORMAL = 2
 GOLD = 3
 TRIAL = 1
@@ -170,20 +171,67 @@ class TestPlanRenewalE2E(TestCase):
 
     @staticmethod
     def _clean() -> None:
-        """Remove what the suite created: checkouts, plan, store, address and account."""
-        params = {"email": EMAIL}
+        """Remove what the suite created: checkouts, plan, store, address and accounts."""
         owner = (
             "(SELECT o.id FROM organizer o JOIN users u ON u.id = o.user_id "
             "WHERE u.email = %(email)s)"
         )
-        sql(f"DELETE FROM subscription_checkout WHERE organizer_id IN {owner}", params)
-        sql(f"DELETE FROM subscription WHERE organizer_id IN {owner}", params)
-        sql(
-            f"DELETE FROM company WHERE organizer_id IN {owner} AND name = 'E2E loja do plano'",
-            params,
-        )
+        for email in (EMAIL, NEIGHBOUR):
+            params = {"email": email}
+            sql(f"DELETE FROM subscription_checkout WHERE organizer_id IN {owner}", params)
+            sql(f"DELETE FROM subscription WHERE organizer_id IN {owner}", params)
+            sql(
+                "DELETE FROM audit_entry WHERE user_id IN "
+                "(SELECT id FROM users WHERE email = %(email)s)",
+                params,
+            )
+            sql(
+                f"DELETE FROM company WHERE organizer_id IN {owner} AND name LIKE 'E2E loja %%'",
+                params,
+            )
+            purge_account(email)
         sql("DELETE FROM address WHERE street = 'E2E rua do plano'")
-        purge_account(EMAIL)
+
+    @staticmethod
+    def _neighbour() -> dict:
+        """Another organizer with a pending Gold plan due in 10 days.
+
+        Nothing done to the organizer of the suite may touch it.
+        """
+        sql(
+            """
+            INSERT INTO users (name, email, phone, status, password)
+            VALUES ('E2E vizinho', %(email)s, '11999990002', TRUE, 'not-a-usable-hash')
+            """,
+            {"email": NEIGHBOUR},
+        )
+        sql(
+            """
+            INSERT INTO organizer (user_id, name, email)
+            SELECT id, 'E2E vizinho', email FROM users WHERE email = %(email)s
+            """,
+            {"email": NEIGHBOUR},
+        )
+        moment = datetime_utils.now()
+
+        return sql(
+            """
+            INSERT INTO subscription (organizer_id, plan_id, status, started_at, expires_at,
+                                      created_at)
+            SELECT o.id, %(plan)s, 'pending', %(at)s, %(due)s, %(at)s
+            FROM organizer o JOIN users u ON u.id = o.user_id WHERE u.email = %(email)s
+            RETURNING *
+            """,
+            {"plan": GOLD, "at": moment, "due": moment + timedelta(days=10), "email": NEIGHBOUR},
+            fetch="one",
+        )
+
+    @staticmethod
+    def _stored(subscription_id: int) -> dict:
+        """A row of subscription by its id."""
+        return sql(
+            "SELECT * FROM subscription WHERE id = %(id)s", {"id": subscription_id}, fetch="one"
+        )
 
     def _me(self) -> dict:
         """The plan as the screen reads it."""
@@ -435,6 +483,33 @@ class TestPlanRenewalE2E(TestCase):
         self.assertEqual(body["daysLeft"], 30)
         self.assertEqual(edit().status_code, 200)
 
+    def test_an_expired_plan_blocks_undoing_an_edit_of_the_store(self):
+        """Undoing writes the store back, so it is refused like the edit itself"""
+        self._checkout(NORMAL)
+        self._notify(self.gateway.pay(0))
+        company_id = self._give_a_store()
+        edited = self.client.put(
+            f"/companies/{company_id}", json={"name": "E2E loja renomeada"}, headers=self.headers
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        entry_id = sql(
+            "SELECT max(id) AS id FROM audit_entry WHERE entity_id = %(id)s AND field = 'name'",
+            {"id": company_id},
+            fetch="one",
+        )["id"]
+        self._move_expiry(timedelta(days=-1))
+
+        undone = self.client.post(f"/organizers/me/audit/{entry_id}/undo", headers=self.headers)
+
+        self.assertEqual(undone.status_code, 403, undone.text)
+        self.assertEqual(undone.json()["resultData"]["reason"], "subscription_inactive")
+        self.assertEqual(
+            sql("SELECT name FROM company WHERE id = %(id)s", {"id": company_id}, fetch="one")[
+                "name"
+            ],
+            "E2E loja renomeada",
+        )
+
     def test_the_free_plan_is_for_the_first_time_only(self):
         """Without a plan it starts; asking again after it ends is 409 trial_used"""
         first = self._checkout(TRIAL)
@@ -568,7 +643,39 @@ class TestPlanRenewalE2E(TestCase):
                     1 + (round_number + 1) * THREADS,
                 )
 
-    def test_two_payments_applied_one_after_the_other_from_the_same_old_read_add_up(self):
+    def test_paying_a_plan_touches_no_other_organizer(self):
+        """The payment of one organizer leaves the plan of another exactly as it was"""
+        neighbour = self._neighbour()
+        self._checkout(NORMAL)
+
+        self.assertEqual(self._notify(self.gateway.pay(0)).status_code, 200)
+
+        self.assertEqual(self._me()["state"], "active")
+        self.assertEqual(self._stored(neighbour["id"]), neighbour)
+
+    def test_taking_the_free_plan_touches_no_other_organizer(self):
+        """The Trial of one pending plan leaves another pending plan exactly as it was"""
+        neighbour = self._neighbour()
+        self.assertEqual(self._checkout(NORMAL).status_code, 201)
+
+        self.assertEqual(self._checkout(TRIAL).status_code, 201)
+
+        self.assertEqual(self._me()["planName"], "Trial")
+        self.assertEqual(self._stored(neighbour["id"]), neighbour)
+
+    def test_paying_a_pending_plan_counts_from_now_even_with_a_due_date_ahead(self):
+        """Only a plan in use keeps its days: a pending one due in 10 days gets now + 30"""
+        self._checkout(NORMAL)
+        self._move_expiry(timedelta(days=10))
+        before = datetime_utils.now()
+
+        self._notify(self.gateway.pay(0))
+
+        gained = self._subscription()["expires_at"] - before
+        self.assertGreaterEqual(gained, timedelta(days=30) - timedelta(seconds=5))
+        self.assertLessEqual(gained, timedelta(days=30) + timedelta(seconds=30))
+
+    def test_two_payments_applied_one_after_the_other_add_up(self):
         """Not a matter of luck: the second one counts from where the first one left the plan"""
         self._checkout(NORMAL)
         self._notify(self.gateway.pay(0))

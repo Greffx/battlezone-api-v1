@@ -455,7 +455,15 @@ class CompaniesService:
             int: id of the `reverted` entry that was written
         Raises:
             ConflictException: the field no longer holds what the entry said
+            ForbiddenException: the subscription no longer allows the platform
         """
+        # Undoing an edit is editing the store: the same plan gate as PUT.
+        subscription = self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        )
+        if not subscription.can_use_platform():
+            raise SubscriptionInactiveException(subscription.state())
+
         logger.info(
             "Reverting the %s of company %s.", entry.field, company.id
         )
