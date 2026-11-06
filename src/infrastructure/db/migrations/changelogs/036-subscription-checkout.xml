@@ -44,4 +44,30 @@
       <dropTable tableName="subscription_checkout"/>
     </rollback>
   </changeSet>
+
+  <!-- A checkout opened before the deploy lived on the subscription itself: a pending row with
+       the payment_reference the gateway sends back. Copying it here lets a payment still open at
+       the deploy activate the plan: the webhook only looks in subscription_checkout. The amount
+       is what the plan costs today, and the plan is the one the row was waiting to be paid for.
+       The rollback removes the copies by that same reference. -->
+  <changeSet id="066-copy-pending-subscription-checkouts" author="matheus">
+    <sql>
+      INSERT INTO subscription_checkout (organizer_id, plan_id, reference, amount_cents, created_at)
+      SELECT s.organizer_id, s.plan_id, s.payment_reference, p.price, s.created_at
+      FROM subscription s
+      JOIN plan p ON p.id = s.plan_id
+      WHERE s.status = 'pending'
+        AND s.payment_reference IS NOT NULL
+        AND LENGTH(s.payment_reference) &lt;= 64
+      ON CONFLICT (reference) DO NOTHING
+    </sql>
+
+    <rollback>
+      <sql>
+        DELETE FROM subscription_checkout
+        WHERE paid_at IS NULL
+          AND reference IN (SELECT payment_reference FROM subscription WHERE payment_reference IS NOT NULL)
+      </sql>
+    </rollback>
+  </changeSet>
 </databaseChangeLog>

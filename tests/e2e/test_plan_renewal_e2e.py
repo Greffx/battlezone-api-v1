@@ -11,8 +11,11 @@ the subject, and the plan of the seeded organizer is what every other suite stan
 
 import hashlib
 import hmac
+import html
+import re
 import unittest
 from datetime import timedelta
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -25,6 +28,8 @@ from tests.e2e.e2e_support import (
     auth_header,
     database_available,
     purge_account,
+    purge_tournament,
+    tournament_payload,
 )
 from utils import datetime_utils
 from utils.config import ApiConfig
@@ -36,6 +41,10 @@ EMAIL = "e2e-bp69-plan@example.com"
 NORMAL = 2
 GOLD = 3
 TRIAL = 1
+CHECKOUT_CHANGELOG = (
+    Path(__file__).resolve().parents[2]
+    / "src/infrastructure/db/migrations/changelogs/036-subscription-checkout.xml"
+)
 INACTIVE_MESSAGE = "Seu plano venceu. Renove para criar e editar torneios e lojas."
 
 
@@ -402,3 +411,92 @@ class TestPlanRenewalE2E(TestCase):
         self.assertEqual(again.status_code, 409, again.text)
         self.assertEqual(again.json()["resultData"]["reason"], "trial_used")
         self.assertEqual(self.gateway.preferences, [])
+
+    def test_a_checkout_opened_before_the_deploy_still_activates_the_plan(self):
+        """The copy of changeSet 066, run as written, lets that payment find its checkout"""
+        reference = "e2e-bp69-checkout-before-the-deploy"
+        sql(
+            """
+            INSERT INTO subscription (organizer_id, plan_id, status, started_at, expires_at,
+                                      created_at, payment_reference)
+            VALUES (%(id)s, %(plan)s, 'pending', %(at)s, %(at)s, %(at)s, %(reference)s)
+            """,
+            {
+                "id": self.organizer_id,
+                "plan": NORMAL,
+                "at": datetime_utils.now(),
+                "reference": reference,
+            },
+        )
+        payment_id = "900000777"
+        self.gateway.payments[payment_id] = {
+            "id": int(payment_id),
+            "status": "approved",
+            "external_reference": reference,
+            "transaction_amount": 49.9,
+        }
+
+        # Before the copy the webhook finds no checkout: the old behaviour, a 200 that does nothing.
+        self.assertEqual(self._notify(payment_id).status_code, 200)
+        self.assertEqual(self._me()["state"], "pending")
+
+        changelog = CHECKOUT_CHANGELOG.read_text(encoding="utf-8")
+        copy = re.search(
+            r"066-copy-pending-subscription-checkouts.*?<sql>(.*?)</sql>", changelog, re.S
+        ).group(1)
+        sql(html.unescape(copy))
+
+        copied = self._checkouts()
+        self.assertEqual([row["reference"] for row in copied], [reference])
+        self.assertEqual(copied[0]["amount_cents"], 4990)
+        self.assertEqual(copied[0]["plan_id"], NORMAL)
+        self.assertIsNone(copied[0]["paid_at"])
+
+        self.assertEqual(self._notify(payment_id).status_code, 200)
+        body = self._me()
+        self.assertEqual(body["state"], "active")
+        self.assertEqual(body["planName"], "Normal")
+        self.assertEqual(body["daysLeft"], 30)
+
+    def test_an_expired_plan_blocks_editing_a_tournament_but_not_cancelling_it(self):
+        """PUT is refused for a draft and a published tournament; the run of it stays open"""
+        self._checkout(GOLD)
+        self._notify(self.gateway.pay(0))
+        company_id = self._give_a_store()
+        created = self.client.post(
+            "/organizers/me/tournaments",
+            json=tournament_payload(company_id, entryFee=0),
+            headers=self.headers,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        tournament_id = created.json()["id"]
+        self.addCleanup(purge_tournament, tournament_id)
+        url = f"/organizers/me/tournaments/{tournament_id}"
+        edit = {"name": "E2E torneio editado"}
+
+        self.assertEqual(self.client.put(url, json=edit, headers=self.headers).status_code, 200)
+        self.assertEqual(
+            self.client.post(f"{url}/publish", headers=self.headers).status_code, 200
+        )
+
+        self._move_expiry(timedelta(days=-1))
+
+        for kind in ("published", "draft"):
+            with self.subTest(tournament=kind):
+                blocked = self.client.put(url, json=edit, headers=self.headers)
+
+                self.assertEqual(blocked.status_code, 403, blocked.text)
+                self.assertEqual(blocked.json()["resultData"]["description"], INACTIVE_MESSAGE)
+                self.assertEqual(
+                    blocked.json()["resultData"]["reason"], "subscription_inactive"
+                )
+
+                if kind == "published":
+                    sql(
+                        "UPDATE tournament SET status = 'draft' WHERE id = %(id)s",
+                        {"id": tournament_id},
+                    )
+
+        self.assertEqual(self.client.get(url, headers=self.headers).status_code, 200)
+        cancelled = self.client.delete(url, headers=self.headers)
+        self.assertEqual(cancelled.status_code, 204, cancelled.text)

@@ -47,7 +47,7 @@ class TestPaymentStateChangelog(TestCase):
             re.findall(r'changeSet id="([^"]+)"', self.xml), ["056-registration-payment-state"]
         )
         self.assertIn("055-registration-waitlist-rules", ids)
-        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 65)
+        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 66)
 
     def test_every_column_is_nullable_and_the_rollback_drops_each_one(self):
         """NULL until a webhook says something; the rollback undoes all of them"""

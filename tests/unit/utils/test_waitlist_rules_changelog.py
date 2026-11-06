@@ -42,7 +42,7 @@ class TestWaitlistRulesChangelog(TestCase):
             re.findall(r'changeSet id="([^"]+)"', self.xml), ["055-registration-waitlist-rules"]
         )
         self.assertIn("054-create-social-login-code", ids)
-        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 65)
+        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 66)
         self.assertIn("<rollback>", self.xml)
         self.assertIn(
             '<dropColumn tableName="registration" columnName="waitlist_rules_accepted_at"/>',
