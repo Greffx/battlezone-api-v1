@@ -22,14 +22,19 @@ class TestSocialLoginChangelog(TestCase):
 
     def test_the_master_includes_it_last(self):
         """Included after every other file, until the rules of the waitlist (032) and the
-        payment state (033)"""
+        payment state (033) and the subscription checkout (036)"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(
-            files[-3:],
-            ["031-social-login.xml", "032-waitlist-rules.xml", "033-payment-state.xml"],
+            files[-4:],
+            [
+                "031-social-login.xml",
+                "032-waitlist-rules.xml",
+                "033-payment-state.xml",
+                "036-subscription-checkout.xml",
+            ],
         )
         self.assertEqual(files.count("031-social-login.xml"), 1)
 

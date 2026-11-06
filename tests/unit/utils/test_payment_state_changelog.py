@@ -1,8 +1,9 @@
 """
 @module: test_payment_state_changelog
 
-The changelog of the last state of the payment (changeSet 056): registered last in the master,
-sequential after 055, every column nullable, with a rollback that drops each one.
+The changelog of the last state of the payment (changeSet 056): registered in the master right
+before the subscription checkout (036), sequential after 055,
+every column nullable, with a rollback that drops each one.
 """
 
 import re
@@ -27,12 +28,12 @@ class TestPaymentStateChangelog(TestCase):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
     def test_the_master_includes_it_last_and_once(self):
-        """After the rules of the waitlist"""
+        """After the rules of the waitlist, and before the subscription checkout (036)"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
-        self.assertEqual(files[-1], "033-payment-state.xml")
+        self.assertEqual(files[-2:], ["033-payment-state.xml", "036-subscription-checkout.xml"])
         self.assertEqual(files.count("033-payment-state.xml"), 1)
 
     def test_it_is_the_one_changeset_056_after_055(self):
@@ -46,7 +47,7 @@ class TestPaymentStateChangelog(TestCase):
             re.findall(r'changeSet id="([^"]+)"', self.xml), ["056-registration-payment-state"]
         )
         self.assertIn("055-registration-waitlist-rules", ids)
-        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 56)
+        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 65)
 
     def test_every_column_is_nullable_and_the_rollback_drops_each_one(self):
         """NULL until a webhook says something; the rollback undoes all of them"""
