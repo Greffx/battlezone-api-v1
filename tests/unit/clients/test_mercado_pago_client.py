@@ -116,7 +116,7 @@ class TestMercadoPagoClient(TestCase):
         _, kwargs = mock_post.call_args
         self.assertEqual(
             kwargs["json"]["notification_url"],
-            "https://api.battlezone.net.br/webhooks/mercadopago",
+            "https://api.battlezone.net.br/webhooks/mercadopago?source_news=webhooks",
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
@@ -186,7 +186,8 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(body["date_of_expiration"], "2026-10-26T12:15:00.000-03:00")
         self.assertEqual(
             body["notification_url"],
-            "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
+            "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10"
+            "&source_news=webhooks",
         )
         self.assertEqual(body["back_urls"]["success"], BACK_URL)
         self.assertIn("timeout", kwargs)

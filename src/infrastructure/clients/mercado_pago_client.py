@@ -336,7 +336,10 @@ class MercadoPagoClient:
             body["auto_return"] = "approved"
 
         if notification_url:
-            body["notification_url"] = notification_url
+            # Without it the gateway also sends the old IPN (topic=...&id=...), which
+            # carries no data.id and is refused by the signature check.
+            separator = "&" if "?" in notification_url else "?"
+            body["notification_url"] = f"{notification_url}{separator}source_news=webhooks"
 
         return body
 
