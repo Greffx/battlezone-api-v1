@@ -1763,12 +1763,14 @@ class _FinishTournamentTestCase(TestCase):
             _registration(50 + i, 40 + i) for i in range(5)
         ]
 
+        self.achievements_service = MagicMock()
         self.sut = TournamentsService(
             repo=self.repo,
             companies_service=MagicMock(),
             subscriptions_service=self.subscriptions_service,
             registrations_repo=self.registrations_repo,
             payment_accounts_service=MagicMock(),
+            achievements_service=self.achievements_service,
         )
 
     def _finish(self, *placements: tuple[int, int]) -> Tournament:
@@ -2114,6 +2116,38 @@ class TestFinishTournament(_FinishTournamentTestCase):
         self.registrations_repo.list_by_tournament.assert_called_once_with(
             tournament_id=30
         )
+
+
+class TestFinishTournamentAchievements(_FinishTournamentTestCase):
+    """After the close commits, the players are counted for the items they earned"""
+
+    def test_the_players_who_played_are_counted_after_the_close(self):
+        """One call, with the whole active field and not only the placed"""
+        self._finish((50, 1))
+
+        self.achievements_service.grant_for_players.assert_called_once()
+        player_ids = self.achievements_service.grant_for_players.call_args.args[0]
+        self.assertEqual(sorted(player_ids), sorted(award.player_id for award in self._awards()))
+        self.assertEqual(len(player_ids), 5)
+
+    def test_a_failure_in_the_count_does_not_undo_the_close(self):
+        """The tournament is closed and answered as such; the error is only logged"""
+        self.achievements_service.grant_for_players.side_effect = RuntimeError("db down")
+
+        with self.assertLogs("application.services.tournaments_service", "ERROR"):
+            result = self._finish((50, 1))
+
+        self.assertEqual(result.status, TournamentStatus.FINISHED)
+
+    def test_a_tournament_that_was_already_closed_counts_nobody(self):
+        """The close that lost the race pays nothing, and so counts nothing"""
+        self.repo.finish.side_effect = None
+        self.repo.finish.return_value = None
+
+        with self.assertRaises(ConflictException):
+            self._finish((50, 1))
+
+        self.achievements_service.grant_for_players.assert_not_called()
 
 
 class TestFinishRefusalSentences(_FinishTournamentTestCase):

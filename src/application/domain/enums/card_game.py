@@ -15,3 +15,4 @@ class CardGame(StrEnum):
     ONE_PIECE = "one_piece"
     RIFTBOUND = "riftbound"
     LORCANA = "lorcana"
+    DIGIMON = "digimon"

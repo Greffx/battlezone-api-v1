@@ -18,7 +18,9 @@ from api.schemas.customization_response_schemas import (
     OwnedItemResponse,
     PurchaseResponse,
     ShowcaseResponse,
+    UnlockResponse,
 )
+from application.domain.models.achievement_rule import ItemUnlock
 from application.domain.models.customization_catalog import (
     Catalog,
     CatalogEntry,
@@ -38,6 +40,22 @@ def to_changes(request: CustomizationUpdateRequest) -> CustomizationChanges:
         CustomizationChanges: the changes; `model_fields_set` is what was in the body
     """
     return CustomizationChanges(**request.model_dump(exclude_unset=True, mode="json"))
+
+
+def _to_unlock(unlock: Optional[ItemUnlock]) -> Optional[UnlockResponse]:
+    """Map the progress of an item won by playing.
+
+    Args:
+        unlock (Optional[ItemUnlock]): the rule and the count, None for an item with no rule
+    Returns:
+        Optional[UnlockResponse]: the DTO, None when the item has no rule
+    """
+    if unlock is None:
+        return None
+
+    return UnlockResponse(
+        metric=unlock.metric.value, target=unlock.target, current=unlock.current, game=unlock.game
+    )
 
 
 def _to_catalog_item(entry: CatalogEntry) -> CatalogItemResponse:
@@ -66,6 +84,7 @@ def _to_catalog_item(entry: CatalogEntry) -> CatalogItemResponse:
             CatalogOwnedResponse(player_item_id=possession.id, variant=possession.variant)
             for possession in entry.owned
         ],
+        unlock=_to_unlock(entry.unlock),
     )
 
 
@@ -102,11 +121,14 @@ def to_purchase_response(result: PurchaseResult) -> PurchaseResponse:
     )
 
 
-def to_owned_response(possession: PlayerItem) -> OwnedItemResponse:
+def to_owned_response(
+    possession: PlayerItem, unlock: Optional[ItemUnlock] = None
+) -> OwnedItemResponse:
     """Map a possession to the DTO.
 
     Args:
         possession (PlayerItem): a possession with its item
+        unlock (Optional[ItemUnlock]): the rule of the item, if it is won by playing
     Returns:
         OwnedItemResponse: the DTO
     """
@@ -121,18 +143,25 @@ def to_owned_response(possession: PlayerItem) -> OwnedItemResponse:
         name=item.name,
         rarity=item.rarity,
         variant=possession.variant,
+        unlock=_to_unlock(unlock),
     )
 
 
-def _optional_owned(possession: Optional[PlayerItem]) -> Optional[OwnedItemResponse]:
+def _optional_owned(
+    possession: Optional[PlayerItem], unlocks: dict[int, ItemUnlock]
+) -> Optional[OwnedItemResponse]:
     """Map a slot that may be empty.
 
     Args:
         possession (Optional[PlayerItem]): the possession equipped, if any
+        unlocks (dict[int, ItemUnlock]): the progress of the items won by playing, by item id
     Returns:
         Optional[OwnedItemResponse]: the DTO, None for an empty slot
     """
-    return to_owned_response(possession) if possession else None
+    if possession is None:
+        return None
+
+    return to_owned_response(possession, unlocks.get(possession.item_id))
 
 
 def to_my_response(view: MyCustomization) -> MyCustomizationResponse:
@@ -144,6 +173,7 @@ def to_my_response(view: MyCustomization) -> MyCustomizationResponse:
         MyCustomizationResponse: the DTO
     """
     custom = view.customization
+    unlocks = view.unlocks
 
     return MyCustomizationResponse(
         name=view.name,
@@ -152,11 +182,14 @@ def to_my_response(view: MyCustomization) -> MyCustomizationResponse:
         avatar_version=view.avatar_version(),
         coins=view.coins,
         equipped=EquippedResponse(
-            background=_optional_owned(view.equipped.background),
-            border=_optional_owned(view.equipped.border),
-            frame=_optional_owned(view.equipped.frame),
-            title=_optional_owned(view.equipped.title),
-            emblems=[to_owned_response(emblem) for emblem in view.equipped.emblems],
+            background=_optional_owned(view.equipped.background, unlocks),
+            border=_optional_owned(view.equipped.border, unlocks),
+            frame=_optional_owned(view.equipped.frame, unlocks),
+            title=_optional_owned(view.equipped.title, unlocks),
+            emblems=[
+                to_owned_response(emblem, unlocks.get(emblem.item_id))
+                for emblem in view.equipped.emblems
+            ],
         ),
         dim_percent=custom.dim_percent,
         motion=custom.motion,
@@ -165,5 +198,8 @@ def to_my_response(view: MyCustomization) -> MyCustomizationResponse:
             ShowcaseResponse(key=entry.key, visible=entry.visible) for entry in custom.showcases
         ],
         favorite_decklist_id=custom.favorite_decklist_id,
-        owned=[to_owned_response(possession) for possession in view.owned],
+        owned=[
+            to_owned_response(possession, unlocks.get(possession.item_id))
+            for possession in view.owned
+        ],
     )

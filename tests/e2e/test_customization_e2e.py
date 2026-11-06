@@ -277,7 +277,10 @@ class TestCatalogE2E(CustomizationE2ETestCase):
         self.assertEqual(by_slug["steel-background"]["state"], "short")
         self.assertEqual(by_slug["steel-background"]["missing"], 40)
         self.assertEqual(by_slug["title-estreante"]["state"], "locked")
-        self.assertIsNone(by_slug["title-estreante"]["unlock"])
+        # A mythic with a rule says how it is won (BP-68); a shop item has no rule.
+        unlock = by_slug["title-estreante"]["unlock"]
+        self.assertEqual((unlock["metric"], unlock["target"]), ("tournaments_played", 1))
+        self.assertIsNone(by_slug["steel-title"]["unlock"])
         self.assertEqual(len(by_slug["steel-title"]["owned"]), 1)
         self.assertEqual(by_slug["steel-title"]["owned"][0]["variant"], "")
         self.assertEqual(by_slug["steel-frame"]["owned"], [])

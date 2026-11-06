@@ -4,7 +4,16 @@
 Translates the ranking domain models into their DTOs.
 """
 
+from typing import Optional
+
 from api.schemas.player_response_schemas import (
+    FavoriteCardResponse,
+    FavoriteDecklistResponse,
+    PrestigeResponse,
+    PublicCustomizationResponse,
+    PublicEquippedResponse,
+    PublicItemResponse,
+    PublicShowcaseResponse,
     PlayerAchievementResponse,
     PlayerGamePositionResponse,
     PlayerHistoryEntryResponse,
@@ -27,7 +36,9 @@ from application.domain.models.player_profile import (
     PlayerProfile,
     PlayerSearchResult,
 )
+from application.domain.models.player_item import PlayerItem
 from application.domain.models.player_registration import PlayerRegistration
+from application.domain.models.public_customization import PublicCustomization
 from application.domain.models.ranking_entry import PlayerStanding, RankingEntry
 
 
@@ -200,6 +211,76 @@ def _to_achievement_response(achievement: Achievement) -> PlayerAchievementRespo
     )
 
 
+def _to_public_item(possession: Optional[PlayerItem]) -> Optional[PublicItemResponse]:
+    """Map an equipped possession, leaving out its ids and its price.
+
+    Args:
+        possession (Optional[PlayerItem]): the possession in a slot, if any
+    Returns:
+        Optional[PublicItemResponse]: the item with the year of its award, None for an empty slot
+    """
+    if possession is None:
+        return None
+
+    item = possession.item
+
+    return PublicItemResponse(
+        slug=item.slug,
+        style_slug=item.style_slug,
+        kind=item.kind,
+        name=item.name,
+        rarity=item.rarity,
+        variant=possession.variant,
+    )
+
+
+def _to_public_customization(
+    custom: Optional[PublicCustomization],
+) -> Optional[PublicCustomizationResponse]:
+    """Map the personalization of a public profile, field by field.
+
+    Args:
+        custom (Optional[PublicCustomization]): what a visitor may read, None if never saved
+    Returns:
+        Optional[PublicCustomizationResponse]: the DTO, None when there is none
+    """
+    if custom is None:
+        return None
+
+    favorite = custom.favorite_decklist
+
+    return PublicCustomizationResponse(
+        bio=custom.bio,
+        has_avatar=custom.has_avatar,
+        avatar_version=custom.avatar_version,
+        equipped=PublicEquippedResponse(
+            background=_to_public_item(custom.equipped.background),
+            border=_to_public_item(custom.equipped.border),
+            frame=_to_public_item(custom.equipped.frame),
+            title=_to_public_item(custom.equipped.title),
+            emblems=[_to_public_item(emblem) for emblem in custom.equipped.emblems],
+        ),
+        dim_percent=custom.dim_percent,
+        motion=custom.motion.value,
+        accent=custom.accent,
+        showcases=[
+            PublicShowcaseResponse(key=entry.key.value, visible=entry.visible)
+            for entry in custom.showcases
+        ],
+        favorite_decklist=(
+            FavoriteDecklistResponse(
+                id=favorite.id,
+                name=favorite.name,
+                game=favorite.game.value,
+                card_count=favorite.card_count,
+                cards=[FavoriteCardResponse(id=card.id, name=card.name) for card in favorite.cards],
+            )
+            if favorite
+            else None
+        ),
+    )
+
+
 def to_profile_response(profile: PlayerProfile) -> PlayerProfileResponse:
     """Map the public profile of a player to its DTO.
 
@@ -234,6 +315,13 @@ def to_profile_response(profile: PlayerProfile) -> PlayerProfileResponse:
             for achievement in profile.achievements
         ],
         history=[_to_history_entry_response(played) for played in profile.history],
+        customization=_to_public_customization(profile.customization),
+        prestige=PrestigeResponse(
+            level=profile.prestige.level,
+            xp=profile.prestige.xp,
+            level_xp=profile.prestige.level_xp,
+            next_level_xp=profile.prestige.next_level_xp,
+        ),
     )
 
 

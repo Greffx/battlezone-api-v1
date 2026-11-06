@@ -10,6 +10,7 @@ from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from application.domain.models.card_legality import (
     OutOfFormatCard,
+    digimon_out_of_format,
     format_key,
     magic_out_of_format,
     pokemon_names_to_reprint,
@@ -19,6 +20,7 @@ from application.domain.models.card_legality import (
 from application.domain.models.decklist import DecklistCard
 from application.domain.models.tournament import Tournament
 from infrastructure.clients.card_results import API_ERRORS
+from infrastructure.clients.digimon_client import DigimonClient
 from infrastructure.clients.scryfall_client import ScryfallClient
 from infrastructure.clients.tcgdex_client import TcgdexClient
 from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
@@ -42,7 +44,9 @@ class DecklistFormatService:
     are the ones of the card cache (the name the player searched by, Portuguese
     where there is one) and, with no cache row, the name of the API. In the
     games with an API, what the client wrote in those two fields is never kept
-    nor answered, because the check looks at the id only. Lorcana, One Piece
+    nor answered, because the check looks at the id only. Digimon has no legality
+    list either, but its API says which cards are Digi-Eggs, which is what the
+    sections and the copies of the deck are judged by. Lorcana, One Piece
     and Riftbound have no API that says what is legal, so their lists pass: the
     format only informs there. Their names come from the cache where it has the
     card; where it has not, the name the client sent is kept (nothing knows
@@ -55,11 +59,13 @@ class DecklistFormatService:
         tcgdex: Optional[TcgdexClient] = None,
         scryfall: Optional[ScryfallClient] = None,
         ygoprodeck: Optional[YgoprodeckClient] = None,
+        digimon: Optional[DigimonClient] = None,
         cards_repo: Optional[CardsRepository] = None,
     ):
         self._tcgdex = tcgdex or TcgdexClient()
         self._scryfall = scryfall or ScryfallClient()
         self._ygoprodeck = ygoprodeck or YgoprodeckClient()
+        self._digimon = digimon or DigimonClient()
         # Opened on the first list: every repository holds a connection.
         self._cards_repo = cards_repo
 
@@ -192,6 +198,14 @@ class DecklistFormatService:
             return (
                 {api_id: card.name for api_id, card in yugioh.items()},
                 partial(yugioh_out_of_format, found=yugioh),
+            )
+
+        if tournament.game == CardGame.DIGIMON:
+            digimon = {card.api_id: card for card in self._digimon.get_cards(ids)}
+
+            return (
+                {api_id: card.name for api_id, card in digimon.items()},
+                partial(digimon_out_of_format, found=digimon),
             )
 
         return {}, lambda _: []

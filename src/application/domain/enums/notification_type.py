@@ -14,3 +14,5 @@ class NotificationType(StrEnum):
     REGISTRATION_CONFIRMED = "registration_confirmed"
     TOURNAMENT_CANCELLED = "tournament_cancelled"
     PAYMENT_REFUNDED = "payment_refunded"
+    COSMETIC_UNLOCKED = "cosmetic_unlocked"
+    COSMETIC_AWARDED = "cosmetic_awarded"

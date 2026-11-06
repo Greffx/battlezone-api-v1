@@ -581,6 +581,61 @@ def restore_player_totals(totals: list[dict]) -> None:
         connection.close()
 
 
+def snapshot_cosmetics() -> dict:
+    """The items won by playing or by award, and the bells about them, that exist now.
+
+    Closing a tournament counts its players and hands out achievements, which are
+    possessions and notifications of the shared seeded players.
+
+    Returns:
+        dict: ids of the `player_item` rows (`items`) and of the cosmetic notifications
+            (`notifications`)
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT id FROM player_item WHERE source IN ('achievement', 'award')")
+            items = [row["id"] for row in cur.fetchall()]
+            cur.execute(
+                "SELECT id FROM notification "
+                "WHERE type IN ('cosmetic_unlocked', 'cosmetic_awarded')"
+            )
+
+            return {"items": items, "notifications": [row["id"] for row in cur.fetchall()]}
+    finally:
+        connection.close()
+
+
+def restore_cosmetics(known: dict) -> None:
+    """Delete the achievements, awards and bells created since the snapshot.
+
+    Args:
+        known (dict): what snapshot_cosmetics found
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM player_item
+                WHERE source IN ('achievement', 'award') AND id <> ALL(%(known)s)
+                """,
+                {"known": known["items"]},
+            )
+            cur.execute(
+                """
+                DELETE FROM notification
+                WHERE type IN ('cosmetic_unlocked', 'cosmetic_awarded') AND id <> ALL(%(known)s)
+                """,
+                {"known": known["notifications"]},
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+
 def seed_active_registrations(tournament_id: int, players: int) -> list[int]:
     """Put extra confirmed players in a tournament, straight through SQL.
 
@@ -1373,6 +1428,7 @@ class E2ETestCase(TestCase):
 
         if self.snapshots_players:
             self.addCleanup(restore_player_totals, snapshot_player_totals())
+            self.addCleanup(restore_cosmetics, snapshot_cosmetics())
 
         self.addCleanup(self._purge_tournament)
 

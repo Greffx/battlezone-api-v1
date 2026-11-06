@@ -20,6 +20,7 @@ from application.domain.models.customization_catalog import (
     PurchaseResult,
     item_state,
 )
+from application.domain.models.achievement_rule import ItemUnlock
 from application.domain.models.customization_item import CustomizationItem, CustomizationStyle
 from application.domain.models.player import Player
 from application.domain.models.player_customization import (
@@ -30,6 +31,7 @@ from application.domain.models.player_customization import (
 )
 from application.domain.models.player_item import PlayerItem
 from application.domain.models.user import User
+from application.services.achievements_service import AchievementsService
 from application.services.organizers_service import OrganizersService
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
@@ -65,11 +67,14 @@ class CustomizationService:
         players_repo: Optional[PlayersRepository] = None,
         decklists_repo: Optional[SavedDecklistsRepository] = None,
         organizers_service: Optional[OrganizersService] = None,
+        achievements_service: Optional[AchievementsService] = None,
     ):
         self._repo = repo or CustomizationRepository()
         self._players_repo = players_repo or PlayersRepository()
         self._decklists_repo = decklists_repo or SavedDecklistsRepository()
         self._organizers_service = organizers_service or OrganizersService()
+        # Opened on first use: only a screen that shows the progress needs it.
+        self._achievements = achievements_service
 
     def list_catalog(
         self,
@@ -102,6 +107,7 @@ class CustomizationService:
         )
         owned = self._repo.list_owned(player_id) if player_id else []
         equipped = self._customization(player_id).equipped_ids() if player_id else set()
+        unlocks = self._unlocks(player_id)
         owned_by_item: dict[int, list[PlayerItem]] = {}
         for possession in owned:
             owned_by_item.setdefault(possession.item_id, []).append(possession)
@@ -112,7 +118,13 @@ class CustomizationService:
             possessions = owned_by_item.get(item.id, [])
             state, missing = item_state(item, possessions, equipped, coins)
             entries.append(
-                CatalogEntry(item=item, state=state, missing=missing, owned=possessions)
+                CatalogEntry(
+                    item=item,
+                    state=state,
+                    missing=missing,
+                    owned=possessions,
+                    unlock=unlocks.get(item.id),
+                )
             )
             styles.setdefault(
                 item.style_slug,
@@ -217,11 +229,14 @@ class CustomizationService:
                 owned=[],
             )
 
-        return self._view(
-            name=player.name or user.name,
-            coins=player.coins,
-            customization=self._customization(player.id),
-            owned=self._repo.list_owned(player.id),
+        return self._with_unlocks(
+            self._view(
+                name=player.name or user.name,
+                coins=player.coins,
+                customization=self._customization(player.id),
+                owned=self._repo.list_owned(player.id),
+            ),
+            player.id,
         )
 
     def update_my_customization(
@@ -277,11 +292,14 @@ class CustomizationService:
             self._repo.release()
             raise
 
-        return self._view(
-            name=player.name or user.name,
-            coins=player.coins,
-            customization=self._customization(player.id),
-            owned=self._repo.list_owned(player.id),
+        return self._with_unlocks(
+            self._view(
+                name=player.name or user.name,
+                coins=player.coins,
+                customization=self._customization(player.id),
+                owned=self._repo.list_owned(player.id),
+            ),
+            player.id,
         )
 
     def _equip(
@@ -396,6 +414,31 @@ class CustomizationService:
         return self._repo.get_customization(player_id) or PlayerCustomization(
             player_id=player_id
         )
+
+    def _unlocks(self, player_id: Optional[int]) -> dict[int, ItemUnlock]:
+        """The progress of a player in the items won by playing.
+
+        Args:
+            player_id (Optional[int]): player, None when there is no row yet
+        Returns:
+            dict[int, ItemUnlock]: by item id; the items with no rule are not in it
+        """
+        self._achievements = self._achievements or AchievementsService()
+
+        return self._achievements.unlocks(player_id)
+
+    def _with_unlocks(self, view: MyCustomization, player_id: int) -> MyCustomization:
+        """Put the progress of the possessions next to them.
+
+        Args:
+            view (MyCustomization): the view of the player
+            player_id (int): player
+        Returns:
+            MyCustomization: the same view, with `unlocks`
+        """
+        view.unlocks = self._unlocks(player_id)
+
+        return view
 
     @staticmethod
     def _view(

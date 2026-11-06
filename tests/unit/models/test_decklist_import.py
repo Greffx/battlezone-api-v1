@@ -59,6 +59,33 @@ class TestDecklistImportLines(TestCase):
             _read(text), [(5, "Lightning Bolt", 4, MAIN), (6, "Shock", 2, MAIN)]
         )
 
+    def test_a_digi_egg_header_opens_the_extra_section(self):
+        """A Digimon list pasted with "Digi-Egg" or "Digi-Egg Deck" (any case, colon or not) puts
+        the eggs in the EXTRA and what comes after the Main header back in the Main"""
+        text = "\n".join(
+            [
+                "50 Agumon",
+                "DIGI-EGG DECK:",
+                "4 Koromon",
+                "Main Deck",
+                "1 Greymon",
+                "digi-egg",
+                "1 Botamon",
+            ]
+        )
+
+        self.assertEqual(
+            [(name, section) for _, name, _, section in _read(text)],
+            [
+                ("Agumon", MAIN),
+                ("Koromon", EXTRA),
+                ("Greymon", MAIN),
+                ("Botamon", EXTRA),
+            ],
+        )
+        self.assertEqual(section_named("Digi-Egg:"), EXTRA)
+        self.assertEqual(section_named("Digi-Egg Deck"), EXTRA)
+
     def test_headers_move_the_section(self):
         """Every header, with or without a colon, in any case; Main by default"""
         text = "\n".join(

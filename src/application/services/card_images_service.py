@@ -30,6 +30,7 @@ ALLOWED_HOSTS = {
     CardGame.LORCANA: "cards.lorcast.io",
     CardGame.ONE_PIECE: "optcgapi.com",
     CardGame.RIFTBOUND: "cmsassets.rgpub.io",
+    CardGame.DIGIMON: "images.digimoncard.io",
 }
 
 # The extension comes from the first bytes, never from the address or a

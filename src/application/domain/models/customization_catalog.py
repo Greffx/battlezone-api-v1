@@ -7,6 +7,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from application.domain.enums.item_state import ItemState
+from application.domain.models.achievement_rule import ItemUnlock
 from application.domain.models.customization_item import CustomizationItem, CustomizationStyle
 from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.player_item import PlayerItem
@@ -47,6 +48,9 @@ class CatalogEntry(BaseModel):
     state: ItemState
     missing: Optional[int] = None
     owned: list[PlayerItem] = Field(default_factory=list)
+    # How the item is won by playing, with the progress of the player; None for an item
+    # with no rule (the achievements of the BP-68).
+    unlock: Optional[ItemUnlock] = None
 
 
 class Catalog(BaseModel):
@@ -83,6 +87,8 @@ class MyCustomization(BaseModel):
     customization: PlayerCustomization
     equipped: EquippedItems
     owned: list[PlayerItem]
+    # By item id, for the possessions that are won by playing.
+    unlocks: dict[int, ItemUnlock] = Field(default_factory=dict)
 
     def avatar_version(self) -> int:
         """The cache buster of the photo: the last change of the row, in epoch milliseconds.

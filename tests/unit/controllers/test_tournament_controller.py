@@ -148,7 +148,7 @@ class TestTournamentController(ApiTestCase):
 
     def test_get_open_tournaments_rejects_unknown_game(self):
         """A game outside the enum never reaches the service"""
-        response = self.client.get("/tournaments?game=digimon")
+        response = self.client.get("/tournaments?game=duelmasters")
 
         self.assertEqual(response.status_code, 422)
 

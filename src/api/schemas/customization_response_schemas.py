@@ -47,7 +47,7 @@ class CatalogItemResponse(ApiModel):
     state: str
     missing: Optional[int] = None
     owned: list[CatalogOwnedResponse]
-    # Always null until the rules of the achievements exist.
+    # Null for an item with no rule of achievement.
     unlock: Optional[UnlockResponse] = None
 
 
@@ -78,6 +78,8 @@ class OwnedItemResponse(ApiModel):
     name: str
     rarity: str
     variant: str
+    # The rule of an item won by playing, full for a possession; null for the others.
+    unlock: Optional[UnlockResponse] = None
 
 
 class EquippedResponse(ApiModel):

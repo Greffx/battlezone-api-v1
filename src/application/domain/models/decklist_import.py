@@ -35,6 +35,9 @@ SECTION_NAMES = {
     "deck": MAIN,
     "extra": EXTRA,
     "extra deck": EXTRA,
+    # The Digimon Card Game calls its EXTRA section the Digi-Egg Deck.
+    "digi-egg": EXTRA,
+    "digi-egg deck": EXTRA,
     "side": SIDE,
     "side deck": SIDE,
     "sideboard": SIDE,

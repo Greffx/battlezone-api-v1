@@ -28,7 +28,14 @@ class TestDeckRules(TestCase):
                 CardGame.POKEMON: {"main"},
                 CardGame.LORCANA: {"main"},
                 CardGame.ONE_PIECE: {"main"},
+                CardGame.DIGIMON: {"main", "extra"},
             },
+        )
+
+    def test_only_the_digimon_main_is_exact(self):
+        """Digimon takes exactly 50 in the Main; the others only have a floor"""
+        self.assertEqual(
+            {game for game, rules in DECK_RULES.items() if rules.main_exact}, {CardGame.DIGIMON}
         )
 
     def test_allows(self):
@@ -47,6 +54,7 @@ class TestDeckRules(TestCase):
                 CardGame.LORCANA: 60,
                 CardGame.ONE_PIECE: 50,
                 CardGame.RIFTBOUND: 40,
+                CardGame.DIGIMON: 50,
             },
         )
 
@@ -66,6 +74,7 @@ class TestDeckRules(TestCase):
                 CardGame.MAGIC: (None, None, 15),
                 CardGame.LORCANA: (None, None, None),
                 CardGame.RIFTBOUND: (None, None, 8),
+                CardGame.DIGIMON: (50, 5, None),
             },
         )
 
@@ -101,6 +110,7 @@ class TestCardFormats(TestCase):
                 CardGame.LORCANA: ["lorcana_core"],
                 CardGame.ONE_PIECE: ["one_piece_standard"],
                 CardGame.RIFTBOUND: ["riftbound_standard"],
+                CardGame.DIGIMON: ["digimon_standard"],
             },
         )
 
@@ -115,6 +125,7 @@ class TestCardFormats(TestCase):
                 CardGame.LORCANA: "lorcana_core",
                 CardGame.ONE_PIECE: "one_piece_standard",
                 CardGame.RIFTBOUND: "riftbound_standard",
+                CardGame.DIGIMON: "digimon_standard",
             },
         )
 
