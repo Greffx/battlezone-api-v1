@@ -444,6 +444,7 @@ class TournamentsService:
             Tournament: tournament as stored
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan expired or was never paid
             ConflictException: the tournament is no longer editable, the
                 entry fee, the decklist requirement or the game changes after the
                 registrations opened, the card format changes after a decklist
@@ -457,6 +458,7 @@ class TournamentsService:
                 (reason `card_format_not_in_game`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+        subscription = self._require_active_subscription(organizer_id=organizer.id)
 
         if not tournament.is_editable():
             raise ConflictException(
@@ -533,9 +535,7 @@ class TournamentsService:
             if tournament.entry_fee > 0 and updated.entry_fee == 0:
                 self._require_free_tournament_quota(
                     company_id=tournament.company.id,
-                    subscription=self._subscriptions_service.get_subscription_by_organizer_id(
-                        tournament.company.organizer_id
-                    ),
+                    subscription=subscription,
                     moment=tournament.created_at or now(),
                 )
 

@@ -35,6 +35,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     RepositoryException,
+    SubscriptionInactiveException,
     TournamentException,
     UnprocessableException,
 )
@@ -592,6 +593,47 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.name, "Cup do Bairro - Final")
         self.assertEqual(result.max_players, 32)
         self.assertEqual(result.top_cut, 8)
+
+    def test_update_tournament_with_an_unusable_plan_is_refused(self):
+        """A draft or a published tournament cannot be edited without a usable plan"""
+        for status in (TournamentStatus.DRAFT, TournamentStatus.OPEN):
+            for plan in (
+                SubscriptionStatus.EXPIRED,
+                SubscriptionStatus.CANCELLED,
+                SubscriptionStatus.PENDING,
+            ):
+                with self.subTest(tournament=status, plan=plan):
+                    self.repo.get_by_id.return_value = _tournament(status=status)
+                    self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+                        _subscription(plan)
+                    )
+
+                    with self.assertRaises(SubscriptionInactiveException) as raised:
+                        self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+                    self.assertEqual(raised.exception.reason, "subscription_inactive")
+                    self.repo.update.assert_not_called()
+
+    def test_update_tournament_with_a_plan_past_its_expiry_is_refused(self):
+        """Status active is not enough: the expiry counts"""
+        subscription = _subscription()
+        subscription.expires_at = datetime_utils.now() - timedelta(seconds=1)
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = subscription
+        self.repo.get_by_id.return_value = _tournament()
+
+        with self.assertRaises(SubscriptionInactiveException):
+            self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+    def test_the_run_of_a_tournament_stays_open_with_an_unusable_plan(self):
+        """Cancelling is not an edit: it needs no plan"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription(SubscriptionStatus.EXPIRED)
+        )
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.repo.update_status.assert_called_once()
 
     def test_update_tournament_without_rounds_keeps_them(self):
         """Omitted rounds keep the stored number"""
