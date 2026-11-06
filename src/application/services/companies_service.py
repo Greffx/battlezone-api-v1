@@ -26,7 +26,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     NotFoundException,
     PlanLimitException,
-    ForbiddenException,
+    SubscriptionInactiveException,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException()
 
         actives = self._validate_company_limit(organizer=organizer, subscription=subscription)
 
@@ -183,10 +183,16 @@ class CompaniesService:
         Raises:
             ForbiddenException: the user is not an organizer
             NotFoundException: the company does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan expired or was never paid
             ConflictException: the headquarters cannot be demoted directly
         """
         organizer = self._organizers_service.require_profile(user=user)
         company = self.require_own_company(organizer=organizer, company_id=company_id)
+
+        if not self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        ).can_use_platform():
+            raise SubscriptionInactiveException()
 
         if is_headquarters is False and company.is_headquarters:
             raise ConflictException(
@@ -375,7 +381,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException()
 
         self._validate_company_limit(organizer=organizer, subscription=subscription)
 
@@ -492,7 +498,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException()
 
         try:
             actives = self._validate_company_limit(

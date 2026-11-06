@@ -503,10 +503,51 @@ class TestCompaniesService(_CompaniesServiceTestCase):
         subscription.expires_at = datetime_utils.now() - timedelta(days=1)
         self.repo.get_by_id.return_value = _company(active=False)
 
-        with self.assertRaises(ForbiddenException):
+        with self.assertRaises(ForbiddenException) as raised:
             self.sut.activate_company(user=user, company_id=1)
 
+        self.assertEqual(raised.exception.reason, "subscription_inactive")
+        self.assertEqual(
+            raised.exception.error_message,
+            "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+        )
         self.repo.activate.assert_not_called()
+
+    def test_update_company_with_an_unusable_plan_is_refused(self):
+        """Editing a store needs a plan that can be used: expired, never paid or cancelled"""
+        for status, expires_in in (
+            (SubscriptionStatus.ACTIVE, timedelta(days=-1)),
+            (SubscriptionStatus.ACTIVE, timedelta(0)),
+            (SubscriptionStatus.PENDING, timedelta(days=20)),
+            (SubscriptionStatus.CANCELLED, timedelta(days=20)),
+        ):
+            with self.subTest(status=status, expires_in=expires_in):
+                user = self._login_as(GOLD)
+                subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+                subscription.status = status
+                subscription.expires_at = datetime_utils.now() + expires_in
+                self.repo.get_by_id.return_value = _company()
+
+                with self.assertRaises(ForbiddenException) as raised:
+                    self.sut.update_company(user, 1, name="Loja Ferro 2")
+
+                self.assertEqual(raised.exception.reason, "subscription_inactive")
+                self.assertEqual(
+                    raised.exception.error_message,
+                    "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+                )
+                self.repo.update.assert_not_called()
+
+    def test_deactivate_company_stays_open_with_an_expired_plan(self):
+        """Only deactivating a store is let through when the plan is gone"""
+        user = self._login_as(GOLD)
+        subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
+        self.repo.get_by_id.return_value = _company(is_headquarters=False)
+
+        self.sut.deactivate_company(user, 1)
+
+        self.repo.deactivate.assert_called_once()
 
     def test_activate_already_active_company_is_a_no_op(self):
         """An active company is left alone and does not count against the limit"""

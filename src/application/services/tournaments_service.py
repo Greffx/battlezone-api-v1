@@ -44,9 +44,9 @@ from infrastructure.repositories.tournaments_repository import TournamentsReposi
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
     ConflictException,
-    ForbiddenException,
     NotFoundException,
     RepositoryException,
+    SubscriptionInactiveException,
     TournamentException,
     UnprocessableException,
 )
@@ -1295,7 +1295,7 @@ class TournamentsService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscription is inactive.")
+            raise SubscriptionInactiveException()
 
         return subscription
 
