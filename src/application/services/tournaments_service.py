@@ -380,6 +380,23 @@ class TournamentsService:
         """
         return self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
+    def require_editable_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
+        """Get a tournament of the logged-in organizer to change something of it
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+        Returns:
+            Tournament: tournament in any status
+        Raises:
+            NotFoundException: the tournament does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan cannot be used
+        """
+        tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+        self._require_active_subscription(organizer_id=organizer.id)
+
+        return tournament
+
     def update_tournament(
         self,
         organizer: Organizer,
@@ -1310,15 +1327,15 @@ class TournamentsService:
         Returns:
             Subscription: the subscription, which allows the platform
         Raises:
-            SubscriptionException: the organizer has no subscription
-            ForbiddenException: the subscription is inactive
+            SubscriptionInactiveException: 403, the organizer has no plan, or it was
+                never paid or has expired
         """
         subscription = self._subscriptions_service.get_subscription_by_organizer_id(
             organizer_id
         )
 
         if not subscription.can_use_platform():
-            raise SubscriptionInactiveException()
+            raise SubscriptionInactiveException(subscription.state())
 
         return subscription
 

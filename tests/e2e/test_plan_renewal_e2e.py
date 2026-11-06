@@ -13,15 +13,22 @@ import hashlib
 import hmac
 import html
 import re
+import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from application.domain.models.plan import Plan
+from application.domain.models.subscription_checkout import SubscriptionCheckout
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
+from infrastructure.repositories.subscription_checkouts_repository import (
+    SubscriptionCheckoutsRepository,
+)
+from infrastructure.repositories.subscriptions_repository import SubscriptionsRepository
 from main import app
 from tests.e2e.e2e_support import (
     E2E_WEBHOOK_SECRET,
@@ -46,6 +53,11 @@ CHECKOUT_CHANGELOG = (
     / "src/infrastructure/db/migrations/changelogs/036-subscription-checkout.xml"
 )
 INACTIVE_MESSAGE = "Seu plano venceu. Renove para criar e editar torneios e lojas."
+PENDING_MESSAGE = "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas."
+NO_PLAN_MESSAGE = "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas."
+THREADS = 8
+ROUNDS = 3
+PNG = b"\x89PNG\r\n\x1a\n"
 
 
 class FakeCheckoutGateway:
@@ -180,11 +192,37 @@ class TestPlanRenewalE2E(TestCase):
 
         return response.json()
 
-    def _checkout(self, plan_id: int):
+    def _checkout(self, plan_id: int, client: TestClient = None):
         """Ask for a checkout of this plan."""
-        return self.client.post("/subscriptions", json={"planId": plan_id}, headers=self.headers)
+        return (client or self.client).post(
+            "/subscriptions", json={"planId": plan_id}, headers=self.headers
+        )
 
-    def _notify(self, payment_id: str):
+    def _in_parallel(self, work: list) -> list:
+        """Run the calls at the same instant, each on a client of its own, and collect the answers.
+
+        Args:
+            work (list): callables that take the TestClient they must use
+        Returns:
+            list: what each one answered, in the order given
+        """
+        barrier = threading.Barrier(len(work))
+        answers = [None] * len(work)
+
+        def run(index: int) -> None:
+            client = TestClient(app)
+            barrier.wait(timeout=30)
+            answers[index] = work[index](client)
+
+        threads = [threading.Thread(target=run, args=(index,)) for index in range(len(work))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=120)
+
+        return answers
+
+    def _notify(self, payment_id: str, client: TestClient = None):
         """Post the signed notification the gateway sends for a payment (no store: a plan)."""
         request_id = f"e2e-{payment_id}"
         ts = "1704908010"
@@ -193,7 +231,7 @@ class TestPlanRenewalE2E(TestCase):
             E2E_WEBHOOK_SECRET.encode(), manifest.encode(), hashlib.sha256
         ).hexdigest()
 
-        return self.client.post(
+        return (client or self.client).post(
             f"/webhooks/mercadopago?data.id={payment_id}&type=payment&source_news=webhooks",
             headers={"x-signature": f"ts={ts},v1={digest}", "x-request-id": request_id},
         )
@@ -500,3 +538,227 @@ class TestPlanRenewalE2E(TestCase):
         self.assertEqual(self.client.get(url, headers=self.headers).status_code, 200)
         cancelled = self.client.delete(url, headers=self.headers)
         self.assertEqual(cancelled.status_code, 204, cancelled.text)
+
+    def test_payments_applied_at_the_same_time_all_count(self):
+        """8 checkouts paid at once, each notified twice: +240 days and 8 paid_at, 3 rounds"""
+        self._checkout(NORMAL)
+        self._notify(self.gateway.pay(0))
+        self._move_expiry(timedelta(days=2))
+        expected = self._subscription()["expires_at"]
+        # Every checkout is opened while the plan is still open to renewal: once a round is
+        # paid, the plan is in order for months and a new checkout is refused.
+        for _ in range(ROUNDS * THREADS):
+            self.assertEqual(self._checkout(NORMAL).status_code, 201)
+
+        for round_number in range(ROUNDS):
+            payments = [
+                self.gateway.pay(1 + round_number * THREADS + index) for index in range(THREADS)
+            ]
+
+            answers = self._in_parallel(
+                [lambda client, pid=pid: self._notify(pid, client) for pid in payments * 2]
+            )
+            expected += timedelta(days=30 * THREADS)
+
+            with self.subTest(round=round_number):
+                self.assertEqual({answer.status_code for answer in answers}, {200})
+                self.assertEqual(self._subscription()["expires_at"], expected)
+                self.assertEqual(
+                    sum(1 for row in self._checkouts() if row["paid_at"] is not None),
+                    1 + (round_number + 1) * THREADS,
+                )
+
+    def test_two_payments_applied_one_after_the_other_from_the_same_old_read_add_up(self):
+        """Not a matter of luck: the second one counts from where the first one left the plan"""
+        self._checkout(NORMAL)
+        self._notify(self.gateway.pay(0))
+        self._move_expiry(timedelta(days=2))
+        stale = self._subscription()
+        subscriptions = SubscriptionsRepository()
+        checkouts = SubscriptionCheckoutsRepository()
+        plan = Plan(id=NORMAL, name="Normal", price=4990, billing_period="monthly")
+        moment = datetime_utils.now()
+
+        for index in (1, 2):
+            checkouts.create(
+                SubscriptionCheckout(
+                    organizer_id=self.organizer_id,
+                    plan=plan,
+                    reference=f"e2e-bp69-stale-{index}",
+                    amount_cents=4990,
+                    created_at=moment,
+                )
+            )
+        ids = [checkouts.get_by_reference(f"e2e-bp69-stale-{index}").id for index in (1, 2)]
+
+        for index, checkout_id in enumerate(ids):
+            subscriptions.apply_payment(
+                subscription_id=stale["id"],
+                plan_id=NORMAL,
+                checkout_id=checkout_id,
+                payment_id=f"stale-{index}",
+                paid_at=moment,
+            )
+
+        self.assertEqual(
+            self._subscription()["expires_at"], stale["expires_at"] + timedelta(days=60)
+        )
+
+    def test_a_plan_already_expired_counts_the_simultaneous_payments_from_now(self):
+        """Nothing to keep: the first one starts from the moment, the others add to it"""
+        self._checkout(NORMAL)
+        self._notify(self.gateway.pay(0))
+        self._move_expiry(timedelta(days=-3))
+        payments = []
+        for index in range(1, 5):
+            self._checkout(NORMAL)
+            payments.append(self.gateway.pay(index))
+        before = datetime_utils.now()
+
+        self._in_parallel([lambda client, pid=pid: self._notify(pid, client) for pid in payments])
+
+        gained = self._subscription()["expires_at"] - before
+        self.assertGreaterEqual(gained, timedelta(days=120) - timedelta(seconds=5))
+        self.assertLessEqual(gained, timedelta(days=120) + timedelta(seconds=30))
+
+    def test_first_checkouts_at_the_same_time_all_open_with_a_single_subscription(self):
+        """8 paid plans at once for an organizer with no plan: 201 each, one row, 8 checkouts"""
+        answers = self._in_parallel(
+            [lambda client: self._checkout(NORMAL, client) for _ in range(THREADS)]
+        )
+
+        self.assertEqual([answer.status_code for answer in answers], [201] * THREADS)
+        self.assertEqual(
+            sql(
+                "SELECT count(*) AS n FROM subscription WHERE organizer_id = %(id)s",
+                {"id": self.organizer_id},
+                fetch="one",
+            )["n"],
+            1,
+        )
+        self.assertEqual(len(self._checkouts()), THREADS)
+        self.assertEqual(self._me()["state"], "pending")
+
+    def test_the_free_plan_asked_at_the_same_time_is_given_once(self):
+        """4 at once with no plan: one 201 and three 409, never a 500
+
+        Who lost the race for the row is told trial_used; who only got there after the
+        winner had committed finds a plan in order and is told subscription_active, the
+        rule that comes first. Either way the free plan was given once.
+        """
+        answers = self._in_parallel([lambda client: self._checkout(TRIAL, client)] * 4)
+        codes = sorted(answer.status_code for answer in answers)
+
+        self.assertEqual(codes, [201, 409, 409, 409])
+        for answer in answers:
+            if answer.status_code == 409:
+                self.assertIn(
+                    answer.json()["resultData"]["reason"], {"trial_used", "subscription_active"}
+                )
+        self.assertEqual(self._me()["state"], "active")
+
+    def test_the_free_plan_asked_at_the_same_time_on_a_pending_plan_is_given_once(self):
+        """The same, with the row already there: the update is guarded by the pending status"""
+        self.assertEqual(self._checkout(NORMAL).status_code, 201)
+
+        answers = self._in_parallel([lambda client: self._checkout(TRIAL, client)] * 4)
+
+        self.assertEqual(sorted(answer.status_code for answer in answers), [201, 409, 409, 409])
+        self.assertEqual(self._me()["planName"], "Trial")
+
+    def test_whoever_only_opened_a_checkout_can_still_take_the_free_plan(self):
+        """pending is never paid: the free plan turns the row into an active one for 30 days"""
+        self.assertEqual(self._checkout(NORMAL).status_code, 201)
+        self.assertEqual(self._me()["state"], "pending")
+
+        response = self._checkout(TRIAL)
+
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertIsNone(response.json()["checkoutUrl"])
+        body = self._me()
+        self.assertEqual(body["state"], "active")
+        self.assertEqual(body["planName"], "Trial")
+        self.assertEqual(body["daysLeft"], 30)
+        stored = self._subscription()
+        self.assertEqual(stored["expires_at"], stored["started_at"] + timedelta(days=30))
+
+    def test_a_plan_that_was_paid_cannot_go_back_to_the_free_one(self):
+        """Expired after a payment is a used plan: 409 trial_used"""
+        self._checkout(NORMAL)
+        self._notify(self.gateway.pay(0))
+        self._move_expiry(timedelta(days=-1))
+
+        response = self._checkout(TRIAL)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["resultData"]["reason"], "trial_used")
+
+    def test_the_link_of_the_plan_checkout_asks_for_7_days_of_validity(self):
+        """The preference carries an expiry 7 days ahead, in the zone of the platform"""
+        self.assertEqual(self._checkout(NORMAL).status_code, 201)
+
+        expires_at = self.gateway.preferences[0]["expires_at"]
+
+        self.assertIsNotNone(expires_at.tzinfo)
+        gap = expires_at.replace(tzinfo=None) - datetime_utils.now()
+        self.assertLess(abs(gap - timedelta(days=7)), timedelta(minutes=1))
+        self.assertIsInstance(expires_at, datetime)
+
+    def test_the_block_says_what_to_do_in_each_state_of_the_plan(self):
+        """No plan: choose one. Never paid: pay. Expired: renew. All 403 subscription_inactive"""
+        company_id = self._give_a_store()
+        url = f"/companies/{company_id}"
+
+        def edit():
+            return self.client.put(url, json={"name": "E2E loja do plano"}, headers=self.headers)
+
+        none = edit()
+        self.assertEqual(none.status_code, 403, none.text)
+        self.assertEqual(none.json()["resultData"]["description"], NO_PLAN_MESSAGE)
+
+        self._checkout(NORMAL)
+        pending = edit()
+        self.assertEqual(pending.status_code, 403, pending.text)
+        self.assertEqual(pending.json()["resultData"]["description"], PENDING_MESSAGE)
+
+        self._notify(self.gateway.pay(0))
+        self.assertEqual(edit().status_code, 200)
+        self._move_expiry(timedelta(days=-1))
+        expired = edit()
+        self.assertEqual(expired.status_code, 403)
+        self.assertEqual(expired.json()["resultData"]["description"], INACTIVE_MESSAGE)
+        for answer in (none, pending, expired):
+            self.assertEqual(answer.json()["resultData"]["reason"], "subscription_inactive")
+
+    def test_the_pictures_are_blocked_with_an_unusable_plan_and_the_store_connection_is_not(self):
+        """PUT image of a store and of a tournament: 403; connecting Mercado Pago is not an edit"""
+        self._checkout(GOLD)
+        self._notify(self.gateway.pay(0))
+        company_id = self._give_a_store()
+        created = self.client.post(
+            "/organizers/me/tournaments",
+            json=tournament_payload(company_id, entryFee=0),
+            headers=self.headers,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        tournament_id = created.json()["id"]
+        self.addCleanup(purge_tournament, tournament_id)
+        files = {"file": ("arte.png", PNG, "image/png")}
+        urls = (
+            f"/organizers/me/companies/{company_id}/image",
+            f"/organizers/me/tournaments/{tournament_id}/image",
+        )
+
+        self._move_expiry(timedelta(days=-1))
+
+        for url in urls:
+            with self.subTest(url=url):
+                blocked = self.client.put(url, files=files, headers=self.headers)
+
+                self.assertEqual(blocked.status_code, 403, blocked.text)
+                self.assertEqual(blocked.json()["resultData"]["reason"], "subscription_inactive")
+
+        status = self.client.get(
+            f"/organizers/me/companies/{company_id}/mercado-pago", headers=self.headers
+        )
+        self.assertEqual(status.status_code, 200, status.text)

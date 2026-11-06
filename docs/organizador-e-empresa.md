@@ -163,14 +163,18 @@ O fluxo, visto pelo organizador:
 
 1. `POST /subscriptions` com o `planId`. Só abre nos estados `none`, `pending`,
    `expiring` e `expired`; em `active` responde 409 `subscription_active`.
-2. Plano de preço zero (teste) só no estado `none`: é ativado na hora, sem
-   checkout, e `checkoutUrl` vem nulo. Em qualquer outro estado, 409
-   `trial_used`.
+2. Plano de preço zero (teste) só para quem nunca pagou, nos estados `none` e
+   `pending`: é ativado na hora por 30 dias, sem checkout, e `checkoutUrl` vem
+   nulo. Em `pending` (só abriu o checkout e desistiu), a linha vira o plano
+   gratuito ativo. Em `expiring` e `expired`, 409 `trial_used`; em `active`
+   vale a regra anterior, 409 `subscription_active`.
 3. Plano pago: a resposta traz `checkoutUrl`, o link do checkout. Cada checkout
    grava uma linha em `subscription_checkout` (referência própria, plano
    escolhido, valor em centavos) e **não** muda o plano atual: um checkout
    abandonado não trava ninguém nem tira o plano que ainda vale. Quem não tem
-   plano ganha uma linha `pending`, que não permite usar a plataforma.
+   plano ganha uma linha `pending`, que não permite usar a plataforma. O link
+   do checkout vale 7 dias (`expiration_date_to`): um link esquecido não
+   renova nem troca o plano depois disso.
 4. Depois de pagar, a pessoa volta para a página `CHECKOUT_RETURN_URL`
    (padrão: `APP_LINK` + `/planos`).
 5. O Mercado Pago avisa `POST /webhooks/mercadopago`, e o plano do checkout
@@ -178,12 +182,25 @@ O fluxo, visto pelo organizador:
    utilizável (renovar antes de vencer não perde dias), ou de agora. Trocar de
    plano vale na hora, sem desconto proporcional.
 
-Plano vencido bloqueia criar e editar torneios e lojas (criar, publicar,
-ativar e editar loja, desfazer desativação): 403 com a mensagem "Seu plano
-venceu. Renove para criar e editar torneios e lojas." e `reason:
-subscription_inactive`. Continuam liberados tudo de torneio já existente
-(check-in, rodadas, resultados, iniciar, finalizar, cancelar, inscritos,
-editar) e desativar loja.
+Plano que não pode ser usado (`none`, `pending` ou `expired`) bloqueia **criar e
+editar torneios e lojas**: criar, editar, publicar e trocar a imagem do torneio;
+criar, editar, ativar e trocar a imagem da loja; desfazer desativação. A
+resposta é 403 com `reason: subscription_inactive` e uma frase que diz o que
+fazer em cada estado:
+
+| estado | mensagem |
+|---|---|
+| `expired` | "Seu plano venceu. Renove para criar e editar torneios e lojas." |
+| `pending` | "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas." |
+| `none` | "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas." |
+
+Continuam liberados tudo o que leva um torneio já existente adiante (iniciar,
+check-in, rodadas, resultados, finalizar, cancelar, ver inscritos e as ações
+sobre inscrições), desativar loja e **conectar a loja ao Mercado Pago**.
+
+Pagamentos do mesmo organizador aplicados ao mesmo tempo somam todos: o
+vencimento novo é calculado pelo próprio `UPDATE`, na linha da assinatura
+travada, a partir do vencimento que ela tem naquele instante.
 
 O webhook não confia no aviso recebido:
 

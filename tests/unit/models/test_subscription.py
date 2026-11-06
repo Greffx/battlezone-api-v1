@@ -6,6 +6,7 @@ The state of the plan, calculated from the status and the expiry, never stored.
 
 from datetime import datetime, timedelta
 from unittest import TestCase
+from unittest.mock import patch
 
 from application.domain.enums.plan_state import PlanState
 from application.domain.enums.subscription_status import SubscriptionStatus
@@ -50,6 +51,17 @@ class TestSubscriptionState(TestCase):
         plan = _subscription(SubscriptionStatus.ACTIVE, NOW + timedelta(seconds=1))
 
         self.assertEqual(plan.state(NOW), PlanState.EXPIRING)
+
+    def test_a_plan_that_expires_exactly_now_cannot_use_the_platform(self):
+        """The door of every 403: expires_at == now is closed, one second before is open"""
+        for status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL):
+            with self.subTest(status=status):
+                at_the_limit = _subscription(status, NOW)
+                one_second_left = _subscription(status, NOW + timedelta(seconds=1))
+
+                with patch("application.domain.models.subscription.now", return_value=NOW):
+                    self.assertFalse(at_the_limit.can_use_platform())
+                    self.assertTrue(one_second_left.can_use_platform())
 
     def test_expiring_exactly_now_is_expired(self):
         """expires_at == now is not usable, as can_use_platform says"""

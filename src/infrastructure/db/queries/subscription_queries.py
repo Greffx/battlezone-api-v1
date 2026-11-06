@@ -100,3 +100,33 @@ UPDATE_SUBSCRIPTION = """
         expires_at = %(expires_at)s
     WHERE id = %(id)s
 """
+
+# The new expiry is worked out here, on the row this statement holds the lock of, and
+# never from a value read earlier: payments of the same organizer that are applied at the
+# same time wait for each other, and each one adds its 30 days to what the one before left.
+APPLY_PAYMENT_TO_SUBSCRIPTION = """
+    UPDATE subscription
+    SET
+        plan_id = %(plan_id)s,
+        status = 'active',
+        expires_at = (
+            CASE
+                WHEN status IN ('trial', 'active') AND expires_at > %(moment)s
+                    THEN expires_at
+                ELSE %(moment)s
+            END
+        ) + INTERVAL '30 days'
+    WHERE id = %(id)s
+"""
+
+# Only a plan never paid can start the free one; a payment applied meanwhile wins.
+START_TRIAL_ON_PENDING_SUBSCRIPTION = """
+    UPDATE subscription
+    SET
+        plan_id = %(plan_id)s,
+        status = 'active',
+        started_at = %(started_at)s,
+        expires_at = %(expires_at)s
+    WHERE id = %(id)s
+      AND status = 'pending'
+"""
