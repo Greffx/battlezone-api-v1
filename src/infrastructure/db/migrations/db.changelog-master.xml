@@ -38,4 +38,5 @@
   <include file="changelogs/031-social-login.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/032-waitlist-rules.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/033-payment-state.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/034-customization.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

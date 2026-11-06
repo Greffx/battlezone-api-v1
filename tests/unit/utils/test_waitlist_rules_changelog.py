@@ -20,12 +20,15 @@ class TestWaitlistRulesChangelog(TestCase):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
     def test_the_master_includes_it_last_and_once(self):
-        """After the social login, the last file until the payment state (033)"""
+        """After the social login, followed by the payment state (033) and the customization (034)"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
-        self.assertEqual(files[-2:], ["032-waitlist-rules.xml", "033-payment-state.xml"])
+        self.assertEqual(
+            files[-3:],
+            ["032-waitlist-rules.xml", "033-payment-state.xml", "034-customization.xml"],
+        )
         self.assertEqual(files.count("032-waitlist-rules.xml"), 1)
 
     def test_it_is_the_one_changeset_055_after_054_with_a_rollback(self):
@@ -39,7 +42,7 @@ class TestWaitlistRulesChangelog(TestCase):
             re.findall(r'changeSet id="([^"]+)"', self.xml), ["055-registration-waitlist-rules"]
         )
         self.assertIn("054-create-social-login-code", ids)
-        self.assertEqual(max(int(change.split("-")[0]) for change in ids), 56)
+        self.assertGreaterEqual(max(int(change.split("-")[0]) for change in ids), 56)
         self.assertIn("<rollback>", self.xml)
         self.assertIn(
             '<dropColumn tableName="registration" columnName="waitlist_rules_accepted_at"/>',

@@ -19,6 +19,7 @@ from infrastructure.db.queries.player_queries import (
     LIST_MONTHLY_RANKING,
     LIST_RANKING,
     SEARCH_PLAYERS_BY_NAME,
+    UPDATE_PLAYER_NAME,
     CREATE_PLAYER,
     GET_PLAYER_BY_ID,
     GET_PLAYER_BY_USER,
@@ -116,6 +117,23 @@ class PlayersRepository:
         except Exception as exc:
             logger.error(exc)
             raise RepositoryException(f"Error while searching player by id: {exc}") from exc
+
+    def update_name(self, player_id: int, name: str) -> None:
+        """Rename a player, inside the open transaction (the caller ends it)
+
+        Args:
+            player_id (int): player id
+            name (str): new display name
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(UPDATE_PLAYER_NAME, {"id": player_id, "name": name})
+        except Exception as exc:
+            self._conn.rollback()
+            logger.error(exc)
+            raise RepositoryException(f"Error while renaming player: {exc}") from exc
 
     def get_or_create_by_user(self, user: User) -> Player:
         """Get the player profile of a user, creating it on the first call
