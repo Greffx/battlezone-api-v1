@@ -56,12 +56,12 @@ def create_subscription(
 def get_my_subscription(
     user: User = Depends(get_current_user),
 ) -> SubscriptionResponse:
-    """Get a subscriptions.json for the logged-in organizer.
+    """Get the plan of the logged-in organizer, with its state.
 
     Args:
         user (User): logged-in user
     Returns:
-        SubscriptionResponse: created subscriptions.json
+        SubscriptionResponse: the plan, or state none when the organizer has none
     """
 
     organizer_service = OrganizersService()
@@ -70,6 +70,6 @@ def get_my_subscription(
     )
 
     subscription_service = SubscriptionsService()
-    subscription = subscription_service.get_subscription_by_organizer_id(organizer.id)
+    subscription = subscription_service.find_subscription_by_organizer_id(organizer.id)
 
     return subscription_mapper.to_response(subscription)

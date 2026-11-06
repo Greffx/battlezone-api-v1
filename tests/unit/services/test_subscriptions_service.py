@@ -13,10 +13,13 @@ from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
+from application.domain.models.subscription_checkout import SubscriptionCheckout
 from application.services.subscriptions_service import (
     SubscriptionsService,
 )
+from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
+    ConflictException,
     ExternalServiceException,
     SubscriptionException,
 )
@@ -43,12 +46,14 @@ class TestSubscriptionsService(TestCase):
         self.plans_service = MagicMock()
         self.mercado_pago_client = MagicMock()
         self.mercado_pago_client.create_preference.return_value = PREFERENCE
+        self.checkouts_repository = MagicMock()
 
         self.sut = SubscriptionsService(
             subscriptions_repository=self.subscriptions_repository,
             organizers_repository=self.organizers_repository,
             plans_service=self.plans_service,
             mercado_pago_client=self.mercado_pago_client,
+            checkouts_repository=self.checkouts_repository,
         )
 
         self.plan_model = Plan(**self.plan)
@@ -103,22 +108,22 @@ class TestSubscriptionsService(TestCase):
         self.assertEqual(result["subscription"].status, SubscriptionStatus.PENDING)
 
     def test_create_subscription_sends_the_reference_it_stores(self):
-        """The external_reference of the checkout is the payment_reference saved"""
+        """The external_reference of the checkout is the reference of the row saved"""
 
         self.plans_service.get_available.return_value = self.plan_model
         self.subscriptions_repository.get_by_organizer_id.return_value = None
         self.subscriptions_repository.create.side_effect = lambda subscription: subscription
 
-        result = self.sut.create_subscription(
+        self.sut.create_subscription(
             organizer=self.organizer_model,
             plan_id=self.plan_model.id,
         )
 
         _, kwargs = self.mercado_pago_client.create_preference.call_args
-        self.assertIsNotNone(result["subscription"].payment_reference)
-        self.assertEqual(
-            kwargs["external_reference"], result["subscription"].payment_reference
-        )
+        checkout = self.checkouts_repository.create.call_args.args[0]
+        self.assertEqual(kwargs["external_reference"], checkout.reference)
+        self.assertEqual(checkout.organizer_id, self.organizer_model.id)
+        self.assertEqual(checkout.plan, self.plan_model)
 
     def test_create_subscription_sends_the_price_in_reais(self):
         """The plan price is stored in cents and the gateway takes reais"""
@@ -134,6 +139,7 @@ class TestSubscriptionsService(TestCase):
 
         _, kwargs = self.mercado_pago_client.create_preference.call_args
         self.assertEqual(kwargs["unit_price"], 49.9)
+        self.assertEqual(self.checkouts_repository.create.call_args.args[0].amount_cents, 4990)
 
     def test_create_subscription_free_plan_skips_the_gateway(self):
         """A plan with price zero is activated at once, with no checkout"""
@@ -198,20 +204,127 @@ class TestSubscriptionsService(TestCase):
                 plan_id=inactive_plan.id,
             )
 
-    def test_create_subscription_already_exists(self):
-        """Test organizer already has subscription"""
+    def _existing(self, status: SubscriptionStatus, expires_in: timedelta) -> Subscription:
+        """The subscription the organizer already has, expiring this far from now"""
+        existing = Subscription(
+            **{
+                **self.subscription,
+                "status": status,
+                "expires_at": now() + expires_in,
+            },
+            organizer=self.organizer_model,
+            plan=Plan(**{**self.plan, "price": 4990}),
+        )
+        self.subscriptions_repository.get_by_organizer_id.return_value = existing
 
-        self.plans_service.get_available.return_value = self.plan_model
+        return existing
 
-        self.subscriptions_repository.get_by_organizer_id.return_value = (
-            self.subscription_model
+    def _ask(self, price: int):
+        """Ask for a plan of this price, as the organizer who already has a subscription"""
+        plan = Plan(**{**self.plan, "price": price})
+        self.plans_service.get_available.return_value = plan
+
+        return self.sut.create_subscription(organizer=self.organizer_model, plan_id=plan.id)
+
+    def test_a_plan_in_order_cannot_be_paid_again(self):
+        """More than 5 days left: 409 subscription_active, and the gateway is not called"""
+        self._existing(SubscriptionStatus.ACTIVE, timedelta(days=6))
+
+        with self.assertRaises(ConflictException) as raised:
+            self._ask(price=4990)
+
+        self.assertEqual(raised.exception.reason, "subscription_active")
+        self.assertEqual(
+            raised.exception.error_message,
+            "Seu plano está em dia. A renovação abre 5 dias antes do vencimento.",
+        )
+        self.mercado_pago_client.create_preference.assert_not_called()
+        self.checkouts_repository.create.assert_not_called()
+
+    def test_the_free_plan_on_a_plan_in_order_is_the_in_order_conflict(self):
+        """Rule 2 comes before rule 3"""
+        self._existing(SubscriptionStatus.TRIAL, timedelta(days=20))
+
+        with self.assertRaises(ConflictException) as raised:
+            self._ask(price=0)
+
+        self.assertEqual(raised.exception.reason, "subscription_active")
+
+    def test_the_free_plan_is_only_for_the_first_time(self):
+        """Expiring, expired and pending are all 409 trial_used"""
+        cases = (
+            (SubscriptionStatus.ACTIVE, timedelta(days=2)),
+            (SubscriptionStatus.ACTIVE, timedelta(days=-2)),
+            (SubscriptionStatus.EXPIRED, timedelta(days=20)),
+            (SubscriptionStatus.PENDING, timedelta(0)),
         )
 
-        with self.assertRaises(SubscriptionException):
-            self.sut.create_subscription(
-                organizer=self.organizer_model,
-                plan_id=self.plan_model.id,
-            )
+        for status, expires_in in cases:
+            with self.subTest(status=status, expires_in=expires_in):
+                self._existing(status, expires_in)
+
+                with self.assertRaises(ConflictException) as raised:
+                    self._ask(price=0)
+
+                self.assertEqual(raised.exception.reason, "trial_used")
+                self.assertEqual(
+                    raised.exception.error_message,
+                    "O plano gratuito é só para começar. Escolha um plano pago.",
+                )
+                self.subscriptions_repository.create.assert_not_called()
+
+    def test_a_paid_checkout_opens_for_expiring_expired_and_pending_plans(self):
+        """The checkout is its own row: the subscription is neither created nor changed"""
+        cases = (
+            (SubscriptionStatus.ACTIVE, timedelta(days=5)),
+            (SubscriptionStatus.TRIAL, timedelta(days=1)),
+            (SubscriptionStatus.ACTIVE, timedelta(days=-1)),
+            (SubscriptionStatus.EXPIRED, timedelta(days=20)),
+            (SubscriptionStatus.CANCELLED, timedelta(days=20)),
+            (SubscriptionStatus.PENDING, timedelta(0)),
+        )
+
+        for status, expires_in in cases:
+            with self.subTest(status=status, expires_in=expires_in):
+                self.checkouts_repository.reset_mock()
+                existing = self._existing(status, expires_in)
+                before = existing.model_copy()
+
+                result = self._ask(price=19900)
+
+                self.assertEqual(result["checkout_url"], PREFERENCE["init_point"])
+                self.assertIs(result["subscription"], existing)
+                self.assertEqual(existing, before)
+                self.subscriptions_repository.create.assert_not_called()
+                self.subscriptions_repository.update.assert_not_called()
+                checkout = self.checkouts_repository.create.call_args.args[0]
+                self.assertEqual(checkout.amount_cents, 19900)
+
+    def test_the_pending_row_of_a_first_checkout_cannot_use_the_platform(self):
+        """No subscription yet: one is written pending, expiring at the moment it is created"""
+        self.plans_service.get_available.return_value = self.plan_model
+        self.subscriptions_repository.get_by_organizer_id.return_value = None
+        self.subscriptions_repository.create.side_effect = lambda subscription: subscription
+
+        result = self.sut.create_subscription(
+            organizer=self.organizer_model, plan_id=self.plan_model.id
+        )
+
+        pending = result["subscription"]
+        self.assertEqual(pending.status, SubscriptionStatus.PENDING)
+        self.assertEqual(pending.expires_at, pending.started_at)
+        self.assertFalse(pending.can_use_platform())
+        self.assertIsNone(pending.payment_reference)
+
+    def test_a_gateway_outage_leaves_no_checkout_behind(self):
+        """The preference comes first, so nothing is stored when it fails"""
+        self._existing(SubscriptionStatus.EXPIRED, timedelta(days=20))
+        self.mercado_pago_client.create_preference.side_effect = requests.Timeout("timeout")
+
+        with self.assertRaises(ExternalServiceException):
+            self._ask(price=4990)
+
+        self.checkouts_repository.create.assert_not_called()
 
     def test_get_subscription_by_id_success(self):
         """Test get subscription by id"""
@@ -263,17 +376,44 @@ class TestSubscriptionsService(TestCase):
                 self.organizer_model.id
             )
 
-    def _pending_subscription(self) -> Subscription:
-        """A subscription waiting for its payment"""
-        return Subscription(
-            **{**self.subscription, "status": SubscriptionStatus.PENDING},
+    def _held(self, status=SubscriptionStatus.EXPIRED, expires_at=None) -> Subscription:
+        """The subscription the checkout renews"""
+        held = Subscription(
+            **{
+                **self.subscription,
+                "status": status,
+                "expires_at": expires_at or datetime(2026, 1, 31),
+            },
             organizer=self.organizer_model,
-            plan=Plan(**{**self.plan, "price": 4990}),
+            plan=Plan(**{**self.plan, "id": 2, "price": 4990}),
         )
+        self.subscriptions_repository.get_by_organizer_id.return_value = held
+        self.subscriptions_repository.apply_payment.side_effect = (
+            lambda subscription, **_: subscription
+        )
+
+        return held
+
+    def _checkout(self, **overrides) -> SubscriptionCheckout:
+        """The open checkout the payment refers to"""
+        checkout = SubscriptionCheckout(
+            **{
+                "id": 5,
+                "organizer_id": self.organizer_model.id,
+                "plan": Plan(**{**self.plan, "id": 2, "price": 4990}),
+                "reference": "mock_payment_reference",
+                "amount_cents": 4990,
+                "created_at": datetime(2026, 10, 1),
+                **overrides,
+            }
+        )
+        self.checkouts_repository.get_by_reference.return_value = checkout
+
+        return checkout
 
     @staticmethod
     def _payment(**overrides) -> dict:
-        """A gateway payment for the pending subscription"""
+        """A gateway payment for the checkout"""
         return {
             "id": 123,
             "status": "approved",
@@ -282,75 +422,124 @@ class TestSubscriptionsService(TestCase):
             **overrides,
         }
 
+    def _confirm(self, confirmed_at=datetime(2026, 10, 25, 12, 0)):
+        """Confirm payment 123 at this moment"""
+        with patch(
+            "application.services.subscriptions_service.now", return_value=confirmed_at
+        ), patch("application.domain.models.subscription.now", return_value=confirmed_at):
+            return self.sut.confirm_payment(payment_id="123")
+
     def test_confirm_payment_approved_activates(self):
         """An approved payment of the right amount activates the subscription"""
 
         self.mercado_pago_client.get_payment.return_value = self._payment()
-        self.subscriptions_repository.get_by_payment_reference.return_value = (
-            self._pending_subscription()
-        )
-        self.subscriptions_repository.update.side_effect = lambda subscription: subscription
+        held = self._held()
+        self._checkout()
 
-        result = self.sut.confirm_payment(payment_id="123")
+        result = self._confirm()
 
         self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
         self.mercado_pago_client.get_payment.assert_called_once_with(payment_id="123")
-        self.subscriptions_repository.get_by_payment_reference.assert_called_once_with(
-            payment_reference="mock_payment_reference"
+        self.checkouts_repository.get_by_reference.assert_called_once_with(
+            reference="mock_payment_reference"
         )
-        self.subscriptions_repository.update.assert_called_once()
+        self.subscriptions_repository.apply_payment.assert_called_once_with(
+            subscription=held,
+            checkout_id=5,
+            payment_id="123",
+            paid_at=datetime(2026, 10, 25, 12, 0),
+        )
 
     def test_confirm_payment_not_approved_changes_nothing(self):
         """A pending, rejected or cancelled payment activates nothing"""
 
-        for status in ("pending", "in_process", "rejected", "cancelled"):
+        for status in ("pending", "in_process", "rejected", "cancelled", "refunded"):
             with self.subTest(status=status):
                 self.subscriptions_repository.reset_mock()
                 self.mercado_pago_client.get_payment.return_value = self._payment(
                     status=status
                 )
+                self._held()
+                self._checkout()
 
-                result = self.sut.confirm_payment(payment_id="123")
+                self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
+                self.subscriptions_repository.apply_payment.assert_not_called()
 
-                self.assertIsNone(result)
-                self.subscriptions_repository.update.assert_not_called()
+    def test_confirm_payment_of_the_wrong_amount_is_not_applied(self):
+        """Any amount other than the one in the checkout is logged as an error, applies nothing"""
+        for paid in (49.89, 0.0, 4990.0, None):
+            with self.subTest(paid=paid):
+                self.subscriptions_repository.reset_mock()
+                self.mercado_pago_client.get_payment.return_value = self._payment(
+                    transaction_amount=paid
+                )
+                self._held()
+                self._checkout()
 
-    def test_confirm_payment_already_active_is_idempotent(self):
-        """A resent notification leaves an active subscription as it is"""
+                with self.assertLogs(
+                    "application.services.subscriptions_service", level="ERROR"
+                ):
+                    self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
 
-        active = self._pending_subscription()
-        active.status = SubscriptionStatus.ACTIVE
+                self.subscriptions_repository.apply_payment.assert_not_called()
+
+    def test_confirm_payment_compares_the_amount_in_cents(self):
+        """A price with float noise in reais (19.9 * 100) is still the same cents"""
+        self.mercado_pago_client.get_payment.return_value = self._payment(
+            transaction_amount=19.9
+        )
+        self._held()
+        self._checkout(amount_cents=1990)
+
+        self.assertEqual(self._confirm().status, SubscriptionStatus.ACTIVE)
+
+    def test_confirm_payment_a_repriced_plan_does_not_matter(self):
+        """The checkout remembers the amount: the plan price changed afterwards"""
         self.mercado_pago_client.get_payment.return_value = self._payment()
-        self.subscriptions_repository.get_by_payment_reference.return_value = active
+        self._held()
+        self._checkout(plan=Plan(**{**self.plan, "id": 2, "price": 5990}))
 
-        result = self.sut.confirm_payment(payment_id="123")
+        self.assertEqual(self._confirm().status, SubscriptionStatus.ACTIVE)
 
-        self.assertIs(result, active)
-        self.subscriptions_repository.update.assert_not_called()
+    def test_confirm_payment_already_applied_is_idempotent(self):
+        """A resent notification extends nothing"""
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        held = self._held(SubscriptionStatus.ACTIVE, datetime(2026, 11, 20))
+        self._checkout(paid_at=datetime(2026, 10, 25), payment_id="123")
+
+        result = self._confirm()
+
+        self.assertIs(result, held)
+        self.assertEqual(held.expires_at, datetime(2026, 11, 20))
+        self.subscriptions_repository.apply_payment.assert_not_called()
+
+    def test_confirm_payment_applied_at_the_same_time_by_another_notification(self):
+        """The guard of the repository answers None: nothing was activated here"""
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        self._held()
+        self._checkout()
+        self.subscriptions_repository.apply_payment.side_effect = None
+        self.subscriptions_repository.apply_payment.return_value = None
+
+        self.assertIsNone(self._confirm())
 
     def test_confirm_payment_unknown_reference(self):
-        """A payment that matches no subscription activates nothing"""
+        """A payment that matches no checkout activates nothing"""
 
         self.mercado_pago_client.get_payment.return_value = self._payment()
-        self.subscriptions_repository.get_by_payment_reference.return_value = None
+        self.checkouts_repository.get_by_reference.return_value = None
 
         self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
-        self.subscriptions_repository.update.assert_not_called()
+        self.subscriptions_repository.apply_payment.assert_not_called()
 
-    def test_confirm_payment_price_changed_after_checkout(self):
-        """A plan repriced while the checkout was open still activates on payment"""
+    def test_confirm_payment_checkout_without_subscription(self):
+        """Not expected, since the checkout is opened with the row: nothing is applied"""
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        self._checkout()
+        self.subscriptions_repository.get_by_organizer_id.return_value = None
 
-        pending = self._pending_subscription()
-        pending.plan = Plan(**{**self.plan, "price": 5990})
-        self.mercado_pago_client.get_payment.return_value = self._payment(
-            transaction_amount=49.9
-        )
-        self.subscriptions_repository.get_by_payment_reference.return_value = pending
-        self.subscriptions_repository.update.side_effect = lambda subscription: subscription
-
-        result = self.sut.confirm_payment(payment_id="123")
-
-        self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
+        self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
+        self.subscriptions_repository.apply_payment.assert_not_called()
 
     def test_confirm_payment_unknown_to_the_gateway(self):
         """A payment the gateway does not know is not an outage: nothing to do"""
@@ -361,7 +550,7 @@ class TestSubscriptionsService(TestCase):
         )
 
         self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
-        self.subscriptions_repository.get_by_payment_reference.assert_not_called()
+        self.checkouts_repository.get_by_reference.assert_not_called()
 
     def test_confirm_payment_gateway_error_is_unavailable(self):
         """A gateway error other than 404 is a 503, so the notification is resent"""
@@ -382,40 +571,64 @@ class TestSubscriptionsService(TestCase):
         with self.assertRaises(ExternalServiceException):
             self.sut.confirm_payment(payment_id="123")
 
-        self.subscriptions_repository.update.assert_not_called()
+        self.subscriptions_repository.apply_payment.assert_not_called()
 
-    def test_confirm_payment_not_approved_with_matching_subscription(self):
-        """Only the status stops a payment of the right amount for a pending subscription"""
-
-        for status in ("pending", "in_process", "rejected", "cancelled", "refunded"):
-            with self.subTest(status=status):
-                self.subscriptions_repository.reset_mock()
-                self.mercado_pago_client.get_payment.return_value = self._payment(
-                    status=status
-                )
-                self.subscriptions_repository.get_by_payment_reference.return_value = (
-                    self._pending_subscription()
-                )
-
-                self.assertIsNone(self.sut.confirm_payment(payment_id="123"))
-                self.subscriptions_repository.update.assert_not_called()
-
-    def test_confirm_payment_renews_the_expiry_for_30_days(self):
-        """The activated subscription expires 30 days after the payment is confirmed"""
-
+    def test_confirm_payment_after_the_plan_expired_counts_30_days_from_now(self):
+        """Nothing is left to keep"""
         confirmed_at = datetime(2026, 10, 25, 12, 0)
-        pending = self._pending_subscription()
-        pending.expires_at = datetime(2026, 1, 31)
         self.mercado_pago_client.get_payment.return_value = self._payment()
-        self.subscriptions_repository.get_by_payment_reference.return_value = pending
-        self.subscriptions_repository.update.side_effect = lambda subscription: subscription
+        self._held(SubscriptionStatus.ACTIVE, datetime(2026, 10, 20))
+        self._checkout()
 
-        with patch(
-            "application.services.subscriptions_service.now", return_value=confirmed_at
-        ):
-            result = self.sut.confirm_payment(payment_id="123")
+        result = self._confirm(confirmed_at)
 
         self.assertEqual(result.expires_at, confirmed_at + timedelta(days=30))
+
+    def test_confirm_payment_of_a_pending_plan_counts_30_days_from_now(self):
+        """A pending row never held days, whatever its expiry says"""
+        confirmed_at = datetime(2026, 10, 25, 12, 0)
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        self._held(SubscriptionStatus.PENDING, datetime(2026, 12, 1))
+        self._checkout()
+
+        result = self._confirm(confirmed_at)
+
+        self.assertEqual(result.expires_at, confirmed_at + timedelta(days=30))
+
+    def test_confirm_payment_before_the_plan_expires_keeps_the_days_left(self):
+        """Renewing 3 days early gives 30 more on top of the 3"""
+        confirmed_at = datetime(2026, 10, 25, 12, 0)
+        ends = confirmed_at + timedelta(days=3)
+        self.mercado_pago_client.get_payment.return_value = self._payment()
+        self._held(SubscriptionStatus.ACTIVE, ends)
+        self._checkout()
+
+        result = self._confirm(confirmed_at)
+
+        self.assertEqual(result.expires_at, ends + timedelta(days=30))
+
+    def test_confirm_payment_changes_to_the_plan_of_the_checkout(self):
+        """Switching plan is immediate, and the days left are kept"""
+        confirmed_at = datetime(2026, 10, 25, 12, 0)
+        ends = confirmed_at + timedelta(days=10)
+        self.mercado_pago_client.get_payment.return_value = self._payment(
+            transaction_amount=199.0
+        )
+        self._held(SubscriptionStatus.TRIAL, ends)
+        gold = Plan(**{**self.plan, "id": 3, "name": "Gold", "price": 19900})
+        self._checkout(plan=gold, amount_cents=19900)
+
+        result = self._confirm(confirmed_at)
+
+        self.assertEqual(result.plan, gold)
+        self.assertEqual(result.status, SubscriptionStatus.ACTIVE)
+        self.assertEqual(result.expires_at, ends + timedelta(days=30))
+
+    def test_find_subscription_answers_none_when_there_is_none(self):
+        """The state none is no row, and it is not an error"""
+        self.subscriptions_repository.get_by_organizer_id.return_value = None
+
+        self.assertIsNone(self.sut.find_subscription_by_organizer_id(7))
 
     def test_validate_subscription_true(self):
         """Test validate active subscription"""

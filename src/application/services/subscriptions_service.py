@@ -10,13 +10,18 @@ from uuid import uuid4
 
 import requests
 
+from application.domain.enums.plan_state import PlanState
 from application.domain.enums.subscription_status import SubscriptionStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.subscription import Subscription
+from application.domain.models.subscription_checkout import SubscriptionCheckout
 from application.services.plans_service import PlansService
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.repositories.organizers_repository import (
     OrganizersRepository,
+)
+from infrastructure.repositories.subscription_checkouts_repository import (
+    SubscriptionCheckoutsRepository,
 )
 from infrastructure.repositories.subscriptions_repository import (
     SubscriptionsRepository,
@@ -24,6 +29,7 @@ from infrastructure.repositories.subscriptions_repository import (
 from utils.config import ApiConfig
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
+    ConflictException,
     ExternalServiceException,
     SubscriptionException,
 )
@@ -40,6 +46,7 @@ class SubscriptionsService:
         organizers_repository: Optional[OrganizersRepository] = None,
         plans_service: Optional[PlansService] = None,
         mercado_pago_client: Optional[MercadoPagoClient] = None,
+        checkouts_repository: Optional[SubscriptionCheckoutsRepository] = None,
     ):
         self._subscriptions_repository = (
             subscriptions_repository or SubscriptionsRepository()
@@ -47,13 +54,22 @@ class SubscriptionsService:
         self._plans_service = plans_service or PlansService()
         self._organizers_repository = organizers_repository or OrganizersRepository()
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
+        self._checkouts_repository = (
+            checkouts_repository or SubscriptionCheckoutsRepository()
+        )
 
     def create_subscription(
         self,
         organizer: Organizer,
         plan_id: int,
     ) -> dict:
-        """Create subscriptions
+        """Start a plan: the free one at once, a paid one through a checkout
+
+        A paid plan never touches the subscription that exists: the checkout is
+        a row of its own, and only the approved payment changes the plan (see
+        confirm_payment). An abandoned checkout therefore blocks nobody and
+        takes nothing from the plan that still holds. The organizer who has no
+        subscription yet gets one `pending`, which cannot use the platform.
 
         Args:
             organizer (Organizer): organizer object
@@ -62,6 +78,8 @@ class SubscriptionsService:
             dict with the subscription and the checkout_url, None on a free plan
         Raises:
             SubscriptionException if any validation fails
+            ConflictException: 409 when the plan is still in order (subscription_active)
+                or the free plan is asked for a second time (trial_used)
             ExternalServiceException: 503 when the payment gateway is unreachable
         """
         plan = self._plans_service.get_available(plan_id=plan_id)
@@ -72,18 +90,27 @@ class SubscriptionsService:
         if not plan.active:
             raise SubscriptionException("Plan is not available.")
 
-        existing_subscription = self._subscriptions_repository.get_by_organizer_id(
+        existing = self._subscriptions_repository.get_by_organizer_id(
             organizer_id=organizer.id
         )
+        state = existing.state() if existing else PlanState.NONE
 
-        if existing_subscription:
-            logger.info("Subscription already exists.")
-            raise SubscriptionException("Organizer already has a subscriptions.")
+        if state == PlanState.ACTIVE:
+            raise ConflictException(
+                "Seu plano está em dia. A renovação abre 5 dias antes do vencimento.",
+                reason="subscription_active",
+            )
 
         started = now()
 
-        # A free plan never goes through the payment gateway.
+        # A free plan never goes through the payment gateway, and it is only a start.
         if plan.price == 0:
+            if state != PlanState.NONE:
+                raise ConflictException(
+                    "O plano gratuito é só para começar. Escolha um plano pago.",
+                    reason="trial_used",
+                )
+
             subscription = Subscription(
                 organizer=organizer,
                 plan=plan,
@@ -103,14 +130,14 @@ class SubscriptionsService:
 
         # Our own reference, sent as the external_reference of the checkout:
         # the gateway hands it back on the payment, which is how the webhook
-        # finds the subscription.
-        payment_reference = str(uuid4())
+        # finds the checkout.
+        reference = str(uuid4())
 
         try:
             preference = self._mercado_pago_client.create_preference(
                 title=f"BattleZone - plano {plan.name}",
                 unit_price=plan.price / 100,
-                external_reference=payment_reference,
+                external_reference=reference,
                 back_url=ApiConfig.checkout_return_url(),
                 notification_url=ApiConfig.mercado_pago_notification_url(),
             )
@@ -120,21 +147,31 @@ class SubscriptionsService:
                 "The payment gateway is unavailable. Try again later."
             ) from exc
 
-        subscription = Subscription(
-            organizer=organizer,
-            plan=plan,
-            status=SubscriptionStatus.PENDING,
-            started_at=started,
-            expires_at=started + timedelta(days=30),
-            created_at=started,
-            payment_reference=payment_reference,
+        if not existing:
+            logger.info("Creating pending subscription for organizer %s.", organizer.id)
+            existing = self._subscriptions_repository.create(
+                subscription=Subscription(
+                    organizer=organizer,
+                    plan=plan,
+                    status=SubscriptionStatus.PENDING,
+                    started_at=started,
+                    expires_at=started,
+                    created_at=started,
+                )
+            )
+
+        self._checkouts_repository.create(
+            SubscriptionCheckout(
+                organizer_id=organizer.id,
+                plan=plan,
+                reference=reference,
+                amount_cents=plan.price,
+                created_at=started,
+            )
         )
 
-        logger.info("Creating pending subscription for organizer %s.", organizer.id)
-        subscription = self._subscriptions_repository.create(subscription=subscription)
-
         return {
-            "subscription": subscription,
+            "subscription": existing,
             "checkout_url": preference["init_point"],
         }
 
@@ -184,15 +221,33 @@ class SubscriptionsService:
 
         return subscription
 
+    def find_subscription_by_organizer_id(
+        self,
+        organizer_id: int,
+    ) -> Optional[Subscription]:
+        """Get the subscription of an organizer, None when there is none
+
+        Args:
+            organizer_id (int): organizer id
+        Returns:
+            Optional[Subscription]: subscription object
+        """
+        return self._subscriptions_repository.get_by_organizer_id(
+            organizer_id=organizer_id
+        )
+
     def confirm_payment(
         self,
         payment_id: str,
     ) -> Optional[Subscription]:
-        """Activate the subscription a gateway payment pays for
+        """Apply the checkout a gateway payment pays for
 
         The payment is read back from the gateway, never taken from the
-        notification. A notification may arrive more than once, so a
-        subscription that is already active is left as it is.
+        notification. The amount must be the one the checkout asked for. The
+        plan of the checkout becomes the plan of the organizer, for 30 days
+        counted from the end of the plan that still holds, or from now when
+        none does. A notification may arrive more than once, so a checkout
+        already applied extends nothing.
 
         Args:
             payment_id (str): payment id received on the webhook
@@ -226,24 +281,55 @@ class SubscriptionsService:
             )
             return None
 
-        subscription = self._subscriptions_repository.get_by_payment_reference(
-            payment_reference=payment.get("external_reference")
+        checkout = self._checkouts_repository.get_by_reference(
+            reference=payment.get("external_reference")
+        )
+
+        if not checkout:
+            logger.warning("Payment %s matches no checkout.", payment_id)
+            return None
+
+        paid_cents = round(float(payment.get("transaction_amount") or 0) * 100)
+
+        if paid_cents != checkout.amount_cents:
+            logger.error(
+                "Payment %s paid %s cents and checkout %s asked %s: not applied.",
+                payment_id,
+                paid_cents,
+                checkout.id,
+                checkout.amount_cents,
+            )
+            return None
+
+        subscription = self._subscriptions_repository.get_by_organizer_id(
+            organizer_id=checkout.organizer_id
         )
 
         if not subscription:
-            logger.warning("Payment %s matches no subscription.", payment_id)
+            logger.error("Checkout %s has no subscription to renew.", checkout.id)
             return None
 
-        if subscription.status == SubscriptionStatus.ACTIVE:
-            logger.info("Subscription %s is already active.", subscription.id)
+        if checkout.paid_at:
+            logger.info("Checkout %s was already applied.", checkout.id)
             return subscription
 
-        #monthly like, need to think if we need annually
-        subscription.status = SubscriptionStatus.ACTIVE
-        subscription.expires_at = now() + timedelta(days=30)
+        moment = now()
+        # Renewing before the plan expires keeps the days that are left.
+        base = subscription.expires_at if subscription.can_use_platform() else moment
 
-        logger.info("Activating subscription %s.", subscription.id)
-        return self._subscriptions_repository.update(subscription)
+        # monthly like, need to think if we need annually
+        subscription.plan = checkout.plan
+        subscription.status = SubscriptionStatus.ACTIVE
+        subscription.expires_at = base + timedelta(days=30)
+
+        logger.info("Applying checkout %s to subscription %s.", checkout.id, subscription.id)
+        # None: a resent notification got there first, and nothing was activated here.
+        return self._subscriptions_repository.apply_payment(
+            subscription=subscription,
+            checkout_id=checkout.id,
+            payment_id=str(payment_id),
+            paid_at=moment,
+        )
 
     def validate_subscription(
         self,
