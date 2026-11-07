@@ -27,8 +27,21 @@ from utils.sql_db_utils import DbUtils
 
 logger = logging.getLogger(__name__)
 
-# The key of the advisory lock of the catalog job: 61 for the task, 1 for the Pokemon job.
-CATALOG_LOCK_KEY = 610001
+# The advisory lock of the catalog job of each game: 61 for the task, then the place of the game
+# in `CardGame` from 1 (Pokémon is 610001, as it was when it was the only game). One lock a game
+# lets two games load together and keeps a game from loading twice.
+CATALOG_LOCK_BASE = 610001
+
+
+def catalog_lock_key(game: CardGame) -> int:
+    """The advisory lock key of the catalog job of a game.
+
+    Args:
+        game (CardGame): game of the catalog
+    Returns:
+        int: key, different for every game
+    """
+    return CATALOG_LOCK_BASE + list(CardGame).index(game)
 
 
 def _escape_like(term: str) -> str:
@@ -320,12 +333,14 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while saving card catalog: {exc}") from exc
 
-    def try_lock_catalog(self) -> bool:
-        """Take the lock of the catalog job, if nobody holds it
+    def try_lock_catalog(self, game: CardGame) -> bool:
+        """Take the lock of the catalog job of a game, if nobody holds it
 
         The lock belongs to this connection until `unlock_catalog` or until the
         connection closes, and survives the commits in between.
 
+        Args:
+            game (CardGame): game of the catalog
         Returns:
             bool: True when taken, False when another run holds it
         Raises:
@@ -333,7 +348,7 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(TRY_CATALOG_LOCK, {"key": CATALOG_LOCK_KEY})
+                cur.execute(TRY_CATALOG_LOCK, {"key": catalog_lock_key(game)})
                 locked = cur.fetchone()["locked"]
 
             self._conn.commit()
@@ -344,15 +359,17 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while locking card catalog: {exc}") from exc
 
-    def unlock_catalog(self) -> None:
-        """Let go of the lock of the catalog job
+    def unlock_catalog(self, game: CardGame) -> None:
+        """Let go of the lock of the catalog job of a game
 
+        Args:
+            game (CardGame): game of the catalog
         Raises:
             RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(RELEASE_CATALOG_LOCK, {"key": CATALOG_LOCK_KEY})
+                cur.execute(RELEASE_CATALOG_LOCK, {"key": catalog_lock_key(game)})
 
             self._conn.commit()
         except Exception as exc:

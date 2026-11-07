@@ -5,10 +5,12 @@ What the six card API clients share: the timeout and the rule that turns the
 items of an API into the cards the deck builder shows.
 """
 
+import codecs
+import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 import requests
 
@@ -28,6 +30,14 @@ API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
 # User-Agent of requests, and an API that names its callers is told who we are.
 HEADERS = {"User-Agent": USER_AGENT}
 
+# The cards of a catalog that go to the database in one commit: the clients hand them over
+# in lots of this size, so a file of tens of megabytes is never in memory whole.
+CATALOG_LOT_SIZE = 1000
+# A page or a file of a catalog is megabytes, not the few kilobytes of a search.
+CATALOG_TIMEOUT_SECONDS = 60
+# A catalog that goes on past this many pages is a server that ignores `page`.
+MAX_CATALOG_PAGES = 50
+
 
 def chunks(items: list, size: int) -> list[list]:
     """The list cut into pieces of at most `size`, in order.
@@ -39,6 +49,80 @@ def chunks(items: list, size: int) -> list[list]:
         list[list]: the pieces, none when there are no items
     """
     return [items[start : start + size] for start in range(0, len(items), size)]
+
+
+def in_lots(items: Iterable, size: int = CATALOG_LOT_SIZE) -> Iterator[list]:
+    """The items cut into lots of at most `size` as they come, none kept after it is yielded.
+
+    Args:
+        items (Iterable): what to cut, possibly a stream
+        size (int): most items of a lot
+    Yields:
+        list: a lot, in order; nothing for no items
+    """
+    lot = []
+
+    for item in items:
+        lot.append(item)
+
+        if len(lot) == size:
+            yield lot
+            lot = []
+
+    if lot:
+        yield lot
+
+
+def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
+    """The items of the array under `key` of a JSON object, one at a time.
+
+    Reads the body as it arrives, so a 20 MB answer is never parsed whole. The
+    object may have other keys; only the first array under `key` is read.
+
+    Args:
+        pieces (Iterable[bytes]): the body in pieces of any size
+        key (str): name of the array (`data`)
+    Yields:
+        Any: each item of the array, already parsed
+    Raises:
+        ValueError: the body ends before the array does, which is an answer cut short and
+            never a short catalog
+    """
+    marker = f'"{key}"'
+    utf8 = codecs.getincrementaldecoder("utf-8")()
+    decoder = json.JSONDecoder()
+    buffer = ""
+    opened = False
+
+    for piece in pieces:
+        buffer += utf8.decode(piece)
+
+        if not opened:
+            start = buffer.find(marker)
+            bracket = -1 if start < 0 else buffer.find("[", start + len(marker))
+
+            if bracket < 0:
+                # Keep the tail: the marker may be cut between two pieces.
+                buffer = buffer[-len(marker) :] if start < 0 else buffer
+                continue
+
+            buffer, opened = buffer[bracket + 1 :], True
+
+        while True:
+            buffer = buffer.lstrip(" \t\r\n,")
+
+            if buffer.startswith("]"):
+                return
+
+            try:
+                item, end = decoder.raw_decode(buffer)
+            except json.JSONDecodeError:
+                break
+
+            yield item
+            buffer = buffer[end:]
+
+    raise ValueError(f"The answer ended before the array {key!r} did.")
 
 
 def is_image_url(url: Any) -> bool:

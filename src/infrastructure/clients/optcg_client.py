@@ -3,7 +3,7 @@
 """
 
 from http import HTTPStatus
-from typing import Optional
+from typing import Iterator, Optional
 from urllib.parse import quote
 
 import requests
@@ -11,10 +11,12 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    in_lots,
     to_cards,
 )
 
@@ -27,6 +29,9 @@ _PACE = Pace(MIN_INTERVAL_SECONDS)
 # optcgapi.com splits the catalog in three lists, and each one searches by
 # name: there is no need to download the whole catalog.
 CATALOGS = ("sets", "decks", "promos")
+# The whole of each list in one request (checked on 07/11/2026: 3743 + 626 + 1082 printings,
+# a superset of the three name searches): sets, starter decks and promos, as above.
+FULL_LISTS = ("allSetCards/", "allSTCards/", "allPromos/")
 
 
 def _translate(card: dict) -> dict:
@@ -38,7 +43,8 @@ def _translate(card: dict) -> dict:
     return {
         "api_id": card["card_image_id"],
         "name": card["card_name"],
-        "image_url": card["card_image"],
+        # None on a card with no picture, which only the catalog keeps.
+        "image_url": card.get("card_image") or "",
         "type": card["card_type"],
         "set_name": card["set_name"],
     }
@@ -71,6 +77,46 @@ class OptcgClient:
         cards = to_cards(CardGame.ONE_PIECE, items, _translate)
 
         return CardList({card.api_id: card for card in cards}.values(), complete=True)
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every One Piece printing, in lots
+
+        Three requests, one for each list of the API: the sets, the starter decks and the
+        promos. A printing in more than one list is one card, the last list winning and the
+        place of the first kept, as in the search (the 5451 rows of the lists are 5009
+        printings on 07/11/2026). A card with no picture stays in, with an empty address.
+        The three lists are 3.5 MB, so they are held until the last one has come.
+
+        Args:
+            lang (str): "en", the only language of the API
+        Yields:
+            list[Card]: the printings, a lot of a thousand at a time
+        Raises:
+            requests.RequestException: the API is unreachable or failed, a 404 included:
+                a list that is gone must not make a smaller catalog look complete
+            ValueError: the language is not English, or a list is not a JSON list
+        """
+        if lang != "en":
+            raise ValueError("The One Piece catalog has English only.")
+
+        printings = {}
+
+        for path in FULL_LISTS:
+            _PACE.wait()
+            response = requests.get(
+                f"{self._base_url}/{path}", headers=HEADERS, timeout=CATALOG_TIMEOUT_SECONDS
+            )
+
+            response.raise_for_status()
+            items = response.json()
+
+            if not isinstance(items, list):
+                raise ValueError(f"optcgapi answered {type(items).__name__}, not a list.")
+
+            for card in to_cards(CardGame.ONE_PIECE, items, _translate, allow_no_image=True):
+                printings[card.api_id] = card
+
+        yield from in_lots(printings.values())
 
     def get_card(self, code: str) -> Optional[Card]:
         """One printing by its card code, in the list that has it

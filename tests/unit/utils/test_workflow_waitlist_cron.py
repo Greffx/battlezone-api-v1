@@ -105,7 +105,7 @@ class TestWaitlistCronStep(TestCase):
         self.assertEqual(len(both), 4)
         self.assertEqual(sum(CATALOG_MARK in line for line in both), 2)
         self.assertEqual(sum(MARK in line for line in both), 2)
-        self.assertIn("src/jobs/sync_pokemon_catalog.py", both[1])
+        self.assertIn("src/jobs/sync_card_catalogs.py", both[1])
         self.assertIn("17 4 * * *", both[1])
 
         # The catalog step run again, with ours already there, leaves ours.

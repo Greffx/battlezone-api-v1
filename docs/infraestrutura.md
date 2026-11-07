@@ -230,10 +230,11 @@ TEST ──▶ MIGRATION ──▶ DEPLOY
 - **TEST**: lint (pylint), testes unitários, e2e, cobertura.
 - **MIGRATION**: SSH na EC2 → `git pull` → roda `run_migrations.py update` (as migrations precisam rodar **na EC2** porque o RDS é privado — o runner do GitHub não alcança).
 - **DEPLOY** (`needs: MIGRATION`): SSH na EC2 → `git pull` → instala deps → `systemctl restart fastapi`.
-  O último passo instala, no crontab do `ubuntu`, o job que baixa o catálogo de cartas de Pokémon
-  (`src/jobs/sync_pokemon_catalog.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
-  trabalha se a última carga tem 15 dias ou mais). A linha é marcada com `# battlezone-pokemon-catalog`
-  e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
+  O último passo instala, no crontab do `ubuntu`, o job que baixa o catálogo de cartas dos sete jogos
+  (`src/jobs/sync_card_catalogs.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
+  trabalha num jogo se a última carga de algum idioma dele tem 15 dias ou mais). A linha é marcada com
+  `# battlezone-pokemon-catalog` (a marca do tempo em que o job era só do Pokémon, mantida de propósito: é
+  por ela que a linha antiga sai) e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
   Logo depois, outra linha, a cada minuto (`src/jobs/advance_waitlists.py`, log em `logs/waitlists.log`,
   marca `# battlezone-advance-waitlists`), entrega a vaga que abriu ao primeiro da fila de espera e vence a
   oferta de 30 minutos; também reinstalada a cada deploy sem duplicar e sem tocar a do catálogo.

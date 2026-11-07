@@ -3,13 +3,14 @@
 """
 
 from http import HTTPStatus
-from typing import Optional
+from typing import Iterator, Optional
 
 import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
@@ -72,6 +73,32 @@ class DigimonClient:
             to_cards(CardGame.DIGIMON, self._get({"n": query}), _translate), complete=True
         )
 
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every Digimon card, in one request
+
+        `getAllCards` lists only the name and the number of each card (measured on 07/11/2026:
+        4586 cards, two fields), so the catalog is the search with no name: it answers the
+        same 4586 cards with every field, 4.6 MB, and it takes the same series filter.
+
+        Args:
+            lang (str): "en", the only language of the API
+        Yields:
+            list[Card]: all the cards, in the order of the API; a card has a picture address
+                whatever the answer, since it is built from the number
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the language is not English, or the answer is not a list
+        """
+        if lang != "en":
+            raise ValueError("The Digimon catalog has English only.")
+
+        yield to_cards(
+            CardGame.DIGIMON,
+            self._get({}, timeout=CATALOG_TIMEOUT_SECONDS),
+            _translate,
+            allow_no_image=True,
+        )
+
     def get_cards(self, codes: list[str]) -> list[Card]:
         """Cards by their number (`BT1-010`, `ST1-02`, `P-009`)
 
@@ -103,11 +130,12 @@ class DigimonClient:
         """
         return next(iter(self.get_cards([code])), None)
 
-    def _get(self, params: dict) -> list:
+    def _get(self, params: dict, *, timeout: int = REQUEST_TIMEOUT_SECONDS) -> list:
         """GET the search of the API, empty when it finds no card
 
         Args:
             params (dict): the search (`n` for a name, `card` for numbers)
+            timeout (int): seconds to wait for the answer
         Returns:
             list: cards as the API sent them
         Raises:
@@ -120,7 +148,7 @@ class DigimonClient:
             self._base_url,
             params={**params, "series": SERIES},
             headers=HEADERS,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
 
         if response.status_code == HTTPStatus.BAD_REQUEST and NO_CARDS_ERROR in response.text:

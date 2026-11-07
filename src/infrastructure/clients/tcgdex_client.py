@@ -173,6 +173,32 @@ class TcgdexClient:
 
     def __init__(self):
         self._base_url = "https://api.tcgdex.net/v2"
+        # The English cards of the catalog run in course, which the Portuguese list is
+        # completed from: `iter_catalog("en")` fills it and `iter_catalog("pt")` reads it.
+        self._catalog_english: dict = {}
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every card of the game in a language, as the catalog job asks every client
+
+        English first: the Portuguese catalog is completed from the English cards the
+        English run kept.
+
+        Args:
+            lang (str): "en" or "pt"
+        Yields:
+            list[Card]: the cards, a page at a time in English and all at once in Portuguese
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the language is neither, the Portuguese comes before the English,
+                or TCGdex answered what it should not
+        """
+        if lang == "en":
+            self._catalog_english = {}
+            yield from self.iter_catalog_en(self._catalog_english)
+        elif lang == "pt" and self._catalog_english:
+            yield self.get_catalog_pt(self._catalog_english)
+        else:
+            raise ValueError(f"No Pokémon catalog in {lang!r}, or the English one was not read.")
 
     def search(self, query: str, lang: str = "en") -> list[Card]:
         """Search Pokémon cards by name

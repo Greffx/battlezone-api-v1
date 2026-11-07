@@ -2,9 +2,12 @@
 @module: scryfall client
 """
 
+import gzip
+import io
+import json
 import re
 from http import HTTPStatus
-from typing import Optional
+from typing import Iterator, Optional
 from urllib.parse import quote
 
 import requests
@@ -13,15 +16,36 @@ from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from application.domain.models.card_legality import MagicCard
 from infrastructure.clients.card_results import (
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
     chunks,
+    in_lots,
     to_cards,
 )
 
 API_URL = "https://api.scryfall.com"
+# The file with one card per name (an "oracle card"), ~25 MB gzipped, one JSON object a line.
+BULK_URL = f"{API_URL}/bulk-data/oracle_cards"
+# What Scryfall's own search leaves out unless asked for (`include_extras`): cards that are
+# not played in a deck. The bulk file has them all; they stay out of the catalog, so the
+# local search does not show Jace's art card or a Goblin token to a player building a deck.
+# shortcut: the layouts are the ones measured on 07/11/2026; a new extra layout would enter the
+# catalog until it is added here.
+EXTRA_LAYOUTS = frozenset(
+    {
+        "art_series",
+        "token",
+        "double_faced_token",
+        "emblem",
+        "planar",
+        "scheme",
+        "vanguard",
+        "front_card",
+    }
+)
 _ACCEPT = {"Accept": "application/json", **HEADERS}
 # Scryfall asks for at most 10 requests a second; an import asks for a
 # printing per line, in quick sequence.
@@ -121,6 +145,50 @@ class ScryfallClient:
             ),
             complete=not body.get("has_more"),
         )
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every Magic card, one per name, a lot at a time
+
+        Two requests: the bulk-data entry, then the file it points to, read as it
+        downloads (never whole in memory). Only English: the file has no Portuguese,
+        and a Portuguese search keeps going to the API. The extras (tokens, art cards,
+        emblems...) stay out, and a card with no picture stays in, with an empty address.
+
+        Args:
+            lang (str): "en", the only language of the file
+        Yields:
+            list[Card]: a lot of cards, in the order of the file
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the language is not English or Scryfall names no JSON Lines file
+            EOFError: the download ends before the file does
+        """
+        if lang != "en":
+            raise ValueError("The Magic catalog has English only.")
+
+        _PACE.wait()
+        entry = requests.get(BULK_URL, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS)
+
+        entry.raise_for_status()
+        url = entry.json().get("jsonl_download_uri")
+
+        if not url:
+            raise ValueError("Scryfall names no JSON Lines file for the oracle cards.")
+
+        with requests.get(
+            url, headers=HEADERS, stream=True, timeout=CATALOG_TIMEOUT_SECONDS
+        ) as response:
+            response.raise_for_status()
+            # The file is gzip on its own; the connection must not unzip it first.
+            response.raw.decode_content = False
+
+            with gzip.GzipFile(fileobj=response.raw) as unzipped:
+                lines = io.TextIOWrapper(unzipped, encoding="utf-8")
+                items = (json.loads(line) for line in lines if line.strip())
+                cards = (card for card in items if card.get("layout") not in EXTRA_LAYOUTS)
+
+                for lot in in_lots(cards):
+                    yield to_cards(CardGame.MAGIC, lot, _translate, allow_no_image=True)
 
     def get_printing(self, code: str, number: str, lang: str = "en") -> Optional[Card]:
         """One printing of a card, by the code of its set and its number

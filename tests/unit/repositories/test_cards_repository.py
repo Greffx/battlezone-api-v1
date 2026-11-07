@@ -20,7 +20,11 @@ from infrastructure.db.queries.card_queries import (
     UPSERT_CARD_CATALOG,
     UPSERT_CARD_SEARCH,
 )
-from infrastructure.repositories.cards_repository import CATALOG_LOCK_KEY, CardsRepository
+from infrastructure.repositories.cards_repository import (
+    CATALOG_LOCK_BASE,
+    CardsRepository,
+    catalog_lock_key,
+)
 from utils.exceptions.common_exceptions import RepositoryException
 
 from tests.unit.unit_support import RepositoryTestCase
@@ -341,13 +345,34 @@ class TestCardsRepository(RepositoryTestCase):
         a transaction open"""
         self._cursor_mock.fetchone.side_effect = [{"locked": True}, {"locked": False}]
 
-        self.assertTrue(self.sut.try_lock_catalog())
-        self.assertFalse(self.sut.try_lock_catalog())
-        self.sut.unlock_catalog()
+        self.assertTrue(self.sut.try_lock_catalog(CardGame.POKEMON))
+        self.assertFalse(self.sut.try_lock_catalog(CardGame.POKEMON))
+        self.sut.unlock_catalog(CardGame.POKEMON)
 
-        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEY}] * 2)
-        self.assertEqual(self._executed(RELEASE_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEY}])
+        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_BASE}] * 2)
+        self.assertEqual(self._executed(RELEASE_CATALOG_LOCK), [{"key": CATALOG_LOCK_BASE}])
         self.assertEqual(self._conn_mock.commit.call_count, 3)
+
+    def test_every_game_has_a_lock_key_of_its_own(self):
+        """Two games may load together; one game may not load twice. Pokémon keeps the
+        key it had when it was the only game"""
+        keys = {game: catalog_lock_key(game) for game in CardGame}
+
+        self.assertEqual(len(set(keys.values())), len(CardGame))
+        self.assertEqual(keys[CardGame.POKEMON], 610001)
+        self.assertEqual(sorted(keys.values()), list(range(610001, 610001 + len(CardGame))))
+
+    def test_the_lock_asked_is_the_one_of_the_game(self):
+        """Magic's lock is not Pokémon's, on the way in and on the way out"""
+        self._cursor_mock.fetchone.return_value = {"locked": True}
+
+        self.sut.try_lock_catalog(CardGame.MAGIC)
+        self.sut.unlock_catalog(CardGame.MAGIC)
+
+        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": catalog_lock_key(CardGame.MAGIC)}])
+        self.assertEqual(
+            self._executed(RELEASE_CATALOG_LOCK), [{"key": catalog_lock_key(CardGame.MAGIC)}]
+        )
 
     def test_the_catalog_lock_when_the_query_fails(self):
         """Both calls wrap the error and roll back"""
@@ -355,7 +380,7 @@ class TestCardsRepository(RepositoryTestCase):
 
         for call in (self.sut.try_lock_catalog, self.sut.unlock_catalog):
             with self.subTest(call=call.__name__), self.assertRaises(RepositoryException):
-                call()
+                call(CardGame.POKEMON)
 
         self.assertEqual(self._conn_mock.rollback.call_count, 2)
 

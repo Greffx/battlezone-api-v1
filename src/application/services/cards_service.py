@@ -22,6 +22,7 @@ from application.domain.models.decklist_import import (
     parse_import,
     printing_of,
 )
+from application.services.card_catalog_service import CATALOG_LANGUAGES
 from application.services.card_printings_service import CardPrintingsService
 from infrastructure.clients.card_results import API_ERRORS
 from infrastructure.clients.digimon_client import DigimonClient
@@ -80,8 +81,10 @@ CONTAINS_SEARCH = {
     CardGame.DIGIMON,
 }
 
-# The games with a whole catalog in the database (see CardCatalogService).
-CATALOG_GAMES = {CardGame.POKEMON}
+# The games with a whole catalog in the database (see CardCatalogService): all of them, in the
+# languages of `CATALOG_LANGUAGES`. A language of a game outside it (Magic in Portuguese) is
+# still searched on the API, with the cache of the term.
+CATALOG_GAMES = set(CardGame)
 # A catalog this old is still the last truth we have, but is worth a warning.
 CATALOG_WARN_AFTER = timedelta(days=30)
 
@@ -192,8 +195,8 @@ class CardsService:
     called for a term that was not searched in the last 30 days. The term is
     remembered and not only the cards, because holding "Dark Magician" does
     not mean holding every card named "Dark". A term holding a shorter one
-    that the API answered in full is not asked either, and a game with its
-    whole catalog stored (Pokémon) is never asked.
+    that the API answered in full is not asked either, and a language of a
+    game with its whole catalog stored is never asked.
     """
 
     def __init__(
@@ -224,10 +227,12 @@ class CardsService:
         rule: only cards whose name or English name contains the term, the
         ones that start with it first, then by English name; cut at 60 last.
 
-        The database alone answers a game whose catalog is stored in every
-        language, a term searched in the last 30 days, and a term that holds a
-        shorter one the API answered in full in the last 30 days (see
-        `CONTAINS_SEARCH`); the API answers the rest.
+        The database alone answers the languages of a game whose catalog is stored
+        (all its `CATALOG_LANGUAGES`), a term searched in the last 30 days, and a term
+        that holds a shorter one the API answered in full in the last 30 days (see
+        `CONTAINS_SEARCH`); the API answers the rest. A language outside the catalog
+        (Magic in Portuguese) takes the second way, whatever the catalog, and is joined
+        with the catalog's, Portuguese first.
 
         The answer is a page of 60 of that list, from `offset` on ("show more" asks
         for 60, 120...). With the catalog, each language is read up to `offset + 60`
@@ -254,26 +259,28 @@ class CardsService:
         langs = LANGUAGES.get(game, ENGLISH_ONLY)
         moment = datetime_utils.now()
 
-        # On the catalog (Pokémon: the same card is the same api_id) the first offset + 60 of
-        # each language are all that can reach the page asked for. The other lists are not
-        # cut before the join: Magic joins by English name, so one card is many rows.
-        limit = None
+        # On the catalog the first offset + 60 of each of its languages are all that can reach
+        # the page asked for (the rows of a card in two languages share its rank in the
+        # list they come from). The languages from the API are not cut before the join:
+        # Magic joins by English name, so one card is many rows.
+        catalog = self._catalog_langs(game, langs, moment)
+        limit = offset + SEARCH_LIMIT if catalog else None
+        searched, stored = {}, set(catalog)
 
-        if self._has_catalog(game, langs, moment):
-            searched, stored, limit = {}, set(langs), offset + SEARCH_LIMIT
-        elif offset:
+        if offset:
             # A next page never calls the API: the first one stored what it answered.
-            searched, stored = {}, set(langs)
+            stored |= set(langs)
         else:
-            searched = {lang: self._repo.get_searched_at(game, key, lang) for lang in langs}
+            others = [lang for lang in langs if lang not in catalog]
+            searched = {lang: self._repo.get_searched_at(game, key, lang) for lang in others}
             fresh = {
                 lang
                 for lang, searched_at in searched.items()
                 if searched_at and moment - searched_at < SEARCH_FRESH_FOR
             }
-            stored = fresh | {
+            stored |= fresh | {
                 lang
-                for lang in langs
+                for lang in others
                 if lang not in fresh and self._held_by_shorter_term(game, key, lang, moment)
             }
 
@@ -286,7 +293,11 @@ class CardsService:
         for lang in langs:
             try:
                 if lang in stored:
-                    answers.append(self._repo.list_by_name(game, term, lang, limit=limit))
+                    answers.append(
+                        self._repo.list_by_name(
+                            game, term, lang, limit=limit if lang in catalog else None
+                        )
+                    )
                 else:
                     answers.append(
                         self._settle(
@@ -322,9 +333,13 @@ class CardsService:
 
         return found[offset : offset + SEARCH_LIMIT]
 
-    def _has_catalog(self, game: CardGame, langs: tuple, moment: datetime) -> bool:
-        """Whether the whole catalog of the game is in the database, in every
-        language the game is searched in
+    def _catalog_langs(self, game: CardGame, langs: tuple, moment: datetime) -> set[str]:
+        """The languages of the search the database answers whole, from the catalog
+
+        The catalog counts only when it is complete in every one of the languages the
+        game has one in (`CATALOG_LANGUAGES`): a game with Portuguese and English
+        halfway is searched on the API as before. Of the languages of the search,
+        those outside the catalog are not in the answer (Magic in Portuguese).
 
         A catalog past 30 days still answers, as the last truth there is, and
         is logged as a warning: the job is not running.
@@ -334,22 +349,24 @@ class CardsService:
             langs (tuple): languages the game is searched in
             moment (datetime): now
         Returns:
-            bool: True when the search is to be answered from the database alone
+            set[str]: the languages answered from the database, none without a complete
+                catalog
         """
         if game not in CATALOG_GAMES:
-            return False
+            return set()
 
         synced = self._repo.get_catalog(game)
+        wanted = CATALOG_LANGUAGES[game]
 
-        if not all(lang in synced for lang in langs):
-            return False
+        if not all(lang in synced for lang in wanted):
+            return set()
 
-        oldest = min(synced[lang] for lang in langs)
+        oldest = min(synced[lang] for lang in wanted)
 
         if moment - oldest > CATALOG_WARN_AFTER:
             logger.warning("The %s catalog was last synchronized on %s.", game, oldest)
 
-        return True
+        return {lang for lang in langs if lang in wanted}
 
     def _held_by_shorter_term(
         self, game: CardGame, key: str, lang: str, moment: datetime
@@ -692,10 +709,8 @@ class CardsService:
             cards = self.search(game, name)
             named = [card for card in cards if card.is_named(name)]
 
-            if (
-                len(cards) >= SEARCH_LIMIT
-                and game in CATALOG_GAMES
-                and self._has_catalog(game, LANGUAGES.get(game, ENGLISH_ONLY), datetime_utils.now())
+            if len(cards) >= SEARCH_LIMIT and self._catalog_langs(
+                game, LANGUAGES.get(game, ENGLISH_ONLY), datetime_utils.now()
             ):
                 named = self._all_named(game, name)
 

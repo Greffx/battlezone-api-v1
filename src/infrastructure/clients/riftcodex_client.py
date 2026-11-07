@@ -2,6 +2,7 @@
 @module: riftcodex client
 """
 
+from typing import Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
@@ -9,7 +10,9 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
+    MAX_CATALOG_PAGES,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
     to_cards,
@@ -20,6 +23,9 @@ from infrastructure.clients.card_results import (
 # shortcut: paced per process, multiply by the uvicorn workers if they grow past one.
 MIN_INTERVAL_SECONDS = 0.1
 _PACE = Pace(MIN_INTERVAL_SECONDS)
+# The most cards a page of /cards takes (422 above it).
+CATALOG_PAGE = 100
+CARDS_URL = "https://api.riftcodex.com/cards"
 
 
 def thumbnail(url: str) -> str:
@@ -39,10 +45,13 @@ def thumbnail(url: str) -> str:
 
 def _translate(card: dict) -> dict:
     """Riftcodex card to the fields of a Card."""
+    image = card["media"]["image_url"]
+
     return {
         "api_id": card["id"],
         "name": card["name"],
-        "image_url": thumbnail(card["media"]["image_url"]),
+        # No address on a card with no picture, which only the catalog keeps.
+        "image_url": thumbnail(image) if image else "",
         "type": card["classification"]["type"],
         "set_name": card["set"]["label"],
     }
@@ -56,7 +65,7 @@ class RiftcodexClient:
     """
 
     def __init__(self):
-        self._base_url = "https://api.riftcodex.com/cards/name"
+        self._base_url = f"{CARDS_URL}/name"
 
     def search(self, query: str) -> list[Card]:
         """Search Riftbound cards by name
@@ -79,3 +88,40 @@ class RiftcodexClient:
         response.raise_for_status()
 
         return to_cards(CardGame.RIFTBOUND, response.json()["items"], _translate)
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every Riftbound card, a page of 100 at a time
+
+        `/cards` is paged and answers an empty page past the last one, which is where the
+        catalog ends. A card with no picture stays in, with an empty address.
+
+        Args:
+            lang (str): "en", the only language of the API
+        Yields:
+            list[Card]: the cards of a page, in the order of the API
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the language is not English, or the pages do not end within
+                `MAX_CATALOG_PAGES` (a server that ignores `page`)
+        """
+        if lang != "en":
+            raise ValueError("The Riftbound catalog has English only.")
+
+        for page in range(1, MAX_CATALOG_PAGES + 1):
+            _PACE.wait()
+            response = requests.get(
+                CARDS_URL,
+                params={"size": CATALOG_PAGE, "page": page},
+                headers=HEADERS,
+                timeout=CATALOG_TIMEOUT_SECONDS,
+            )
+
+            response.raise_for_status()
+            items = response.json()["items"]
+
+            if not items:
+                return
+
+            yield to_cards(CardGame.RIFTBOUND, items, _translate, allow_no_image=True)
+
+        raise ValueError(f"The Riftbound catalog goes on after {MAX_CATALOG_PAGES} pages.")

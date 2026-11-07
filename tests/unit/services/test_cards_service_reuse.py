@@ -443,12 +443,10 @@ class TestPokemonFromTheCatalog(TestCase):
         self.assertEqual(self.client.search.call_count, 2)
         self.repo.get_catalog.assert_called_with(CardGame.POKEMON)
 
-    def test_a_game_with_no_job_goes_to_the_api_whatever_the_catalog_table_says(
-        self, unused_now
-    ):
-        """Only the games in CATALOG_GAMES answer from the catalog"""
+    def test_a_game_with_no_catalog_yet_goes_to_the_api(self, unused_now):
+        """The catalog table says nothing for Magic: the API, the term remembered"""
         repo = MagicMock()
-        repo.get_catalog.return_value = {"pt": NOW, "en": NOW}
+        repo.get_catalog.return_value = {}
         repo.get_searched_at.return_value = None
         repo.has_complete_search_contained.return_value = False
         client = MagicMock()
@@ -458,18 +456,21 @@ class TestPokemonFromTheCatalog(TestCase):
         sut.search(CardGame.MAGIC, "lightning")
 
         self.assertEqual(client.search.call_count, 2)
-        repo.get_catalog.assert_not_called()
+        repo.get_catalog.assert_called_once_with(CardGame.MAGIC)
 
-    def test_other_games_never_read_the_catalog(self, unused_now):
-        """One query less for the games that have none"""
-        repo = MagicMock()
-        repo.get_searched_at.return_value = NOW
-        repo.list_by_name.return_value = []
-        sut = CardsService(repo=repo, clients={CardGame.LORCANA: MagicMock()})
+    def test_every_game_reads_the_catalog_before_anything_else(self, unused_now):
+        """BP-74: the catalog is not only Pokémon's"""
+        for game in CardGame:
+            with self.subTest(game=game):
+                repo = MagicMock()
+                repo.get_catalog.return_value = {}
+                repo.get_searched_at.return_value = NOW
+                repo.list_by_name.return_value = []
+                sut = CardsService(repo=repo, clients={game: MagicMock()})
 
-        sut.search(CardGame.LORCANA, "elsa")
+                sut.search(game, "elsa")
 
-        repo.get_catalog.assert_not_called()
+                repo.get_catalog.assert_called_once_with(game)
 
     def test_the_import_of_pokemon_does_not_call_the_api_for_names(self, unused_now):
         """import_list goes through search(), so a name is found in the database"""

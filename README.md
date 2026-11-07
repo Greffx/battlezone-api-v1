@@ -4,12 +4,31 @@ Padrões de código e camadas: [CLAUDE.md](CLAUDE.md). Rodar a API, o lint e os 
 `pipenv run local-start`, `pipenv run lint`, `pipenv run test-unit` e `pipenv run test-e2e`
 (o e2e precisa do `.env` carregado e de um Postgres migrado; sem isso ele pula em silêncio).
 
-## Catálogo de cartas de Pokémon (job)
+## Catálogo de cartas dos sete jogos (job)
 
-A busca de cartas de Pokémon responde só do banco quando o catálogo inteiro está lá, em `pt` e em `en`
-(tabela `card_catalog`, uma linha por jogo e idioma). Quem preenche é o job
-`src/jobs/sync_pokemon_catalog.py`, que baixa tudo do TCGdex (só os endereços das imagens, nunca as
-imagens) e grava em `card` por upsert. Sem catálogo completo a busca continua indo ao TCGdex, como antes.
+A busca de cartas responde só do banco quando o catálogo inteiro do jogo está lá, em todos os idiomas que o
+catálogo dele tem (tabela `card_catalog`, uma linha por jogo e idioma). Quem preenche é o job
+`src/jobs/sync_card_catalogs.py`, que baixa tudo de cada API (só os endereços das imagens, nunca as imagens) e
+grava em `card` por upsert. Sem catálogo completo de um jogo a busca dele continua indo à API, com o cache por
+termo, como antes. Cada jogo é independente: lock próprio (`pg_try_advisory_lock`, dois jogos podem carregar
+juntos, o mesmo jogo não), commit por lote de mil cartas, registro em `card_catalog` só no fim de um idioma
+completo, piso próprio, e a falha de um jogo não impede os outros.
+
+| Jogo | Fonte | Idiomas do catálogo | Cartas (07/11/2026) | Piso |
+|---|---|---|---|---|
+| Pokémon | TCGdex, GraphQL em páginas (`en`) e lista REST (`pt`) | `en`, `pt` | 21.256 e 13.907 | 10.000 e 5.000 |
+| Magic | Scryfall `bulk-data` → `oracle_cards` (JSON Lines gzip, ~25 MB, uma carta por nome) | `en` | 35.062 | 17.000 |
+| Yu-Gi-Oh! | YGOPRODeck `cardinfo.php` e `cardinfo.php?language=pt` (~21 MB e ~18 MB) | `en`, `pt` | 14.656 e 10.887 | 7.000 e 5.000 |
+| Lorcana | Lorcast `/v0/sets` e `/v0/sets/{código}/cards` | `en` | 3.519 | 1.700 |
+| One Piece | optcgapi `allSetCards/`, `allSTCards/` e `allPromos/` | `en` | 5.009 impressões | 2.500 |
+| Riftbound | Riftcodex `/cards?size=100&page=n` | `en` | 1.451 | 700 |
+| Digimon | digimoncard.io `search?series=Digimon Card Game` (sem nome) | `en` | 4.586 | 2.300 |
+
+Os pisos são cerca de metade da contagem real; vale também `max(piso, metade da carga anterior)` por jogo e
+idioma (constante `CATALOG_MIN_SIZE`). O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos
+grandes (Scryfall, YGOPRODeck) são lidos em fluxo, em lotes, nunca inteiros na memória. Página vazia encerra
+a paginação e passar do teto de páginas (50) é erro; uma lista que sumiu (404) ou que não é uma lista é erro
+e não um catálogo menor.
 
 ### Rodar à mão
 
@@ -18,12 +37,17 @@ Da raiz do repositório, com o ambiente da API (venv ativa) e as variáveis do `
 
 ```bash
 set -a; . ./.env; set +a
-python src/jobs/sync_pokemon_catalog.py            # só sincroniza se a última carga completa de algum idioma tem 15 dias ou mais, ou não existe
-python src/jobs/sync_pokemon_catalog.py --force    # ignora os 15 dias e baixa tudo de novo
+python src/jobs/sync_card_catalogs.py                       # cada jogo só sincroniza se a última carga completa de algum idioma dele tem 15 dias ou mais, ou não existe
+python src/jobs/sync_card_catalogs.py --force               # ignora os 15 dias e baixa tudo de novo, os sete jogos
+python src/jobs/sync_card_catalogs.py --game magic          # só o Magic (repita --game para mais de um)
+python src/jobs/sync_card_catalogs.py --game magic --game yugioh --force
 ```
 
-No Windows (PowerShell), carregue o `.env` do seu jeito e rode
-`.venv\Scripts\python.exe src\jobs\sync_pokemon_catalog.py --force`.
+Os jogos são `pokemon`, `magic`, `yugioh`, `lorcana`, `one_piece`, `riftbound` e `digimon`. No Windows
+(PowerShell), carregue o `.env` do seu jeito e rode
+`.venv\Scripts\python.exe src\jobs\sync_card_catalogs.py --force`.
+
+O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mão troca o nome.
 
 - Cada carta leva também a marca de regulamento (`card.regulation_mark`), que vem na mesma consulta GraphQL;
   em 29/10/2026 ficaram sem marca 12.963 das 21.256 cartas em `en`. A recarga nunca troca uma marca boa por nula.
@@ -36,13 +60,14 @@ No Windows (PowerShell), carregue o `.env` do seu jeito e rode
   As cartas do Pokémon TCG Pocket (um jogo de celular) ficam de fora, pela imagem ou, quando não têm
   imagem, pela edição (série `tcgp` do TCGdex). Só o catálogo guarda carta sem imagem: a busca pela API,
   que vale enquanto não há catálogo, e a dos outros jogos continuam descartando.
-- O código de saída é `0` quando sincronizou, quando o catálogo estava recente e quando outra execução já
-  estava rodando (o job sai sem fazer nada), e `1` em qualquer falha.
-- Uma execução por vez: o job pega um `pg_try_advisory_lock`; se não conseguir, registra no log e sai.
-- Um idioma que volta com menos que o piso (10.000 cartas em `en`, 5.000 em `pt`, a constante
-  `CATALOG_MIN_SIZE`) ou com menos da metade das cartas da carga anterior não é registrado: o job sai com
-  `1`, o catálogo antigo segue valendo e o dia seguinte tenta de novo. O piso vale também na primeira carga,
-  que não tem anterior para comparar.
+- O código de saída é `0` quando todos os jogos sincronizaram, estavam recentes ou tinham outra execução
+  rodando (o jogo sai sem fazer nada), e `1` se algum jogo falhou; esse jogo tenta de novo no dia seguinte e
+  os outros não são afetados.
+- Uma execução por vez **por jogo**: o job pega um `pg_try_advisory_lock` do jogo; se não conseguir, registra
+  no log e passa ao próximo.
+- Um idioma que volta com menos que o piso do jogo (a tabela acima) ou com menos da metade das cartas da
+  carga anterior não é registrado: o jogo sai com falha, o catálogo antigo segue valendo e o dia seguinte
+  tenta de novo. O piso vale também na primeira carga, que não tem anterior para comparar.
 - Cada carta leva em `card.released_on` a data da coleção dela (`sets { id releaseDate }` do TCGdex, cruzado
   pelo id da coleção; as 220 coleções vêm numa requisição, e se ela falhar o job falha sem registrar nada).
   O import usa essa data para escolher entre as impressões de um mesmo nome (veja abaixo). Em 29/10/2026 as
@@ -108,18 +133,76 @@ a busca pela API devolvia. É melhoria decidida, e cada caso está fixado por um
 O resultado nunca traz menos que o da API para os mesmos termos, só mais; a ordem e os campos seguem a mesma
 regra (quem começa com o termo primeiro, depois o nome em inglês, cortado em 60).
 
+### Os outros seis jogos (BP-74)
+
+Além do Pokémon (acima), a busca e o import de Magic, Yu-Gi-Oh!, Lorcana, One Piece, Riftbound e Digimon passam a
+responder do banco com o catálogo completo, sem chamar a API, com a mesma regra de casamento, de ordem, de
+junção de idiomas e de corte em 60 (e o `offset` do "Mostrar mais"). Antes da primeira carga, ou enquanto
+algum idioma do catálogo do jogo faltar, a busca vai à API como sempre. Um catálogo com mais de 30 dias
+continua valendo, com aviso no log. O resultado local é **igual ou mais largo** que o da API para os mesmos
+termos (conferido no catálogo real em 07/11/2026, tabela no fim desta seção); onde difere:
+
+1. **Magic: uma carta por nome.** O catálogo é o arquivo `oracle_cards` (uma linha por nome, em inglês); não
+   são todas as impressões. O `api_id` da carta é o da impressão que o Scryfall escolhe para ela, que pode ser
+   outra que a busca pela API devolvia (a busca a une pelo nome em inglês, então o resultado é o mesmo).
+   Ficam **fora** os layouts que a busca do Scryfall esconde por padrão e que não entram num deck (`art_series`,
+   `token`, `double_faced_token`, `emblem`, `planar`, `scheme`, `vanguard`, `front_card`: 4.225 das 39.287 do
+   arquivo).
+2. **Magic em português continua pela API.** O arquivo só tem inglês, então o `pt` do Magic segue o caminho
+   de antes (API + cache por termo de 30 dias + reaproveitamento do termo curto) e é unido ao `en` local, `pt`
+   primeiro. "Completo nos idiomas do catálogo daquele jogo" é a regra: o idioma de fora vai à API.
+3. **Carta sem imagem entra**, com `image_url = ""` (a regra do Pokémon desde a BP-61, Emenda 2A): o catálogo
+   guarda a carta, a tela mostra o quadro com o nome. A busca pela API as descartava (Lorcana, One Piece:
+   `card_image` nulo). Só o catálogo faz isso; o `to_cards` das buscas pela API não mudou.
+4. **Riftbound deixa de ser aproximado.** O Riftcodex achava por aproximação (`fuzzy`) e devolvia 10 cartas no
+   máximo; o catálogo acha pelo nome que contém o termo (sem acento e sem diferenciar maiúsculas) e devolve
+   todas, cortadas em 60, com "Mostrar mais". O que a API achava só por aproximação, sem o termo no nome, já
+   era descartado pela regra de casamento do serviço, que vale para as duas fontes. Fixado por e2e
+   (`tests/e2e/test_card_catalogs_all_games_e2e.py`).
+5. **Yu-Gi-Oh! acima de 60.** A API devolvia 60 por busca (`num=60`); o catálogo devolve todas as que casam,
+   em páginas de 60.
+6. **One Piece** carrega as três listas inteiras (`allSetCards/`, `allSTCards/`, `allPromos/`, 5.451 linhas,
+   5.009 impressões: a de mais de uma lista vale uma vez, a última lista ganhando, como na busca). O import por
+   código (`OP01-001`) acha a impressão pelo `api_id` no catálogo, sem chamar a API.
+7. **Digimon.** O `getAllCards` do digimoncard.io só devolve `name` e `cardnumber` (medido em 07/11/2026: 4.586
+   cartas, dois campos), sem tipo nem coleção. O catálogo usa a própria busca sem nome
+   (`search?series=Digimon Card Game`), que devolve as mesmas 4.586 cartas com todos os campos, numa
+   requisição de 4,6 MB, e passa pelo mesmo `_translate` da busca.
+
+Conferência no catálogo real contra a API de verdade (07/11/2026, 32 termos): o catálogo teve **todas** as
+cartas que a API devolveu (nenhuma a menos) e as que a API não devolvia:
+
+| Jogo | Termos | API devolveu | Catálogo tem | Só no catálogo |
+|---|---|---|---|---|
+| Magic | bolt, goblin, angel, jace, ravnica, dragon, lightning bolt | 41, 173, 175, 33, 3, 174, 2 | 43, 267, 216, 33, 3, 303, 2 | a API corta na 1ª página de 175; e impressões "funny"/alquimia que o Scryfall esconde |
+| Yu-Gi-Oh! | dark magician, blue-eyes, dragon, exodia, mago negro | 15, 21, 59, 8, 0 | 15, 21, 929, 8, 7 | o corte em 60 da API; "mago negro" acha pelo nome em português |
+| Lorcana | mickey, elsa, stitch, maleficent, mouse | 33, 15, 17, 17, 67 | 64, 32, 35, 26, 108 | cartas sem imagem (a busca as descartava) |
+| One Piece | luffy, zoro, nami, shanks, ace | 241, 91, 84, 54, 91 | 252, 93, 86, 58, 94 | impressões sem imagem |
+| Riftbound | jinx, vi, ahri, fury, lee sin, yasuo | 10, 10, 10, 5, 10, 10 | 13, 63, 14, 6, 10, 11 | o corte em 10 da API aproximada |
+| Digimon | agumon, gabumon, omni, angemon, greymon | 75, 23, 25, 33, 150 | os mesmos | nada |
+
+Busca local medida no catálogo inteiro (mediana de 9 buscas, banco em Docker na mesma máquina): Lorcana, One
+Piece, Riftbound e Digimon respondem em 8 a 36 ms; Pokémon ("pik" 253 ms, "pikachu" 246 ms), Magic ("bol" 259
+ms, "lightning bolt" 232 ms) e Yu-Gi-Oh! ("dra" 207 ms, "dark magician" 158 ms) ficam em torno de 200 ms, porque a consulta varre as linhas
+do jogo aplicando `translate/lower` (o `EXPLAIN` do Magic: 187 ms, `Bitmap Heap Scan` em `idx_card_game_name` e filtro
+em 35 mil linhas). Um índice `pg_trgm` resolveria, mas está fora da BP-74 e só entra com o usuário.
+
+O import usa a mesma busca. `CardPrintingsService`, a validação de formato da BP-58 e a preferência de
+impressão do Pokémon não mudam.
+
 ### Em produção
 
-O deploy (`.github/workflows/workflow.yml`, passo "Instalar o cron do catálogo de Pokémon") instala no
+O deploy (`.github/workflows/workflow.yml`, passo "Instalar o cron dos catálogos de cartas") instala no
 crontab do usuário `ubuntu` uma linha que roda o job **todo dia às 04:17** do relógio do servidor, com a venv
 e o `.env` da API, gravando em `/home/ubuntu/projeto/battlezone-api/logs/catalog.log`. Como o job só trabalha
-quando a última carga tem 15 dias ou mais, na maioria das madrugadas ele só registra "up to date" e sai. A
-primeira carga acontece na madrugada seguinte ao deploy, e uma falha é refeita no dia seguinte. A linha leva
-o comentário `# battlezone-pokemon-catalog`, e é por ele que o deploy troca a linha sem duplicar e sem tocar
-nas outras.
+num jogo quando a última carga de algum idioma dele tem 15 dias ou mais, na maioria das madrugadas ele só
+registra "up to date" e sai. A primeira carga acontece na madrugada seguinte ao deploy, e uma falha é refeita
+no dia seguinte. A linha leva o comentário `# battlezone-pokemon-catalog` (a marca do tempo em que o job era
+só do Pokémon, mantida de propósito): é por ele que o deploy troca a linha antiga, que chamava
+`sync_pokemon_catalog.py`, pela nova, sem duplicar e sem tocar nas outras.
 
 Para rodar na hora no servidor: `cd /home/ubuntu/projeto/battlezone-api && set -a && . ./.env && set +a &&
-venv/bin/python src/jobs/sync_pokemon_catalog.py --force`.
+venv/bin/python src/jobs/sync_card_catalogs.py --force` (ou `--game magic`, para um jogo só).
 
 ## Fila de espera (job)
 
