@@ -111,25 +111,41 @@ class TestOffensiveNameSchemas(TestCase):
 
     def test_a_term_hidden_by_an_invisible_character_is_refused_in_every_form(self):
         hidden = {
-            "zero width space": "Hi​tler",
-            "soft hyphen": "Hi­tler",
-            "right to left override": "Hit‮ler",
-            "word joiner": "Hit⁠ler",
-            "byte order mark": "Hit﻿ler",
-            "variation selector": "Hi️tler",
-            "combining grapheme joiner": "Hi͏tler",
-            "hangul filler": "Hiㅤtler",
-            "hangul choseong filler": "Hiᅟtler",
-            "braille blank": "Hi⠀tler",
-            "khmer inherent vowel": "Hi឴tler",
-            "backspace": "Hitler",
-            "delete": "Hitler",
-            "line separator": "Hi tler",
-            "dotless i": "Hıtler",
+            "zero width space": "Hi\u200btler",
+            "soft hyphen": "Hi\u00adtler",
+            "right to left override": "Hit\u202eler",
+            "word joiner": "Hit\u2060ler",
+            "byte order mark": "Hit\ufeffler",
+            "variation selector": "Hi\ufe0ftler",
+            "combining grapheme joiner": "Hi\u034ftler",
+            "hangul filler": "Hi\u3164tler",
+            "hangul choseong filler": "Hi\u115ftler",
+            "braille blank": "Hi\u2800tler",
+            "khmer inherent vowel": "Hi\u17b4tler",
+            "backspace": "Hi\x08tler",
+            "delete": "Hi\x7ftler",
+            "line separator": "Hi\u2028tler",
+            "paragraph separator": "Hi\u2029tler",
+            "unassigned character": "Hi\u2065tler",
+            "dotless i": "H\u0131tler",
         }
-        # A name that refuses a control character on its own account answers with that
-        # refusal first: it is a 422 all the same.
-        own_refusal = {"player name", "saved decklist name", "saved decklist update name"}
+        # What a form refuses first on its own account: it is a 422 all the same, but not the
+        # type of this filter. Every other pair must end in `offensive_name`.
+        own_refusal = {
+            "player name": {
+                "zero width space",
+                "soft hyphen",
+                "right to left override",
+                "word joiner",
+                "byte order mark",
+                "backspace",
+                "delete",
+                "line separator",
+                "paragraph separator",
+            },
+            "saved decklist name": {"backspace"},
+            "saved decklist update name": {"backspace"},
+        }
 
         for label, (field, build) in CASES.items():
             for variation, name in hidden.items():
@@ -139,11 +155,12 @@ class TestOffensiveNameSchemas(TestCase):
 
                     error = caught.exception.errors()[0]
                     self.assertEqual(error["loc"], (field,))
-                    if label not in own_refusal or variation in {"dotless i"}:
+
+                    if variation not in own_refusal.get(label, set()):
                         self.assertEqual(error["type"], "offensive_name")
 
     def test_a_name_with_the_joiner_of_an_emoji_is_taken(self):
-        family = "👩‍👩‍👧 Cards 🔥❤️"
+        family = "\U0001F469\u200d\U0001F469\u200d\U0001F467 Cards \U0001F525\u2764\ufe0f"
 
         for label in ("company name", "saved decklist name", "tournament name"):
             with self.subTest(label):

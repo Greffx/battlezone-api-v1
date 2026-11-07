@@ -6,7 +6,11 @@ import threading
 import time
 from unittest import TestCase
 
-from application.domain.moderation.offensive_names import find_offense
+from application.domain.moderation.offensive_names import (
+    CONTAINED,
+    cut_long_runs,
+    find_offense,
+)
 from application.domain.moderation.offensive_terms import (
     CATEGORIES,
     CONTAINED_TERMS,
@@ -18,7 +22,7 @@ DISGUISED = {
     "plain": ("Hitler", "nazism"),
     "upper case": ("HITLER", "nazism"),
     "accent": ("Hítler", "nazism"),
-    "full width letters": ("ＨＩＴＬＥＲ", "nazism"),
+    "full width letters": ("\uff28\uff29\uff34\uff2c\uff25\uff32", "nazism"),
     "number for a letter": ("H1tl3r", "nazism"),
     "at sign for a letter": ("N@zi", "nazism"),
     "dollar for a letter": ("$hit", "profanity"),
@@ -53,13 +57,13 @@ DISGUISED = {
     "bar is an l": ("Hit|er", "nazism"),
     "bar is an i": ("H|tler", "nazism"),
     "exclamation after a term": ("Heil!", "nazism"),
-    "zero width space": ("Hi​tler", "nazism"),
-    "soft hyphen": ("Hi­tler", "nazism"),
-    "right to left override": ("Hit‮ler", "nazism"),
-    "word joiner": ("Hit⁠ler", "nazism"),
-    "byte order mark": ("Hit﻿ler", "nazism"),
-    "zero width space between loose letters": ("h​i​t​l​e​r", "nazism"),
-    "zero width space inside a symbol search": ("​卐", "nazism"),
+    "zero width space": ("Hi\u200btler", "nazism"),
+    "soft hyphen": ("Hi\u00adtler", "nazism"),
+    "right to left override": ("Hit\u202eler", "nazism"),
+    "word joiner": ("Hit\u2060ler", "nazism"),
+    "byte order mark": ("Hit\ufeffler", "nazism"),
+    "zero width space between loose letters": ("h\u200bi\u200bt\u200bl\u200be\u200br", "nazism"),
+    "zero width space inside a symbol search": ("\u200b\u5350", "nazism"),
     "digit after the term": ("Nazi2", "nazism"),
     "runs of one ambiguous character": ("!!!!!! Hit1er", "nazism"),
     "run of ones": ("1111111 Hit1er", "nazism"),
@@ -94,6 +98,39 @@ DISGUISED = {
     "mongolian selector": ("Hi\u180btler", "nazism"),
     "halfwidth hangul filler": ("Hi\uffa0tler", "nazism"),
     "variation selector supplement": ("Hi\U000e0100tler", "nazism"),
+    "ii or ll read as heil": ("He11", "nazism"),
+    "exclamations read as heil": ("He!!", "nazism"),
+    "bars read as heil": ("He||", "nazism"),
+    "a run of ones read as heil": ("he111", "nazism"),
+    "a long run read as heil": ("he!!!!!!!!", "nazism"),
+    "heil in two words": ("Sieg He11", "nazism"),
+    "heil and a one then a mark": ("he1!", "nazism"),
+    "heil and a mark then a one": ("he!1", "nazism"),
+    "heil and a bar then a one": ("he|1", "nazism"),
+    "heil with a very long run": ("he" + "!" * 20, "nazism"),
+    "i and l written as ones": ("Pedof11o", "grave_crime"),
+    "i and l written as marks": ("Pedoph!!e", "grave_crime"),
+    "two ls written as ones": ("Musso11ni", "nazism"),
+    "camp written as ones": ("Treb11nka", "nazism"),
+    "marks and a letter before the term": ("! ! ! ! H!tler", "nazism"),
+    "bars and a letter before the term": ("| | | | H!tler", "nazism"),
+    "many marks before the term": ("Fala! Oi! Ei! Hey! Hit1er", "nazism"),
+    "marks after words before the term": ("Oi! Oi! Oi! Oi! n1gger", "racism"),
+    "marks after words, leet": ("Oi! Oi! Oi! Oi! H1tl3r", "nazism"),
+    "numbered words before the term": ("Time 1! Copa 2! Liga 3! Oi! Hit1er", "nazism"),
+    "loose letters with marks": ("H! I! T! L! E! R!", "nazism"),
+    "mark between two words of a term": ("Sieg!Heil", "nazism"),
+    "mark for the letter of a word": ("preto !mundo", "racism"),
+    "separator hides a term": ("Maria\u2028Puta", "profanity"),
+    "paragraph separator hides a term": ("Maria\u2029Puta", "profanity"),
+    "backspace between two words": ("Maria\x08Puta", "profanity"),
+    "delete between two words": ("Maria\x7fPuta", "profanity"),
+    "null between two words": ("Maria\x00Puta", "profanity"),
+    "unassigned character": ("Hi\u2065tler", "nazism"),
+    "unassigned character, noncharacter": ("Hi\ufff0tler", "nazism"),
+    "unassigned character, plane 14": ("Hi\U000e0000tler", "nazism"),
+    "paragraph separator inside": ("Hi\u2029tler", "nazism"),
+    "hangul jungseong filler": ("Hi\u1160tler", "nazism"),
     "three loose letters": ("f d p", "profanity"),
     "four loose letters": ("n a z i", "nazism"),
     "racism with a number and repeated letters": ("niiigga", "racism"),
@@ -101,7 +138,7 @@ DISGUISED = {
     "stuck repeated": ("AdolfHiiitler99", "nazism"),
     "stuck neonazi": ("OsNeonazistasDoBairro", "nazism"),
     "stuck mengele": ("DrMengeleOficial", "nazism"),
-    "swastika": ("卐 Loja", "nazism"),
+    "swastika": ("\u5350 Loja", "nazism"),
     "racism": ("n1gg3r", "racism"),
     "racism with repeated letters": ("Niggger", "racism"),
     "xenophobia": ("immigrant scum", "xenophobia"),
@@ -191,8 +228,6 @@ COMMON = (
     "Niger Nigerian",
     "Copa 2014 88 jogadores",
     "Liga 114 886",
-    "He11",
-    "He!!",
     "Mi11er",
     "Player1",
     "Pedro1",
@@ -209,8 +244,17 @@ COMMON = (
     "Nu\u0303ez",
     "Fire \U0001F525\u2764\ufe0f Cup",
     "Torneio\nHitchcock",
+    # A separator or a control between two words is not a term, and a soft hyphen copied from a
+    # web page is not hidden text.
+    "Jos\u00e9\u2028Silva",
+    "Ana\x08Paula",
+    "Com\u00adputa\u00addor",
+    "Illidan",
+    "Lilian",
+    "Bill Gates",
+    "Copa 2026!!!",
     # The joiner of a compound emoji is not hidden text.
-    "👩‍👩‍👧 Familia",
+    "\U0001f469\u200d\U0001f469\u200d\U0001f467 Familia",
     # Numbers are only a code when they are the whole word.
     "Player884",
     "Torneio 2025",
@@ -285,12 +329,6 @@ class TestOffensiveNames(TestCase):
         self.assertIsNone(find_offense("Hannigan"))
         self.assertIsNone(find_offense("Nigeria"))
 
-    def test_the_readings_of_the_ambiguous_characters_are_capped_not_dropped(self):
-        """More ambiguous characters than the cap still read the first ones"""
-        name = "H1tler " + "!" * 20
-
-        self.assertIsNotNone(find_offense(name))
-
     def test_ordinary_names_with_marks_and_numbers_go_through(self):
         for name in ("Copa 2025!", "Loja 1 e 2", "Pinto | Cunha", "Noite 1!1!"):
             with self.subTest(name):
@@ -301,14 +339,40 @@ class TestOffensiveNames(TestCase):
         self.assertIsNone(find_offense("A\tFDPX"))
         self.assertIsNotNone(find_offense("Time\nFDP"))
 
-    def test_a_run_of_the_same_ambiguous_character_is_read_once(self):
-        """He11 and He!! are not heil: a run is one letter, ii or ll, never il"""
-        for name in ("He11", "He!!", "he111", "he!!!!!!!!"):
-            with self.subTest(name):
-                self.assertIsNone(find_offense(name))
+    def test_the_patterns_of_the_contained_terms_begin_with_a_look_behind(self):
+        """Without it a long run of one letter is tried again from each of its letters"""
+        for pattern, _, term in CONTAINED:
+            with self.subTest(term):
+                self.assertTrue(pattern.pattern.startswith("(?<!"), pattern.pattern)
+
+    def test_a_long_run_of_marks_is_cut_to_six_characters(self):
+        for text, expected in (
+            ("pedof" + "!" * 245 + "o", "pedof" + "!" * 6 + "o"),
+            ("he" + "!" * 20, "he" + "!" * 6),
+            ("he" + "1" * 20, "he111111"),
+            ("a" + "1" * 6 + "b", "a" + "1" * 6 + "b"),
+            ("a" + "1" * 7 + "b", "a111111b"),
+            ("a" + "|" * 7 + "b", "a||||!|b"),
+            ("a" + "1111" + "|" + "11" + "b", "a1111!1b"),
+            ("a" + "1" * 4 + "!" + "1" * 4 + "b", "a1111!1b"),
+        ):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(cut_long_runs(text), expected)
+
+    def test_what_a_term_needs_of_a_run_survives_the_cut(self):
+        """The cut keeps how the run begins, a mark in the middle and how it ends"""
+        for name in (
+            "pedof" + "1!" * 122 + "o",
+            "pedof" + "!1|" * 82 + "o",
+            "he" + "!" * 248,
+            "Oi! Oi! Oi! Oi! n1gger",
+            "n" + "1" * 50 + "gger",
+        ):
+            with self.subTest(name=name[:24]):
+                self.assertIsNotNone(find_offense(name))
 
     def test_a_name_made_to_be_slow_is_answered_at_once(self):
-        """Every one of these cost between 0.2 and 1.1 s before the runs were counted once"""
+        """A coarse net on the time; the cost itself is fixed by the tests above"""
         slow = {
             "run then n": "!!!!!!" + "n" * 240,
             "run then h": "!!!!!!" + "h" * 120,
@@ -317,6 +381,9 @@ class TestOffensiveNames(TestCase):
             "n and marks": "n!" * 120,
             "i and marks": "i!" * 120,
             "all three marks": "!1|" * 83,
+            "only marks": "!" * 250,
+            "term and a run of marks": "pedof" + "!1|" * 82,
+            "term and a run of ones and marks": "pedof" + "1!" * 122,
             "mixed": "h!1|n g" * 36,
         }
 
@@ -327,7 +394,8 @@ class TestOffensiveNames(TestCase):
 
                 self.assertLess(time.perf_counter() - started, 0.2)
 
-    def test_sixteen_slow_names_at_once_do_not_hold_the_server(self):
+    def test_sixteen_slow_names_in_a_row_take_less_than_a_second(self):
+        """Sums the time of sixteen names; it does not claim to measure parallel work"""
         started = time.perf_counter()
         threads = [
             threading.Thread(target=find_offense, args=("!1|" * 83,)) for _ in range(16)

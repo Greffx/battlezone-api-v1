@@ -197,15 +197,32 @@ class TestImageModerationService(TestCase):
         detector.detect.assert_not_called()
 
     def test_what_the_decoder_made_is_held_to_the_limit_too(self):
-        """Whatever the reader of the header misses never reaches the model"""
-        detector = detector_saying()
-        huge = numpy.zeros((MAX_SIDE + 1, 10, 3), numpy.uint8)
+        """Whatever the reader of the header misses never reaches the model: the real `_decode`,
+        a small file whose header is fine, and a decoder that answers with a bigger picture"""
+        for label, shape in {
+            "past the longest side, tall": (MAX_SIDE + 1, 10, 3),
+            "past the longest side, wide": (10, MAX_SIDE + 1, 3),
+            "past the area, side within the limit": (5000, 5001, 3),
+        }.items():
+            with self.subTest(label):
+                detector = detector_saying()
 
-        with patch("cv2.imdecode", return_value=huge):
-            with self.assertRaises(UnsupportedMediaTypeException):
-                ImageModerationService(detector=detector).check(picture())
+                with patch("cv2.imdecode", return_value=numpy.zeros(shape, numpy.uint8)):
+                    with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                        ImageModerationService(detector=detector).check(picture())
 
-        detector.detect.assert_not_called()
+                self.assertEqual(caught.exception.reason, "invalid_format")
+                detector.detect.assert_not_called()
+
+    def test_what_the_decoder_made_on_the_limits_is_taken(self):
+        for shape in ((5000, 5000, 3), (3051, MAX_SIDE, 3)):
+            with self.subTest(shape=shape):
+                detector = detector_saying()
+
+                with patch("cv2.imdecode", return_value=numpy.zeros(shape, numpy.uint8)):
+                    ImageModerationService(detector=detector).check(picture())
+
+                detector.detect.assert_called_once()
 
     def test_a_picture_on_the_limits_goes_through(self):
         self.assertEqual((MAX_SIDE, MAX_PIXELS), (8192, 25_000_000))

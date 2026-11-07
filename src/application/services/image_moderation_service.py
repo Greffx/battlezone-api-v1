@@ -159,7 +159,8 @@ class ImageModerationService:
         Returns:
             numpy.ndarray: the picture, BGR
         Raises:
-            ValueError: the decoder gave nothing back
+            ValueError: the decoder gave nothing back, or what it made is past `MAX_SIDE` or
+                `MAX_PIXELS` (the header read before the decoding said less)
         """
         import cv2  # pylint: disable=import-outside-toplevel
         import numpy  # pylint: disable=import-outside-toplevel

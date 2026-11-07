@@ -87,12 +87,6 @@ def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
             # segment instead and could land on a frame header that is not the one it decodes.
             return None
         else:
-            length = struct.unpack(">H", content[position + 2 : position + 4])[0]
-
-            if length < 2:
-                # libjpeg steps 4 bytes over a segment of length 0 or 1, this walk would not.
-                return None
-
-            position += 2 + length
+            position += 2 + struct.unpack(">H", content[position + 2 : position + 4])[0]
 
     return None

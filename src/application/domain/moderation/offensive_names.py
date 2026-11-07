@@ -4,14 +4,17 @@
 Finds an offensive term in a public name (player, organizer, store, tournament, decklist,
 account), the way a person would disguise it: accents, digits for letters, repeated letters,
 loose letters, invisible characters and a term stuck to another word.
+
+The text is not rewritten into readings: `1`, `!` and `|` stay in it, and the pattern of each term
+lets an `i` or an `l` be any of them. There is no cap to hide behind.
 """
 
-import itertools
 import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
+from application.domain.moderation.invisible_characters import FILLER_CODE_POINTS
 from application.domain.moderation.offensive_terms import (
     CATEGORIES,
     CONTAINED_TERMS,
@@ -22,35 +25,55 @@ from application.domain.moderation.offensive_terms import (
 # The digits and symbols that stand for one letter in a disguised name.
 LOOK_ALIKES = str.maketrans("03457@$", "oeastas")
 
-# The ones that can be more than one letter, or nothing: "Hit1er" is an l, "H1tler" an i, "H!tler"
-# and "H|tler" an i, and "Fala!" is a word and a mark. Every reading is tried; " " is the
-# character as a separator.
-AMBIGUOUS = {"1": ("i", "l"), "!": (" ", "i", "l"), "|": (" ", "l", "i")}
+# The ones that can be an i or an l ("Hit1er", "H1tler", "H!tler", "H|tler"): the pattern of a
+# term takes any of them where the term has one of these letters.
+AMBIGUOUS_LETTERS = {"i": "[i1!|]", "l": "[l1!|]"}
 
-# Readings tried per name: past this many runs of ambiguous characters the rest keep their first
-# reading. A run ("!!!!!!", "1111") is read as one letter, so the cost is 3 ** 4 = 81 readings.
-MAX_AMBIGUOUS_RUNS = 4
-AMBIGUOUS_RUN = re.compile(r"([1!|])\1*")
-
-# Characters that print as nothing but are not in the categories removed by `_strip_invisible`:
-# the Hangul and Khmer fillers, the Mongolian selectors, the braille blank, the variation
-# selectors and their supplement.
-INVISIBLE = frozenset(
-    {0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0}
-    | set(range(0x180B, 0x1810))
-    | set(range(0xFE00, 0xFE10))
-    | set(range(0xE0100, 0xE01F0))
-)
-# Removed by category: format (Cf), combining marks (Mn), line and paragraph separators, and the
-# controls that are not a space (a tab or a line break stays a separator between two words).
-INVISIBLE_CATEGORIES = frozenset({"Cf", "Mn", "Zl", "Zp"})
+# Removed from the name: they sit between the letters of a term and hide it. Format (Cf: zero
+# width, soft hyphen, bidi, BOM, tags), combining marks (Mn: U+034F, the variation selectors, the
+# Mongolian ones), what has no meaning yet (Cn) and the fillers that no category tells apart.
+DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Cn"})
+FILLERS = frozenset(FILLER_CODE_POINTS)
+# Line and paragraph separators and the controls that are not a space bend the text: the name is
+# checked with them removed (they hide a term) and again with them as a space (they separate two
+# words).
+BREAKING_CATEGORIES = frozenset({"Zl", "Zp"})
 
 # How many loose letters in a row are read as one word ("h i t l e r").
 MIN_LOOSE_RUN = 3
 
-NOT_A_LETTER = re.compile(r"[^a-z]+")
+# A run of this many characters that can be an i or an l is cut before it is searched: three
+# classes in a row ("pedofilia") would otherwise cost a time that grows with the square of it.
+LONG_RUN = 7
+LONG_RUN_KEEPS = 4
+
+LETTERS_WITH_MARKS = "a-z1!|"
+LETTERS_WITH_ONE = "a-z1"
+LONG_RUN_OF_MARKS = re.compile(r"[1!|]{%d,}" % LONG_RUN)
 NOT_ALPHANUMERIC = re.compile(r"[^a-z0-9]+")
-REPEATED_LETTER = re.compile(r"(.)\1+")
+
+
+def _loose_letters(letters: str) -> re.Pattern:
+    """Pattern of three letters or more, each one alone, with something that is not a letter
+    between them: "h i t l e r", "h.i.t.l.e.r", "h_i_t_l_e_r".
+
+    Args:
+        letters (str): the characters of a regex class that count as a letter
+    Returns:
+        re.Pattern: the pattern
+    """
+    letter = f"[{letters}]"
+
+    return re.compile(
+        f"(?<!{letter}){letter}(?!{letter})"
+        f"(?:[^{letters}]+{letter}(?!{letter})){{{MIN_LOOSE_RUN - 1},}}"
+    )
+
+
+LOOSE_WITH_MARKS = _loose_letters(LETTERS_WITH_MARKS)
+LOOSE_WITH_ONE = _loose_letters(LETTERS_WITH_ONE)
+NOT_A_LETTER_WITH_MARKS = re.compile(f"[^{LETTERS_WITH_MARKS}]")
+NOT_A_LETTER_WITH_ONE = re.compile(f"[^{LETTERS_WITH_ONE}]")
 
 
 @dataclass(frozen=True)
@@ -61,134 +84,103 @@ class Offense:
     term: str
 
 
-def _is_invisible(char: str) -> bool:
-    """Whether a character prints as nothing or bends the text around it."""
+def _is_breaking(char: str) -> bool:
+    """Whether a character is a line or paragraph separator, or a control that is not a space."""
     category = unicodedata.category(char)
 
-    return (
-        category in INVISIBLE_CATEGORIES
-        or (category == "Cc" and not char.isspace())
-        or ord(char) in INVISIBLE
-    )
+    return category in BREAKING_CATEGORIES or (category == "Cc" and not char.isspace())
 
 
-def _strip_invisible(text: str) -> str:
+def _is_dropped(char: str) -> bool:
+    """Whether a character prints as nothing and goes away whatever is around it."""
+    return unicodedata.category(char) in DROPPED_CATEGORIES or ord(char) in FILLERS
+
+
+def _clean(text: str, spaced: bool) -> str:
     """The text without the characters that print as nothing or bend the text.
 
-    Zero width spaces, the soft hyphen, the bidi marks and overrides, the word joiner, the byte
-    order mark, the tags (Cf), the combining marks such as U+034F (Mn), the controls, the line and
-    paragraph separators and a few fillers: they sit between the letters of a term and hide it.
-    The accent of a letter is not lost, it is a letter that NFKD takes apart afterwards.
+    The accent of a letter is not lost: it is a letter that NFKD takes apart afterwards.
 
     Args:
         text (str): the name as it was typed
+        spaced (bool): True to put a space where a separator or a control was, False to remove it
     Returns:
-        str: the same text without them
+        str: the text
     """
-    return "".join(char for char in text if not _is_invisible(char))
+    kept = []
+
+    for char in text:
+        if _is_dropped(char):
+            continue
+
+        if _is_breaking(char):
+            kept.append(" " if spaced else "")
+        else:
+            kept.append(char)
+
+    return "".join(kept)
 
 
 def _fold(text: str) -> str:
     """Lowercase, without accent: the NFKD also turns full-width letters into plain ones.
 
     The dotless i of Turkish is an i here.
+
+    Args:
+        text (str): the name already cleaned with `_clean`
+    Returns:
+        str: the folded text
     """
-    cleaned = _strip_invisible(text).casefold().replace("\u0131", "i")
-    decomposed = unicodedata.normalize("NFKD", cleaned)
+    decomposed = unicodedata.normalize("NFKD", text.casefold().replace("ı", "i"))
 
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
-def _squeeze(word: str) -> str:
-    """A word with every run of the same letter reduced to one letter."""
-    return REPEATED_LETTER.sub(r"\1", word)
+def _letter(char: str) -> str:
+    """The piece of a pattern for one letter of a term, repeated as many times as it is typed."""
+    return AMBIGUOUS_LETTERS.get(char, re.escape(char)) + "+"
 
 
-def _readings(folded: str) -> list[str]:
-    """The folded name with the digits and symbols turned into letters, in every reading.
-
-    Args:
-        folded (str): the name folded with `_fold`
-    Returns:
-        list[str]: one text per way of reading the ambiguous characters (`AMBIGUOUS`)
-    """
-    runs = list(AMBIGUOUS_RUN.finditer(folded))
-    readings = []
-
-    # A run of the same character ("!!!!!!") is one choice, written as many times as it is long;
-    # the runs past the limit keep their first reading.
-    for choice in itertools.product(
-        *(AMBIGUOUS[run.group(1)] for run in runs[:MAX_AMBIGUOUS_RUNS])
-    ):
-        pieces, end = [], 0
-
-        for index, run in enumerate(runs):
-            letter = choice[index] if index < len(choice) else AMBIGUOUS[run.group(1)][0]
-            pieces += [folded[end : run.start()], letter * len(run.group())]
-            end = run.end()
-
-        pieces.append(folded[end:])
-        readings.append("".join(pieces).translate(LOOK_ALIKES))
-
-    return readings
+def _body(term: str) -> str:
+    """The pattern of a term: each letter may repeat, an i or an l may be a mark or a one, and
+    the words of a term are told apart by anything that is not a letter or a one."""
+    return "[^a-z1]+".join("".join(_letter(char) for char in word) for word in term.split(" "))
 
 
-def _words(reading: str) -> list[str]:
-    """The words of a name read with its digits already turned into letters.
+def _behind(term: str) -> str:
+    """Look-behind of the first letter: a run of letters is read from its start only, not tried
+    again from each letter of it, which made a name of repeated letters cost a quadratic time."""
+    first = term[0]
 
-    A run of single letters ("h i t l e r", "h.i.t.l.e.r", "h_i_t_l_e_r") is joined in one word.
-
-    Args:
-        reading (str): one text of `_readings`
-    Returns:
-        list[str]: the words, only letters
-    """
-    words: list[str] = []
-    loose: list[str] = []
-
-    for word in [*NOT_A_LETTER.split(reading), ""]:
-        if len(word) == 1:
-            loose.append(word)
-            continue
-
-        words.extend(["".join(loose)] if len(loose) >= MIN_LOOSE_RUN else loose)
-        loose = []
-
-        if word:
-            words.append(word)
-
-    return words
+    return f"(?<!{AMBIGUOUS_LETTERS.get(first, re.escape(first))})"
 
 
-def _build_terms() -> tuple[dict[str, tuple[str, str, int]], list[tuple[re.Pattern, str, str]]]:
-    """Prepare the lists once.
+def _build_terms() -> tuple[list, list]:
+    """Prepare the patterns once.
 
     Returns:
-        tuple: the whole-word terms (squeezed -> category, term, length as written) and the terms
-            that count inside a word (pattern, category, term). The pattern lets each letter of
-            the term repeat ("h+i+t+l+e+r+") and nothing else: "niger" is not in "nigger".
+        tuple: the terms that count inside a word and the whole-word terms, each as (pattern,
+            category, term). A term may repeat its own letters ("niggger"), never fewer, so
+            "Niger" is not "nigger".
     """
-    whole: dict[str, tuple[str, str, int]] = {}
+    contained = [
+        (re.compile(_behind(term) + _body(term)), category, term)
+        for term, category in CONTAINED_TERMS.items()
+    ]
+    whole = []
 
     for category, terms in CATEGORIES.items():
         for term in terms:
-            whole.setdefault(_squeeze(term), (category, term, len(term)))
+            if term.isascii():
+                after = _behind(term) if term[0] in AMBIGUOUS_LETTERS else ""
+                whole.append(
+                    (re.compile("(?<![a-z1])" + after + _body(term) + "(?![a-z1])"), category, term)
+                )
 
-    contained = [
-        (
-            # The look-behind keeps a long run of letters from being tried again from each of
-            # its letters, which is what made a name of repeated letters cost a quadratic time.
-            re.compile(f"(?<!{re.escape(term[0])})" + "".join(f"{re.escape(c)}+" for c in term)),
-            category,
-            term,
-        )
-        for term, category in CONTAINED_TERMS.items()
-    ]
-
-    return whole, contained
+    return contained, whole
 
 
-WHOLE_TERMS, CONTAINED = _build_terms()
+CONTAINED, WHOLE = _build_terms()
 SYMBOLS = [
     (category, term)
     for category, terms in CATEGORIES.items()
@@ -197,23 +189,69 @@ SYMBOLS = [
 ]
 
 
-def find_offense(name: str) -> Optional[Offense]:
-    """The first offensive term in a name, or None when it is clean.
+def _cut(run: re.Match) -> str:
+    """A run of marks cut to six characters."""
+    marks = run.group()
+    middle = "!" if set(marks[LONG_RUN_KEEPS:-1]) & {"!", "|"} else "1"
 
-    A term is a whole word of the name; a short list of terms (`CONTAINED_TERMS`) counts inside
-    a word too. A whole word is compared without its repeated letters, but it still has to be as
-    long as the term was written, so "Niger" (the country) is not "nigger"; a term inside a word
-    may only repeat its own letters, so "Hannigan" and "Nigeria" are not "nigga".
+    return marks[:LONG_RUN_KEEPS] + middle + marks[-1]
 
-    shortcut: only the Latin alphabet is read, a look-alike from another one (Cyrillic "а")
-    gets by; upgrade to a confusables table if it shows up.
+
+def cut_long_runs(text: str) -> str:
+    """The text with every long run of `1`, `!` and `|` cut to six characters.
+
+    What a term can tell of a run is kept: how it begins, whether a mark that ends a word comes
+    after the fourth, and how it ends.
+
+    Args:
+        text (str): the folded text
+    Returns:
+        str: the text, the same when there is no run of `LONG_RUN` characters or more
+    """
+    return LONG_RUN_OF_MARKS.sub(_cut, text)
+
+
+def _texts(folded: str) -> list[str]:
+    """The texts of a folded name to search, with the long runs of marks cut.
+
+    The name as it is; the name with its loose letters joined; and the name with `!` and `|`
+    as a space and its loose letters joined (so "H! I! T! L! E! R!" is read as a word too). The
+    cut comes after the joining, which counts the letters.
+
+    Args:
+        folded (str): the name folded with `_fold`
+    Returns:
+        list[str]: the distinct texts
+    """
+    translated = folded.translate(LOOK_ALIKES)
+    joined = LOOSE_WITH_MARKS.sub(
+        lambda found: NOT_A_LETTER_WITH_MARKS.sub("", found.group()), translated
+    )
+    spaced = translated.replace("!", " ").replace("|", " ")
+    joined_spaced = LOOSE_WITH_ONE.sub(
+        lambda found: NOT_A_LETTER_WITH_ONE.sub("", found.group()), spaced
+    )
+    texts = []
+
+    for text in (translated, joined, joined_spaced):
+        text = cut_long_runs(text)
+
+        if text not in texts:
+            texts.append(text)
+
+    return texts
+
+
+def _find(name: str, spaced: bool) -> Optional[Offense]:
+    """The first term found in a name read one way.
 
     Args:
         name (str): the name as it was typed
+        spaced (bool): how the separators and controls are read, see `_clean`
     Returns:
         Optional[Offense]: the category and the term, None when nothing was found
     """
-    clean = _strip_invisible(name)
+    clean = _clean(name, spaced)
     folded = _fold(clean)
 
     # Symbols with no letter in them are searched in the text as it came.
@@ -233,56 +271,33 @@ def find_offense(name: str) -> Optional[Offense]:
         if f" {phrase} " in spoken:
             return Offense(category, phrase)
 
-    for reading in _readings(folded):
-        offense = _scan(_words(reading))
-
-        if offense:
-            return offense
+    for text in _texts(folded):
+        for patterns in (CONTAINED, WHOLE):
+            for pattern, category, term in patterns:
+                if pattern.search(text):
+                    return Offense(category, term)
 
     return None
 
 
-def _scan(words: list[str]) -> Optional[Offense]:
-    """The first term found in the words of one reading of a name.
+def find_offense(name: str) -> Optional[Offense]:
+    """The first offensive term in a name, or None when it is clean.
+
+    A term is a whole word of the name; a short list of terms (`CONTAINED_TERMS`) counts inside
+    a word too. A letter of a term may be repeated ("Puuta") but never missing, so "Niger" (the
+    country) is not "nigger" and "Hannigan" is not "nigga".
+
+    shortcut: only the Latin alphabet is read, a look-alike from another one (Cyrillic "а")
+    gets by; upgrade to a confusables table if it shows up.
 
     Args:
-        words (list[str]): the words, only letters
+        name (str): the name as it was typed
     Returns:
         Optional[Offense]: the category and the term, None when nothing was found
     """
-    for word in words:
-        for pattern, category, term in CONTAINED:
-            if pattern.search(word):
-                return Offense(category, term)
+    found = _find(name, spaced=False)
 
-    squeezed = [_squeeze(word) for word in words]
-    # Terms of more than one word are looked for in the words joined by a space.
-    joined = " ".join(squeezed)
-    sentence = f" {joined} "
+    if found or not any(_is_breaking(char) for char in name):
+        return found
 
-    for squeezed_term, (category, term, length) in WHOLE_TERMS.items():
-        if f" {squeezed_term} " in sentence and _long_enough(term, length, words, squeezed):
-            return Offense(category, term)
-
-    return None
-
-
-def _long_enough(term: str, length: int, words: list[str], squeezed: list[str]) -> bool:
-    """Whether the match of a one-word term was typed with as many letters as the term has.
-
-    Args:
-        term (str): the term as written in the list
-        length (int): its length
-        words (list[str]): the words of the name
-        squeezed (list[str]): the same words without repeated letters
-    Returns:
-        bool: True for a term of more than one word, or when the matching word is long enough
-    """
-    if " " in term:
-        return True
-
-    target = _squeeze(term)
-
-    return any(
-        short == target and len(word) >= length for word, short in zip(words, squeezed)
-    )
+    return _find(name, spaced=True)

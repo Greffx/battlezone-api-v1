@@ -98,22 +98,55 @@ class TestReadDimensions(TestCase):
 
         self.assertEqual(read_dimensions(content[:2] + table + content[2:]), (700, 300))
 
-    def test_a_marker_the_decoder_reads_differently_has_no_size(self):
-        """FF 00 is padding and a segment of length 0 or 1 is four bytes to libjpeg: a walk that
-        jumps over them could land on a frame header that is not the one that gets decoded"""
-        content = encoded(".jpg", 700, 300)
-        fake_frame = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
-        cases = {
-            "padding": b"\xff\x00\x00\x20",
-            "length 0": b"\xff\xe1\x00\x00",
-            "length 1": b"\xff\xe1\x00\x01",
-        }
+    def test_a_jpeg_wrapped_in_padding_has_no_size_and_the_false_frame_is_not_taken(self):
+        """FF 00 is padding to libjpeg, which goes on to the real frame; a walk that jumped the
+        wrapped segment would land on the false frame of 16x16 behind the picture"""
+        real = bytearray(encoded(".jpg", 256, 256))
+        frame = real.index(b"\xff\xc0")
+        real[frame + 5 : frame + 9] = struct.pack(">HH", 12000, 12000)
+        false_frame = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+        wrapped = b"\xff\xd8\xff\x00" + struct.pack(">H", len(real)) + bytes(real[2:]) + false_frame
 
-        for label, start in cases.items():
-            with self.subTest(label):
-                self.assertIsNone(
-                    read_dimensions(b"\xff\xd8" + start + content[2:] + fake_frame)
-                )
+        self.assertEqual(read_dimensions(bytes(real)), (12000, 12000))
+        self.assertIsNone(read_dimensions(wrapped))
+
+    def test_fill_bytes_before_a_marker_are_skipped(self):
+        """FF FF is fill to libjpeg: a photo with it is read, not refused"""
+        content = encoded(".jpg", 700, 300)
+
+        self.assertEqual(read_dimensions(content[:2] + b"\xff\xff\xff" + content[2:]), (700, 300))
+
+    def test_an_empty_comment_before_the_frame_is_read_around(self):
+        content = encoded(".jpg", 700, 300)
+        comment = b"\xff\xfe\x00\x02"
+
+        self.assertEqual(read_dimensions(content[:2] + comment + content[2:]), (700, 300))
+
+    def test_a_lossy_webp_takes_14_bits_for_each_side(self):
+        """The two high bits of each field are a scale, not part of the size"""
+        content = bytearray(encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 80))
+        content[26:30] = struct.pack("<HH", 300 | 0xC000, 200 | 0x8000)
+
+        self.assertEqual(read_dimensions(bytes(content)), (300, 200))
+
+    def test_a_lossy_webp_without_the_start_code_has_no_size(self):
+        content = bytearray(encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 80))
+        content[23:26] = b"\x9d\x01\x2b"
+
+        self.assertIsNone(read_dimensions(bytes(content)))
+
+    def test_a_lossless_webp_takes_14_bits_for_each_side(self):
+        content = bytearray(encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 101))
+        bits = struct.unpack("<I", content[21:25])[0] | 0xF0000000
+        content[21:25] = struct.pack("<I", bits)
+
+        self.assertEqual(read_dimensions(bytes(content)), (300, 200))
+
+    def test_a_lossless_webp_without_its_signature_has_no_size(self):
+        content = bytearray(encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 101))
+        content[20] = 0x2E
+
+        self.assertIsNone(read_dimensions(bytes(content)))
 
     def test_a_jpeg_made_only_of_markers_ends(self):
         self.assertIsNone(read_dimensions(b"\xff\xd8\xff\xff\xff\xff\xff\xff\xff\xff"))

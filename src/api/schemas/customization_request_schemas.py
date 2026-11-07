@@ -10,6 +10,7 @@ from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, 
 from api.schemas.common_schemas import ApiModel, refuse_offensive_name
 from api.schemas.decklist_request_schemas import refuse_control
 from application.domain.enums.profile_motion import ProfileMotion
+from application.domain.moderation.invisible_characters import FILLER_CODE_POINTS
 from application.domain.models.player_customization import (
     MAX_ACCENT,
     MAX_BIO_LENGTH,
@@ -28,7 +29,7 @@ ZERO_WIDTH_JOINER = chr(0x200D)
 # are letters that print as blank (the Hangul and Khmer fillers) or a symbol that is all dots
 # off (the braille blank), so they do not count.
 VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
-FILLERS = frozenset(chr(code) for code in (0x3164, 0xFFA0, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800))
+FILLERS = frozenset(chr(code) for code in FILLER_CODE_POINTS)
 MIN_BIO_VISIBLE = 1
 
 
