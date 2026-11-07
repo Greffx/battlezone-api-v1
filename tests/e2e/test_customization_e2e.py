@@ -1149,6 +1149,38 @@ class TestPublicTextE2E(CustomizationE2ETestCase):
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
 
+    def test_a_name_past_the_limit_is_string_too_long_with_the_limit(self):
+        response = self._refused({"name": "a" * 60})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        detail = response.json()["detail"][0]
+        self.assertEqual((detail["type"], detail["ctx"]), ("string_too_long", {"max_length": 30}))
+
+    def test_a_bio_past_the_limit_is_string_too_long_with_the_limit(self):
+        response = self._refused({"bio": "x" * 500})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        detail = response.json()["detail"][0]
+        self.assertEqual((detail["type"], detail["ctx"]), ("string_too_long", {"max_length": 160}))
+
+    def test_a_bio_with_a_line_break_is_saved_as_one_line(self):
+        account = self._user(coins=0)
+
+        response = self.client.patch(
+            self.URL, headers=account["headers"], json={"bio": "Jogo TCG.\nMoro em Cuiab\u00e1."}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["bio"], "Jogo TCG. Moro em Cuiab\u00e1.")
+
+    def test_a_bio_with_a_nul_or_a_bidi_override_is_hidden_characters(self):
+        for bio in ("x\x00y", "ab\u202ecd"):
+            with self.subTest(bio=ascii(bio)):
+                response = self._refused({"bio": bio})
+
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
+
     def test_a_name_with_no_letter_or_number_is_422(self):
         for name in ("\ufdfa" * 20, "!!!!!", "\U0001f525" * 5):
             with self.subTest(name=ascii(name)):
@@ -1223,6 +1255,48 @@ class TestAvatarE2E(CustomizationE2ETestCase):
             cv2.imdecode(numpy.frombuffer(WEBP, numpy.uint8), 1).shape,
         )
         self.assertGreater(after["avatarVersion"], before["avatarVersion"])
+
+    def test_forty_uploads_in_two_formats_leave_one_file_the_row_points_at(self):
+        """The race of the avatar: two formats of the same player at once, the file and the row"""
+        account = self._user(coins=0)
+        statuses = []
+        readings = []
+        jpeg = plain_image(".jpg")
+        first = self.client.put(
+            "/players/me/avatar",
+            headers=account["headers"],
+            files={"file": ("p", PNG, "image/png")},
+        )
+        self.assertEqual(first.status_code, 204, first.text)
+
+        def upload(index: int) -> None:
+            content_type, content = (("image/png", PNG), ("image/jpeg", jpeg))[index % 2]
+            statuses.append(
+                TestClient(app).put(
+                    "/players/me/avatar",
+                    headers=account["headers"],
+                    files={"file": ("photo", content, content_type)},
+                ).status_code
+            )
+            readings.append(TestClient(app).get(self._avatar_url(account)).status_code)
+
+        for _ in range(2):
+            threads = [threading.Thread(target=upload, args=(index,)) for index in range(20)]
+
+            for thread in threads:
+                thread.start()
+
+            for thread in threads:
+                thread.join()
+
+        folder = Path(os.environ["MEDIA_DIR"]) / "players"
+        prefix = str(account["player_id"]) + "."
+        mine = [path.name for path in folder.iterdir() if path.name.startswith(prefix)]
+
+        self.assertEqual(statuses, [204] * 40)
+        self.assertEqual(len(mine), 1, mine)
+        self.assertEqual(set(readings), {200})
+        self.assertEqual(self.client.get(self._avatar_url(account)).status_code, 200)
 
     def test_a_png_with_the_bytes_of_a_text_is_415_and_changes_nothing(self):
         account = self._user(coins=0)

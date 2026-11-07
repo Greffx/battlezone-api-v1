@@ -433,6 +433,84 @@ class TestUnsafeImageE2E(E2ETestCase):
         self.assertLess(len(content), 2 * 1024 * 1024)
         self.assertEqual(self._put(content, "image/png").status_code, 204)
 
+    def test_a_png_with_a_transparent_half_keeps_it_in_the_store_picture(self):
+        picture = numpy.zeros((64, 64, 4), numpy.uint8)
+        picture[:, 32:] = (200, 30, 10, 255)
+        content = cv2.imencode(".png", picture)[1].tobytes()
+
+        self.assertEqual(self._put(content).status_code, 204)
+
+        served = TestClient(app).get(f"/companies/{self.company_id}/image").content
+        back = cv2.imdecode(numpy.frombuffer(served, numpy.uint8), cv2.IMREAD_UNCHANGED)
+        self.assertEqual(back.shape, (64, 64, 4))
+        self.assertEqual(int(back[:, :, 3].min()), 0)
+
+    def test_uploads_that_change_the_format_of_the_store_while_it_is_read_never_fail(self):
+        """Six threads put the picture in three formats while four read it: no 500 in either"""
+        formats = (("image/png", PNG), ("image/webp", WEBP), ("image/jpeg", plain_image(".jpg")))
+        statuses = []
+        reads = []
+        stop = threading.Event()
+
+        def upload(first: int) -> None:
+            for index in range(first, first + 5):
+                content_type, content = formats[index % 3]
+                statuses.append(
+                    TestClient(app).put(
+                        self.image_url,
+                        headers=self.organizer,
+                        files={"file": ("loja", content, content_type)},
+                    ).status_code
+                )
+
+        def read() -> None:
+            client = TestClient(app)
+
+            while not stop.is_set():
+                reads.append(client.get(f"/companies/{self.company_id}/image").status_code)
+
+        self.assertEqual(self._put().status_code, 204)
+        readers = [threading.Thread(target=read) for _ in range(4)]
+        writers = [threading.Thread(target=upload, args=(index * 5,)) for index in range(6)]
+
+        for thread in (*readers, *writers):
+            thread.start()
+
+        for thread in writers:
+            thread.join()
+
+        stop.set()
+
+        for thread in readers:
+            thread.join()
+
+        self.assertEqual(statuses, [204] * 30)
+        self.assertEqual(set(reads), {200}, set(reads))
+        self.assertEqual(len(list((self.media / "companies").iterdir())), 1)
+
+    def test_a_list_of_more_than_five_prizes_is_422_too_long_at_once(self):
+        self.tournament_id = self.create_tournament(name="E2E - torneio de premios")
+        prizes = [{"placement": 1, "kind": "product", "description": "x" * 255}] * 500
+
+        started = time.perf_counter()
+        update = self.client.put(
+            f"/organizers/me/tournaments/{self.tournament_id}",
+            json={"prizes": prizes},
+            headers=self.organizer,
+        )
+        create = self.client.post(
+            "/organizers/me/tournaments",
+            json=tournament_payload(self.company_id, prizes=prizes),
+            headers=self.organizer,
+        )
+
+        for response in (update, create):
+            self.assertEqual(response.status_code, 422, response.text)
+            detail = response.json()["detail"][0]
+            self.assertEqual((detail["type"], detail["loc"][-1]), ("too_long", "prizes"))
+
+        self.assertLess(time.perf_counter() - started, 2)
+
     def test_the_art_of_a_tournament_is_held_to_the_same_rules(self):
         self.tournament_id = self.create_tournament()
         url = f"/organizers/me/tournaments/{self.tournament_id}/image"
