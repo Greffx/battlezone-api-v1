@@ -60,17 +60,19 @@ STAMP = "%Y-%m-%dT%H:%M:%S"
 NO_ACTIVE_COMPANY = "the seeded organizer has no active company"
 
 
-def plain_image(extension: str = ".png") -> bytes:
+def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> bytes:
     """A plain grey picture that decodes, for the uploads: the moderation reads the bytes.
 
     Made here, so no real photo is kept in the repository.
 
     Args:
         extension (str): `.png`, `.jpg` or `.webp`
+        width (int): width in pixels
+        height (int): height in pixels
     Returns:
         bytes: the encoded file
     """
-    _, encoded = cv2.imencode(extension, numpy.full((64, 64, 3), 128, numpy.uint8))
+    _, encoded = cv2.imencode(extension, numpy.full((height, width, 3), 128, numpy.uint8))
 
     return encoded.tobytes()
 

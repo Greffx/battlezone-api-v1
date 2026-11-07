@@ -3,7 +3,6 @@
 """
 
 import logging
-import os
 import threading
 from typing import Any, Optional
 
@@ -12,6 +11,7 @@ from utils.exceptions.common_exceptions import (
     UnprocessableException,
     UnsupportedMediaTypeException,
 )
+from utils.image_dimensions import read_dimensions
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +34,22 @@ UNSAFE_CLASSES = frozenset(
 )
 UNSAFE_SCORE = 0.5
 
-# A 2 MB file can unpack into a picture of billions of pixels and take all the memory of the
-# server: the decoder refuses what is above this many pixels (64 megapixels, a camera of today).
-MAX_PIXELS = 64_000_000
+# A file of a few kilobytes can unpack into a picture of billions of pixels and take all the memory
+# of the server. The size is read from the header, before the decoder runs, and a picture past
+# either limit is refused: 8192 px on the longest side and 25 megapixels in all (a phone camera
+# of today takes 12). Measured on BP-73: a 65 KB PNG of 32000x2000 took the process to 3.4 GB.
+MAX_SIDE = 8192
+MAX_PIXELS = 25_000_000
+
+# The model works on 320 px, so a bigger picture is shrunk to this longest side before the
+# detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
+# become a huge square. Only the work of the decoder and of the shrinking is held back, not the
+# result.
+DETECTION_SIDE = 1024
+
+# Pictures decoded and detected at the same time in the whole process: each one holds up to
+# 75 MB while it is decoded, and the web server runs 40 requests in parallel.
+MAX_CONCURRENT = 3
 
 
 class ImageModerationService:
@@ -49,6 +62,7 @@ class ImageModerationService:
 
     _shared_detector: Any = None
     _load_lock = threading.Lock()
+    _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
     def __init__(self, detector: Optional[Any] = None):
         self._detector = detector
@@ -79,26 +93,30 @@ class ImageModerationService:
         Returns:
             Optional[dict]: `class` and `score` of the detection, None when the picture is fine
         Raises:
-            UnsupportedMediaTypeException: the bytes do not decode as an image (`invalid_format`)
+            UnsupportedMediaTypeException: the bytes do not decode as an image, or the picture is
+                past the limit of size (`invalid_format`)
             ExternalServiceException: 503 `moderation_unavailable`, the model failed
         """
-        try:
-            picture = self._decode(content)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            # The decoder fails in more than one way on a broken file.
-            logger.info("Image refused, the bytes do not decode: %s", exc)
-            raise UnsupportedMediaTypeException(
-                "The image could not be read.", reason=INVALID_FORMAT_REASON
-            ) from exc
+        self._check_dimensions(content)
 
-        try:
-            detections = self._get_detector().detect(picture)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.exception("Image moderation failed.")
-            raise ExternalServiceException(
-                "The image could not be checked right now.",
-                reason=MODERATION_UNAVAILABLE_REASON,
-            ) from exc
+        with ImageModerationService._slots:
+            try:
+                picture = self._decode(content)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                # The decoder fails in more than one way on a broken file.
+                logger.info("Image refused, the bytes do not decode: %s", exc)
+                raise UnsupportedMediaTypeException(
+                    "The image could not be read.", reason=INVALID_FORMAT_REASON
+                ) from exc
+
+            try:
+                detections = self._get_detector().detect(picture)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.exception("Image moderation failed.")
+                raise ExternalServiceException(
+                    "The image could not be checked right now.",
+                    reason=MODERATION_UNAVAILABLE_REASON,
+                ) from exc
 
         unsafe = [
             detection
@@ -115,8 +133,31 @@ class ImageModerationService:
         return worst
 
     @staticmethod
+    def _check_dimensions(content: bytes) -> None:
+        """Refuse a picture whose header says it is too big, or that has no readable header
+
+        Args:
+            content (bytes): image file
+        Raises:
+            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS`, or a header that is
+                not a jpeg, png or webp one (`invalid_format`)
+        """
+        size = read_dimensions(content)
+
+        if (
+            size is None
+            or min(size) < 1
+            or max(size) > MAX_SIDE
+            or size[0] * size[1] > MAX_PIXELS
+        ):
+            logger.info("Image refused, the size is %s.", size)
+            raise UnsupportedMediaTypeException(
+                "The image could not be read.", reason=INVALID_FORMAT_REASON
+            )
+
+    @staticmethod
     def _decode(content: bytes):
-        """Decode the file into the array NudeNet reads
+        """Decode the file into the array NudeNet reads, shrunk to `DETECTION_SIDE`
 
         Args:
             content (bytes): image file
@@ -125,9 +166,6 @@ class ImageModerationService:
         Raises:
             ValueError: the decoder gave nothing back
         """
-        # The limit is read when OpenCV is imported, so it is set before the import.
-        os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(MAX_PIXELS))
-
         import cv2  # pylint: disable=import-outside-toplevel
         import numpy  # pylint: disable=import-outside-toplevel
 
@@ -135,6 +173,16 @@ class ImageModerationService:
 
         if picture is None:
             raise ValueError("not an image")
+
+        height, width = picture.shape[:2]
+        scale = DETECTION_SIDE / max(height, width)
+
+        if scale < 1:
+            picture = cv2.resize(
+                picture,
+                (max(1, round(width * scale)), max(1, round(height * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
 
         return picture
 

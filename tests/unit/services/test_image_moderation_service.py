@@ -3,6 +3,8 @@
 """
 
 import importlib.util
+import threading
+import time
 from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +12,10 @@ import cv2
 import numpy
 
 from application.services.image_moderation_service import (
+    DETECTION_SIDE,
+    MAX_CONCURRENT,
+    MAX_PIXELS,
+    MAX_SIDE,
     UNSAFE_CLASSES,
     UNSAFE_SCORE,
     ImageModerationService,
@@ -21,9 +27,9 @@ from utils.exceptions.common_exceptions import (
 )
 
 
-def picture(extension: str = ".png") -> bytes:
+def picture(extension: str = ".png", width: int = 64, height: int = 64) -> bytes:
     """A plain grey picture, made here: no real photo is kept in the repository."""
-    _, encoded = cv2.imencode(extension, numpy.full((64, 64, 3), 128, numpy.uint8))
+    _, encoded = cv2.imencode(extension, numpy.full((height, width, 3), 128, numpy.uint8))
 
     return encoded.tobytes()
 
@@ -129,11 +135,120 @@ class TestImageModerationService(TestCase):
         self.assertEqual(caught.exception.reason, "invalid_format")
         detector.detect.assert_not_called()
 
-    def test_a_picture_with_too_many_pixels_is_415(self):
-        """The decoder refuses what is past the limit, so a small file cannot take the memory"""
-        with patch("cv2.imdecode", side_effect=cv2.error("too many pixels")):
-            with self.assertRaises(UnsupportedMediaTypeException):
-                ImageModerationService(detector=detector_saying()).check(picture())
+    def test_a_file_with_a_good_header_and_broken_data_is_415_and_the_model_is_not_asked(self):
+        detector = detector_saying()
+
+        with self.assertRaises(UnsupportedMediaTypeException) as caught:
+            ImageModerationService(detector=detector).check(picture(width=300, height=300)[:80])
+
+        self.assertEqual(caught.exception.reason, "invalid_format")
+        detector.detect.assert_not_called()
+
+    def test_a_picture_too_big_for_its_header_is_415_before_it_is_decoded(self):
+        """Real pictures: a thin strip, a big one, one pixel too many; the decoder is not reached"""
+        too_big = {
+            "30000x1000": (30000, 1000),
+            "32000x2000": (32000, 2000),
+            "10000x8000, with cv2 imported before": (10000, 8000),
+            "one pixel past the longest side": (MAX_SIDE + 1, 10),
+            "one pixel past the area": (5001, 5000),
+        }
+
+        for label, (width, height) in too_big.items():
+            # A webp is at most 16383 px on a side, so the biggest strips only exist as png and jpg.
+            extensions = (".png", ".jpg") + ((".webp",) if max(width, height) <= 16383 else ())
+
+            for extension in extensions:
+                with self.subTest(label, extension=extension):
+                    content = picture(extension, width, height)
+                    detector = detector_saying()
+
+                    with patch("cv2.imdecode", side_effect=AssertionError("decoded")):
+                        with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                            ImageModerationService(detector=detector).check(content)
+
+                    self.assertEqual(caught.exception.reason, "invalid_format")
+                    detector.detect.assert_not_called()
+
+    def test_a_picture_on_the_limits_goes_through(self):
+        self.assertEqual((MAX_SIDE, MAX_PIXELS), (8192, 25_000_000))
+
+        for width, height in ((5000, 5000), (MAX_SIDE, 3051), (1, 1)):
+            with self.subTest(width=width, height=height):
+                ImageModerationService(detector=detector_saying()).check(
+                    picture(".png", width, height)
+                )
+
+    def test_a_big_picture_is_shrunk_to_the_detection_side_before_the_model(self):
+        for width, height, expected in (
+            (3000, 2000, (683, 1024)),
+            (2000, 3000, (1024, 683)),
+            (8000, 100, (13, 1024)),
+            (1024, 1024, (1024, 1024)),
+            (800, 600, (600, 800)),
+        ):
+            with self.subTest(width=width, height=height):
+                detector = detector_saying()
+
+                ImageModerationService(detector=detector).check(picture(".png", width, height))
+
+                (shrunk,), _ = detector.detect.call_args
+                self.assertEqual(shrunk.shape[:2], expected)
+                self.assertLessEqual(max(shrunk.shape[:2]), DETECTION_SIDE)
+
+    def test_no_more_than_the_limit_of_pictures_are_worked_on_at_once(self):
+        working, most = [0], [0]
+        lock = threading.Lock()
+
+        def slow_detect(_picture):
+            with lock:
+                working[0] += 1
+                most[0] = max(most[0], working[0])
+
+            time.sleep(0.05)
+
+            with lock:
+                working[0] -= 1
+
+            return []
+
+        detector = MagicMock()
+        detector.detect.side_effect = slow_detect
+        content = picture()
+        threads = [
+            threading.Thread(target=ImageModerationService(detector=detector).check, args=(content,))
+            for _ in range(MAX_CONCURRENT * 3)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(detector.detect.call_count, MAX_CONCURRENT * 3)
+        self.assertEqual(most[0], MAX_CONCURRENT)
+
+    def test_a_failure_gives_the_place_back(self):
+        """A picture that fails must not keep one of the places of the others"""
+        detector = MagicMock()
+        detector.detect.side_effect = RuntimeError("boom")
+
+        for _ in range(MAX_CONCURRENT * 2):
+            with self.assertRaises(ExternalServiceException):
+                ImageModerationService(detector=detector).check(picture())
+
+        ImageModerationService(detector=detector_saying()).check(picture())
+
+    def test_the_worst_detection_is_the_one_reported(self):
+        for order in (
+            [("ANUS_EXPOSED", 0.6), ("BUTTOCKS_EXPOSED", 0.9)],
+            [("BUTTOCKS_EXPOSED", 0.9), ("ANUS_EXPOSED", 0.6)],
+        ):
+            with self.subTest(order=order):
+                sut = ImageModerationService(detector=detector_saying(*order))
+
+                self.assertEqual(sut.find_unsafe(picture())["class"], "BUTTOCKS_EXPOSED")
 
     def test_a_model_that_fails_is_503_and_the_failure_goes_to_the_log(self):
         detector = MagicMock()
@@ -167,10 +282,44 @@ class TestImageModerationService(TestCase):
 
         loader.assert_called_once()
 
+    def test_the_model_is_loaded_once_when_the_first_uploads_arrive_together(self):
+        detector = MagicMock()
+        detector.detect.return_value = []
+
+        def slow_load():
+            time.sleep(0.1)
+
+            return detector
+
+        loader = MagicMock(side_effect=slow_load)
+        content = picture()
+
+        with patch.object(ImageModerationService, "_shared_detector", None):
+            with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
+                threads = [
+                    threading.Thread(target=ImageModerationService().check, args=(content,))
+                    for _ in range(MAX_CONCURRENT)
+                ]
+
+                for thread in threads:
+                    thread.start()
+
+                for thread in threads:
+                    thread.join()
+
+        loader.assert_called_once()
+
 
 @skipUnless(importlib.util.find_spec("nudenet"), "nudenet is not installed")
 class TestRealModel(TestCase):
     """The package itself, on a picture made here"""
+
+    def test_a_phone_photo_of_twelve_megapixels_passes_the_real_model(self):
+        ImageModerationService().check(picture(".jpg", 4000, 3000))
+
+    def test_a_thin_strip_is_refused_by_the_real_service(self):
+        with self.assertRaises(UnsupportedMediaTypeException):
+            ImageModerationService().check(picture(".png", 32000, 2000))
 
     def test_a_plain_picture_passes_the_real_model_in_every_format(self):
         for extension in (".png", ".jpg", ".webp"):

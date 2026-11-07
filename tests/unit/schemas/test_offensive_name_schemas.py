@@ -109,6 +109,34 @@ class TestOffensiveNameSchemas(TestCase):
 
                 self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
 
+    def test_a_term_hidden_by_an_invisible_character_is_refused_in_every_form(self):
+        hidden = {
+            "zero width space": "Hi​tler",
+            "soft hyphen": "Hi­tler",
+            "right to left override": "Hit‮ler",
+            "word joiner": "Hit⁠ler",
+            "byte order mark": "Hit﻿ler",
+        }
+
+        for label, (field, build) in CASES.items():
+            for variation, name in hidden.items():
+                with self.subTest(label, variation=variation):
+                    with self.assertRaises(ValidationError) as caught:
+                        build(name)
+
+                    error = caught.exception.errors()[0]
+                    self.assertEqual(error["loc"], (field,))
+                    # The profile name keeps its own refusal of the invisible ones, which comes first.
+                    if label != "player name":
+                        self.assertEqual(error["type"], "offensive_name")
+
+    def test_a_name_with_the_joiner_of_an_emoji_is_taken(self):
+        family = "👩‍👩‍👧 Cards"
+
+        for label in ("company name", "saved decklist name", "tournament name"):
+            with self.subTest(label):
+                CASES[label][1](family)
+
     def test_an_ordinary_name_is_taken(self):
         for label, (_, build) in CASES.items():
             with self.subTest(label):

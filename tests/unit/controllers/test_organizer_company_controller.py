@@ -266,6 +266,21 @@ class TestOrganizerCompanyImageController(ApiTestCase):
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
     @patch("api.controllers.organizer_company_controller.CompaniesService")
+    def test_put_image_reads_one_byte_past_the_limit_and_no_more(
+        self, companies_class, images_class
+    ):
+        service_mock(companies_class, require_own_company=_company())
+        images = service_mock(images_class)
+
+        self.client.put(
+            "/organizers/me/companies/10/image",
+            files={"file": ("loja.png", b"\x89PNG" + b"0" * (3 * 1024 * 1024), "image/png")},
+        )
+
+        self.assertEqual(len(images.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)
+
+    @patch("api.controllers.organizer_company_controller.CompanyImagesService")
+    @patch("api.controllers.organizer_company_controller.CompaniesService")
     def test_put_image_of_a_store_that_is_not_mine_answers_404(
         self, companies_class, images_class
     ):

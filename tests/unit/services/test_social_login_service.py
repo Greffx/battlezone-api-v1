@@ -449,6 +449,10 @@ class TestSignupInfo(SocialLoginTestCase):
             "Hitler Oficial": "jogador",
             "h i t l e r": "jogador",
             "Cássio Pinto": "CassioPinto",
+            # The name of the provider is refused where the suggestion made of it would not be...
+            "卐 Loja": "jogador",
+            # ...and the suggestion is refused where the name of the provider would not be.
+            "Hit日ler": "jogador",
         }
 
         for name, expected in cases.items():

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from application.services.tournament_images_service import TournamentImagesService
+from application.services.tournament_images_service import MAX_BYTES, TournamentImagesService
 from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     NotFoundException,
@@ -79,6 +79,18 @@ class TestTournamentImagesService(TestCase):
 
         self.assertEqual(caught.exception.reason, "too_large")
         self.moderation.check.assert_not_called()
+
+    def test_exactly_two_megabytes_are_accepted_and_one_more_byte_is_not(self):
+        self.sut.save(
+            tournament_id=7, content=PNG + b"0" * (MAX_BYTES - len(PNG)), content_type="image/png"
+        )
+
+        with self.assertRaises(PayloadTooLargeException):
+            self.sut.save(
+                tournament_id=7,
+                content=PNG + b"0" * (MAX_BYTES - len(PNG) + 1),
+                content_type="image/png",
+            )
 
     def test_the_art_goes_through_the_moderation_before_it_is_written(self):
         self.sut.save(tournament_id=7, content=PNG, content_type="image/png")

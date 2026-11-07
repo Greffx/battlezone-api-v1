@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from application.services.flagged_content_service import FlaggedContentService
 from application.services.image_moderation_service import ImageModerationService
 from main import app
 from tests.e2e.e2e_support import (
@@ -30,6 +31,7 @@ from tests.e2e.e2e_support import (
     restore_company,
     tournament_payload,
 )
+from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available()
 
@@ -229,3 +231,72 @@ class TestUnsafeImageE2E(E2ETestCase):
         self.assertEqual(refused.json()["resultData"]["reason"], "unsafe_image")
         self.assertEqual(art.read_bytes(), PNG)
         self.assertEqual(put(b"<html></html>").status_code, 415)
+
+        too_big = put(PNG + b"0" * (2 * 1024 * 1024))
+
+        self.assertEqual(too_big.status_code, 413, too_big.text)
+        self.assertEqual(too_big.json()["resultData"]["reason"], "too_large")
+        self.assertEqual(art.read_bytes(), PNG)
+
+    def test_a_picture_too_big_for_its_sides_is_415_and_the_previous_one_stays(self):
+        self.assertEqual(self._put().status_code, 204)
+        strip = plain_image(".png", 32000, 2000)
+
+        refused = self._put(strip)
+
+        self.assertEqual(refused.status_code, 415, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "invalid_format")
+        self.assertEqual(TestClient(app).get(f"/companies/{self.company_id}/image").content, PNG)
+
+
+@unittest.skipUnless(HAS_DATABASE, "needs a live database")
+class TestFlaggedNamesE2E(unittest.TestCase):
+    """The listing reads the real tables, and an account that was deleted is not in it"""
+
+    EMAILS = ("e2e-flag-live@example.com", "e2e-flag-gone@example.com")
+
+    def setUp(self):
+        for email in self.EMAILS:
+            purge_account(email)
+            self.addCleanup(purge_account, email)
+
+    @staticmethod
+    def _insert(email: str, deleted: bool) -> int:
+        connection = DbUtils.connect()
+
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO users (name, email, password, phone, status, deleted_at)
+                    VALUES (
+                        'Hitler Oficial',
+                        %(email)s,
+                        'x',
+                        '5551999999999',
+                        true,
+                        CASE WHEN %(deleted)s THEN now() END
+                    )
+                    RETURNING id
+                    """,
+                    {"email": email, "deleted": deleted},
+                )
+                user_id = cur.fetchone()["id"]
+                connection.commit()
+
+                return user_id
+        finally:
+            connection.close()
+
+    def test_a_deleted_account_is_not_listed_and_a_live_one_is(self):
+        live = self._insert(self.EMAILS[0], deleted=False)
+        gone = self._insert(self.EMAILS[1], deleted=True)
+
+        with DbUtils.shared():
+            flagged = {
+                (item.kind, item.ref): item.reason
+                for item in FlaggedContentService(media_dir="no-such-folder").list_flagged_names()
+            }
+
+        self.assertEqual(flagged.get(("user", live)), "nazism")
+        self.assertNotIn(("user", gone), flagged)

@@ -229,14 +229,21 @@ tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um mi
 xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. A recusa é um 422 do Pydantic com o item do
 `detail` em `type: "offensive_name"`. O filtro tira acento, troca número e símbolo por letra (`0→o 1→i 3→e 4→a 5→s
 7→t @→a $→s`), reduz letra repetida e junta letras soltas ("h i t l e r"); o termo é uma palavra inteira do nome,
-exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra ("AdolfHitler99"). `1488` e `88` só
-valem como palavra inteira. Nome que não deve ser recusado entra em `COMMON` de
+exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra ("AdolfHitler99"), e ali cada letra do
+termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres invisíveis (categoria Cf) são tirados antes de
+comparar; `1`, `!` e `|` são lidos como `i` e como `l`. `1488` e "14 88" só valem como números inteiros do nome
+("Torneio 88" passa). Nome que não deve ser recusado entra em `COMMON` de
 `tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
 (415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
 Nudez recusa com 422 `unsafe_image`; se o modelo falhar, 503 `moderation_unavailable` e nada é gravado. As classes e
 o limiar ficam em `image_moderation_service.py`.
+
+O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado ou de 25
+megapixels é 415 `invalid_format`. A imagem é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a
+imagem até um quadrado do maior lado, e uma faixa de 32000x2000 chegava a 3,4 GB), e no máximo 3 imagens são
+decodificadas e analisadas ao mesmo tempo no processo. O script de listagem herda os mesmos limites.
 
 ### Listar o que já está gravado (só leitura)
 

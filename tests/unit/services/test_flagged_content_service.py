@@ -7,7 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock
 
+import cv2
+import numpy
+
 from application.services.flagged_content_service import FlaggedContentService
+from application.services.image_moderation_service import ImageModerationService
 from utils.exceptions.common_exceptions import UnsupportedMediaTypeException
 
 
@@ -96,3 +100,24 @@ class TestFlaggedContentService(TestCase):
         list(self.sut.list_flagged_images())
 
         self.assertTrue((self.media / "players" / "9.png").is_file())
+
+
+class TestFlaggedContentWithTheRealLimits(TestCase):
+    """The listing reads files with the same limits of size as the upload"""
+
+    def test_a_stored_picture_past_the_limit_is_listed_without_being_decoded(self):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "companies").mkdir()
+            _, strip = cv2.imencode(".png", numpy.full((2000, 32000, 3), 128, numpy.uint8))
+            (Path(folder) / "companies" / "4.png").write_bytes(strip.tobytes())
+            detector = MagicMock()
+            sut = FlaggedContentService(
+                repo=MagicMock(),
+                moderation=ImageModerationService(detector=detector),
+                media_dir=folder,
+            )
+
+            (item,) = list(sut.list_flagged_images())
+
+            self.assertEqual((item.kind, item.ref, item.reason), ("company_image", 4, "invalid_format"))
+            detector.detect.assert_not_called()

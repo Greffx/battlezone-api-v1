@@ -8,7 +8,8 @@ the filter folds a name the same way before comparing.
 
 A term must not be an ordinary word, a surname or a place, because it matches a whole word of
 a name. Keep out on purpose, for that reason: "pinto", "dick", "grelo", "cuca", "negro",
-"kike", "ariano", "aryan", "veado", "macaco", "queer", "gay", "reich", "jihad", "dyke", "klan".
+"kike", "ariano", "aryan", "veado", "macaco", "queer", "gay", "reich", "jihad", "dyke", "klan",
+"marica" (Maricá, a city), "kkk" ("kkkk" is laughter in Brazil; "ku klux klan" is listed) and "88".
 """
 
 # Heavy swearing.
@@ -122,7 +123,6 @@ NAZISM = (
     "aryan nations",
     "aryan power",
     "aryan pride",
-    "kkk",
     "ku klux klan",
     "kukluxklan",
     # Swastika (not the Buddhist one, U+534D) and the double sig rune of the SS.
@@ -198,7 +198,6 @@ HOMOPHOBIA = (
     "bichona",
     "boiola",
     "baitola",
-    "marica",
     "maricas",
     "sapatao",
     "sapatona",
@@ -276,10 +275,15 @@ CONTAINED_TERMS = {
 }
 
 # Numbers that are a code: they match only as a whole word of the name, before the digits are
-# turned into letters ("Heil 88", never "Player884").
+# turned into letters ("Liga 1488", never "Player14884"). "88" alone is not one: it is a number of
+# a round, a year, a street.
 NUMERIC_CODES = {
     "1488": "nazism",
-    "88": "nazism",
+}
+
+# The same, written as two numbers ("14 88", "14/88"): the numbers of the name, in a row.
+NUMERIC_PHRASES = {
+    "14 88": "nazism",
 }
 
 # The same list by category, the name each one is reported under.

@@ -40,11 +40,32 @@ DISGUISED = {
     "two words with a dot": ("white.power", "nazism"),
     "three words": ("vai tomar no cu", "profanity"),
     "heil": ("Heil", "nazism"),
-    "kkk": ("KKK", "nazism"),
-    "kkk more letters": ("kkkkk", "nazism"),
+    "ku klux klan": ("Ku Klux Klan", "nazism"),
+    "ku klux klan stuck": ("KuKluxKlan", "nazism"),
     "numeric code alone": ("1488", "nazism"),
-    "numeric code among words": ("Heil 88", "nazism"),
+    "numeric code among words": ("Liga 1488", "nazism"),
+    "numeric code in two numbers": ("14 88", "nazism"),
     "numeric code with a slash": ("14/88", "nazism"),
+    "one is an l": ("Hit1er", "nazism"),
+    "exclamation is an i": ("H!tler", "nazism"),
+    "bar is an l": ("Hit|er", "nazism"),
+    "bar is an i": ("H|tler", "nazism"),
+    "exclamation after a term": ("Heil!", "nazism"),
+    "zero width space": ("Hi​tler", "nazism"),
+    "soft hyphen": ("Hi­tler", "nazism"),
+    "right to left override": ("Hit‮ler", "nazism"),
+    "word joiner": ("Hit⁠ler", "nazism"),
+    "byte order mark": ("Hit﻿ler", "nazism"),
+    "zero width space between loose letters": ("h​i​t​l​e​r", "nazism"),
+    "zero width space inside a symbol search": ("​卐", "nazism"),
+    "digit after the term": ("Nazi2", "nazism"),
+    "three loose letters": ("f d p", "profanity"),
+    "four loose letters": ("n a z i", "nazism"),
+    "racism with a number and repeated letters": ("niiigga", "racism"),
+    "racism among marks": ("xXniggerXx", "racism"),
+    "stuck repeated": ("AdolfHiiitler99", "nazism"),
+    "stuck neonazi": ("OsNeonazistasDoBairro", "nazism"),
+    "stuck mengele": ("DrMengeleOficial", "nazism"),
     "swastika": ("卐 Loja", "nazism"),
     "racism": ("n1gg3r", "racism"),
     "racism with repeated letters": ("Niggger", "racism"),
@@ -91,6 +112,44 @@ COMMON = (
     "Cassandra",
     "Classic Cards",
     "Mongol Rally",
+    # A term that sits inside a longer, ordinary word or name.
+    "Nigeria",
+    "Nigerian",
+    "Nigerio",
+    "Lucas Nigeria",
+    "Copa Nigeria",
+    "Hannigan",
+    "Flanigan",
+    "Branigan",
+    "Lanigan",
+    "Dunnigan",
+    "Seamus Finnigan",
+    "Kenji Tanigawa",
+    "Nigam",
+    "Nigatu",
+    "Kunigami",
+    "Shenanigans Cup",
+    "Fagotti",
+    "Fagottini",
+    "Fagote Cup",
+    "Boca de Fagote",
+    # 88 is a number of a round, not a code; "kkkk" is laughter; Maricá is a city.
+    "Torneio 88",
+    "Rodada 88",
+    "Liga 88",
+    "Time 14 vs 88",
+    "kkkk",
+    "risadas kkkkkkk",
+    "Torneio Maricá",
+    "Marica Rossi",
+    # A mark or a digit that could be a letter, in a name that is not a term.
+    "Fala!",
+    "Boa Noite!",
+    "Pinto!",
+    "Loja 1",
+    "Cássio 1",
+    # The joiner of a compound emoji is not hidden text.
+    "👩‍👩‍👧 Familia",
     # Numbers are only a code when they are the whole word.
     "Player884",
     "Torneio 2025",
@@ -158,3 +217,20 @@ class TestOffensiveNames(TestCase):
         for term, category in CONTAINED_TERMS.items():
             with self.subTest(term):
                 self.assertIn(category, CATEGORIES)
+
+    def test_a_term_inside_a_word_repeats_only_its_own_letters(self):
+        """The pattern of a contained term, letter by letter: not the word without repeats"""
+        self.assertIsNotNone(find_offense("xXniiiggerXx"))
+        self.assertIsNone(find_offense("Hannigan"))
+        self.assertIsNone(find_offense("Nigeria"))
+
+    def test_the_readings_of_the_ambiguous_characters_are_capped_not_dropped(self):
+        """More ambiguous characters than the cap still read the first ones"""
+        name = "H1tler " + "!" * 20
+
+        self.assertIsNotNone(find_offense(name))
+
+    def test_ordinary_names_with_marks_and_numbers_go_through(self):
+        for name in ("Copa 2025!", "Loja 1 e 2", "Pinto | Cunha", "Noite 1!1!"):
+            with self.subTest(name):
+                self.assertIsNone(find_offense(name))
