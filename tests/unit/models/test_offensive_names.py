@@ -6,8 +6,14 @@ import threading
 import time
 from unittest import TestCase
 
+from unittest.mock import patch
+
+from application.domain.moderation import offensive_names
 from application.domain.moderation.offensive_names import (
     CONTAINED,
+    MAX_EXPANSION,
+    _fold,
+    _texts,
     cut_long_runs,
     find_offense,
 )
@@ -131,6 +137,29 @@ DISGUISED = {
     "unassigned character, plane 14": ("Hi\U000e0000tler", "nazism"),
     "paragraph separator inside": ("Hi\u2029tler", "nazism"),
     "hangul jungseong filler": ("Hi\u1160tler", "nazism"),
+    "loose letters after a one and a mark": ("Time 1! s h i t!", "profanity"),
+    "loose letters between bars after a one": ("Time 1! s|h|i|t", "profanity"),
+    "loose letters, a long word, after a one": ("Time 1! a r r o m b a d a!", "profanity"),
+    "loose letters after a one without a mark": ("Time 1 p u t a", "profanity"),
+    "loose letters after a mark": ("! e s b o", "homophobia"),
+    "loose letters with a mark that is an i": ("a d o l f h ! 7 l e r", "nazism"),
+    "loose letters between marks": ("Oi! z y k l o n b!", "nazism"),
+    "loose letters after a number": ("Copa 1 a r r o m b a d a", "profanity"),
+    "loose letters of a term after a number": ("Copa 1 l e s b o", "homophobia"),
+    "marks around a term": ("!esbo!", "homophobia"),
+    "mark before a two-word term": ("Wow!aryan nat!on", "nazism"),
+    "mark and a one before a term": ("Wow!1esbo", "homophobia"),
+    "mark before a long term": ("Wow!imigr4nte de merda", "xenophobia"),
+    "a mark between the words of a term": ("aryan" + "!" * 30 + "nation", "nazism"),
+    "z before a term inside a word": ("Zhitler", "nazism"),
+    "z before a term inside a word, with a number": ("xXzhitler99", "nazism"),
+    "z before a term, stuck to a name": ("Adolfzhitler", "nazism"),
+    "two spaces between the numbers": ("14  88", "nazism"),
+    "marks between the numbers": ("Time 14!!88", "nazism"),
+    "sharp s": ("Mu\u00dfolini", "nazism"),
+    "sharp s in a swear word": ("A\u00dfhole", "profanity"),
+    "invisible after a separator": ("Maria\u2028Pu\u200bta", "profanity"),
+    "a ligature between two words": ("Maria\ufdfaPuta", "profanity"),
     "three loose letters": ("f d p", "profanity"),
     "four loose letters": ("n a z i", "nazism"),
     "racism with a number and repeated letters": ("niiigga", "racism"),
@@ -244,6 +273,22 @@ COMMON = (
     "Nu\u0303ez",
     "Fire \U0001F525\u2764\ufe0f Cup",
     "Torneio\nHitchcock",
+    # Hell is not heil, and a one after a term is a number.
+    "Hell",
+    "Hello",
+    "Wow!|esbo",
+    "Puta1",
+    "Oi! arrombada1",
+    "neo !1|!1|!1nazi",
+    "filha da !1|!1|!1puta",
+    "A! B! C!",
+    # A ligature is a space, not a reason to refuse: a name with the blessing after the name of the
+    # Prophet is common.
+    "\u0645\u062d\u0645\u062f \ufdfa",
+    "Muhammad \ufdfa",
+    "\uae40\ubbfc\uc900",
+    "\u2167 Team",
+    "Lu\u2153 Silva",
     # A separator or a control between two words is not a term, and a soft hyphen copied from a
     # web page is not hidden text.
     "Jos\u00e9\u2028Silva",
@@ -408,3 +453,40 @@ class TestOffensiveNames(TestCase):
             thread.join()
 
         self.assertLess(time.perf_counter() - started, 1.0)
+
+    def test_a_character_that_grows_in_nfkd_is_a_space_and_the_text_does_not_grow(self):
+        """U+FDFA becomes 18 characters in NFKD: a name of 255 of them would be a text of 4,600
+        to search, and no term is written with one. No clock here, the size is the proof."""
+        self.assertEqual(MAX_EXPANSION, 3)
+        self.assertLessEqual(len(_fold("\ufdfa" * 255)), MAX_EXPANSION * 255)
+        self.assertEqual(_fold("a\ufdfab"), "a b")
+
+        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213", "\u2167", "\u215a"):
+            with self.subTest(char=ascii(char)):
+                self.assertLessEqual(len(_fold(char * 255)), MAX_EXPANSION * 255)
+
+    def test_a_hangul_syllable_and_an_accent_are_still_taken_apart(self):
+        """The ceiling is the size of a Hangul syllable, three jamos: nothing real is spaced"""
+        self.assertEqual(len(_fold("\uae40")), 3)
+        self.assertEqual(_fold("Jos\u00e9 \u00d1and\u00fa Maric\u00e1"), "jose nandu marica")
+        self.assertEqual(_fold("\uff28\uff29"), "hi")
+
+    def test_a_name_made_of_ligatures_is_answered_at_once(self):
+        """A coarse net on the time of what grows in NFKD; the size above is the real proof"""
+        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213"):
+            with self.subTest(char=ascii(char)):
+                started = time.perf_counter()
+                find_offense(" " + char * 254)
+
+                self.assertLess(time.perf_counter() - started, 0.2)
+
+    def test_the_cut_of_the_runs_is_made_on_every_text(self):
+        """A text that skipped the cut would cost a time that grows with the square of the run"""
+        with patch.object(offensive_names, "cut_long_runs", wraps=cut_long_runs) as spy:
+            texts = _texts(_fold("p e d o f " + "!1|" * 82))
+
+        self.assertEqual(spy.call_count, 4)
+        self.assertTrue(texts)
+
+        for text in texts:
+            self.assertNotIn("!1|!1|!1|", text)

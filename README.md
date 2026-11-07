@@ -227,12 +227,17 @@ tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um mi
 **Nomes.** Todo nome público (conta, jogador, organizador, loja, torneio, decklist salva) passa por
 `application/domain/moderation/offensive_names.py`; a lista de termos, por categoria (palavrão, nazismo, racismo,
 xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. A recusa é um 422 do Pydantic com o item do
-`detail` em `type: "offensive_name"`. O filtro tira acento, troca número e símbolo por letra (`0→o 1→i 3→e 4→a 5→s
-7→t @→a $→s`), reduz letra repetida e junta letras soltas ("h i t l e r"); o termo é uma palavra inteira do nome,
-exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra ("AdolfHitler99"), e ali cada letra do
-termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres invisíveis (categorias Cf, Mn e Cn, e uma lista de enchimentos) são tirados antes de
-comparar; `1`, `!` e `|` são lidos como `i` e como `l` (o padrão de cada termo aceita qualquer um deles no lugar de `i` e de `l`, sem teto de leituras; "He11" e "He!!" caem como `heil`). `1488` e "14 88" só valem como números inteiros do nome
-("Torneio 88" passa). Nome que não deve ser recusado entra em `COMMON` de
+`detail` em `type: "offensive_name"`. O filtro tira acento, troca alguns números e símbolos por letra (`0→o 3→e 4→a 5→s 7→t @→a $→s`), aceita letra
+repetida e junta letras soltas ("h i t l e r"; varridas em quatro textos, com `!`/`|` como letra, como espaço e com o
+`1` como letra ou não). O `1`, o `!` e o `|` ficam no texto: o padrão de cada termo aceita qualquer um deles no lugar
+de `i` e de `l`, sem leituras e sem teto ("Hit1er", "H!tler", "Pedof11o"; "He11" e "He!!" caem como `heil`). O termo
+é uma palavra inteira do nome, exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra
+("AdolfHitler99"), e ali cada letra do termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres
+invisíveis (categorias Cf, Mn e Cn, e uma lista de enchimentos) são apagados antes de comparar; separadores de linha
+e de parágrafo (Zl, Zp) e controles que não são espaço (Cc) são conferidos dos dois jeitos, apagados e como espaço.
+Um caractere que o NFKD expande para mais de 3 (a ligatura U+FDFA vira 18) vira um espaço: o nome não é recusado, só
+não incha o texto varrido. `1488` e "14 88" só valem como números inteiros do nome ("Torneio 88" passa). Nome que não
+deve ser recusado entra em `COMMON` de
 `tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes

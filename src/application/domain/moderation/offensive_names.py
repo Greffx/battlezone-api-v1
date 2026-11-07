@@ -34,10 +34,15 @@ AMBIGUOUS_LETTERS = {"i": "[i1!|]", "l": "[l1!|]"}
 # Mongolian ones), what has no meaning yet (Cn) and the fillers that no category tells apart.
 DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Cn"})
 FILLERS = frozenset(FILLER_CODE_POINTS)
-# Line and paragraph separators and the controls that are not a space bend the text: the name is
-# checked with them removed (they hide a term) and again with them as a space (they separate two
-# words).
+# Line and paragraph separators (Zl, Zp) and the controls that are not a space (Cc, see
+# `_is_breaking`) bend the text: the name is checked with them removed (they hide a term) and
+# again with them as a space (they separate two words).
 BREAKING_CATEGORIES = frozenset({"Zl", "Zp"})
+
+# The most characters a single character may become in NFKD (a Hangul syllable is 3). A ligature
+# that would grow past it (U+FDFA becomes 18) is a space: no term is written with one, and it
+# would make the text, and the time to search it, grow.
+MAX_EXPANSION = 3
 
 # How many loose letters in a row are read as one word ("h i t l e r").
 MIN_LOOSE_RUN = 3
@@ -49,6 +54,7 @@ LONG_RUN_KEEPS = 4
 
 LETTERS_WITH_MARKS = "a-z1!|"
 LETTERS_WITH_ONE = "a-z1"
+LETTERS_ONLY = "a-z"
 LONG_RUN_OF_MARKS = re.compile(r"[1!|]{%d,}" % LONG_RUN)
 NOT_ALPHANUMERIC = re.compile(r"[^a-z0-9]+")
 
@@ -74,6 +80,8 @@ LOOSE_WITH_MARKS = _loose_letters(LETTERS_WITH_MARKS)
 LOOSE_WITH_ONE = _loose_letters(LETTERS_WITH_ONE)
 NOT_A_LETTER_WITH_MARKS = re.compile(f"[^{LETTERS_WITH_MARKS}]")
 NOT_A_LETTER_WITH_ONE = re.compile(f"[^{LETTERS_WITH_ONE}]")
+LOOSE_LETTERS = _loose_letters(LETTERS_ONLY)
+NOT_A_LETTER = re.compile(f"[^{LETTERS_ONLY}]")
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,13 @@ def _clean(text: str, spaced: bool) -> str:
     return "".join(kept)
 
 
+def _decompose(char: str) -> str:
+    """NFKD of one character, or a space when it would become more than `MAX_EXPANSION`."""
+    decomposed = unicodedata.normalize("NFKD", char)
+
+    return decomposed if len(decomposed) <= MAX_EXPANSION else " "
+
+
 def _fold(text: str) -> str:
     """Lowercase, without accent: the NFKD also turns full-width letters into plain ones.
 
@@ -131,7 +146,9 @@ def _fold(text: str) -> str:
     Returns:
         str: the folded text
     """
-    decomposed = unicodedata.normalize("NFKD", text.casefold().replace("ı", "i"))
+    decomposed = "".join(
+        _decompose(char) for char in text.casefold().replace("\u0131", "i")
+    )
 
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
@@ -172,10 +189,9 @@ def _build_terms() -> tuple[list, list]:
     for category, terms in CATEGORIES.items():
         for term in terms:
             if term.isascii():
-                after = _behind(term) if term[0] in AMBIGUOUS_LETTERS else ""
-                whole.append(
-                    (re.compile("(?<![a-z1])" + after + _body(term) + "(?![a-z1])"), category, term)
-                )
+                behind = _behind(term) if term[0] in AMBIGUOUS_LETTERS else ""
+                pattern = "(?<![a-z1])" + behind + _body(term) + "(?![a-z1])"
+                whole.append((re.compile(pattern), category, term))
 
     return contained, whole
 
@@ -190,7 +206,7 @@ SYMBOLS = [
 
 
 def _cut(run: re.Match) -> str:
-    """A run of marks cut to six characters."""
+    """A run of marks cut short, see `cut_long_runs`."""
     marks = run.group()
     middle = "!" if set(marks[LONG_RUN_KEEPS:-1]) & {"!", "|"} else "1"
 
@@ -198,7 +214,7 @@ def _cut(run: re.Match) -> str:
 
 
 def cut_long_runs(text: str) -> str:
-    """The text with every long run of `1`, `!` and `|` cut to six characters.
+    """The text with every long run of `1`, `!` and `|` cut to `LONG_RUN_KEEPS` + 2 characters.
 
     What a term can tell of a run is kept: how it begins, whether a mark that ends a word comes
     after the fourth, and how it ends.
@@ -215,8 +231,10 @@ def _texts(folded: str) -> list[str]:
     """The texts of a folded name to search, with the long runs of marks cut.
 
     The name as it is; the name with its loose letters joined; and the name with `!` and `|`
-    as a space and its loose letters joined (so "H! I! T! L! E! R!" is read as a word too). The
-    cut comes after the joining, which counts the letters.
+    as a space and its loose letters joined, twice: with the `1` as a letter (so "H! I! T! L!
+    E! R!" is read as a word) and without it (so "Time 1! s h i t!", where the `1` is a number
+    that stands before the letters, is too). The cut comes after the joining, which counts the
+    letters.
 
     Args:
         folded (str): the name folded with `_fold`
@@ -231,9 +249,12 @@ def _texts(folded: str) -> list[str]:
     joined_spaced = LOOSE_WITH_ONE.sub(
         lambda found: NOT_A_LETTER_WITH_ONE.sub("", found.group()), spaced
     )
+    joined_letters = LOOSE_LETTERS.sub(
+        lambda found: NOT_A_LETTER.sub("", found.group()), spaced
+    )
     texts = []
 
-    for text in (translated, joined, joined_spaced):
+    for text in (translated, joined, joined_spaced, joined_letters):
         text = cut_long_runs(text)
 
         if text not in texts:

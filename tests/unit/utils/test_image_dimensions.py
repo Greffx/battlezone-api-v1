@@ -110,6 +110,18 @@ class TestReadDimensions(TestCase):
         self.assertEqual(read_dimensions(bytes(real)), (12000, 12000))
         self.assertIsNone(read_dimensions(wrapped))
 
+    def test_a_byte_that_is_not_a_marker_between_segments_has_no_size(self):
+        """libjpeg skips a stray byte and decodes the real 3000x3000 picture behind it; a reader
+        that stopped at the false frame of 16x16 after it would call it small"""
+        real = bytearray(encoded(".jpg", 256, 256))
+        frame = real.index(b"\xff\xc0")
+        real[frame + 5 : frame + 9] = struct.pack(">HH", 3000, 3000)
+        stray_and_false_frame = b"\x00\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+        content = bytes(real[:2]) + b"\xff\xe0\x00\x02" + stray_and_false_frame + bytes(real[2:])
+
+        self.assertEqual(read_dimensions(bytes(real)), (3000, 3000))
+        self.assertIsNone(read_dimensions(content))
+
     def test_fill_bytes_before_a_marker_are_skipped(self):
         """FF FF is fill to libjpeg: a photo with it is read, not refused"""
         content = encoded(".jpg", 700, 300)
