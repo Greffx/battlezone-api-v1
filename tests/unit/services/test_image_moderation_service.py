@@ -297,10 +297,10 @@ class TestImageModerationService(TestCase):
         self.assertEqual(caught.exception.reason, "too_many_pixels")
         slots.__enter__.assert_not_called()
 
-    def test_three_pictures_are_worked_on_together_and_the_fourth_waits(self):
-        """The limit is three, not two and not four, and no clock decides it: the third arrives
-        while the first two are still inside, and then no place is left to take"""
-        self.assertEqual(MAX_CONCURRENT, 3)
+    def test_two_pictures_are_worked_on_together_and_the_third_waits(self):
+        """The limit is two, not one and not three, and no clock decides it: the second arrives
+        while the first is still inside, and then no place is left to take, so the third waits"""
+        self.assertEqual(MAX_CONCURRENT, 2)
         inside = threading.Semaphore(0)
         release = threading.Event()
 

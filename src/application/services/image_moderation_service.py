@@ -48,12 +48,17 @@ MAX_PIXELS = 25_000_000
 # result.
 DETECTION_SIDE = 1024
 
-# Pictures decoded and detected at the same time in the whole process: each one holds up to
-# 75 MB while it is decoded, and the web server runs 40 requests in parallel.
-MAX_CONCURRENT = 3
+# Pictures decoded and detected at the same time in the whole process. A picture of 25 megapixels
+# costs 120 to 130 MB while it is worked on (the pixels, the copy for the model and the file being
+# written, with its transparency); measured with a new server, 3 at once reach 467 MB and 4 reach
+# 512 MB, 2 stay near 400 MB, under the 480 MB the server may use. The web server runs 40 requests
+# in parallel: the others wait for their place.
+MAX_CONCURRENT = 2
 
 # How a picture is written back: the file is encoded again from the pixels, which leaves out
 # everything that is not a pixel (EXIF and GPS, comments, a page after the end of the image).
+# Rows laid over white at a time, when a picture with transparency is flattened.
+FLATTEN_BAND = 256
 JPEG_QUALITY = 95
 WEBP_QUALITY = 90
 ENCODERS = {
@@ -186,7 +191,7 @@ class ImageModerationService:
         """The detections of the model on the picture shrunk to `DETECTION_SIDE`.
 
         Args:
-            picture (numpy.ndarray): the picture, BGR
+            picture (numpy.ndarray): the picture, BGR or BGRA
         Returns:
             list: the detections, each one with `class` and `score`
         Raises:
@@ -205,7 +210,8 @@ class ImageModerationService:
             )
 
         try:
-            return self._get_detector().detect(picture)
+            # The model reads three channels: the transparency is laid over white, as a page shows it
+            return self._get_detector().detect(self._over_white(picture))
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.exception("Image moderation failed.")
             raise ExternalServiceException(
@@ -214,11 +220,42 @@ class ImageModerationService:
             ) from exc
 
     @staticmethod
+    def _over_white(picture):
+        """The picture with three channels: the transparency, if there is any, laid over white.
+
+        It is done in bands of rows, so that a picture of 25 megapixels does not need a copy of it
+        in wider numbers than the bytes it already is.
+
+        Args:
+            picture (numpy.ndarray): the picture, BGR or BGRA
+        Returns:
+            numpy.ndarray: the picture, BGR (the same array when it has no transparency)
+        """
+        import numpy  # pylint: disable=import-outside-toplevel
+
+        if picture.shape[2] == 3:
+            return picture
+
+        flat = numpy.empty(picture.shape[:2] + (3,), dtype=numpy.uint8)
+
+        for first in range(0, picture.shape[0], FLATTEN_BAND):
+            band = picture[first : first + FLATTEN_BAND].astype(numpy.uint16)
+            alpha = band[:, :, 3:4]
+            flat[first : first + FLATTEN_BAND] = (
+                band[:, :, :3] * alpha + 255 * (255 - alpha) + 127
+            ) // 255
+
+        return flat
+
+    @staticmethod
     def _encode(picture, content_type: str) -> bytes:
         """The picture written in the format it came in, from its pixels.
 
+        A picture with transparency keeps it in a png and in a webp; a jpeg has none, so it is
+        laid over white first.
+
         Args:
-            picture (numpy.ndarray): the picture, BGR
+            picture (numpy.ndarray): the picture, BGR or BGRA
             content_type (str): `image/jpeg`, `image/png` or `image/webp`
         Returns:
             bytes: the file
@@ -226,6 +263,9 @@ class ImageModerationService:
             UnsupportedMediaTypeException: the encoder gave nothing (`invalid_format`)
         """
         import cv2  # pylint: disable=import-outside-toplevel
+
+        if content_type == "image/jpeg":
+            picture = ImageModerationService._over_white(picture)
 
         extension, flag, quality = ENCODERS[content_type]
         parameters = [getattr(cv2, flag), quality] if flag else []
@@ -275,7 +315,7 @@ class ImageModerationService:
         Args:
             content (bytes): image file
         Returns:
-            numpy.ndarray: the picture, BGR
+            numpy.ndarray: the picture, BGR, or BGRA when it has transparency
         Raises:
             TooManyPixels: what the decoder made is past `MAX_SIDE` or `MAX_PIXELS` (the header
                 read before the decoding said less)
@@ -285,7 +325,7 @@ class ImageModerationService:
         import cv2  # pylint: disable=import-outside-toplevel
         import numpy  # pylint: disable=import-outside-toplevel
 
-        picture = cv2.imdecode(numpy.frombuffer(content, dtype=numpy.uint8), cv2.IMREAD_COLOR)
+        picture = cv2.imdecode(numpy.frombuffer(content, dtype=numpy.uint8), cv2.IMREAD_UNCHANGED)
 
         if picture is None:
             raise ValueError("not an image")
@@ -295,6 +335,16 @@ class ImageModerationService:
         # The header said the picture was fine; what the decoder made is the last word.
         if max(height, width) > MAX_SIDE or height * width > MAX_PIXELS:
             raise TooManyPixels("the picture is bigger than its header said")
+
+        if picture.dtype != numpy.uint8:
+            # A png of 16 bits a channel: the high byte is the 8 bits
+            picture = cv2.convertScaleAbs(picture, alpha=255.0 / 65535.0)
+
+        if picture.ndim == 2:
+            picture = cv2.cvtColor(picture, cv2.COLOR_GRAY2BGR)
+        elif picture.shape[2] == 4 and picture[:, :, 3].min() == 255:
+            # Transparency that is not used is not kept: the file is what it was, three channels
+            picture = picture[:, :, :3]
 
         return picture
 

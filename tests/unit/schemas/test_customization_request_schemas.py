@@ -2,6 +2,7 @@
 @module: test_customization_request_schemas
 """
 
+import time
 from unittest import TestCase
 
 from pydantic import ValidationError
@@ -255,3 +256,59 @@ class TestShowcasesBound(TestCase):
         )
         with self.assertRaises(ValidationError):
             CustomizationUpdateRequest.model_validate({"showcases": self._entries(17)})
+
+
+class TestTheSizeComesBeforeTheFilter(TestCase):
+    """A name or a bio past its limit is answered `string_too_long` before any of it is read"""
+
+    def test_a_name_past_the_limit_is_string_too_long_with_the_limit(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"name": "a" * 60})
+
+        (error,) = caught.exception.errors()
+        self.assertEqual((error["type"], error["loc"]), ("string_too_long", ("name",)))
+        self.assertEqual(error["ctx"], {"max_length": 30})
+        self.assertEqual(error["msg"], "O nome passa de 30 caracteres.")
+
+    def test_a_bio_past_the_limit_is_string_too_long_with_the_limit(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "x" * 500})
+
+        (error,) = caught.exception.errors()
+        self.assertEqual((error["type"], error["loc"]), ("string_too_long", ("bio",)))
+        self.assertEqual(error["ctx"], {"max_length": 160})
+        self.assertEqual(error["msg"], "A bio passa de 160 caracteres.")
+
+    def test_a_name_or_a_bio_of_millions_of_characters_is_refused_at_once(self):
+        for field in ("name", "bio"):
+            started = time.perf_counter()
+
+            with self.assertRaises(ValidationError) as caught:
+                CustomizationUpdateRequest.model_validate({field: "a " * 1_400_000})
+
+            self.assertEqual(caught.exception.errors()[0]["type"], "string_too_long")
+            self.assertLess(time.perf_counter() - started, 0.05)
+
+    def test_the_limits_themselves_are_taken(self):
+        CustomizationUpdateRequest.model_validate({"name": "a" * 30, "bio": "x" * 160})
+
+    def test_a_swear_word_hidden_by_a_line_separator_is_the_swear_word_in_the_name_and_the_bio(self):
+        for field in ("name", "bio"):
+            with self.subTest(field):
+                with self.assertRaises(ValidationError) as caught:
+                    CustomizationUpdateRequest.model_validate({field: "Maria" + chr(0x2028) + "Puta"})
+
+                self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
+
+    def test_a_short_name_is_no_visible_letter_with_the_minimum(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"name": "\u2800\u2800"})
+
+        error = caught.exception.errors()[0]
+        self.assertEqual((error["type"], error["ctx"]), ("no_visible_letter", {"min_visible": 2}))
+
+    def test_the_order_in_the_bio_is_the_swear_word_then_the_hidden_character(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "Rua" + chr(0x2028) + "Hitler"})
+
+        self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")

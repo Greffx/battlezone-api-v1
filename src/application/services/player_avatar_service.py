@@ -11,6 +11,8 @@ from application.services.image_moderation_service import ImageModerationService
 from application.services.organizers_service import OrganizersService
 from application.services.public_image_storage import (
     MEDIA_TYPES,
+    READ_ATTEMPTS,
+    place_lock,
     prepare_public_image,
     remove_public_images,
     store_public_image,
@@ -68,24 +70,26 @@ class PlayerAvatarService:
         )
         player = self._player(user, create=True)
 
-        store_public_image(
-            self._folder, str(player.id), extension, cleaned, remove_others=False
-        )
+        # The lock of the place is held from the file to the row and to the removal of the others:
+        # two uploads of the same player in two formats at once would otherwise each remove the
+        # file of the other, and the row would point at a file that is not there.
+        with place_lock(self._folder, str(player.id)):
+            store_public_image(
+                self._folder, str(player.id), extension, cleaned, remove_others=False
+            )
 
-        try:
-            # The same order as the purchase and the save of the profile: the row of the
-            # player first, then the row of customization. The other way round, a new
-            # player with the three at once would deadlock.
-            self._repo.lock_player(player.id)
-            self._repo.save_avatar_ext(player.id, extension)
-            self._repo.commit()
-        except Exception:
-            self._repo.release()
-            raise
+            try:
+                # The same order as the purchase and the save of the profile: the row of the
+                # player first, then the row of customization. The other way round, a new
+                # player with the three at once would deadlock.
+                self._repo.lock_player(player.id)
+                self._repo.save_avatar_ext(player.id, extension)
+                self._repo.commit()
+            except Exception:
+                self._repo.release()
+                raise
 
-        # Only one photo per player: a new upload in another format would otherwise
-        # leave the old file behind. Removed after the row points at the new one.
-        remove_public_images(self._folder, str(player.id), keep=extension)
+            self._remove_stale(player.id)
 
         logger.info("Photo stored for player %s.", player.id)
 
@@ -102,40 +106,66 @@ class PlayerAvatarService:
         if player is None:
             return
 
-        try:
-            # Same lock order as the upload.
-            self._repo.lock_player(player.id)
-            self._repo.save_avatar_ext(player.id, None)
-            self._repo.commit()
-        except Exception:
-            self._repo.release()
-            raise
+        with place_lock(self._folder, str(player.id)):
+            try:
+                # Same lock order as the upload.
+                self._repo.lock_player(player.id)
+                self._repo.save_avatar_ext(player.id, None)
+                self._repo.commit()
+            except Exception:
+                self._repo.release()
+                raise
 
-        remove_public_images(self._folder, str(player.id))
+            self._remove_stale(player.id)
 
         logger.info("Photo removed for player %s.", player.id)
 
-    def find(self, player_id: int) -> tuple[Path, str]:
-        """Locate the photo of a player on disk
+    def read(self, player_id: int) -> tuple[bytes, str]:
+        """Read the photo of a player: its bytes and its media type
+
+        The bytes are read here and not by a response that opens the file after the handler
+        returned, so a new upload cannot take the file from under the answer. If the file of the
+        extension the row says is not there (an upload swapping it), the row is read again.
 
         Args:
             player_id (int): player id
         Returns:
-            tuple[Path, str]: the file and its media type
+            tuple[bytes, str]: the file and its media type
         Raises:
             NotFoundException: the player does not exist or has no photo
         """
-        customization = self._repo.get_customization(player_id)
+        for _ in range(READ_ATTEMPTS):
+            customization = self._repo.get_customization(player_id)
 
-        if customization is None or customization.avatar_ext not in MEDIA_TYPES:
-            raise NotFoundException("Photo not found.")
+            if customization is None or customization.avatar_ext not in MEDIA_TYPES:
+                break
 
-        path = self._folder / f"{player_id}.{customization.avatar_ext}"
+            try:
+                path = self._folder / f"{player_id}.{customization.avatar_ext}"
 
-        if not path.is_file():
-            raise NotFoundException("Photo not found.")
+                return path.read_bytes(), MEDIA_TYPES[customization.avatar_ext]
+            except FileNotFoundError:
+                continue
 
-        return path, MEDIA_TYPES[customization.avatar_ext]
+        raise NotFoundException("Photo not found.")
+
+    def _remove_stale(self, player_id: int) -> None:
+        """Remove the files of the formats the row does not point at.
+
+        The extension is the one the row has after the commit, read under the lock of the row:
+        the one this request wrote may be no longer the one the row points at, and with more than
+        one process of the server the lock of the place does not reach the other ones.
+
+        Args:
+            player_id (int): player id
+        """
+        try:
+            self._repo.lock_player(player_id)
+            customization = self._repo.get_customization(player_id)
+            current = customization.avatar_ext if customization else None
+            remove_public_images(self._folder, str(player_id), keep=current)
+        finally:
+            self._repo.release()
 
     def _player(self, user: User, *, create: bool):
         """The player of the user.

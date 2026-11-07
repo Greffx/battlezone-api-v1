@@ -2,15 +2,18 @@
 @module: public image storage
 
 What the three uploads of a picture (the photo of a player, the picture of a store, the art of a
-tournament) have in common: the limits, the checks, the moderation and the way the file is written.
+tournament) have in common: the limits, the checks, the moderation and the way the file is written
+and read.
 """
 
 import logging
 import os
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterator, Optional, TypeVar
 
 from application.services.image_moderation_service import ImageModerationService
 from utils.exceptions.common_exceptions import (
@@ -19,6 +22,8 @@ from utils.exceptions.common_exceptions import (
 )
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 TOO_LARGE_REASON = "too_large"
 INVALID_FORMAT_REASON = "invalid_format"
@@ -36,9 +41,17 @@ MEDIA_TYPES = {extension: content_type for content_type, extension in ALLOWED_TY
 MAX_BYTES = 2 * 1024 * 1024
 
 # Two uploads of the same id in two formats at once would each remove the file of the other and
-# leave none: the replace and the removal of an id are made one at a time (in this process; the
-# processes of the server are told apart by the rename being atomic, not by this).
-PLACE_LOCKS = [threading.Lock() for _ in range(64)]
+# leave none: the replace and the removal of an id are made one at a time, and the photo of a
+# player holds the lock from the file to the row of the database (in this process; the processes
+# of the server are told apart by the rename being atomic and by the lock of the row, not by this).
+PLACE_LOCKS = [threading.RLock() for _ in range(64)]
+
+# A reader on Windows holds the file open and the replace or the removal of it is refused for a
+# moment (PermissionError); on Linux the loop never runs. It tries this many times, this long apart.
+BUSY_ATTEMPTS = 5
+BUSY_WAIT = 0.02
+# A reader that meets the file replaced between finding it and opening it tries again, this many times.
+READ_ATTEMPTS = 3
 
 
 def matches_signature(content_type: str, content: bytes) -> bool:
@@ -102,6 +115,42 @@ def prepare_public_image(
     return extension, moderation.clean(content, content_type)
 
 
+@contextmanager
+def place_lock(folder: Path, stem: str) -> Iterator[None]:
+    """Hold the lock of a place (a folder and an id), which may be held again by who holds it.
+
+    Args:
+        folder (Path): where the pictures of this kind are
+        stem (str): the name of the file without the extension (the id)
+    Yields:
+        None: while the lock is held
+    """
+    with PLACE_LOCKS[hash((str(folder), stem)) % len(PLACE_LOCKS)]:
+        yield
+
+
+def _when_busy(action: Callable[[], T]) -> T:
+    """Run a file operation, again a few times if Windows says the file is in use.
+
+    Args:
+        action (Callable[[], T]): the operation
+    Returns:
+        T: what it returns
+    Raises:
+        PermissionError: the file stayed in use through the attempts (never on Linux)
+    """
+    for attempt in range(BUSY_ATTEMPTS):
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or attempt == BUSY_ATTEMPTS - 1:
+                raise
+
+            time.sleep(BUSY_WAIT)
+
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def store_public_image(
     folder: Path, stem: str, extension: str, content: bytes, *, remove_others: bool = True
 ) -> None:
@@ -125,8 +174,8 @@ def store_public_image(
     try:
         temporary.write_bytes(content)
 
-        with PLACE_LOCKS[hash((str(folder), stem)) % len(PLACE_LOCKS)]:
-            os.replace(temporary, folder / f"{stem}.{extension}")
+        with place_lock(folder, stem):
+            _when_busy(lambda: os.replace(temporary, folder / f"{stem}.{extension}"))
 
             if remove_others:
                 remove_public_images(folder, stem, keep=extension)
@@ -180,8 +229,37 @@ def locate_public_image(folder: Path, stem: str) -> Optional[Path]:
     return None
 
 
+def read_public_image(folder: Path, stem: str) -> Optional[tuple[bytes, str]]:
+    """Read the picture of an id: its bytes and its media type.
+
+    The bytes are read here, in the handler, and not by a response that opens the file after the
+    handler returned: an upload that replaces the picture in between would leave it without a file.
+    A file replaced between the search and the opening is searched again.
+
+    Args:
+        folder (Path): where the pictures of this kind are
+        stem (str): the name of the file without the extension (the id)
+    Returns:
+        Optional[tuple[bytes, str]]: the bytes and the media type, None when there is none
+    """
+    for _ in range(READ_ATTEMPTS):
+        path = locate_public_image(folder, stem)
+
+        if path is None:
+            return None
+
+        try:
+            return path.read_bytes(), MEDIA_TYPES[path.suffix[1:]]
+        except FileNotFoundError:
+            continue
+
+    return None
+
+
 def remove_public_images(folder: Path, stem: str, keep: Optional[str] = None) -> None:
     """Delete the picture files of an id, except the one with the extension to keep.
+
+    The caller holds the lock of the place (see `place_lock`).
 
     Args:
         folder (Path): where the pictures of this kind are
@@ -190,4 +268,5 @@ def remove_public_images(folder: Path, stem: str, keep: Optional[str] = None) ->
     """
     for extension in ALLOWED_TYPES.values():
         if extension != keep:
-            (folder / f"{stem}.{extension}").unlink(missing_ok=True)
+            stale = folder / f"{stem}.{extension}"
+            _when_busy(lambda stale=stale: stale.unlink(missing_ok=True))

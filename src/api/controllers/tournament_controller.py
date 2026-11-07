@@ -4,8 +4,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Query, Response
 
 from api.mappers import tournament_mapper
 from api.schemas.tournament_request_schemas import TournamentSearchRequest
@@ -67,7 +66,7 @@ def get_open_tournament(tournament_id: int) -> TournamentPublicResponse:
 
 
 @tournament_controller.get("/{tournament_id}/image")
-def get_tournament_image(tournament_id: int) -> FileResponse:
+def get_tournament_image(tournament_id: int) -> Response:
     """Serve the art of a tournament
 
     Public like the tournament itself, and a single URL whatever the format
@@ -76,8 +75,10 @@ def get_tournament_image(tournament_id: int) -> FileResponse:
     Args:
         tournament_id (int): tournament id
     Returns:
-        FileResponse: the image file
+        Response: the image, read whole
     Raises:
         NotFoundException: 404 when the tournament has no art
     """
-    return FileResponse(TournamentImagesService().find(tournament_id=tournament_id))
+    content, media_type = TournamentImagesService().read(tournament_id=tournament_id)
+
+    return Response(content=content, media_type=media_type)

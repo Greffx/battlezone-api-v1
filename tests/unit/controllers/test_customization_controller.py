@@ -459,17 +459,17 @@ class TestAvatarRoutes(ApiTestCase):
     @patch(AVATAR)
     def test_get_is_public_and_serves_the_file_with_its_type(self, mock_service_cls):
         app.dependency_overrides.clear()
-        path = Path(__file__)
-        service_mock(mock_service_cls, find=(path, "image/png"))
+        service_mock(mock_service_cls, read=(PNG, "image/png"))
 
         response = self.client.get("/players/40/avatar")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "image/png")
+        self.assertEqual(response.content, PNG)
 
     @patch(AVATAR)
     def test_get_of_a_player_without_a_photo_is_404(self, mock_service_cls):
         app.dependency_overrides.clear()
-        service_mock(mock_service_cls, find=NotFoundException("Photo not found."))
+        service_mock(mock_service_cls, read=NotFoundException("Photo not found."))
 
         self.assertEqual(self.client.get("/players/40/avatar").status_code, 404)

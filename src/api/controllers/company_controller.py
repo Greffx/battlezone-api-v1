@@ -5,7 +5,6 @@
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, Response
-from fastapi.responses import FileResponse
 
 from api.validation.user_auth import get_current_user
 from api.mappers import company_mapper
@@ -88,7 +87,7 @@ def get_company(
 
 
 @company_controller.get("/{company_id}/image")
-def get_company_image(company_id: int) -> FileResponse:
+def get_company_image(company_id: int) -> Response:
     """Serve the picture of a store
 
     Public, like the art of a tournament and for the same reason: it is drawn
@@ -100,11 +99,13 @@ def get_company_image(company_id: int) -> FileResponse:
     Args:
         company_id (int): company id
     Returns:
-        FileResponse: the image file
+        Response: the image, read whole
     Raises:
         NotFoundException: 404 when the store has no picture
     """
-    return FileResponse(CompanyImagesService().find(company_id=company_id))
+    content, media_type = CompanyImagesService().read(company_id=company_id)
+
+    return Response(content=content, media_type=media_type)
 
 
 @company_controller.put("/{company_id}", response_model=CompanyResponse)

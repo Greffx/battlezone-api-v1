@@ -206,21 +206,20 @@ class TestGetCompanyImage(ApiTestCase):
         A picture served at all also pins the route order: /companies/{company_id}
         sits above this route and must not swallow it.
         """
-        picture = Path(self._folder.name) / "10.png"
-        picture.write_bytes(b"\x89PNG\r\n\x1a\n")
-        images_class.return_value.find.return_value = picture
+        images_class.return_value.read.return_value = (b"\x89PNG\r\n\x1a\n", "image/png")
 
         response = self.client.get("/companies/10/image")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(response.headers["content-type"], "image/png")
         # The browser must take the declared type, never guess one from the bytes.
         self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_a_store_with_no_picture_answers_404(self, images_class):
         """Not an empty file, which the client would draw as a broken image"""
-        images_class.return_value.find.side_effect = NotFoundException(
+        images_class.return_value.read.side_effect = NotFoundException(
             "Company picture not found."
         )
 

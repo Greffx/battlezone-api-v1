@@ -9,6 +9,7 @@ from typing import Optional
 from application.services.image_moderation_service import ImageModerationService
 from application.services.public_image_storage import (
     locate_public_image,
+    read_public_image,
     save_public_image,
 )
 from utils.config import ApiConfig
@@ -71,6 +72,23 @@ class CompanyImagesService:
             NotFoundException: the store has no picture
         """
         picture = self.locate(company_id=company_id)
+
+        if picture is None:
+            raise NotFoundException("Company picture not found.")
+
+        return picture
+
+    def read(self, company_id: int) -> tuple[bytes, str]:
+        """Read the picture of a store: its bytes and its media type
+
+        Args:
+            company_id (int): company id
+        Returns:
+            tuple[bytes, str]: the file and its media type
+        Raises:
+            NotFoundException: the store has no picture
+        """
+        picture = read_public_image(self._folder, str(company_id))
 
         if picture is None:
             raise NotFoundException("Company picture not found.")

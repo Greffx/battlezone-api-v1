@@ -5,7 +5,6 @@
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile
-from fastapi.responses import FileResponse
 
 from api.mappers import customization_mapper
 from api.schemas.customization_request_schemas import CustomizationUpdateRequest
@@ -107,16 +106,16 @@ def delete_my_avatar(user: User = Depends(get_current_user)) -> Response:
 
 
 @player_customization_controller.get("/{player_id}/avatar")
-def get_player_avatar(player_id: int) -> FileResponse:
+def get_player_avatar(player_id: int) -> Response:
     """Read the photo of a player. Open to anyone, like the public profile
 
     Args:
         player_id (int): player id
     Returns:
-        FileResponse: the image
+        Response: the image, read whole
     Raises:
         NotFoundException: 404 when the player does not exist or has no photo
     """
-    path, media_type = PlayerAvatarService().find(player_id)
+    content, media_type = PlayerAvatarService().read(player_id)
 
-    return FileResponse(path, media_type=media_type)
+    return Response(content=content, media_type=media_type)

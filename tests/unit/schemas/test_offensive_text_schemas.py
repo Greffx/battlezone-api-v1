@@ -10,6 +10,7 @@ import threading
 import time
 from datetime import datetime
 from unittest import TestCase
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -208,3 +209,75 @@ class TestOffensiveTextSchemas(TestCase):
             thread.join()
 
         self.assertLess(time.perf_counter() - started, 1.0)
+
+
+class TestPublicTextControls(TestCase):
+    """What a text refuses besides the swear word, in each field, with the loc of the field"""
+
+    def test_a_nul_or_a_bidi_override_is_hidden_characters_with_the_loc_of_the_field(self):
+        for label, (loc, build) in FIELDS.items():
+            for text in ("x\x00", "ab\u202ecd"):
+                with self.subTest(label, text=ascii(text)):
+                    with self.assertRaises(ValidationError) as caught:
+                        build(text + " Torneio")
+
+                    (error,) = caught.exception.errors()
+                    self.assertEqual((error["type"], error["loc"]), ("hidden_characters", loc))
+
+    def test_the_swear_word_is_told_before_the_control(self):
+        for label, (loc, build) in FIELDS.items():
+            with self.subTest(label):
+                with self.assertRaises(ValidationError) as caught:
+                    build("Maria\u2028Puta")
+
+                self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
+
+    def test_a_swear_word_hidden_by_a_control_is_the_swear_word_not_the_control(self):
+        with self.assertRaises(ValidationError) as caught:
+            _tournament(description="Boa tarde\x00 puta")
+
+        self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
+
+    def test_the_place_of_the_term_is_in_the_ctx_of_the_text_and_not_in_the_one_of_a_name(self):
+        text = ("palavra de teste " * 40)[:500] + " hitler " + ("palavra de teste " * 20)[:300]
+
+        with self.assertRaises(ValidationError) as caught:
+            _tournament(description=text)
+
+        context = caught.exception.errors()[0]["ctx"]
+        self.assertIn("hitler", context["excerpt"])
+        self.assertLessEqual(len(context["excerpt"]), 70)
+        self.assertIn("end", context)
+
+    def test_the_ctx_is_empty_when_the_place_is_not_found_in_time(self):
+        with patch("api.schemas.common_schemas.locate_offense", return_value=None):
+            with self.assertRaises(ValidationError) as caught:
+                _tournament(description="hitler")
+
+        self.assertNotIn("excerpt", caught.exception.errors()[0].get("ctx", {}))
+
+    def test_the_refusal_of_a_name_has_no_ctx(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"name": "Hitler Oficial"})
+
+        self.assertNotIn("ctx", caught.exception.errors()[0])
+
+    def test_the_list_of_prizes_has_at_most_five_and_is_refused_before_any_text_is_read(self):
+        prize = _prize("x" * 255)
+
+        for count in (6, 500, 5000):
+            for build in (
+                lambda prizes: _tournament(prizes=prizes),
+                lambda prizes: TournamentUpdateRequest.model_validate({"prizes": prizes}),
+            ):
+                started = time.perf_counter()
+
+                with self.assertRaises(ValidationError) as caught:
+                    build([prize] * count)
+
+                (error,) = caught.exception.errors()
+                self.assertEqual((error["type"], error["loc"]), ("too_long", ("prizes",)))
+                self.assertLess(time.perf_counter() - started, 0.05)
+
+    def test_five_prizes_are_taken(self):
+        _tournament(prizes=[_prize("Booster")] * 5)
