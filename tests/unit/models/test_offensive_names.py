@@ -800,6 +800,31 @@ class TestRealNamesAStricterReadingWouldRefuse(TestCase):
         self.assertIsNone(find_offense("lesbo\u215aAna"))
 
 
+class TestPiecesOfThreeLetters(TestCase):
+    """A piece is a word of up to three letters, and exactly three is still a piece"""
+
+    def test_pieces_of_exactly_three_letters_are_glued(self):
+        for name in ("whi_tepower", "ass_hole", "Time bul.lshit", "pu.tin.ha", "sie gh eil", "goe.bbe.ls"):
+            with self.subTest(name):
+                self.assertIsNotNone(find_offense(name))
+
+    def test_a_piece_of_four_letters_is_not_one(self):
+        self.assertIsNone(find_offense("Fran ces"))
+        self.assertEqual(_glue("fran ces", "fran ces"), "fran ces")
+
+    def test_a_loose_run_of_marks_between_letters_is_not_read_as_letters_of_a_word_that_passes(self):
+        self.assertIsNone(find_offense("k_i_l_!_j_e_w_s"))
+
+    def test_a_private_use_character_and_a_code_point_with_no_meaning_are_not_hidden_in_a_name(self):
+        from application.domain.moderation.invisible_characters import (  # pylint: disable=C0415
+            has_hidden_character,
+        )
+
+        self.assertFalse(has_hidden_character("Ana\ue000X"))
+        self.assertFalse(has_hidden_character("Ana\u0378X"))
+        self.assertTrue(has_hidden_character("Ana\uffffX"))
+
+
 class TestPairsOfLetters(TestCase):
     """The pre-filter by neighbour letters: it may skip a pattern, never one that would match"""
 

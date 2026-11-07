@@ -477,3 +477,89 @@ class TestRealModel(TestCase):
         for extension in (".png", ".jpg", ".webp"):
             with self.subTest(extension):
                 ImageModerationService().clean(picture(extension), "image/png")
+
+
+def transparent_half(extension=".png"):
+    """64x64, the left half with alpha 0 and the right half opaque dark blue"""
+    picture = numpy.zeros((64, 64, 4), numpy.uint8)
+    picture[:, 32:] = (200, 30, 10, 255)
+    _, encoded = cv2.imencode(extension, picture)
+
+    return encoded.tobytes()
+
+
+def decode_unchanged(content):
+    return cv2.imdecode(numpy.frombuffer(content, numpy.uint8), cv2.IMREAD_UNCHANGED)
+
+
+class TestTransparency(TestCase):
+    """A png and a webp keep their transparency; a jpeg has none, so it is laid over white"""
+
+    def _clean(self, content, content_type="image/png", detector=None):
+        return ImageModerationService(detector=detector or detector_saying()).clean(
+            content, content_type
+        )
+
+    def test_a_png_with_a_transparent_half_comes_back_with_four_channels_and_the_same_half(self):
+        back = decode_unchanged(self._clean(transparent_half()))
+
+        self.assertEqual(back.shape, (64, 64, 4))
+        self.assertEqual(int(back[:, :, 3].min()), 0)
+        self.assertEqual(int(back[:, :32, 3].max()), 0)
+        self.assertEqual(int(back[:, 32:, 3].min()), 255)
+        self.assertEqual(tuple(int(v) for v in back[10, 40]), (200, 30, 10, 255))
+
+    def test_a_webp_keeps_its_transparency_too(self):
+        back = decode_unchanged(self._clean(transparent_half(".webp"), "image/webp"))
+
+        self.assertEqual(back.shape, (64, 64, 4))
+        self.assertEqual(int(back[:, :32, 3].max()), 0)
+
+    def test_a_jpeg_has_the_transparent_half_laid_over_white(self):
+        back = decode_unchanged(self._clean(transparent_half(), "image/jpeg"))
+
+        self.assertEqual(back.shape, (64, 64, 3))
+        self.assertGreater(int(back[:, :20].min()), 250)
+        self.assertLess(int(back[10, 40, 2]), 60 + 40)
+
+    def test_the_model_sees_three_channels_with_the_transparency_over_white(self):
+        detector = detector_saying()
+
+        self._clean(transparent_half(), detector=detector)
+
+        (seen,), _ = detector.detect.call_args
+        self.assertEqual(seen.shape, (64, 64, 3))
+        self.assertEqual(tuple(int(v) for v in seen[5, 5]), (255, 255, 255))
+        self.assertEqual(tuple(int(v) for v in seen[5, 50]), (200, 30, 10))
+
+    def test_a_half_transparent_pixel_is_laid_over_white_in_proportion(self):
+        picture = numpy.zeros((4, 4, 4), numpy.uint8)
+        picture[:, :] = (0, 0, 0, 128)
+        _, encoded = cv2.imencode(".png", picture)
+
+        detector = detector_saying()
+        self._clean(encoded.tobytes(), detector=detector)
+
+        (seen,), _ = detector.detect.call_args
+        self.assertEqual(int(seen[0, 0, 0]), 127)
+
+    def test_a_png_whose_transparency_is_not_used_comes_back_as_three_channels(self):
+        picture = numpy.full((32, 32, 4), 255, numpy.uint8)
+        _, encoded = cv2.imencode(".png", picture)
+
+        self.assertEqual(decode_unchanged(self._clean(encoded.tobytes())).shape, (32, 32, 3))
+
+    def test_a_grey_png_and_a_png_of_16_bits_come_back_as_pictures_of_three_channels_of_8_bits(self):
+        grey = numpy.full((32, 32), 100, numpy.uint8)
+        wide = numpy.full((32, 32, 3), 40000, numpy.uint16)
+
+        for picture in (grey, wide):
+            with self.subTest(shape=picture.shape, dtype=str(picture.dtype)):
+                _, encoded = cv2.imencode(".png", picture)
+
+                back = decode_unchanged(self._clean(encoded.tobytes()))
+
+                self.assertEqual(back.shape, (32, 32, 3))
+                self.assertEqual(back.dtype, numpy.uint8)
+
+        self.assertEqual(int(decode_unchanged(self._clean(cv2.imencode(".png", wide)[1].tobytes()))[0, 0, 0]), 156)

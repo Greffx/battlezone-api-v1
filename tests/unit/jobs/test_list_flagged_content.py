@@ -72,6 +72,33 @@ class TestListFlaggedContentJob(TestCase):
         self.assertNotIn("\u202e", line)
         self.assertNotIn("\u2028", line)
 
+    def test_every_character_that_bends_a_line_is_written_out_with_four_digits(self, *_unused):
+        bent = {
+            "paragraph separator": ("a\u2029b", "a\\u2029b"),
+            "line separator": ("a\u2028b", "a\\u2028b"),
+            "next line": ("a\x85b", "a\\u0085b"),
+            "delete": ("a\x7fb", "a\\u007fb"),
+            "bidi override": ("a\u202eb", "a\\u202eb"),
+            "zero width space": ("a\u200bb", "a\\u200bb"),
+            "backspace": ("a\x08b", "a\\bb"),
+        }
+
+        for label, (raw, written) in bent.items():
+            with self.subTest(label):
+                line = list_flagged_content._line(
+                    FlaggedItem(kind="user", ref=1, value=raw, reason="nazism")
+                )
+
+                self.assertEqual(line.split("\t")[2], '"' + written + '"')
+
+    def test_a_character_below_the_first_page_keeps_its_four_digits(self, *_unused):
+        """The format is four digits, not two: U+0085 is \\u0085 and never \\u85"""
+        line = list_flagged_content._line(
+            FlaggedItem(kind="user", ref=1, value="\x85", reason="nazism")
+        )
+
+        self.assertIn("\\u0085", line)
+
     def test_names_only_does_not_read_a_picture(self, _shared, mock_service, _log):
         mock_service.return_value.list_flagged_names.return_value = iter([NAME])
 

@@ -48,6 +48,7 @@ PLACE_LOCKS = [threading.RLock() for _ in range(64)]
 
 # A reader on Windows holds the file open and the replace or the removal of it is refused for a
 # moment (PermissionError); on Linux the loop never runs. It tries this many times, this long apart.
+IS_WINDOWS = os.name == "nt"
 BUSY_ATTEMPTS = 5
 BUSY_WAIT = 0.02
 # A reader that meets the file replaced between finding it and opening it tries again, this often.
@@ -143,7 +144,7 @@ def _when_busy(action: Callable[[], T]) -> T:
         try:
             return action()
         except PermissionError:
-            if os.name != "nt" or attempt == BUSY_ATTEMPTS - 1:
+            if not IS_WINDOWS or attempt == BUSY_ATTEMPTS - 1:
                 raise
 
             time.sleep(BUSY_WAIT)

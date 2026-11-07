@@ -103,6 +103,14 @@ class TestOffensiveNameSchemas(TestCase):
                 self.assertEqual(error["loc"], (field,))
                 self.assertEqual(error["msg"], "O nome tem uma palavra ofensiva.")
 
+    def test_the_numbers_that_are_a_code_count_in_a_name_and_not_in_a_text(self):
+        for label, (_, build) in CASES.items():
+            with self.subTest(label):
+                with self.assertRaises(ValidationError) as caught:
+                    build("Time 1488")
+
+                self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
+
     def test_a_disguised_name_is_refused_too(self):
         for label, (_, build) in CASES.items():
             with self.subTest(label):

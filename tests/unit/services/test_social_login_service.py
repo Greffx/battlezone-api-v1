@@ -460,6 +460,27 @@ class TestSignupInfo(SocialLoginTestCase):
             with self.subTest(name=name):
                 self.assertEqual(SocialLoginService.suggest_username(name), expected)
 
+    def test_the_filter_reads_at_most_255_characters_of_the_name_of_the_provider(self):
+        with patch("application.services.social_login_service.find_offense") as find:
+            find.return_value = None
+
+            SocialLoginService.suggest_username("a" * 300)
+
+        for call in find.call_args_list:
+            self.assertLessEqual(len(call.args[0]), 255)
+
+        self.assertEqual(find.call_args_list[0].args[0], "a" * 255)
+
+    def test_the_cut_of_the_name_of_the_provider_is_at_255_exactly(self):
+        """A term that ends at the 255th character is read; one that starts at the 256th is not"""
+        self.assertEqual(SocialLoginService.suggest_username("x" * 250 + " puta"), "jogador")
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 255 + " puta"), "x" * 100
+        )
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 254 + " puta"), "x" * 100
+        )
+
     def test_a_name_of_thousands_of_characters_is_cut_before_anything_reads_it(self):
         started = time.perf_counter()
 
