@@ -12,20 +12,29 @@ handed back as it was found.
 """
 
 import os
+import struct
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import cv2
+import numpy
 from fastapi.testclient import TestClient
 
 from application.services.flagged_content_service import FlaggedContentService
 from application.services.image_moderation_service import ImageModerationService
 from main import app
 from tests.e2e.e2e_support import (
+    STRANGER_EMAIL,
     E2ETestCase,
+    auth_header,
     company_row,
+    create_stranger_organizer,
     database_available,
+    delete_stranger_organizer,
     plain_image,
     purge_account,
     restore_company,
@@ -131,14 +140,169 @@ class TestOffensiveNameE2E(E2ETestCase):
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["detail"][0]["type"], "offensive_name")
 
-    def test_an_ordinary_name_with_a_term_inside_it_is_taken(self):
-        response = self.client.put(
+    def test_a_tab_or_a_line_break_in_a_name_is_422_in_a_signup_a_store_and_a_tournament(self):
+        for name in ("Maria\tSilva", "Maria\nSilva"):
+            with self.subTest(name=ascii(name)):
+                signup = self.client.post(
+                    "/users",
+                    json={
+                        "username": name,
+                        "email": SIGNUP_EMAIL,
+                        "password": "senha-de-teste-123",
+                        "phone": "5551999999999",
+                    },
+                )
+                store = self.client.put(
+                    f"/companies/{self.company_id}", json={"name": name}, headers=self.organizer
+                )
+                tournament = self.client.post(
+                    "/organizers/me/tournaments",
+                    json=tournament_payload(self.company_id, name=name),
+                    headers=self.organizer,
+                )
+
+                refused = ((signup, "username"), (store, "name"), (tournament, "name"))
+
+                for response, field in refused:
+                    self.assertEqual(response.status_code, 422, response.text)
+                    detail = response.json()["detail"][0]
+                    self.assertEqual(
+                        (detail["type"], detail["loc"][-1]), ("hidden_characters", field)
+                    )
+
+        self.assertEqual(company_row(self.company_id)["name"], self.stored["name"])
+
+    def test_a_swear_word_hidden_by_a_separator_is_the_swear_word_in_every_form(self):
+        signup = self.client.post(
+            "/users",
+            json={
+                "username": "Maria\u2028Puta",
+                "email": SIGNUP_EMAIL,
+                "password": "senha-de-teste-123",
+                "phone": "5551999999999",
+            },
+        )
+        store = self.client.put(
             f"/companies/{self.company_id}",
-            json={"name": "Loja do Hitchcock e Pinto"},
+            json={"name": "Maria\u2028Puta"},
             headers=self.organizer,
         )
 
-        self.assertEqual(response.status_code, 200, response.text)
+        for response in (signup, store):
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(response.json()["detail"][0]["type"], "offensive_name")
+
+    def test_a_name_with_no_letter_or_number_is_422_in_a_signup_a_store_and_an_organizer(self):
+        stranger = create_stranger_organizer()
+        self.addCleanup(delete_stranger_organizer)
+        headers = auth_header(STRANGER_EMAIL)
+
+        for name in ("\ufdfa" * 20, "!!!!!"):
+            with self.subTest(name=ascii(name)):
+                responses = [
+                    self.client.post(
+                        "/users",
+                        json={
+                            "username": name,
+                            "email": SIGNUP_EMAIL,
+                            "password": "senha-de-teste-123",
+                            "phone": "5551999999999",
+                        },
+                    ),
+                    self.client.put(
+                        f"/companies/{self.company_id}", json={"name": name}, headers=self.organizer
+                    ),
+                    self.client.put("/organizers/me", json={"name": name}, headers=headers),
+                ]
+
+                for response in responses:
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["detail"][0]["type"], "no_visible_letter")
+
+        self.assertTrue(stranger)
+
+    def test_an_offensive_text_is_422_in_each_free_text_that_others_read(self):
+        """The street, the city, the description of a tournament and of a prize, the note of a
+        movement of credit; the `loc` says which one, and nothing is written"""
+        self.tournament_id = self.create_tournament(name="E2E - torneio de texto")
+        address = {
+            "street": "Rua Hitler, 100",
+            "city": "Porto Alegre",
+            "state": "RS",
+            "zipCode": "90000000",
+        }
+        offensive = "Heil Hitler white power 1488"
+        refusals = {
+            ("address", "street"): self.client.put(
+                f"/companies/{self.company_id}", json={"address": address}, headers=self.organizer
+            ),
+            ("address", "city"): self.client.put(
+                f"/companies/{self.company_id}",
+                json={"address": {**address, "street": "Rua das Flores", "city": offensive}},
+                headers=self.organizer,
+            ),
+            ("description",): self.client.put(
+                f"/organizers/me/tournaments/{self.tournament_id}",
+                json={"description": offensive},
+                headers=self.organizer,
+            ),
+            ("prizes", 0, "description"): self.client.put(
+                f"/organizers/me/tournaments/{self.tournament_id}",
+                json={"prizes": [{"placement": 1, "kind": "product", "description": offensive}]},
+                headers=self.organizer,
+            ),
+            ("note",): self.client.post(
+                f"/organizers/me/companies/{self.company_id}/credits/1/entries",
+                json={"amountCents": 100, "reason": "manual", "note": offensive},
+                headers=self.organizer,
+            ),
+        }
+
+        for loc, response in refusals.items():
+            with self.subTest(loc=loc):
+                self.assertEqual(response.status_code, 422, response.text)
+                detail = response.json()["detail"][0]
+                self.assertEqual(detail["type"], "offensive_name")
+                self.assertEqual(tuple(detail["loc"][1:]), loc)
+
+        stored = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        ).json()
+        self.assertNotEqual(stored["description"], offensive)
+        self.assertEqual(company_row(self.company_id)["name"], self.stored["name"])
+
+    def test_a_creation_with_an_offensive_description_is_422(self):
+        response = self.client.post(
+            "/organizers/me/tournaments",
+            json=tournament_payload(self.company_id, description="Heil Hitler white power 1488"),
+            headers=self.organizer,
+        )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["loc"][-1], "description")
+
+    def test_a_description_with_a_street_number_and_paragraphs_is_taken(self):
+        """1488 is a number here, and a paragraph break is a paragraph"""
+        self.tournament_id = self.create_tournament(
+            name="E2E - torneio de endere\u00e7o",
+            description="Rua Pedro II, 1488, sala 88.\n\nInscri\u00e7\u00e3o R$ 14,88\tna hora.",
+        )
+
+        stored = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        ).json()
+        self.assertIn("1488", stored["description"])
+
+    def test_a_decklist_name_with_a_tab_is_422_with_the_type_the_screen_reads(self):
+        response = self.client.post(
+            "/players/me/decklists",
+            json={"name": "Meu\tdeck", "game": "magic"},
+            headers=self.player,
+        )
+
+        self.assertEqual(response.status_code, 422, response.text)
+        detail = response.json()["detail"][0]
+        self.assertEqual((detail["type"], detail["loc"][-1]), ("hidden_characters", "name"))
 
 
 @unittest.skipUnless(HAS_DATABASE, "needs a live database")
@@ -211,6 +375,64 @@ class TestUnsafeImageE2E(E2ETestCase):
         )
         self.assertEqual((big.status_code, big.json()["resultData"]["reason"]), (413, "too_large"))
 
+    def test_twelve_uploads_at_once_to_the_same_store_are_twelve_204_and_one_file(self):
+        formats = (("image/png", PNG), ("image/webp", WEBP), ("image/jpeg", plain_image(".jpg")))
+        statuses = []
+
+        def upload(index: int) -> None:
+            content_type, content = formats[index % 3]
+            response = TestClient(app).put(
+                self.image_url,
+                headers=self.organizer,
+                files={"file": ("loja", content, content_type)},
+            )
+            statuses.append(response.status_code)
+
+        threads = [threading.Thread(target=upload, args=(index,)) for index in range(12)]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(statuses, [204] * 12)
+        self.assertEqual(len(list((self.media / "companies").iterdir())), 1)
+
+    def test_a_jpeg_with_a_position_and_a_page_after_its_end_is_stored_without_them(self):
+        jpeg = plain_image(".jpg")
+        payload = b"Exif\x00\x00GPSMARKER-LAT-LON"
+        exif = b"\xff\xe1" + struct.pack(">H", 2 + len(payload)) + payload
+        smuggled = jpeg[:2] + exif + jpeg[2:] + b"<html><script>alert(1)</script></html>"
+
+        self.assertEqual(self._put(smuggled, "image/jpeg").status_code, 204)
+
+        served = TestClient(app).get(f"/companies/{self.company_id}/image").content
+        self.assertNotIn(b"GPSMARKER", served)
+        self.assertNotIn(b"<html>", served)
+
+    def test_a_body_of_twenty_megabytes_is_refused_before_the_login_and_without_being_read(self):
+        started = time.perf_counter()
+        response = TestClient(app).put(
+            self.image_url,
+            headers={"Authorization": "Bearer not-a-token"},
+            files={"file": ("loja", b"0" * (20 * 1024 * 1024), "image/png")},
+        )
+
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertEqual(response.json()["resultData"]["reason"], "too_large")
+        self.assertLess(time.perf_counter() - started, 5)
+
+    def test_a_picture_with_the_biggest_size_of_a_legitimate_upload_is_taken_whole(self):
+        """The limit of the body must not touch a picture of 2 MB, the biggest one the API takes"""
+        noise = numpy.random.default_rng(1).integers(0, 255, (760, 760, 3), dtype=numpy.uint8)
+        _, encoded = cv2.imencode(".png", noise)
+        content = encoded.tobytes()
+
+        self.assertGreater(len(content), 1024 * 1024)
+        self.assertLess(len(content), 2 * 1024 * 1024)
+        self.assertEqual(self._put(content, "image/png").status_code, 204)
+
     def test_the_art_of_a_tournament_is_held_to_the_same_rules(self):
         self.tournament_id = self.create_tournament()
         url = f"/organizers/me/tournaments/{self.tournament_id}/image"
@@ -245,7 +467,7 @@ class TestUnsafeImageE2E(E2ETestCase):
         refused = self._put(strip)
 
         self.assertEqual(refused.status_code, 415, refused.text)
-        self.assertEqual(refused.json()["resultData"]["reason"], "invalid_format")
+        self.assertEqual(refused.json()["resultData"]["reason"], "too_many_pixels")
         self.assertEqual(TestClient(app).get(f"/companies/{self.company_id}/image").content, PNG)
 
 

@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import sys
+import unicodedata
 from typing import Optional
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -35,11 +36,20 @@ from utils.sql_db_utils import DbUtils
 logger = logging.getLogger("jobs.list_flagged_content")
 
 
+def _printable(text: str) -> str:
+    """The text with what bends it written out: a text-direction override (U+202E) would turn the
+    lines of the report around, and a line separator would cut one in two."""
+    return "".join(
+        f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cf", "Zl", "Zp", "Cc"} else char
+        for char in text
+    )
+
+
 def _line(item: FlaggedItem) -> str:
     """One line of the listing; the value is quoted so a tab or a break in a name stays in it."""
-    return "\t".join(
-        [item.kind, str(item.ref), json.dumps(item.value, ensure_ascii=False), item.reason]
-    )
+    quoted = _printable(json.dumps(item.value, ensure_ascii=False))
+
+    return "\t".join([item.kind, str(item.ref), quoted, item.reason])
 
 
 def main(argv: Optional[list[str]] = None) -> int:

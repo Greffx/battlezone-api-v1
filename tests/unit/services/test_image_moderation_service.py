@@ -49,7 +49,7 @@ class TestImageModerationService(TestCase):
     """The decision on the detections, with the model replaced by a mock"""
 
     def test_a_picture_with_nothing_found_passes(self):
-        ImageModerationService(detector=detector_saying()).check(picture())
+        ImageModerationService(detector=detector_saying()).clean(picture(), "image/png")
 
     def test_each_refused_class_refuses_the_picture(self):
         self.assertEqual(
@@ -68,7 +68,7 @@ class TestImageModerationService(TestCase):
                 sut = ImageModerationService(detector=detector_saying((name, 0.9)))
 
                 with self.assertRaises(UnprocessableException) as caught:
-                    sut.check(picture())
+                    sut.clean(picture(), "image/png")
 
                 self.assertEqual(caught.exception.status_code, 422)
                 self.assertEqual(caught.exception.reason, "unsafe_image")
@@ -91,21 +91,21 @@ class TestImageModerationService(TestCase):
             "ARMPITS_COVERED",
         )
 
-        ImageModerationService(detector=detector_saying(*((name, 0.99) for name in harmless))).check(
+        ImageModerationService(detector=detector_saying(*((name, 0.99) for name in harmless))).clean(
             picture()
-        )
+        , "image/png")
 
     def test_the_score_of_the_threshold_refuses_and_the_one_below_does_not(self):
         self.assertEqual(UNSAFE_SCORE, 0.5)
 
-        ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.49))).check(
+        ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.49))).clean(
             picture()
-        )
+        , "image/png")
 
         with self.assertRaises(UnprocessableException):
-            ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.50))).check(
+            ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.50))).clean(
                 picture()
-            )
+            , "image/png")
 
     def test_one_refused_detection_among_harmless_ones_is_enough(self):
         sut = ImageModerationService(
@@ -121,7 +121,7 @@ class TestImageModerationService(TestCase):
             with self.subTest(extension):
                 detector = detector_saying()
 
-                ImageModerationService(detector=detector).check(picture(extension))
+                ImageModerationService(detector=detector).clean(picture(extension), "image/png")
 
                 (decoded,), _ = detector.detect.call_args
                 self.assertEqual(decoded.shape, (64, 64, 3))
@@ -130,7 +130,7 @@ class TestImageModerationService(TestCase):
         detector = detector_saying()
 
         with self.assertRaises(UnsupportedMediaTypeException) as caught:
-            ImageModerationService(detector=detector).check(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+            ImageModerationService(detector=detector).clean(b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png")
 
         self.assertEqual(caught.exception.status_code, 415)
         self.assertEqual(caught.exception.reason, "invalid_format")
@@ -140,7 +140,7 @@ class TestImageModerationService(TestCase):
         detector = detector_saying()
 
         with self.assertRaises(UnsupportedMediaTypeException) as caught:
-            ImageModerationService(detector=detector).check(picture(width=300, height=300)[:80])
+            ImageModerationService(detector=detector).clean(picture(width=300, height=300)[:80], "image/png")
 
         self.assertEqual(caught.exception.reason, "invalid_format")
         detector.detect.assert_not_called()
@@ -172,9 +172,9 @@ class TestImageModerationService(TestCase):
                     # the decoder into the same 415, so only a call that did not happen proves it.
                     with patch.object(ImageModerationService, "_decode") as decode:
                         with self.assertRaises(UnsupportedMediaTypeException) as caught:
-                            ImageModerationService(detector=detector).check(content)
+                            ImageModerationService(detector=detector).clean(content, "image/png")
 
-                    self.assertEqual(caught.exception.reason, "invalid_format")
+                    self.assertEqual(caught.exception.reason, "too_many_pixels")
                     decode.assert_not_called()
                     detector.detect.assert_not_called()
 
@@ -190,7 +190,7 @@ class TestImageModerationService(TestCase):
 
         with patch.object(ImageModerationService, "_decode") as decode:
             with self.assertRaises(UnsupportedMediaTypeException) as caught:
-                ImageModerationService(detector=detector).check(crafted)
+                ImageModerationService(detector=detector).clean(crafted, "image/png")
 
         self.assertEqual(caught.exception.reason, "invalid_format")
         decode.assert_not_called()
@@ -209,9 +209,9 @@ class TestImageModerationService(TestCase):
 
                 with patch("cv2.imdecode", return_value=numpy.zeros(shape, numpy.uint8)):
                     with self.assertRaises(UnsupportedMediaTypeException) as caught:
-                        ImageModerationService(detector=detector).check(picture())
+                        ImageModerationService(detector=detector).clean(picture(), "image/png")
 
-                self.assertEqual(caught.exception.reason, "invalid_format")
+                self.assertEqual(caught.exception.reason, "too_many_pixels")
                 detector.detect.assert_not_called()
 
     def test_what_the_decoder_made_on_the_limits_is_taken(self):
@@ -220,7 +220,7 @@ class TestImageModerationService(TestCase):
                 detector = detector_saying()
 
                 with patch("cv2.imdecode", return_value=numpy.zeros(shape, numpy.uint8)):
-                    ImageModerationService(detector=detector).check(picture())
+                    ImageModerationService(detector=detector).clean(picture(), "image/png")
 
                 detector.detect.assert_called_once()
 
@@ -229,9 +229,9 @@ class TestImageModerationService(TestCase):
 
         for width, height in ((5000, 5000), (MAX_SIDE, 3051), (MAX_SIDE, 1), (1, 1)):
             with self.subTest(width=width, height=height):
-                ImageModerationService(detector=detector_saying()).check(
+                ImageModerationService(detector=detector_saying()).clean(
                     picture(".png", width, height)
-                )
+                , "image/png")
 
     def test_a_big_picture_is_shrunk_to_the_detection_side_before_the_model(self):
         for width, height, expected in (
@@ -244,7 +244,7 @@ class TestImageModerationService(TestCase):
             with self.subTest(width=width, height=height):
                 detector = detector_saying()
 
-                ImageModerationService(detector=detector).check(picture(".png", width, height))
+                ImageModerationService(detector=detector).clean(picture(".png", width, height), "image/png")
 
                 (shrunk,), _ = detector.detect.call_args
                 self.assertEqual(shrunk.shape[:2], expected)
@@ -270,7 +270,7 @@ class TestImageModerationService(TestCase):
         detector.detect.side_effect = slow_detect
         content = picture()
         threads = [
-            threading.Thread(target=ImageModerationService(detector=detector).check, args=(content,))
+            threading.Thread(target=ImageModerationService(detector=detector).clean, args=(content, "image/png"))
             for _ in range(MAX_CONCURRENT * 3)
         ]
 
@@ -283,6 +283,104 @@ class TestImageModerationService(TestCase):
         self.assertEqual(detector.detect.call_count, MAX_CONCURRENT * 3)
         self.assertEqual(most[0], MAX_CONCURRENT)
 
+    def test_the_size_is_refused_before_a_place_of_the_semaphore_is_taken(self):
+        """A picture too big for its header must not wait its turn behind the others to be refused"""
+        slots = MagicMock()
+        slots.__enter__.side_effect = AssertionError("entered the semaphore")
+
+        with patch.object(ImageModerationService, "_slots", slots):
+            with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                ImageModerationService(detector=detector_saying()).clean(
+                    picture(".png", MAX_SIDE + 1, 10), "image/png"
+                )
+
+        self.assertEqual(caught.exception.reason, "too_many_pixels")
+        slots.__enter__.assert_not_called()
+
+    def test_three_pictures_are_worked_on_together_and_the_fourth_waits(self):
+        """The limit is three, not two and not four, and no clock decides it: the third arrives
+        while the first two are still inside, and then no place is left to take"""
+        self.assertEqual(MAX_CONCURRENT, 3)
+        inside = threading.Semaphore(0)
+        release = threading.Event()
+
+        def hold(_picture):
+            inside.release()
+            release.wait(timeout=10)
+
+            return []
+
+        detector = MagicMock()
+        detector.detect.side_effect = hold
+        content = picture()
+        threads = [
+            threading.Thread(
+                target=ImageModerationService(detector=detector).clean, args=(content, "image/png")
+            )
+            for _ in range(MAX_CONCURRENT + 1)
+        ]
+
+        try:
+            for thread in threads:
+                thread.start()
+
+            for _ in range(MAX_CONCURRENT):
+                self.assertTrue(inside.acquire(timeout=10))
+
+            # three are inside; the fourth is waiting for a place, so none is free
+            self.assertFalse(ImageModerationService._slots.acquire(blocking=False))
+        finally:
+            release.set()
+
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(detector.detect.call_count, MAX_CONCURRENT + 1)
+
+    def test_the_shrinking_of_the_picture_averages_the_pixels(self):
+        with patch("cv2.resize", wraps=cv2.resize) as resize:
+            ImageModerationService(detector=detector_saying()).clean(
+                picture(".png", 3000, 2000), "image/png"
+            )
+
+        resize.assert_called_once()
+        self.assertEqual(resize.call_args.kwargs["interpolation"], cv2.INTER_AREA)
+
+    def test_the_picture_is_given_back_encoded_in_the_format_it_came(self):
+        for content_type, signature in (
+            ("image/png", b"\x89PNG"),
+            ("image/jpeg", b"\xff\xd8\xff"),
+            ("image/webp", b"RIFF"),
+        ):
+            with self.subTest(content_type):
+                cleaned = ImageModerationService(detector=detector_saying()).clean(
+                    picture(".png", 80, 60), content_type
+                )
+
+                self.assertEqual(cleaned[: len(signature)], signature)
+                self.assertEqual(
+                    cv2.imdecode(numpy.frombuffer(cleaned, numpy.uint8), 1).shape[:2], (60, 80)
+                )
+
+    def test_an_unsafe_picture_is_not_encoded(self):
+        content = picture()
+
+        with patch("cv2.imencode") as encode:
+            with self.assertRaises(UnprocessableException):
+                ImageModerationService(detector=detector_saying(("ANUS_EXPOSED", 0.9))).clean(
+                    content, "image/png"
+                )
+
+        encode.assert_not_called()
+
+    def test_find_unsafe_does_not_encode(self):
+        content = picture()
+
+        with patch("cv2.imencode") as encode:
+            ImageModerationService(detector=detector_saying()).find_unsafe(content)
+
+        encode.assert_not_called()
+
     def test_a_failure_gives_the_place_back(self):
         """A picture that fails must not keep one of the places of the others"""
         detector = MagicMock()
@@ -290,9 +388,9 @@ class TestImageModerationService(TestCase):
 
         for _ in range(MAX_CONCURRENT * 2):
             with self.assertRaises(ExternalServiceException):
-                ImageModerationService(detector=detector).check(picture())
+                ImageModerationService(detector=detector).clean(picture(), "image/png")
 
-        ImageModerationService(detector=detector_saying()).check(picture())
+        ImageModerationService(detector=detector_saying()).clean(picture(), "image/png")
 
     def test_the_worst_detection_is_the_one_reported(self):
         for order in (
@@ -310,7 +408,7 @@ class TestImageModerationService(TestCase):
 
         with self.assertLogs("application.services.image_moderation_service", "ERROR") as logs:
             with self.assertRaises(ExternalServiceException) as caught:
-                ImageModerationService(detector=detector).check(picture())
+                ImageModerationService(detector=detector).clean(picture(), "image/png")
 
         self.assertEqual(caught.exception.status_code, 503)
         self.assertEqual(caught.exception.reason, "moderation_unavailable")
@@ -321,7 +419,7 @@ class TestImageModerationService(TestCase):
         with patch.object(ImageModerationService, "_shared_detector", None):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=MagicMock(side_effect=OSError("no model")))}):
                 with self.assertRaises(ExternalServiceException) as caught:
-                    ImageModerationService().check(picture())
+                    ImageModerationService().clean(picture(), "image/png")
 
         self.assertEqual(caught.exception.reason, "moderation_unavailable")
 
@@ -331,8 +429,8 @@ class TestImageModerationService(TestCase):
 
         with patch.object(ImageModerationService, "_shared_detector", None):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
-                ImageModerationService().check(picture())
-                ImageModerationService().check(picture())
+                ImageModerationService().clean(picture(), "image/png")
+                ImageModerationService().clean(picture(), "image/png")
 
         loader.assert_called_once()
 
@@ -351,7 +449,7 @@ class TestImageModerationService(TestCase):
         with patch.object(ImageModerationService, "_shared_detector", None):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
                 threads = [
-                    threading.Thread(target=ImageModerationService().check, args=(content,))
+                    threading.Thread(target=ImageModerationService().clean, args=(content, "image/png"))
                     for _ in range(MAX_CONCURRENT)
                 ]
 
@@ -369,13 +467,13 @@ class TestRealModel(TestCase):
     """The package itself, on a picture made here"""
 
     def test_a_phone_photo_of_twelve_megapixels_passes_the_real_model(self):
-        ImageModerationService().check(picture(".jpg", 4000, 3000))
+        ImageModerationService().clean(picture(".jpg", 4000, 3000), "image/png")
 
     def test_a_thin_strip_is_refused_by_the_real_service(self):
         with self.assertRaises(UnsupportedMediaTypeException):
-            ImageModerationService().check(picture(".png", 32000, 2000))
+            ImageModerationService().clean(picture(".png", 32000, 2000), "image/png")
 
     def test_a_plain_picture_passes_the_real_model_in_every_format(self):
         for extension in (".png", ".jpg", ".webp"):
             with self.subTest(extension):
-                ImageModerationService().check(picture(extension))
+                ImageModerationService().clean(picture(extension), "image/png")

@@ -6,6 +6,7 @@ mocks; the security service is the real one, so the tickets and tokens are real.
 """
 
 import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -458,6 +459,21 @@ class TestSignupInfo(SocialLoginTestCase):
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(SocialLoginService.suggest_username(name), expected)
+
+    def test_a_name_of_thousands_of_characters_is_cut_before_anything_reads_it(self):
+        started = time.perf_counter()
+
+        for name in ("a" * 3000, "\ufdfa" * 3000, "h!1|" * 750, "a b " * 750):
+            with self.subTest(name=name[:6]):
+                self.assertTrue(SocialLoginService.suggest_username(name))
+
+        self.assertLess(time.perf_counter() - started, 0.2)
+
+    def test_the_cut_of_the_provider_name_keeps_what_comes_before_it(self):
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 255 + "Hitler"), "x" * 100
+        )
+        self.assertEqual(SocialLoginService.suggest_username("Hitler" + "x" * 3000), "jogador")
 
 
 class TestCompleteSignup(SocialLoginTestCase):

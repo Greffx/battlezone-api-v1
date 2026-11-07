@@ -275,8 +275,8 @@ class TestSavedDecklistController(ApiTestCase):
             [
                 (
                     ["body", "cards", 0, "apiId"],
-                    "value_error",
-                    "Value error, The text has a control character or a lone surrogate.",
+                    "control_character",
+                    "O texto tem caractere de controle ou surrogate solto.",
                 ),
                 (
                     ["body", "name"],

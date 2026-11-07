@@ -226,29 +226,52 @@ tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um mi
 
 **Nomes.** Todo nome público (conta, jogador, organizador, loja, torneio, decklist salva) passa por
 `application/domain/moderation/offensive_names.py`; a lista de termos, por categoria (palavrão, nazismo, racismo,
-xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. A recusa é um 422 do Pydantic com o item do
-`detail` em `type: "offensive_name"`. O filtro tira acento, troca alguns números e símbolos por letra (`0→o 3→e 4→a 5→s 7→t @→a $→s`), aceita letra
-repetida e junta letras soltas ("h i t l e r"; varridas em quatro textos, com `!`/`|` como letra, como espaço e com o
-`1` como letra ou não). O `1`, o `!` e o `|` ficam no texto: o padrão de cada termo aceita qualquer um deles no lugar
-de `i` e de `l`, sem leituras e sem teto ("Hit1er", "H!tler", "Pedof11o"; "He11" e "He!!" caem como `heil`). O termo
-é uma palavra inteira do nome, exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra
-("AdolfHitler99"), e ali cada letra do termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres
-invisíveis (categorias Cf, Mn e Cn, e uma lista de enchimentos) são apagados antes de comparar; separadores de linha
-e de parágrafo (Zl, Zp) e controles que não são espaço (Cc) são conferidos dos dois jeitos, apagados e como espaço.
-Um caractere que o NFKD expande para mais de 3 (a ligatura U+FDFA vira 18) vira um espaço: o nome não é recusado, só
-não incha o texto varrido. `1488` e "14 88" só valem como números inteiros do nome ("Torneio 88" passa). Nome que não
-deve ser recusado entra em `COMMON` de
+xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. Os erros são 422 do Pydantic, escolhidos pelo
+`type`, nunca pelo texto: `offensive_name` (palavra ofensiva), `hidden_characters` (tab, quebra de linha, controle ou
+invisível), `no_visible_letter` (sem letra ou número, ou abaixo do mínimo de visíveis; o mínimo vai em
+`ctx.min_visible`) e, só nos campos de texto da decklist, `control_character`.
+
+O filtro tira acento, troca alguns números e símbolos por letra (`0→o 3→e 4→a 5→s 7→t @→a $→s`), aceita letra
+repetida, lê a maiúscula de alfabeto matemático e a letra cercada ou quadrada, e lê cirílico e grego que parecem
+latinos só dentro de uma palavra que já tem letra latina. O `1`, o `!` e o `|` ficam no texto: o padrão de cada termo
+aceita qualquer um deles no lugar de `i` e de `l`, sem leituras e sem teto ("Hit1er", "H!tler", "Pedof11o"). O termo é
+uma palavra inteira do nome, exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra
+("AdolfHitler99"), e ali cada letra do termo só pode se repetir ("Hannigan" e "Nigeria" passam).
+
+O nome é varrido em até **seis textos**, cada um por um disfarce que passa sem ele: (1) como está; (2) com as letras
+soltas juntadas ("h i t l e r"), `1`, `!` e `|` valendo como letra; (3) com `!` e `|` como espaço e as soltas juntadas;
+(4) o mesmo sem o `1` como letra ("Time 1! s h i t!"); (5) sem as marcas que fecham a palavra ("j | g a b o o!"); (6)
+com as peças curtas coladas ("Hit ler", "Hit.ler", "Pe do fi lo"). As corridas de letras soltas também são lidas sem
+até 2 letras sobrando nas pontas ("A p u t a"). Caracteres invisíveis (categorias Cf, Mn e Cn, e os preenchimentos) são
+apagados antes de comparar; separadores de linha e de parágrafo (Zl, Zp), controles que não são espaço (Cc), os
+preenchimentos, o `Cn` e a ligadura que o NFKD expande para mais de 3 caracteres (a U+FDFA vira 18) são conferidos dos
+dois jeitos, apagados e como espaço ("Hi" + ligadura + "tler" e "Maria" + separador + "Puta" caem). Toda corrida de
+caracteres que nenhum padrão lê vira um espaço, então um nome de 255 caracteres é um texto de 255 no máximo.
+`1488` e "14 88" só valem como números inteiros do nome ("Torneio 88" passa). `ALLOWED_WORDS` (fodder, he11, he!!, he||,
+hei!, naz!, pak!) são palavras reais que o leet pegaria: passam sozinhas, e é uma decisão fácil de desfazer (apague a
+palavra). Todo nome precisa de ao menos uma letra ou um número (`EMOJI_ONLY_NAMES_ALLOWED = False` em
+`common_schemas.py`; ponha `True` para aceitar nome só de emoji). Nome que não deve ser recusado entra em `COMMON` de
 `tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
+
+**Textos longos** (descrição do torneio, descrição do prêmio, rua e cidade da loja, bio, nota de crédito) passam pelo
+mesmo filtro (`find_offense_in_text`), com o mesmo `offensive_name` e o `loc` do próprio campo. Tab e quebra de linha
+continuam permitidos neles; os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num
+preço são só números. Um texto maior que 255 caracteres é lido em janelas que começam numa palavra e se sobrepõem.
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
 (415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
 Nudez recusa com 422 `unsafe_image`; se o modelo falhar, 503 `moderation_unavailable` e nada é gravado. As classes e
-o limiar ficam em `image_moderation_service.py`.
+o limiar ficam em `image_moderation_service.py`; a parte comum dos três uploads, em `public_image_storage.py`.
 
 O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado ou de 25
-megapixels é 415 `invalid_format`. A imagem é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a
-imagem até um quadrado do maior lado, e uma faixa de 32000x2000 chegava a 3,4 GB), e no máximo 3 imagens são
-decodificadas e analisadas ao mesmo tempo no processo. O script de listagem herda os mesmos limites.
+megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). A imagem é reduzida a 1024 px no
+maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do maior lado, e uma faixa de 32000x2000
+chegava a 3,4 GB), e no máximo 3 imagens são decodificadas e analisadas ao mesmo tempo no processo: o teto é **por
+processo**, então com N workers do uvicorn ele sobe para 3N; dividir o limite entre processos pede memória
+compartilhada ou um serviço externo, que é infra. O arquivo gravado é a imagem codificada de novo a partir dos pixels
+(sem EXIF, sem comentário, sem nada depois do fim da imagem) e entra com um arquivo temporário e `os.replace`; as
+imagens de outros formatos do mesmo id saem depois. Um corpo maior que 3 MB é recusado (413 `too_large`) no
+middleware, antes do login e sem ser lido. O script de listagem herda os mesmos limites.
 
 ### Listar o que já está gravado (só leitura)
 

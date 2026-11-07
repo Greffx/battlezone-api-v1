@@ -7,10 +7,17 @@ from typing import Annotated, Optional
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, field_validator
 
-from api.schemas.common_schemas import ApiModel, refuse_offensive_name
+from api.schemas.common_schemas import (
+    ApiModel,
+    hidden_characters_error,
+    no_visible_letter_error,
+    refuse_name_without_letter,
+    refuse_offensive_name,
+    refuse_offensive_text,
+)
 from api.schemas.decklist_request_schemas import refuse_control
 from application.domain.enums.profile_motion import ProfileMotion
-from application.domain.moderation.invisible_characters import FILLER_CODE_POINTS
+from application.domain.moderation.invisible_characters import FILLERS, has_hidden_character
 from application.domain.models.player_customization import (
     MAX_ACCENT,
     MAX_BIO_LENGTH,
@@ -19,17 +26,11 @@ from application.domain.models.player_customization import (
     MIN_NAME_LENGTH,
 )
 
-# What prints as nothing or bends the text around it is found by the Unicode category, not by a
-# list of ranges: Cc (controls, the C1 ones too), Cf (zero width, soft hyphen, bidi, BOM, the
-# tags), Zl and Zp (line and paragraph separators). The zero width joiner is a Cf as well, but
-# the compound emojis are built with it, so it is the one exception.
-HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
-ZERO_WIDTH_JOINER = chr(0x200D)
-# A character counts as visible when it is a letter, a number, a punctuation or a symbol. These
-# are letters that print as blank (the Hangul and Khmer fillers) or a symbol that is all dots
-# off (the braille blank), so they do not count.
+# A character counts as visible when it is a letter, a number, a punctuation or a symbol. The
+# letters that print as blank (the Hangul and Khmer fillers) and the symbol that is all dots off
+# (the braille blank) are `FILLERS`: they do not count. What counts as hidden text, and so is
+# refused, is defined with them in `invisible_characters`.
 VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
-FILLERS = frozenset(chr(code) for code in FILLER_CODE_POINTS)
 MIN_BIO_VISIBLE = 1
 
 
@@ -48,16 +49,36 @@ def refuse_hidden(value: object) -> object:
     Returns:
         object: the same value
     Raises:
-        ValueError: the text has a character of the category Cc, Cf (but the joiner), Zl or Zp
+        PydanticCustomError: `hidden_characters`, the text has a character of the category Cc,
+            Cf (but the joiner), Zl or Zp
     """
     if not isinstance(value, str):
         return value
 
-    for char in value:
-        if char != ZERO_WIDTH_JOINER and unicodedata.category(char) in HIDDEN_CATEGORIES:
-            raise ValueError("The text has an invisible or text-direction character.")
+    if has_hidden_character(value):
+        raise hidden_characters_error()
 
     return value
+
+
+def refuse_swearing_then_hidden(value: object) -> object:
+    """Refuse a name that has a swear word, then one that has a hidden character.
+
+    In this order so that "Maria" + a line separator + "Puta" answers with the sentence of the
+    swear word, not with the one of the invisible character that hid it.
+
+    Args:
+        value (object): the value of the field; anything that is not text is left to the type
+    Returns:
+        object: the same value
+    Raises:
+        PydanticCustomError: `offensive_name`
+        PydanticCustomError: `hidden_characters`
+    """
+    if isinstance(value, str):
+        refuse_offensive_name(value)
+
+    return refuse_hidden(value)
 
 
 def count_visible(value: str) -> int:
@@ -86,24 +107,25 @@ def refuse_empty_name(value: str) -> str:
     Returns:
         str: the same name
     Raises:
-        ValueError: the name has fewer than MIN_NAME_LENGTH visible characters
+        PydanticCustomError: `no_visible_letter`, the name has fewer than MIN_NAME_LENGTH visible
+            characters
     """
     if count_visible(value) < MIN_NAME_LENGTH:
-        raise ValueError(f"The name must have at least {MIN_NAME_LENGTH} visible characters.")
+        raise no_visible_letter_error()
 
     return value
 
 
-# Trimmed first, then measured: "  " is not a name.
+# Trimmed first, then measured: "  " is not a name. The swear word and the hidden character are
+# looked for in the text as it came (see `refuse_hidden`).
 PlayerName = Annotated[
     str,
-    BeforeValidator(refuse_hidden),
+    BeforeValidator(refuse_swearing_then_hidden),
     StringConstraints(
         strip_whitespace=True, min_length=MIN_NAME_LENGTH, max_length=MAX_NAME_LENGTH
     ),
-    AfterValidator(refuse_control),
     AfterValidator(refuse_empty_name),
-    AfterValidator(refuse_offensive_name),
+    AfterValidator(refuse_name_without_letter),
 ]
 
 
@@ -154,6 +176,7 @@ class CustomizationUpdateRequest(ApiModel):
             return None
 
         refuse_hidden(value)
+        refuse_offensive_text(value)
         value = value.strip()
 
         if len(value) > MAX_BIO_LENGTH:

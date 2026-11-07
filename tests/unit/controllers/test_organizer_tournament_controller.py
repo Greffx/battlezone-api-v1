@@ -1043,7 +1043,7 @@ class TestTournamentImageController(ApiTestCase):
         service_mock(tournaments_class, get_my_tournament=_tournament(id=5))
         images = service_mock(images_class)
 
-        self._put(b"\x89PNG" + b"0" * (3 * 1024 * 1024))
+        self._put(b"\x89PNG" + b"0" * (2 * 1024 * 1024 + 1000))
 
         self.assertEqual(len(images.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)
 

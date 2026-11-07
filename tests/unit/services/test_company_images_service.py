@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from application.services.company_images_service import MAX_BYTES, CompanyImagesService
+from application.services.company_images_service import CompanyImagesService
+from application.services.public_image_storage import MAX_BYTES
 from application.services.tournament_images_service import TournamentImagesService
 from utils.exceptions.common_exceptions import (
     ExternalServiceException,
@@ -28,6 +29,7 @@ class TestCompanyImagesService(TestCase):
         self._folder = TemporaryDirectory()
         self.addCleanup(self._folder.cleanup)
         self.moderation = MagicMock()
+        self.moderation.clean.side_effect = lambda content, content_type: content
         self.sut = CompanyImagesService(media_dir=self._folder.name, moderation=self.moderation)
         self.companies = Path(self._folder.name) / "companies"
 
@@ -44,7 +46,7 @@ class TestCompanyImagesService(TestCase):
         other, and the wrong picture being served for the rest of time.
         """
         tournaments = TournamentImagesService(
-            media_dir=self._folder.name, moderation=MagicMock()
+            media_dir=self._folder.name, moderation=MagicMock(**{"clean.side_effect": lambda content, content_type: content})
         )
 
         self.sut.save(company_id=7, content=PNG, content_type="image/png")
@@ -83,7 +85,7 @@ class TestCompanyImagesService(TestCase):
             )
 
         self.assertEqual(caught.exception.reason, "invalid_format")
-        self.moderation.check.assert_not_called()
+        self.moderation.clean.assert_not_called()
 
         with self.assertRaises(NotFoundException):
             self.sut.find(company_id=7)
@@ -98,7 +100,7 @@ class TestCompanyImagesService(TestCase):
             )
 
         self.assertEqual(caught.exception.reason, "too_large")
-        self.moderation.check.assert_not_called()
+        self.moderation.clean.assert_not_called()
 
     def test_exactly_two_megabytes_are_accepted_and_one_more_byte_is_not(self):
         self.sut.save(company_id=7, content=PNG + b"0" * (MAX_BYTES - len(PNG)), content_type="image/png")
@@ -113,7 +115,7 @@ class TestCompanyImagesService(TestCase):
     def test_the_picture_goes_through_the_moderation_before_it_is_written(self):
         self.sut.save(company_id=7, content=PNG, content_type="image/png")
 
-        self.moderation.check.assert_called_once_with(PNG)
+        self.moderation.clean.assert_called_once_with(PNG, "image/png")
 
     def test_a_refused_picture_writes_nothing_and_keeps_the_previous_one(self):
         """Adult content (422) and a moderation that is down (503) both stop before the disk"""
@@ -124,7 +126,7 @@ class TestCompanyImagesService(TestCase):
             ExternalServiceException("x", reason="moderation_unavailable"),
         ):
             with self.subTest(refusal.reason):
-                self.moderation.check.side_effect = refusal
+                self.moderation.clean.side_effect = refusal
 
                 with self.assertRaises(type(refusal)):
                     self.sut.save(company_id=7, content=WEBP, content_type="image/webp")

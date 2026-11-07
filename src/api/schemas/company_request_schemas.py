@@ -7,7 +7,7 @@ from typing import Annotated, Optional
 
 from pydantic import EmailStr, Field, field_validator
 
-from api.schemas.common_schemas import ApiModel, NO_OFFENSIVE_TERMS
+from api.schemas.common_schemas import PUBLIC_NAME, PUBLIC_TEXT, ApiModel
 
 CNPJ_DIGITS = 14
 
@@ -20,8 +20,8 @@ def _only_digits(value: str) -> str:
 class AddressRequest(ApiModel):
     """Address of a company."""
 
-    street: str = Field(min_length=3, max_length=255)
-    city: str = Field(min_length=2, max_length=120)
+    street: Annotated[str, PUBLIC_TEXT] = Field(min_length=3, max_length=255)
+    city: Annotated[str, PUBLIC_TEXT] = Field(min_length=2, max_length=120)
     state: str = Field(min_length=2, max_length=2)
     zip_code: str = Field(min_length=8, max_length=9)
 
@@ -46,7 +46,7 @@ class AddressRequest(ApiModel):
 class CompanyRequest(ApiModel):
     """Body used to create a company for the logged in organizer. The address is mandatory."""
 
-    name: Annotated[str, NO_OFFENSIVE_TERMS] = Field(min_length=2, max_length=255)
+    name: Annotated[str, PUBLIC_NAME] = Field(min_length=2, max_length=255)
     cnpj: str = Field(min_length=14, max_length=18)
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
@@ -68,7 +68,7 @@ class CompanyRequest(ApiModel):
 class CompanyUpdateRequest(ApiModel):
     """Body used to update a company. The cnpj identifies it, so it is not editable."""
 
-    name: Optional[Annotated[str, Field(min_length=2, max_length=255), NO_OFFENSIVE_TERMS]] = None
+    name: Optional[Annotated[str, Field(min_length=2, max_length=255), PUBLIC_NAME]] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
     is_headquarters: Optional[bool] = None

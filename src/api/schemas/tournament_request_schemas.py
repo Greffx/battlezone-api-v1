@@ -7,7 +7,7 @@ from typing import Annotated, Optional
 
 from pydantic import Field, field_validator, model_validator
 
-from api.schemas.common_schemas import ApiModel, NO_OFFENSIVE_TERMS
+from api.schemas.common_schemas import PUBLIC_NAME, PUBLIC_TEXT, ApiModel
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
@@ -106,7 +106,7 @@ class TournamentPrizeRequest(ApiModel):
     kind: PrizeKind
     # Money in cents, the same unit as the entry fee.
     amount_cents: Optional[int] = None
-    description: Optional[str] = Field(default=None, max_length=255)
+    description: Optional[Annotated[str, Field(max_length=255), PUBLIC_TEXT]] = None
 
 
 class RegistrationPlacementRequest(ApiModel):
@@ -141,8 +141,8 @@ class TournamentRequest(ApiModel):
     """Body used to create a tournament. It starts as a draft."""
 
     company_id: int = Field(gt=0)
-    name: Annotated[str, NO_OFFENSIVE_TERMS] = Field(min_length=3, max_length=255)
-    description: Optional[str] = Field(default=None, max_length=2000)
+    name: Annotated[str, PUBLIC_NAME] = Field(min_length=3, max_length=255)
+    description: Optional[Annotated[str, Field(max_length=2000), PUBLIC_TEXT]] = None
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
@@ -178,8 +178,8 @@ class TournamentUpdateRequest(ApiModel):
     TournamentsService.update_tournament.
     """
 
-    name: Optional[Annotated[str, Field(min_length=3, max_length=255), NO_OFFENSIVE_TERMS]] = None
-    description: Optional[str] = Field(default=None, max_length=2000)
+    name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
+    description: Optional[Annotated[str, Field(max_length=2000), PUBLIC_TEXT]] = None
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None

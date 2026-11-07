@@ -41,6 +41,7 @@ LOGIN_CODE_TTL_SECONDS = 120
 SESSION_MINUTES = 60
 MIN_USERNAME_LENGTH = 5
 MAX_USERNAME_LENGTH = 100
+MAX_PROVIDER_NAME_LENGTH = 255
 
 EXCHANGE_EXPIRED_MESSAGE = "Este acesso venceu. Entre de novo."
 SIGNUP_EXPIRED_MESSAGE = "Este cadastro venceu. Entre de novo com o Google ou o Discord."
@@ -262,10 +263,13 @@ class SocialLoginService:
         Returns:
             str: suggested username
         """
-        ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+        # The column of a name is 255 wide, and the filter and the NFKD cost grows with the text: a
+        # name of thousands of characters from the provider is cut before anything reads it.
+        name = (name or "")[:MAX_PROVIDER_NAME_LENGTH]
+        ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
         base = re.sub(r"[^A-Za-z0-9._]", "", ascii_name)[:MAX_USERNAME_LENGTH] or "jogador"
 
-        if find_offense(name or "") or find_offense(base):
+        if find_offense(name) or find_offense(base):
             base = "jogador"
 
         if len(base) < MIN_USERNAME_LENGTH:

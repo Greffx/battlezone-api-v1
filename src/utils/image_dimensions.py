@@ -33,7 +33,10 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
 
         if content[:3] == b"\xff\xd8\xff":
             return _jpeg(content)
-    except (struct.error, IndexError):
+    except struct.error:
+        # A header cut short: the slices are shorter than the format and `unpack` says so. There
+        # is no `IndexError` to catch, a slice never raises one and the walk of the jpeg only
+        # indexes inside the length it has checked.
         return None
 
     return None

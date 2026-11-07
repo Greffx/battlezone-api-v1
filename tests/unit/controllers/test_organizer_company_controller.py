@@ -274,7 +274,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
 
         self.client.put(
             "/organizers/me/companies/10/image",
-            files={"file": ("loja.png", b"\x89PNG" + b"0" * (3 * 1024 * 1024), "image/png")},
+            files={"file": ("loja.png", b"\x89PNG" + b"0" * (2 * 1024 * 1024 + 1000), "image/png")},
         )
 
         self.assertEqual(len(images.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)

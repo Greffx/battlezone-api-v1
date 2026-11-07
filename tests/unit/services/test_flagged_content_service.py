@@ -90,6 +90,21 @@ class TestFlaggedContentService(TestCase):
         self.assertEqual(list(self.sut.list_flagged_images()), [])
         self.moderation.find_unsafe.assert_not_called()
 
+    def test_a_file_that_cannot_be_read_is_listed_and_the_rest_goes_on(self):
+        self._store("players", "1.png")
+        self._store("players", "2.png")
+        self.moderation.find_unsafe.side_effect = [
+            OSError("permission denied"),
+            {"class": "ANUS_EXPOSED", "score": 0.9},
+        ]
+
+        found = list(self.sut.list_flagged_images())
+
+        self.assertEqual(
+            [(item.ref, item.reason) for item in found],
+            [(1, "unreadable"), (2, "ANUS_EXPOSED 0.90")],
+        )
+
     def test_a_missing_folder_is_not_an_error(self):
         self.assertEqual(list(self.sut.list_flagged_images()), [])
 

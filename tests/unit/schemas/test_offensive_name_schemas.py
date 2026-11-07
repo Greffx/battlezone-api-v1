@@ -7,9 +7,11 @@ Every schema that writes a public name refuses an offensive one with the error t
 
 from datetime import datetime
 from unittest import TestCase
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from api.schemas import common_schemas
 from api.schemas.company_request_schemas import CompanyRequest, CompanyUpdateRequest
 from api.schemas.customization_request_schemas import CustomizationUpdateRequest
 from api.schemas.organizer_request_schemas import OrganizerRequest, OrganizerUpdateRequest
@@ -99,7 +101,7 @@ class TestOffensiveNameSchemas(TestCase):
                 (error,) = caught.exception.errors()
                 self.assertEqual(error["type"], "offensive_name")
                 self.assertEqual(error["loc"], (field,))
-                self.assertEqual(error["msg"], "The name has an offensive word.")
+                self.assertEqual(error["msg"], "O nome tem uma palavra ofensiva.")
 
     def test_a_disguised_name_is_refused_too(self):
         for label, (_, build) in CASES.items():
@@ -129,24 +131,6 @@ class TestOffensiveNameSchemas(TestCase):
             "unassigned character": "Hi\u2065tler",
             "dotless i": "H\u0131tler",
         }
-        # What a form refuses first on its own account: it is a 422 all the same, but not the
-        # type of this filter. Every other pair must end in `offensive_name`.
-        own_refusal = {
-            "player name": {
-                "zero width space",
-                "soft hyphen",
-                "right to left override",
-                "word joiner",
-                "byte order mark",
-                "backspace",
-                "delete",
-                "line separator",
-                "paragraph separator",
-            },
-            "saved decklist name": {"backspace"},
-            "saved decklist update name": {"backspace"},
-        }
-
         for label, (field, build) in CASES.items():
             for variation, name in hidden.items():
                 with self.subTest(label, variation=variation):
@@ -155,9 +139,9 @@ class TestOffensiveNameSchemas(TestCase):
 
                     error = caught.exception.errors()[0]
                     self.assertEqual(error["loc"], (field,))
-
-                    if variation not in own_refusal.get(label, set()):
-                        self.assertEqual(error["type"], "offensive_name")
+                    # The swear word is looked for before the hidden character, in every form
+                    # (the profile and the decklist used to answer with their own refusal first)
+                    self.assertEqual(error["type"], "offensive_name")
 
     def test_a_name_with_the_joiner_of_an_emoji_is_taken(self):
         family = "\U0001F469\u200d\U0001F469\u200d\U0001F467 Cards \U0001F525\u2764\ufe0f"
@@ -165,6 +149,65 @@ class TestOffensiveNameSchemas(TestCase):
         for label in ("company name", "saved decklist name", "tournament name"):
             with self.subTest(label):
                 CASES[label][1](family)
+
+    def test_a_tab_a_line_break_or_a_control_is_refused_in_every_form_with_the_same_sentence(self):
+        for label, (field, build) in CASES.items():
+            for name in ("Maria\tSilva", "Maria\nSilva", "Maria\x08Silva", "Maria\u2028Silva"):
+                with self.subTest(label, name=ascii(name)):
+                    with self.assertRaises(ValidationError) as caught:
+                        build(name)
+
+                    (error,) = caught.exception.errors()
+                    self.assertEqual(error["type"], "hidden_characters")
+                    self.assertEqual(error["loc"], (field,))
+                    self.assertEqual(
+                        error["msg"],
+                        "O texto tem tab, quebra de linha, caractere de controle ou invisível.",
+                    )
+
+    def test_a_swear_word_hidden_by_a_separator_answers_with_the_swear_word(self):
+        for label, (field, build) in CASES.items():
+            for name in ("Maria\u2028Puta", "Maria\u2029Puta", "Maria\x08Puta"):
+                with self.subTest(label, name=ascii(name)):
+                    with self.assertRaises(ValidationError) as caught:
+                        build(name)
+
+                    error = caught.exception.errors()[0]
+                    self.assertEqual((error["type"], error["loc"]), ("offensive_name", (field,)))
+
+    def test_a_name_with_no_letter_and_no_number_is_refused_in_every_form(self):
+        for label, (field, build) in CASES.items():
+            for name in ("\ufdfa" * 20, "!!!!!", ".....", "\U0001f525" * 5):
+                with self.subTest(label, name=ascii(name)):
+                    with self.assertRaises(ValidationError) as caught:
+                        build(name)
+
+                    error = caught.exception.errors()[0]
+                    self.assertEqual(error["loc"], (field,))
+                    self.assertEqual(error["type"], "no_visible_letter")
+                    self.assertEqual(error["ctx"], {"min_visible": 2})
+                    self.assertIn("2 caracteres visíveis", error["msg"])
+
+    def test_a_name_made_only_of_emoji_is_taken_when_the_owner_allows_it(self):
+        with patch.object(common_schemas, "EMOJI_ONLY_NAMES_ALLOWED", True):
+            for label, (_, build) in CASES.items():
+                with self.subTest(label):
+                    build("\U0001f525" * 5)
+
+                    with self.assertRaises(ValidationError):
+                        build("!!!!!")
+
+    def test_names_with_a_letter_or_a_number_are_taken_whatever_their_alphabet(self):
+        for name in (
+            "\u0645\u062d\u0645\u062f \ufdfa",
+            "\uae40\ubbfc\uc900 5",
+            "\u2167 Team",
+            "Time 88",
+            "Maria Silva",
+        ):
+            for label, (_, build) in CASES.items():
+                with self.subTest(label, name=ascii(name)):
+                    build(name)
 
     def test_an_ordinary_name_is_taken(self):
         for label, (_, build) in CASES.items():

@@ -337,7 +337,7 @@ class TestCustomizationRoutes(ApiTestCase):
         service_mock(mock_service_cls, update_my_customization=self._view())
         family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
 
-        for name in ("João", "Ana Lú", family):
+        for name in ("João", "Ana Lú", "Ana " + family):
             with self.subTest(name=name):
                 self.assertEqual(self.client.patch(self.URL, json={"name": name}).status_code, 200)
 
@@ -423,7 +423,7 @@ class TestAvatarRoutes(ApiTestCase):
 
         self.client.put(
             "/players/me/avatar",
-            files={"file": ("me.png", PNG + b"0" * (3 * 1024 * 1024), "image/png")},
+            files={"file": ("me.png", PNG + b"0" * (2 * 1024 * 1024 + 1000), "image/png")},
         )
 
         self.assertEqual(len(service.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)

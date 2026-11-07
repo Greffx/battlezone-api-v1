@@ -11,11 +11,8 @@ from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.user import User
-from application.services.player_avatar_service import (
-    MAX_BYTES,
-    PlayerAvatarService,
-    matches_signature,
-)
+from application.services.player_avatar_service import PlayerAvatarService
+from application.services.public_image_storage import MAX_BYTES
 from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
@@ -32,37 +29,6 @@ JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"0" * 64
 
 
-class TestSignatures(TestCase):
-    """The first bytes must be the ones of the declared type"""
-
-    def test_each_type_accepts_its_own_bytes_only(self):
-        self.assertTrue(matches_signature("image/png", PNG))
-        self.assertTrue(matches_signature("image/jpeg", JPEG))
-        self.assertTrue(matches_signature("image/webp", WEBP))
-        self.assertFalse(matches_signature("image/png", JPEG))
-        self.assertFalse(matches_signature("image/jpeg", WEBP))
-        self.assertFalse(matches_signature("image/webp", b"RIFF\x00\x00\x00\x00WAVEfmt "))
-        self.assertFalse(matches_signature("image/gif", b"GIF89a"))
-
-    def test_the_whole_signature_counts_not_its_first_bytes(self):
-        """FF D8 without the third byte is not a JPEG, 89 50 4E without the G is not a PNG"""
-        self.assertTrue(matches_signature("image/jpeg", b"\xff\xd8\xff"))
-        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8\x00"))
-        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8"))
-        self.assertTrue(matches_signature("image/png", b"\x89PNG"))
-        self.assertFalse(matches_signature("image/png", b"\x89PN\x00"))
-        self.assertFalse(matches_signature("image/png", b"\x89PN"))
-
-    def test_text_is_not_an_image(self):
-        for content_type in ("image/png", "image/jpeg", "image/webp"):
-            with self.subTest(content_type):
-                self.assertFalse(matches_signature(content_type, b"just some text"))
-
-    def test_a_file_shorter_than_its_signature_is_not_an_image(self):
-        self.assertFalse(matches_signature("image/webp", b"RIFF"))
-        self.assertFalse(matches_signature("image/png", b""))
-
-
 class TestPlayerAvatarService(TestCase):
     """Photo on disk, extension in the row"""
 
@@ -77,6 +43,7 @@ class TestPlayerAvatarService(TestCase):
         self.organizers_service = MagicMock()
         self.organizers_service.get_profile.return_value = None
         self.moderation = MagicMock()
+        self.moderation.clean.side_effect = lambda content, content_type: content
         self.sut = PlayerAvatarService(
             repo=self.repo,
             players_repo=self.players_repo,
@@ -122,7 +89,7 @@ class TestPlayerAvatarService(TestCase):
     def test_the_photo_goes_through_the_moderation_before_the_player_or_the_disk(self):
         self.sut.save(USER, PNG, "image/png")
 
-        self.moderation.check.assert_called_once_with(PNG)
+        self.moderation.clean.assert_called_once_with(PNG, "image/png")
 
     def test_a_refused_photo_creates_no_player_writes_no_file_and_keeps_the_previous_one(self):
         """Adult content (422) and a moderation that is down (503) both stop at the door"""
@@ -135,7 +102,7 @@ class TestPlayerAvatarService(TestCase):
             ExternalServiceException("x", reason="moderation_unavailable"),
         ):
             with self.subTest(refusal.reason):
-                self.moderation.check.side_effect = refusal
+                self.moderation.clean.side_effect = refusal
 
                 with self.assertRaises(type(refusal)):
                     self.sut.save(USER, WEBP, "image/webp")

@@ -13,7 +13,8 @@ from api.schemas.customization_response_schemas import MyCustomizationResponse
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.customization_service import CustomizationService
-from application.services.player_avatar_service import MAX_BYTES, PlayerAvatarService
+from application.services.player_avatar_service import PlayerAvatarService
+from application.services.public_image_storage import MAX_BYTES
 
 # Included before player_controller, whose `/{player_id}` would otherwise be tried first.
 player_customization_controller = APIRouter(prefix="/players", tags=["customization"])

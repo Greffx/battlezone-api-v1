@@ -5,6 +5,7 @@
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
@@ -30,10 +31,12 @@ def refuse_control(value: str) -> str:
     Returns:
         str: the same text
     Raises:
-        ValueError: it holds a control character
+        PydanticCustomError: `control_character`, it holds a control character
     """
     if FORBIDDEN_CHARACTERS.search(value):
-        raise ValueError("The text has a control character or a lone surrogate.")
+        raise PydanticCustomError(
+            "control_character", "O texto tem caractere de controle ou surrogate solto."
+        )
 
     return value
 

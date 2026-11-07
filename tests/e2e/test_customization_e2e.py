@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import cv2
+import numpy
 from fastapi.testclient import TestClient
 
 from application.domain.models.player_customization import PlayerCustomization
@@ -869,7 +871,7 @@ class TestUpdateE2E(CustomizationE2ETestCase):
         account = self._user(coins=0)
         family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
 
-        for name in ("João", "Ana Lú", family):
+        for name in ("João", "Ana Lú", "Ana " + family):
             with self.subTest(name=name):
                 response = self._patch(account, {"name": name})
 
@@ -1113,6 +1115,48 @@ class TestUpdateE2E(CustomizationE2ETestCase):
         self.assertEqual(self.client.patch(self.URL, json={}).status_code, 401)
 
 
+class TestPublicTextE2E(CustomizationE2ETestCase):
+    """The name and the bio of the profile: the swear word first, and nothing saved when refused"""
+
+    URL = "/players/me/customization"
+
+    def _refused(self, body: dict):
+        account = self._user(coins=0)
+        before = self.client.get(self.URL, headers=account["headers"]).json()
+        response = self.client.patch(self.URL, headers=account["headers"], json=body)
+        after = self.client.get(self.URL, headers=account["headers"]).json()
+
+        self.assertEqual(before, after)
+
+        return response
+
+    def test_an_offensive_bio_is_422_with_the_type_and_the_loc_of_the_bio(self):
+        response = self._refused({"bio": "Heil Hitler white power 1488"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        (detail,) = response.json()["detail"]
+        self.assertEqual((detail["type"], detail["loc"]), ("offensive_name", ["body", "bio"]))
+
+    def test_a_swear_word_hidden_by_a_line_separator_answers_with_the_swear_word(self):
+        response = self._refused({"name": "Maria\u2028Puta"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["type"], "offensive_name")
+
+    def test_a_tab_in_the_name_is_the_sentence_of_the_invisible_character(self):
+        response = self._refused({"name": "Maria\tSilva"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
+
+    def test_a_name_with_no_letter_or_number_is_422(self):
+        for name in ("\ufdfa" * 20, "!!!!!", "\U0001f525" * 5):
+            with self.subTest(name=ascii(name)):
+                response = self._refused({"name": name})
+
+                self.assertEqual(response.status_code, 422, response.text)
+
+
 class TestAvatarE2E(CustomizationE2ETestCase):
     """The photo"""
 
@@ -1171,7 +1215,13 @@ class TestAvatarE2E(CustomizationE2ETestCase):
         after = self.client.get("/players/me/customization", headers=account["headers"]).json()
         read = self.client.get(self._avatar_url(account))
         self.assertFalse(self._photo(account, "png").exists())
-        self.assertEqual((read.headers["content-type"], read.content), ("image/webp", WEBP))
+        # The file is written again from its pixels, in the format it came in
+        self.assertEqual(read.headers["content-type"], "image/webp")
+        self.assertEqual(read.content[:4], b"RIFF")
+        self.assertEqual(
+            cv2.imdecode(numpy.frombuffer(read.content, numpy.uint8), 1).shape,
+            cv2.imdecode(numpy.frombuffer(WEBP, numpy.uint8), 1).shape,
+        )
         self.assertGreater(after["avatarVersion"], before["avatarVersion"])
 
     def test_a_png_with_the_bytes_of_a_text_is_415_and_changes_nothing(self):

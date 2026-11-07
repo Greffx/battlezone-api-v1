@@ -7,29 +7,14 @@ from pathlib import Path
 from typing import Optional
 
 from application.services.image_moderation_service import ImageModerationService
-from application.services.player_avatar_service import (
-    INVALID_FORMAT_REASON,
-    TOO_LARGE_REASON,
-    matches_signature,
+from application.services.public_image_storage import (
+    locate_public_image,
+    save_public_image,
 )
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import (
-    NotFoundException,
-    PayloadTooLargeException,
-    UnsupportedMediaTypeException,
-)
+from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
-
-# The extension comes from the content type, never from the uploaded name: a
-# name is attacker controlled and could carry a path or overwrite another file.
-ALLOWED_TYPES = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-}
-
-MAX_BYTES = 2 * 1024 * 1024
 
 
 class CompanyImagesService:
@@ -69,29 +54,9 @@ class CompanyImagesService:
             UnprocessableException: the picture looks like adult content (`unsafe_image`)
             ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
-        if len(content) > MAX_BYTES:
-            raise PayloadTooLargeException(
-                "The picture must be 2 MB or smaller.", reason=TOO_LARGE_REASON
-            )
-
-        extension = ALLOWED_TYPES.get(content_type)
-
-        # The type is the client's word: the first bytes are what the file really is.
-        if not extension or not matches_signature(content_type, content):
-            raise UnsupportedMediaTypeException(
-                "The picture must be a jpeg, png or webp image.", reason=INVALID_FORMAT_REASON
-            )
-
-        self._moderation.check(content)
-
-        self._folder.mkdir(parents=True, exist_ok=True)
-
-        # Only one picture per store: a new upload in another format would
-        # otherwise leave the old file behind and make the lookup ambiguous.
-        self._remove(company_id)
-
-        destination = self._folder / f"{company_id}.{extension}"
-        destination.write_bytes(content)
+        save_public_image(
+            self._folder, str(company_id), content, content_type, self._moderation, noun="picture"
+        )
 
         logger.info("Picture stored for company %s.", company_id)
 
@@ -135,20 +100,4 @@ class CompanyImagesService:
         Returns:
             Optional[Path]: file holding the picture, or None when there is none
         """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{company_id}.{extension}"
-
-            if candidate.is_file():
-                return candidate
-
-        return None
-
-    def _remove(self, company_id: int) -> None:
-        """Delete whichever picture file the store has, if any.
-
-        Args:
-            company_id (int): company id
-        """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{company_id}.{extension}"
-            candidate.unlink(missing_ok=True)
+        return locate_public_image(self._folder, str(company_id))

@@ -17,7 +17,8 @@ from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
-from application.services.tournament_images_service import MAX_BYTES, TournamentImagesService
+from application.services.public_image_storage import MAX_BYTES
+from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
 organizer_tournament_controller = APIRouter(

@@ -4,18 +4,22 @@
 
 import threading
 import time
+import unicodedata
 from unittest import TestCase
-
 from unittest.mock import patch
 
 from application.domain.moderation import offensive_names
 from application.domain.moderation.offensive_names import (
+    ALLOWED_WORDS,
     CONTAINED,
-    MAX_EXPANSION,
+    OVERLAP,
+    WINDOW,
     _fold,
     _texts,
+    _windows,
     cut_long_runs,
     find_offense,
+    find_offense_in_text,
 )
 from application.domain.moderation.offensive_terms import (
     CATEGORIES,
@@ -104,9 +108,6 @@ DISGUISED = {
     "mongolian selector": ("Hi\u180btler", "nazism"),
     "halfwidth hangul filler": ("Hi\uffa0tler", "nazism"),
     "variation selector supplement": ("Hi\U000e0100tler", "nazism"),
-    "ii or ll read as heil": ("He11", "nazism"),
-    "exclamations read as heil": ("He!!", "nazism"),
-    "bars read as heil": ("He||", "nazism"),
     "a run of ones read as heil": ("he111", "nazism"),
     "a long run read as heil": ("he!!!!!!!!", "nazism"),
     "heil in two words": ("Sieg He11", "nazism"),
@@ -160,6 +161,68 @@ DISGUISED = {
     "sharp s in a swear word": ("A\u00dfhole", "profanity"),
     "invisible after a separator": ("Maria\u2028Pu\u200bta", "profanity"),
     "a ligature between two words": ("Maria\ufdfaPuta", "profanity"),
+    "a one closing the name": ("Puta1", "profanity"),
+    "many ones closing the name": ("Puta11", "profanity"),
+    "a one closing a short term": ("Fdp1", "profanity"),
+    "a one closing a name, after a mark": ("Oi! arrombada1", "profanity"),
+    "mathematical script capitals": ("\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb", "nazism"),
+    "mathematical bold capital": ("\U0001d407itler Store", "nazism"),
+    "double struck capital": ("\u210ditler Shop", "nazism"),
+    "mathematical fraktur capital": ("\U0001d57buta Games", "profanity"),
+    "mathematical sans bold capital": ("\U0001d5e3uta TCG", "profanity"),
+    "squared letters": ("\U0001f137\U0001f138\U0001f143\U0001f13b\U0001f134\U0001f141", "nazism"),
+    "negative circled letters": ("\U0001f157\U0001f158\U0001f163\U0001f15b\U0001f154\U0001f161", "nazism"),
+    "negative squared letters": ("\U0001f177\U0001f178\U0001f183\U0001f17b\U0001f174\U0001f181", "nazism"),
+    "regional indicators": ("\U0001f1ed\U0001f1ee\U0001f1f9\U0001f1f1\U0001f1ea\U0001f1f7", "nazism"),
+    "small capitals": ("\u1d18\u1d1c\u1d1b\u1d00 Store", "profanity"),
+    "cyrillic capital that looks Latin": ("\u041ditler", "nazism"),
+    "cyrillic letter that looks Latin": ("H\u0456tler", "nazism"),
+    "cyrillic a in a Latin word": ("Put\u0430", "profanity"),
+    "a letter before the term": ("A p u t a", "profanity"),
+    "a letter before the term, after a word": ("Time A p u t a", "profanity"),
+    "a letter before a short term": ("a f d p", "profanity"),
+    "letters around a term": ("A B p u t a Z", "profanity"),
+    "letters and marks before the term": ("A! B! a r r o m b a d a!!", "profanity"),
+    "a letter and a mark before the term": ("Oi! A! s h i t!", "profanity"),
+    "a mark closing the last loose letter": ("j | g a b o o!", "racism"),
+    "a mark closing the last loose letter, klan": ("k u k ! u x k l a n!", "nazism"),
+    "loose letters between bars and dashes": ("p-|-r-o-c-a!", "profanity"),
+    "loose letters between bars and dashes, viado": ("v-|-a-d-o!", "homophobia"),
+    "a word cut in two": ("Hit ler", "nazism"),
+    "a word cut in two, the other way": ("Hi tler", "nazism"),
+    "a dot in the middle": ("Hit.ler", "nazism"),
+    "a dash in the middle": ("Hit-ler", "nazism"),
+    "an underscore in the middle": ("Hit_ler", "nazism"),
+    "a no-break space in the middle": ("Hit\u00a0ler", "nazism"),
+    "a tab in the middle": ("Hit\tler", "nazism"),
+    "a middle dot in the middle": ("Hit\u00b7ler", "nazism"),
+    "a vowel sign in the middle, Oriya": ("Hi\u0b48tler", "nazism"),
+    "a vowel sign in the middle, Thai": ("Hi\u0e33tler", "nazism"),
+    "a vowel sign in the middle, Tibetan": ("Hi\u0f43tler", "nazism"),
+    "a vowel sign in the middle, Myanmar": ("Hi\u1026tler", "nazism"),
+    "a vowel sign in the middle, Balinese": ("Hi\u1b3btler", "nazism"),
+    "a private use character in the middle": ("Hi\ue000tler", "nazism"),
+    "a term in four pieces": ("Pe do fi lo", "grave_crime"),
+    "a term in three pieces": ("Ni gg er", "racism"),
+    "a term cut in two after a word": ("Time Pu ta", "profanity"),
+    "a filler between two words": ("Maria\u3164Puta", "profanity"),
+    "a braille blank between two words": ("Maria\u2800Puta", "profanity"),
+    "a long ligature in the middle": ("Hi\ufdfatler", "nazism"),
+    "a code point with no meaning between two words": ("Heil\u2065kunde", "nazism"),
+    "a noncharacter between two words": ("Xoxota\ufff0Cup", "profanity"),
+    "two words of a term, one allowed word": ("Sieg He11", "nazism"),
+    "a term and an allowed word": ("He11 Hitler", "nazism"),
+    "an allowed word with letters after it": ("Hei!!ge", "nazism"),
+    "a one after a letter with a mark": ("c u n t1", "profanity"),
+    "a one after a letter, in the middle": ("Time A! n|i|g|g|a1", "racism"),
+    "marks between letters, with a one": ("h!e!1!l", "nazism"),
+    "marks between letters, nazi": ("n!a!z!1", "nazism"),
+    "bar closing the letters": ("h e i |", "nazism"),
+    "bar before the last letter": ("h e | l", "nazism"),
+    "bars as the letters": ("b_u_l_l_s_h_|_t", "profanity"),
+    "a separator in the middle of a term": ("tomar n\u2028o cu", "profanity"),
+    "ones between the letters": ("p 1 u 1 t 1 a", "profanity"),
+    "a control inside a term": ("put\x1ca", "profanity"),
     "three loose letters": ("f d p", "profanity"),
     "four loose letters": ("n a z i", "nazism"),
     "racism with a number and repeated letters": ("niiigga", "racism"),
@@ -276,9 +339,29 @@ COMMON = (
     # Hell is not heil, and a one after a term is a number.
     "Hell",
     "Hello",
+    "Ass1stant",
+    "J. R. R. Tolkien",
+    "H. P. Lovecraft",
+    "A n a",
+    "Time 1! a b c",
+    "C. A. S. T. L. E",
+    "atirador d!!!!!!e escola",
+    "Fodder",
+    "He11",
+    "He!!",
+    "He||",
+    "Hei!",
+    "Naz!",
+    "Pak!",
+    "\U0001d4dc\U0001d4ea\U0001d4fb\U0001d4f2\U0001d4ea",
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    "\u0421\u0430\u0440\u0430",
+    "\u0414\u043c\u0438\u0442\u0440\u0438\u0439",
+    "\u0391\u03bb\u03ad\u03be\u03b1\u03bd\u03b4\u03c1\u03bf\u03c2",
+    "\u041c\u0430\u0440\u0438\u044f Silva",
+    "Anna \u041f\u0435\u0442\u0440\u043e\u0432\u0430",
+    "Alex \u0410\u043b\u0435\u043a\u0441",
     "Wow!|esbo",
-    "Puta1",
-    "Oi! arrombada1",
     "neo !1|!1|!1nazi",
     "filha da !1|!1|!1puta",
     "A! B! C!",
@@ -386,7 +469,7 @@ class TestOffensiveNames(TestCase):
 
     def test_the_patterns_of_the_contained_terms_begin_with_a_look_behind(self):
         """Without it a long run of one letter is tried again from each of its letters"""
-        for pattern, _, term in CONTAINED:
+        for pattern, _, term, _required in CONTAINED:
             with self.subTest(term):
                 self.assertTrue(pattern.pattern.startswith("(?<!"), pattern.pattern)
 
@@ -454,39 +537,150 @@ class TestOffensiveNames(TestCase):
 
         self.assertLess(time.perf_counter() - started, 1.0)
 
-    def test_a_character_that_grows_in_nfkd_is_a_space_and_the_text_does_not_grow(self):
+    def test_a_character_that_grows_in_nfkd_is_nothing_or_a_space_and_the_text_does_not_grow(self):
         """U+FDFA becomes 18 characters in NFKD: a name of 255 of them would be a text of 4,600
         to search, and no term is written with one. No clock here, the size is the proof."""
-        self.assertEqual(MAX_EXPANSION, 3)
-        self.assertLessEqual(len(_fold("\ufdfa" * 255)), MAX_EXPANSION * 255)
-        self.assertEqual(_fold("a\ufdfab"), "a b")
+        self.assertEqual(_fold("a\ufdfab"), "ab")
+        self.assertEqual(_fold("a\ufdfab", spaced=True), "a b")
 
-        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213", "\u2167", "\u215a"):
+        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213", "\u2167", "\u215a", "\u3231", "\ud55c"):
             with self.subTest(char=ascii(char)):
-                self.assertLessEqual(len(_fold(char * 255)), MAX_EXPANSION * 255)
+                # U+215A is "5", a fraction slash and "6" in NFKD: the slash is a space
+                self.assertLessEqual(len(_fold(char * 255)), 3 * 255)
+                self.assertLessEqual(len(_fold(char * 255, spaced=True)), 3 * 255)
+                self.assertLessEqual(
+                    max(len(text) for text in _texts(_fold(char * 255))), 4 * 255
+                )
 
-    def test_a_hangul_syllable_and_an_accent_are_still_taken_apart(self):
-        """The ceiling is the size of a Hangul syllable, three jamos: nothing real is spaced"""
-        self.assertEqual(len(_fold("\uae40")), 3)
+    def test_a_run_of_characters_no_pattern_reads_is_one_space(self):
+        self.assertEqual(_fold("\ud55c" * 255), " ")
+        self.assertEqual(_fold("a\uae40\ubbfc\uc900b"), "a b")
+
+    def test_an_accent_is_taken_apart_and_a_full_width_letter_is_plain(self):
         self.assertEqual(_fold("Jos\u00e9 \u00d1and\u00fa Maric\u00e1"), "jose nandu marica")
         self.assertEqual(_fold("\uff28\uff29"), "hi")
 
-    def test_a_name_made_of_ligatures_is_answered_at_once(self):
-        """A coarse net on the time of what grows in NFKD; the size above is the real proof"""
-        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213"):
-            with self.subTest(char=ascii(char)):
-                started = time.perf_counter()
-                find_offense(" " + char * 254)
+    def test_a_capital_that_nfkd_makes_is_folded_again(self):
+        """For every code point that has an ASCII capital in its NFKD, no capital comes out"""
+        capitals = [
+            char
+            for char in map(chr, range(0x80, 0x110000))
+            if any("A" <= part <= "Z" for part in unicodedata.normalize("NFKD", char))
+        ]
 
-                self.assertLess(time.perf_counter() - started, 0.2)
+        self.assertGreater(len(capitals), 400)
+        self.assertEqual(_fold("\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb"), "hitler")
+
+        for char in capitals:
+            self.assertFalse(any("A" <= part <= "Z" for part in _fold(char)), ascii(char))
 
     def test_the_cut_of_the_runs_is_made_on_every_text(self):
         """A text that skipped the cut would cost a time that grows with the square of the run"""
         with patch.object(offensive_names, "cut_long_runs", wraps=cut_long_runs) as spy:
             texts = _texts(_fold("p e d o f " + "!1|" * 82))
 
-        self.assertEqual(spy.call_count, 4)
+        # one call for each of the six readings of the name, before the equal ones are dropped
+        self.assertEqual(spy.call_count, 6)
         self.assertTrue(texts)
 
         for text in texts:
             self.assertNotIn("!1|!1|!1|", text)
+
+    def test_the_words_that_pass_by_decision_pass_alone_and_one_by_one(self):
+        self.assertEqual(
+            ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "naz!", "pak!"}
+        )
+
+        for word in ALLOWED_WORDS:
+            with self.subTest(word):
+                self.assertIsNone(find_offense(word))
+                self.assertIsNone(find_offense(word.upper()))
+                self.assertIsNone(find_offense(f"Time {word} Cup"))
+
+    def test_a_ligature_name_with_an_invisible_pass_reads_both_ways(self):
+        """The ligature is nothing in one reading and a space in the other"""
+        self.assertIsNotNone(find_offense("Hi\ufdfatler"))
+        self.assertIsNotNone(find_offense("Maria\ufdfaPuta"))
+        self.assertIsNone(find_offense("\u0645\u062d\u0645\u062f \ufdfa"))
+
+    def test_a_soft_hyphen_in_a_word_does_not_make_it_a_term(self):
+        self.assertIsNone(find_offense("Com\u00adputa\u00addor"))
+        self.assertIsNone(find_offense("Jos\u00e9\u2028Silva"))
+
+
+class TestOffensiveText(TestCase):
+    """The same filter for the texts that are long: windows, and numbers that are only numbers"""
+
+    def test_a_short_text_is_one_window_and_a_long_one_starts_each_window_at_a_word(self):
+        self.assertEqual(_windows("Torneio aberto"), ["Torneio aberto"])
+
+        text = " ".join(f"palavra{n}" for n in range(400))
+        windows = _windows(text)
+
+        self.assertGreater(len(windows), 10)
+
+        for window in windows:
+            self.assertLessEqual(len(window), WINDOW)
+            self.assertTrue(window.startswith("palavra"), window[:20])
+            self.assertTrue(window.split(" ")[-1].startswith("palavra"))
+
+    def test_the_windows_overlap_and_leave_nothing_out(self):
+        text = " ".join(f"w{n:04d}" for n in range(800))
+        words_seen = set()
+
+        for window in _windows(text):
+            words_seen.update(window.split(" "))
+
+        self.assertEqual(words_seen, set(text.split(" ")))
+        self.assertGreaterEqual(OVERLAP, 40)
+
+    def test_a_term_is_found_wherever_it_stands_in_a_long_text(self):
+        filler = "palavra de teste " * 200
+
+        for position in range(0, 1900, 37):
+            text = (filler[:position] + " hitler " + filler)[:2000]
+
+            with self.subTest(position=position):
+                self.assertIsNotNone(find_offense_in_text(text))
+
+    def test_a_word_is_never_cut_in_two_by_a_window(self):
+        """Fagundes cut after Fag would be a term: the windows start and end at spaces"""
+        self.assertIsNone(find_offense_in_text("Fagundes " * 400))
+        self.assertIsNone(find_offense_in_text("x" * 100 + " " + "Fagundes " * 300))
+
+    def test_the_numbers_that_are_a_code_in_a_name_are_only_numbers_in_a_text(self):
+        for text in ("Rua Pedro II, 1488", "R$ 14,88", "14 88", "Rodada 88", "1488"):
+            with self.subTest(text):
+                self.assertIsNone(find_offense_in_text(text))
+                self.assertIsNotNone(find_offense(text)) if "1488" in text or "14 88" in text or "14,88" in text else None
+
+        self.assertIsNotNone(find_offense("1488"))
+        self.assertIsNotNone(find_offense("14 88"))
+
+    def test_the_words_still_count_next_to_the_numbers(self):
+        self.assertIsNotNone(find_offense_in_text("Heil Hitler white power 1488"))
+        self.assertIsNotNone(find_offense_in_text("Rua Hitler, 1488"))
+
+    def test_a_paragraph_break_is_a_space_and_does_not_glue_the_words(self):
+        self.assertIsNone(find_offense_in_text("Ass\nunto\tsilva"))
+        self.assertIsNotNone(find_offense_in_text("Boa noite\nPuta\nque pariu"))
+
+    def test_ordinary_sentences_about_a_tournament_and_a_store_are_taken(self):
+        sentences = (
+            "Torneio de Pok\u00e9mon TCG, inscri\u00e7\u00e3o R$ 20, premia\u00e7\u00e3o em booster",
+            "Inscri\u00e7\u00f5es at\u00e9 sexta-feira \u00e0s 18h. Vagas limitadas a 32 jogadores.",
+            "Loja especializada em card games: Magic, Yu-Gi-Oh!, Pok\u00e9mon e Lorcana",
+            "Aberto de segunda a s\u00e1bado, das 10h \u00e0s 19h, aos domingos s\u00f3 com torneio",
+            "Rua Pedro II, 1488, sala 2 - Centro",
+            "Av. Assis Brasil, 88, loja 14",
+            "Pr\u00eamio: 1\u00ba lugar booster box, 2\u00ba lugar 6 boosters, 3\u00ba e 4\u00ba um deck pronto",
+            "Formato Standard. Trazer deck de 60 cartas, sideboard de 15 e documento com foto",
+            "Taxa de R$ 14,88 por jogador, pagamento no balc\u00e3o ou por PIX",
+            "Passo Fundo, Cassino, Nova Prata, Santa Maria, Bag\u00e9",
+            "Casa do Pinto, rua Cuca Fresca, esquina com a Bocage",
+            "Fodder do Magic \u00e9 uma criatura barata; Hell \u00e9 inferno em ingl\u00eas",
+        )
+
+        for text in sentences:
+            with self.subTest(text):
+                self.assertIsNone(find_offense_in_text(text))

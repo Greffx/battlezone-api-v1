@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from api.schemas.common_schemas import ApiModel, NO_OFFENSIVE_TERMS
+from api.schemas.common_schemas import ApiModel, PUBLIC_NAME
 from application.domain.enums.account_type import AccountType
 
 
@@ -30,6 +30,6 @@ class SocialSignupRequest(ApiModel):
     """
 
     ticket: str
-    username: Annotated[str, NO_OFFENSIVE_TERMS] = Field(min_length=5, max_length=100)
+    username: Annotated[str, PUBLIC_NAME] = Field(min_length=5, max_length=100)
     phone: str = Field(min_length=8, max_length=20)
     account_type: AccountType

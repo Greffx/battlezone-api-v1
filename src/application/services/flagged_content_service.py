@@ -12,7 +12,7 @@ from application.services.image_moderation_service import (
     INVALID_FORMAT_REASON,
     ImageModerationService,
 )
-from application.services.player_avatar_service import ALLOWED_TYPES
+from application.services.public_image_storage import ALLOWED_TYPES
 from infrastructure.repositories.flagged_content_repository import FlaggedContentRepository
 from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import UnsupportedMediaTypeException
@@ -20,6 +20,8 @@ from utils.exceptions.common_exceptions import UnsupportedMediaTypeException
 logger = logging.getLogger(__name__)
 
 # The folder of each kind of picture under the media folder, as the upload services name them.
+UNREADABLE_REASON = "unreadable"
+
 IMAGE_FOLDERS = {
     "player_image": "players",
     "company_image": "companies",
@@ -87,12 +89,17 @@ class FlaggedContentService:
         Args:
             path (Path): the file
         Returns:
-            Optional[str]: `CLASS score`, `invalid_format`, or None when it is fine
+            Optional[str]: `CLASS score`, `invalid_format`, `unreadable`, or None when it is fine
         """
         try:
             unsafe = self._moderation.find_unsafe(path.read_bytes())
         except UnsupportedMediaTypeException:
             return INVALID_FORMAT_REASON
+        except OSError as exc:
+            # A file that cannot be read (a permission, a file in the way) is listed, not fatal.
+            logger.warning("Picture %s could not be read: %s", path, exc)
+
+            return UNREADABLE_REASON
 
         if unsafe is None:
             return None

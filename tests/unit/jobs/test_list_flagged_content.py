@@ -57,6 +57,21 @@ class TestListFlaggedContentJob(TestCase):
         (line,) = [call.args[0] for call in printed.call_args_list]
         self.assertEqual(line, 'user\t1\t"a\\tb\\nc"\tracism')
 
+    def test_a_text_direction_override_is_written_out_and_does_not_turn_the_line(
+        self, _shared, mock_service, _log
+    ):
+        tricky = FlaggedItem(kind="user", ref=1, value="Hi\u202etler\u2028x", reason="nazism")
+        mock_service.return_value.list_flagged_names.return_value = iter([tricky])
+        mock_service.return_value.list_flagged_images.return_value = iter([])
+
+        with patch("builtins.print") as printed:
+            list_flagged_content.main([])
+
+        (line,) = [call.args[0] for call in printed.call_args_list]
+        self.assertEqual(line, 'user\t1\t"Hi\\u202etler\\u2028x"\tnazism')
+        self.assertNotIn("\u202e", line)
+        self.assertNotIn("\u2028", line)
+
     def test_names_only_does_not_read_a_picture(self, _shared, mock_service, _log):
         mock_service.return_value.list_flagged_names.return_value = iter([NAME])
 

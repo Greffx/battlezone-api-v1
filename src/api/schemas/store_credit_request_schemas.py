@@ -6,7 +6,7 @@ from typing import Optional
 
 from pydantic import Field, field_validator
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, refuse_offensive_text
 from application.domain.enums.store_credit_reason import StoreCreditReason
 
 
@@ -40,8 +40,10 @@ class StoreCreditEntryRequest(ApiModel):
             value (Optional[str]): note as it arrived
         Returns:
             Optional[str]: trimmed note, or None when nothing was typed
+        Raises:
+            PydanticCustomError: `offensive_name`, the player reads the note
         """
         if value is None:
             return None
 
-        return value.strip() or None
+        return refuse_offensive_text(value).strip() or None

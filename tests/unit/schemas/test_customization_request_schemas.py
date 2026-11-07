@@ -168,11 +168,18 @@ class TestNameAndBio(TestCase):
             "a" + chr(0xFE0F),
         )
         self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": heart}).bio, heart)
-        for name in (heart + "a", grin + grin, "Zé da Conceição", "日本", "42", "a!"):
+        for name in (heart + "a", grin + "a", "Zé da Conceição", "日本", "42", "a!"):
             with self.subTest(name=name):
                 self.assertEqual(
                     CustomizationUpdateRequest.model_validate({"name": name}).name, name
                 )
+
+    def test_a_name_made_only_of_emoji_has_no_letter_and_is_refused(self):
+        """Decision of the owner (EMOJI_ONLY_NAMES_ALLOWED in common_schemas), easy to take back"""
+        for text in (chr(0x1F600) * 2, FAMILY, chr(0x2764) + chr(0xFE0F) + "!!"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValidationError):
+                    CustomizationUpdateRequest.model_validate({"name": text})
 
     def test_the_name_needs_two_visible_characters_even_with_joiners(self):
         for text in (ZWJ * 2, "a" + ZWJ, " a ", "a", ""):
@@ -181,7 +188,7 @@ class TestNameAndBio(TestCase):
                     CustomizationUpdateRequest.model_validate({"name": text})
 
     def test_ordinary_names_and_a_compound_emoji_are_accepted(self):
-        for text in ("João", "Ana Lú", "ab", "x" * 30, FAMILY, "Ana " + FAMILY):
+        for text in ("João", "Ana Lú", "ab", "x" * 30, "Ana " + FAMILY):
             with self.subTest(text=text):
                 request = CustomizationUpdateRequest.model_validate({"name": text})
 

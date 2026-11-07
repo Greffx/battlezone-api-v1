@@ -23,7 +23,8 @@ from api.validation.organizer_auth import get_current_organizer
 from application.domain.models.organizer import Organizer
 from application.services.audits_service import AuditsService
 from application.services.companies_service import CompaniesService
-from application.services.company_images_service import MAX_BYTES, CompanyImagesService
+from application.services.company_images_service import CompanyImagesService
+from application.services.public_image_storage import MAX_BYTES
 from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.store_credits_service import StoreCreditsService
 
