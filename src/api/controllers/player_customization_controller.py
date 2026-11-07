@@ -77,6 +77,8 @@ def put_my_avatar(
     Raises:
         PayloadTooLargeException: 413 `too_large`
         UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the photo looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
         ForbiddenException: 403 when the account is an organizer
     """
     # One byte past the limit is enough to know the file is too large without reading the rest.

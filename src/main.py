@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
+from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse, Response
 
 from api.controllers.auth_controller import auth_controller
@@ -62,6 +63,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class NoSniffMiddleware:
+    """Tell the browser to trust the declared type of every response, never guess it.
+
+    An uploaded image is served as the type its extension says: without this, an old
+    browser could read a file that only pretends to be a picture as a page.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_header(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Content-Type-Options"] = "nosniff"
+            await send(message)
+
+        await self._inner(scope, receive, send_with_header)
+
+
+app.add_middleware(NoSniffMiddleware)
 app.include_router(status_controller)
 app.include_router(user_controller)
 app.include_router(auth_controller)

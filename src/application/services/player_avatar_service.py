@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from application.domain.models.user import User
+from application.services.image_moderation_service import ImageModerationService
 from application.services.organizers_service import OrganizersService
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
@@ -75,11 +76,13 @@ class PlayerAvatarService:
         players_repo: Optional[PlayersRepository] = None,
         organizers_service: Optional[OrganizersService] = None,
         media_dir: Optional[str] = None,
+        moderation: Optional[ImageModerationService] = None,
     ):
         self._repo = repo or CustomizationRepository()
         self._players_repo = players_repo or PlayersRepository()
         self._organizers_service = organizers_service or OrganizersService()
         self._folder = Path(media_dir or ApiConfig.media_dir()) / "players"
+        self._moderation = moderation or ImageModerationService()
 
     def save(self, user: User, content: bytes, content_type: str) -> None:
         """Store the photo of the logged-in player, replacing the previous one
@@ -93,6 +96,8 @@ class PlayerAvatarService:
             PayloadTooLargeException: the file is larger than the limit (`too_large`)
             UnsupportedMediaTypeException: the type is not accepted, or the first bytes do
                 not match it (`invalid_format`)
+            UnprocessableException: the photo looks like adult content (`unsafe_image`)
+            ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
         if len(content) > MAX_BYTES:
             raise PayloadTooLargeException(
@@ -105,6 +110,9 @@ class PlayerAvatarService:
             raise UnsupportedMediaTypeException(
                 "The photo must be a jpeg, png or webp image.", reason=INVALID_FORMAT_REASON
             )
+
+        # Before the player is created or any file is written: a refused photo leaves nothing.
+        self._moderation.check(content)
 
         player = self._player(user, create=True)
 

@@ -23,14 +23,20 @@ from fastapi.testclient import TestClient
 from application.domain.models.player_customization import PlayerCustomization
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from main import app
-from tests.e2e.e2e_support import ORGANIZER_EMAIL, auth_header, database_available, table_exists
+from tests.e2e.e2e_support import (
+    ORGANIZER_EMAIL,
+    auth_header,
+    database_available,
+    plain_image,
+    table_exists,
+)
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available() and table_exists("customization_item")
 PREFIX = "bp67e-"
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
-JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
-WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"0" * 64
+PNG = plain_image(".png")
+JPEG = plain_image(".jpg")
+WEBP = plain_image(".webp")
 SHOWCASES = ["emblems", "stats", "decklist", "results"]
 KINDS = ("background", "emblem", "border", "frame", "title")
 

@@ -214,6 +214,8 @@ class TestGetCompanyImage(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"\x89PNG\r\n\x1a\n")
+        # The browser must take the declared type, never guess one from the bytes.
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_a_store_with_no_picture_answers_404(self, images_class):

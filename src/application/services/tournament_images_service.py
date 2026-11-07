@@ -6,8 +6,18 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from application.services.image_moderation_service import ImageModerationService
+from application.services.player_avatar_service import (
+    INVALID_FORMAT_REASON,
+    TOO_LARGE_REASON,
+    matches_signature,
+)
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import NotFoundException, TournamentException
+from utils.exceptions.common_exceptions import (
+    NotFoundException,
+    PayloadTooLargeException,
+    UnsupportedMediaTypeException,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +45,13 @@ class TournamentImagesService:
     justamente porque não existe coluna: só muda de onde o arquivo é lido.
     """
 
-    def __init__(self, media_dir: Optional[str] = None):
+    def __init__(
+        self,
+        media_dir: Optional[str] = None,
+        moderation: Optional[ImageModerationService] = None,
+    ):
         self._folder = Path(media_dir or ApiConfig.media_dir()) / "tournaments"
+        self._moderation = moderation or ImageModerationService()
 
     def save(self, tournament_id: int, content: bytes, content_type: str) -> None:
         """Store the art of a tournament, replacing the previous one
@@ -46,17 +61,26 @@ class TournamentImagesService:
             content (bytes): file content
             content_type (str): mime type sent by the client
         Raises:
-            TournamentException: the type is not an accepted image, or the
-                file is larger than the limit
+            PayloadTooLargeException: the file is larger than the limit (`too_large`)
+            UnsupportedMediaTypeException: the type is not accepted, or the first bytes do
+                not match it (`invalid_format`)
+            UnprocessableException: the art looks like adult content (`unsafe_image`)
+            ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
+        if len(content) > MAX_BYTES:
+            raise PayloadTooLargeException(
+                "The art must be 2 MB or smaller.", reason=TOO_LARGE_REASON
+            )
+
         extension = ALLOWED_TYPES.get(content_type)
 
-        if not extension:
-            accepted = ", ".join(sorted(ALLOWED_TYPES))
-            raise TournamentException(f"The art must be one of {accepted}.")
+        # The type is the client's word: the first bytes are what the file really is.
+        if not extension or not matches_signature(content_type, content):
+            raise UnsupportedMediaTypeException(
+                "The art must be a jpeg, png or webp image.", reason=INVALID_FORMAT_REASON
+            )
 
-        if len(content) > MAX_BYTES:
-            raise TournamentException("The art must be 2 MB or smaller.")
+        self._moderation.check(content)
 
         self._folder.mkdir(parents=True, exist_ok=True)
 

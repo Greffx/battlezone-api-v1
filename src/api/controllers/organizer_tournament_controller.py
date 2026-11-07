@@ -17,7 +17,7 @@ from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
-from application.services.tournament_images_service import TournamentImagesService
+from application.services.tournament_images_service import MAX_BYTES, TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
 organizer_tournament_controller = APIRouter(
@@ -342,14 +342,18 @@ def put_tournament_image(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
-        TournamentException: 400 when the file is not an accepted image
+        PayloadTooLargeException: 413 `too_large`
+        UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the art looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = TournamentsService()
     tournament = service.get_my_tournament(organizer=organizer, tournament_id=tournament_id)
 
     TournamentImagesService().save(
         tournament_id=tournament.id,
-        content=file.file.read(),
+        # One byte past the limit is enough to know the file is too large without reading the rest.
+        content=file.file.read(MAX_BYTES + 1),
         content_type=file.content_type or "",
     )
 

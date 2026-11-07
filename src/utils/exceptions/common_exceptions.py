@@ -233,8 +233,9 @@ class ExternalServiceException(BaseApiException):
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
     ):
-        super().__init__(error_message, HTTPStatus.SERVICE_UNAVAILABLE)
+        super().__init__(error_message, HTTPStatus.SERVICE_UNAVAILABLE, reason)
 
 
 class BadGatewayException(BaseApiException):

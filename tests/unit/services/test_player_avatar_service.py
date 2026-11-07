@@ -19,7 +19,9 @@ from application.services.player_avatar_service import (
 from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
+    ExternalServiceException,
     PayloadTooLargeException,
+    UnprocessableException,
     UnsupportedMediaTypeException,
 )
 
@@ -74,11 +76,13 @@ class TestPlayerAvatarService(TestCase):
         self.players_repo.get_by_user_id.return_value = PLAYER
         self.organizers_service = MagicMock()
         self.organizers_service.get_profile.return_value = None
+        self.moderation = MagicMock()
         self.sut = PlayerAvatarService(
             repo=self.repo,
             players_repo=self.players_repo,
             organizers_service=self.organizers_service,
             media_dir=self._folder.name,
+            moderation=self.moderation,
         )
 
     def test_save_names_the_file_after_the_player_and_records_the_extension(self):
@@ -114,6 +118,32 @@ class TestPlayerAvatarService(TestCase):
         self.assertEqual(caught.exception.reason, "invalid_format")
         self.assertFalse(self.players.exists())
         self.repo.save_avatar_ext.assert_not_called()
+
+    def test_the_photo_goes_through_the_moderation_before_the_player_or_the_disk(self):
+        self.sut.save(USER, PNG, "image/png")
+
+        self.moderation.check.assert_called_once_with(PNG)
+
+    def test_a_refused_photo_creates_no_player_writes_no_file_and_keeps_the_previous_one(self):
+        """Adult content (422) and a moderation that is down (503) both stop at the door"""
+        self.sut.save(USER, PNG, "image/png")
+        self.players_repo.get_or_create_by_user.reset_mock()
+        self.repo.save_avatar_ext.reset_mock()
+
+        for refusal in (
+            UnprocessableException("x", reason="unsafe_image"),
+            ExternalServiceException("x", reason="moderation_unavailable"),
+        ):
+            with self.subTest(refusal.reason):
+                self.moderation.check.side_effect = refusal
+
+                with self.assertRaises(type(refusal)):
+                    self.sut.save(USER, WEBP, "image/webp")
+
+                self.assertEqual((self.players / "40.png").read_bytes(), PNG)
+                self.assertFalse((self.players / "40.webp").exists())
+                self.players_repo.get_or_create_by_user.assert_not_called()
+                self.repo.save_avatar_ext.assert_not_called()
 
     def test_the_bytes_of_one_type_under_the_name_of_another_are_refused(self):
         with self.assertRaises(UnsupportedMediaTypeException):
