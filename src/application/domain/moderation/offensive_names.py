@@ -93,6 +93,9 @@ SCRIPT_LOOKALIKES = {
 OTHER_ALPHABET = re.compile(r"[Ͱ-ϿЀ-ԯ]")
 LATIN_LETTER = re.compile(r"[A-Za-z]")
 
+# The characters an i or an l can be written as, for the pairs of letters.
+AMBIGUOUS_CHARACTERS = {"i": "i1!|", "l": "l1!|"}
+
 # Real words that read as a term only when a digit or a mark stands for a letter: the whole match
 # has to be one of them, alone in its word ("Sieg He11" is still found by the two-word term).
 # Each is a decision of the owner of the list, easy to take back: delete the word here.
@@ -300,19 +303,39 @@ def _required(term: str) -> frozenset:
     return frozenset(char for char in term if char.isalpha() and char not in "il")
 
 
+def _pairs(term: str) -> tuple:
+    """The pairs of neighbour letters of a term, each as the set of two-character texts that can
+    stand for it: the letter of a term may repeat and an i or an l may be a mark or a one, but
+    where the first letter ends the second begins, and those two characters sit side by side.
+
+    Args:
+        term (str): the term, in lowercase
+    Returns:
+        tuple: one frozenset of two-character strings for each pair of letters of one word
+    """
+    pairs = []
+
+    for word in term.split(" "):
+        for first, second in zip(word, word[1:]):
+            firsts = AMBIGUOUS_CHARACTERS.get(first, first)
+            seconds = AMBIGUOUS_CHARACTERS.get(second, second)
+            pairs.append(frozenset(one + two for one in firsts for two in seconds))
+
+    return tuple(pairs)
+
+
 def _build_terms() -> tuple[list, list]:
     """Prepare the patterns once.
 
     Returns:
         tuple: the terms that count inside a word and the whole-word terms, each as (pattern,
-            category, term, required letters). A term may repeat its own letters ("niggger"),
-            never fewer, so
-            "Niger" is not "nigger". A whole-word term ends where no letter follows: a one that
+            category, term, required letters, pairs of letters). A term may repeat its own letters
+            ("niggger"), never fewer, so "Niger" is not "nigger". A whole-word term ends where no letter follows: a one that
             closes the name is a number ("Puta1"), a one before a letter is part of a word
             ("Ass1stant").
     """
     contained = [
-        (re.compile(_behind(term) + _body(term)), category, term, _required(term))
+        (re.compile(_behind(term) + _body(term)), category, term, _required(term), _pairs(term))
         for term, category in CONTAINED_TERMS.items()
     ]
     whole = []
@@ -322,7 +345,7 @@ def _build_terms() -> tuple[list, list]:
             if term.isascii():
                 behind = _behind(term) if term[0] in AMBIGUOUS_LETTERS else ""
                 pattern = "(?<![a-z1])" + behind + _body(term) + "(?!1*[a-z])"
-                whole.append((re.compile(pattern), category, term, _required(term)))
+                whole.append((re.compile(pattern), category, term, _required(term), _pairs(term)))
 
     return contained, whole
 
@@ -430,12 +453,13 @@ def _find(name: str, spaced: bool, numbers: bool) -> Optional[Offense]:
 
     for text in _texts(folded):
         present = set(text)
+        neighbours = {text[at : at + 2] for at in range(len(text) - 1)}
 
         for patterns in (CONTAINED, WHOLE):
-            for pattern, category, term, required in patterns:
-                # A term whose letters are not all in the text cannot be in it: most of the
-                # patterns are left without being run.
-                if required <= present:
+            for pattern, category, term, required, pairs in patterns:
+                # A term whose letters, or whose neighbour letters, are not all in the text
+                # cannot be in it: most of the patterns are left without being run.
+                if required <= present and all(not pair.isdisjoint(neighbours) for pair in pairs):
                     for found in pattern.finditer(text):
                         if not _is_allowed(text, found):
                             return Offense(category, term)

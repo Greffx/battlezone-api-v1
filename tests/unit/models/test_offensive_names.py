@@ -6,7 +6,7 @@ import threading
 import time
 import unicodedata
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from application.domain.moderation import offensive_names
 from application.domain.moderation.offensive_names import (
@@ -15,6 +15,7 @@ from application.domain.moderation.offensive_names import (
     OVERLAP,
     WINDOW,
     _fold,
+    _pairs,
     _texts,
     _windows,
     cut_long_runs,
@@ -469,7 +470,7 @@ class TestOffensiveNames(TestCase):
 
     def test_the_patterns_of_the_contained_terms_begin_with_a_look_behind(self):
         """Without it a long run of one letter is tried again from each of its letters"""
-        for pattern, _, term, _required in CONTAINED:
+        for pattern, _, term, _required, _pairs in CONTAINED:
             with self.subTest(term):
                 self.assertTrue(pattern.pattern.startswith("(?<!"), pattern.pattern)
 
@@ -684,3 +685,54 @@ class TestOffensiveText(TestCase):
         for text in sentences:
             with self.subTest(text):
                 self.assertIsNone(find_offense_in_text(text))
+
+
+class TestPairsOfLetters(TestCase):
+    """The pre-filter by neighbour letters: it may skip a pattern, never one that would match"""
+
+    def test_the_pairs_of_a_term_are_its_neighbour_letters_with_the_marks_an_i_and_an_l_can_be(self):
+        self.assertEqual(_pairs("puta"), (frozenset({"pu"}), frozenset({"ut"}), frozenset({"ta"})))
+
+        heil = _pairs("heil")
+
+        self.assertEqual(heil[0], frozenset({"he"}))
+        self.assertEqual(heil[1], frozenset({"ei", "e1", "e!", "e|"}))
+        self.assertEqual(len(heil[2]), 16)
+        self.assertIn("1|", heil[2])
+        self.assertIn("il", heil[2])
+
+    def test_the_words_of_a_term_have_no_pair_between_them(self):
+        self.assertEqual(
+            _pairs("fdp a"), (frozenset({"fd"}), frozenset({"dp"}))
+        )
+
+    def test_every_term_has_all_its_pairs_in_itself_and_in_its_disguises(self):
+        """The pre-filter is a necessary condition: it holds for the term and for its spellings"""
+        for patterns in (offensive_names.CONTAINED, offensive_names.WHOLE):
+            for _, _, term, _, pairs in patterns:
+                for spelling in (term, term.replace("i", "1"), term.replace("l", "!"), term.replace("i", "|").replace("l", "1")):
+                    text = spelling.translate(offensive_names.LOOK_ALIKES)
+                    neighbours = {text[at : at + 2] for at in range(len(text) - 1)}
+
+                    with self.subTest(term=term, spelling=spelling):
+                        for pair in pairs:
+                            self.assertFalse(pair.isdisjoint(neighbours), (spelling, sorted(pair)))
+
+    def test_a_pattern_runs_only_when_the_text_has_all_the_pairs_of_its_term(self):
+        """Spy on the pattern: "aqua" needs aq, qu and ua side by side, not just a, q, u"""
+        for text, runs in (
+            ("zebra quatro", False),
+            ("zebraquatro", True),
+            ("aquarium", True),
+            ("aqueduto auto", False),
+        ):
+            pattern = MagicMock()
+            pattern.finditer.return_value = iter(())
+            entry = (pattern, "profanity", "aqua", frozenset("aqu"), _pairs("aqua"))
+
+            with patch.object(offensive_names, "CONTAINED", []):
+                with patch.object(offensive_names, "WHOLE", [entry]):
+                    find_offense(text)
+
+            with self.subTest(text):
+                self.assertEqual(pattern.finditer.called, runs)
