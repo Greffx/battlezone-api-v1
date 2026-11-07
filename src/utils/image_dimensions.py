@@ -82,7 +82,17 @@ def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
             return width, height
         elif marker == MARKER_START_OF_SCAN:
             return None
+        elif marker == 0x00:
+            # libjpeg reads FF 00 as padding and looks for the next FF; this walk would jump a
+            # segment instead and could land on a frame header that is not the one it decodes.
+            return None
         else:
-            position += 2 + struct.unpack(">H", content[position + 2 : position + 4])[0]
+            length = struct.unpack(">H", content[position + 2 : position + 4])[0]
+
+            if length < 2:
+                # libjpeg steps 4 bytes over a segment of length 0 or 1, this walk would not.
+                return None
+
+            position += 2 + length
 
     return None

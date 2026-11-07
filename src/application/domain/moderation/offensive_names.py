@@ -27,8 +27,23 @@ LOOK_ALIKES = str.maketrans("03457@$", "oeastas")
 # character as a separator.
 AMBIGUOUS = {"1": ("i", "l"), "!": (" ", "i", "l"), "|": (" ", "l", "i")}
 
-# Readings tried per name: past this many ambiguous characters the rest keep their first reading.
-MAX_AMBIGUOUS = 6
+# Readings tried per name: past this many runs of ambiguous characters the rest keep their first
+# reading. A run ("!!!!!!", "1111") is read as one letter, so the cost is 3 ** 4 = 81 readings.
+MAX_AMBIGUOUS_RUNS = 4
+AMBIGUOUS_RUN = re.compile(r"([1!|])\1*")
+
+# Characters that print as nothing but are not in the categories removed by `_strip_invisible`:
+# the Hangul and Khmer fillers, the Mongolian selectors, the braille blank, the variation
+# selectors and their supplement.
+INVISIBLE = frozenset(
+    {0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0}
+    | set(range(0x180B, 0x1810))
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0))
+)
+# Removed by category: format (Cf), combining marks (Mn), line and paragraph separators, and the
+# controls that are not a space (a tab or a line break stays a separator between two words).
+INVISIBLE_CATEGORIES = frozenset({"Cf", "Mn", "Zl", "Zp"})
 
 # How many loose letters in a row are read as one word ("h i t l e r").
 MIN_LOOSE_RUN = 3
@@ -46,23 +61,40 @@ class Offense:
     term: str
 
 
+def _is_invisible(char: str) -> bool:
+    """Whether a character prints as nothing or bends the text around it."""
+    category = unicodedata.category(char)
+
+    return (
+        category in INVISIBLE_CATEGORIES
+        or (category == "Cc" and not char.isspace())
+        or ord(char) in INVISIBLE
+    )
+
+
 def _strip_invisible(text: str) -> str:
-    """The text without the characters that print as nothing or bend the text (category Cf).
+    """The text without the characters that print as nothing or bend the text.
 
     Zero width spaces, the soft hyphen, the bidi marks and overrides, the word joiner, the byte
-    order mark and the tags: they sit between the letters of a term and hide it.
+    order mark, the tags (Cf), the combining marks such as U+034F (Mn), the controls, the line and
+    paragraph separators and a few fillers: they sit between the letters of a term and hide it.
+    The accent of a letter is not lost, it is a letter that NFKD takes apart afterwards.
 
     Args:
         text (str): the name as it was typed
     Returns:
         str: the same text without them
     """
-    return "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return "".join(char for char in text if not _is_invisible(char))
 
 
 def _fold(text: str) -> str:
-    """Lowercase, without accent: the NFKD also turns full-width letters into plain ones."""
-    decomposed = unicodedata.normalize("NFKD", _strip_invisible(text).casefold())
+    """Lowercase, without accent: the NFKD also turns full-width letters into plain ones.
+
+    The dotless i of Turkish is an i here.
+    """
+    cleaned = _strip_invisible(text).casefold().replace("\u0131", "i")
+    decomposed = unicodedata.normalize("NFKD", cleaned)
 
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
@@ -80,21 +112,23 @@ def _readings(folded: str) -> list[str]:
     Returns:
         list[str]: one text per way of reading the ambiguous characters (`AMBIGUOUS`)
     """
-    spots = [at for at, char in enumerate(folded) if char in AMBIGUOUS][:MAX_AMBIGUOUS]
+    runs = list(AMBIGUOUS_RUN.finditer(folded))
     readings = []
 
-    for choice in itertools.product(*(AMBIGUOUS[folded[at]] for at in spots)):
-        text = list(folded)
+    # A run of the same character ("!!!!!!") is one choice, written as many times as it is long;
+    # the runs past the limit keep their first reading.
+    for choice in itertools.product(
+        *(AMBIGUOUS[run.group(1)] for run in runs[:MAX_AMBIGUOUS_RUNS])
+    ):
+        pieces, end = [], 0
 
-        for at, letter in zip(spots, choice):
-            text[at] = letter
+        for index, run in enumerate(runs):
+            letter = choice[index] if index < len(choice) else AMBIGUOUS[run.group(1)][0]
+            pieces += [folded[end : run.start()], letter * len(run.group())]
+            end = run.end()
 
-        # The characters past the limit keep their first reading.
-        readings.append(
-            "".join(AMBIGUOUS[char][0] if char in AMBIGUOUS else char for char in text).translate(
-                LOOK_ALIKES
-            )
-        )
+        pieces.append(folded[end:])
+        readings.append("".join(pieces).translate(LOOK_ALIKES))
 
     return readings
 
@@ -141,7 +175,13 @@ def _build_terms() -> tuple[dict[str, tuple[str, str, int]], list[tuple[re.Patte
             whole.setdefault(_squeeze(term), (category, term, len(term)))
 
     contained = [
-        (re.compile("".join(f"{re.escape(letter)}+" for letter in term)), category, term)
+        (
+            # The look-behind keeps a long run of letters from being tried again from each of
+            # its letters, which is what made a name of repeated letters cost a quadratic time.
+            re.compile(f"(?<!{re.escape(term[0])})" + "".join(f"{re.escape(c)}+" for c in term)),
+            category,
+            term,
+        )
         for term, category in CONTAINED_TERMS.items()
     ]
 

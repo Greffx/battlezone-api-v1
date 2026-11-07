@@ -230,8 +230,8 @@ xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. A recusa é um
 `detail` em `type: "offensive_name"`. O filtro tira acento, troca número e símbolo por letra (`0→o 1→i 3→e 4→a 5→s
 7→t @→a $→s`), reduz letra repetida e junta letras soltas ("h i t l e r"); o termo é uma palavra inteira do nome,
 exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra ("AdolfHitler99"), e ali cada letra do
-termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres invisíveis (categoria Cf) são tirados antes de
-comparar; `1`, `!` e `|` são lidos como `i` e como `l`. `1488` e "14 88" só valem como números inteiros do nome
+termo só pode se repetir ("Hannigan" e "Nigeria" passam). Caracteres invisíveis (categorias Cf, Mn, controles, separadores de linha e uma lista de enchimentos) são tirados antes de
+comparar; `1`, `!` e `|` são lidos como `i` e como `l` (uma sequência de iguais conta uma vez, até 4 sequências por nome). `1488` e "14 88" só valem como números inteiros do nome
 ("Torneio 88" passa). Nome que não deve ser recusado entra em `COMMON` de
 `tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
 

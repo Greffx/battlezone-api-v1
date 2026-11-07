@@ -46,7 +46,10 @@ class TestReadDimensions(TestCase):
         self.assertEqual(read_dimensions(content[:2] + exif + content[2:]), (300, 200))
 
     def test_lossy_webp(self):
-        self.assertEqual(read_dimensions(encoded(".webp", 300, 200)), (300, 200))
+        content = encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 80)
+
+        self.assertEqual(content[12:16], b"VP8 ")
+        self.assertEqual(read_dimensions(content), (300, 200))
 
     def test_lossless_webp(self):
         content = encoded(".webp", 300, 200, cv2.IMWRITE_WEBP_QUALITY, 101)
@@ -80,6 +83,37 @@ class TestReadDimensions(TestCase):
         ):
             with self.subTest(content=content[:24]):
                 self.assertIsNone(read_dimensions(content))
+
+    def test_a_png_cut_short_has_no_size_and_is_not_an_error(self):
+        content = encoded(".png", 300, 200)
+
+        for size in (0, 8, 12, 16, 20, 23):
+            with self.subTest(size=size):
+                self.assertIsNone(read_dimensions(content[:size]))
+
+    def test_a_jpeg_with_a_table_before_the_frame_is_read_past_it(self):
+        """DHT is a marker with a length, not a frame: the size is in the frame after it"""
+        content = encoded(".jpg", 700, 300)
+        table = b"\xff\xc4\x00\x05\x00\x00\x00"
+
+        self.assertEqual(read_dimensions(content[:2] + table + content[2:]), (700, 300))
+
+    def test_a_marker_the_decoder_reads_differently_has_no_size(self):
+        """FF 00 is padding and a segment of length 0 or 1 is four bytes to libjpeg: a walk that
+        jumps over them could land on a frame header that is not the one that gets decoded"""
+        content = encoded(".jpg", 700, 300)
+        fake_frame = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+        cases = {
+            "padding": b"\xff\x00\x00\x20",
+            "length 0": b"\xff\xe1\x00\x00",
+            "length 1": b"\xff\xe1\x00\x01",
+        }
+
+        for label, start in cases.items():
+            with self.subTest(label):
+                self.assertIsNone(
+                    read_dimensions(b"\xff\xd8" + start + content[2:] + fake_frame)
+                )
 
     def test_a_jpeg_made_only_of_markers_ends(self):
         self.assertIsNone(read_dimensions(b"\xff\xd8\xff\xff\xff\xff\xff\xff\xff\xff"))

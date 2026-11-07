@@ -144,12 +144,7 @@ class ImageModerationService:
         """
         size = read_dimensions(content)
 
-        if (
-            size is None
-            or min(size) < 1
-            or max(size) > MAX_SIDE
-            or size[0] * size[1] > MAX_PIXELS
-        ):
+        if size is None or max(size) > MAX_SIDE or size[0] * size[1] > MAX_PIXELS:
             logger.info("Image refused, the size is %s.", size)
             raise UnsupportedMediaTypeException(
                 "The image could not be read.", reason=INVALID_FORMAT_REASON
@@ -175,6 +170,11 @@ class ImageModerationService:
             raise ValueError("not an image")
 
         height, width = picture.shape[:2]
+
+        # The header said the picture was fine; what the decoder made is the last word.
+        if max(height, width) > MAX_SIDE or height * width > MAX_PIXELS:
+            raise ValueError("the picture is bigger than its header said")
+
         scale = DETECTION_SIDE / max(height, width)
 
         if scale < 1:

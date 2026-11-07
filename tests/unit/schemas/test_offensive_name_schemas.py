@@ -116,7 +116,20 @@ class TestOffensiveNameSchemas(TestCase):
             "right to left override": "Hit‮ler",
             "word joiner": "Hit⁠ler",
             "byte order mark": "Hit﻿ler",
+            "variation selector": "Hi️tler",
+            "combining grapheme joiner": "Hi͏tler",
+            "hangul filler": "Hiㅤtler",
+            "hangul choseong filler": "Hiᅟtler",
+            "braille blank": "Hi⠀tler",
+            "khmer inherent vowel": "Hi឴tler",
+            "backspace": "Hitler",
+            "delete": "Hitler",
+            "line separator": "Hi tler",
+            "dotless i": "Hıtler",
         }
+        # A name that refuses a control character on its own account answers with that
+        # refusal first: it is a 422 all the same.
+        own_refusal = {"player name", "saved decklist name", "saved decklist update name"}
 
         for label, (field, build) in CASES.items():
             for variation, name in hidden.items():
@@ -126,12 +139,11 @@ class TestOffensiveNameSchemas(TestCase):
 
                     error = caught.exception.errors()[0]
                     self.assertEqual(error["loc"], (field,))
-                    # The profile name keeps its own refusal of the invisible ones, which comes first.
-                    if label != "player name":
+                    if label not in own_refusal or variation in {"dotless i"}:
                         self.assertEqual(error["type"], "offensive_name")
 
     def test_a_name_with_the_joiner_of_an_emoji_is_taken(self):
-        family = "👩‍👩‍👧 Cards"
+        family = "👩‍👩‍👧 Cards 🔥❤️"
 
         for label in ("company name", "saved decklist name", "tournament name"):
             with self.subTest(label):

@@ -3,6 +3,7 @@
 """
 
 import importlib.util
+import struct
 import threading
 import time
 from unittest import TestCase, skipUnless
@@ -150,7 +151,11 @@ class TestImageModerationService(TestCase):
             "30000x1000": (30000, 1000),
             "32000x2000": (32000, 2000),
             "10000x8000, with cv2 imported before": (10000, 8000),
-            "one pixel past the longest side": (MAX_SIDE + 1, 10),
+            "one pixel past the longest side": (MAX_SIDE + 1, 100),
+            "one pixel past the longest side, tall": (100, MAX_SIDE + 1),
+            "past the side but under the area": (9000, 500),
+            "the side at the limit and the area past it": (8192, 8192),
+            "under the side and past the area": (8000, 8000),
             "one pixel past the area": (5001, 5000),
         }
 
@@ -163,17 +168,49 @@ class TestImageModerationService(TestCase):
                     content = picture(extension, width, height)
                     detector = detector_saying()
 
-                    with patch("cv2.imdecode", side_effect=AssertionError("decoded")):
+                    # A spy, not an error raised in the decoder: the service turns any error of
+                    # the decoder into the same 415, so only a call that did not happen proves it.
+                    with patch.object(ImageModerationService, "_decode") as decode:
                         with self.assertRaises(UnsupportedMediaTypeException) as caught:
                             ImageModerationService(detector=detector).check(content)
 
                     self.assertEqual(caught.exception.reason, "invalid_format")
+                    decode.assert_not_called()
                     detector.detect.assert_not_called()
+
+    def test_a_jpeg_that_lies_about_its_size_is_415_without_being_decoded(self):
+        """A real frame of 12000x12000 behind a padding byte, and a false frame of 16x16 after it
+        for a reader that jumps the wrong way (1115 bytes took the process from 145 to 965 MB)"""
+        real = bytearray(picture(".jpg", 256, 256))
+        frame = real.index(b"\xff\xc0")
+        real[frame + 5 : frame + 9] = struct.pack(">HH", 12000, 12000)
+        false_frame = b"\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+        crafted = b"\xff\xd8\xff\x00" + struct.pack(">H", len(real)) + bytes(real[2:]) + false_frame
+        detector = detector_saying()
+
+        with patch.object(ImageModerationService, "_decode") as decode:
+            with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                ImageModerationService(detector=detector).check(crafted)
+
+        self.assertEqual(caught.exception.reason, "invalid_format")
+        decode.assert_not_called()
+        detector.detect.assert_not_called()
+
+    def test_what_the_decoder_made_is_held_to_the_limit_too(self):
+        """Whatever the reader of the header misses never reaches the model"""
+        detector = detector_saying()
+        huge = numpy.zeros((MAX_SIDE + 1, 10, 3), numpy.uint8)
+
+        with patch("cv2.imdecode", return_value=huge):
+            with self.assertRaises(UnsupportedMediaTypeException):
+                ImageModerationService(detector=detector).check(picture())
+
+        detector.detect.assert_not_called()
 
     def test_a_picture_on_the_limits_goes_through(self):
         self.assertEqual((MAX_SIDE, MAX_PIXELS), (8192, 25_000_000))
 
-        for width, height in ((5000, 5000), (MAX_SIDE, 3051), (1, 1)):
+        for width, height in ((5000, 5000), (MAX_SIDE, 3051), (MAX_SIDE, 1), (1, 1)):
             with self.subTest(width=width, height=height):
                 ImageModerationService(detector=detector_saying()).check(
                     picture(".png", width, height)
