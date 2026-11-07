@@ -1,8 +1,31 @@
 """Schemas base compartilhados da API (envelope de resposta padrao)."""
 from typing import Optional
 from uuid import uuid4
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic_core import PydanticCustomError
+from application.domain.moderation.offensive_names import find_offense
 from utils.exceptions.common_exceptions import BaseApiException
+
+def refuse_offensive_name(value: str) -> str:
+    """Refuse a public name that carries a swear word or a term of hate.
+
+    The refusal is a 422 whose `type` is `offensive_name`: the screens recognize it by the
+    type, never by the sentence.
+
+    Args:
+        value (str): the name
+    Returns:
+        str: the same name
+    Raises:
+        PydanticCustomError: `offensive_name`, when the name has an offensive term
+    """
+    if find_offense(value):
+        raise PydanticCustomError("offensive_name", "The name has an offensive word.")
+
+    return value
+
+# Put it in the Annotated of every field that holds a public name.
+NO_OFFENSIVE_TERMS = AfterValidator(refuse_offensive_name)
 
 def to_camel(string: str) -> str:
     parts = string.split("_")

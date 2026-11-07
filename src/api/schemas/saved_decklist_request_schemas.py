@@ -6,7 +6,7 @@ from typing import Annotated, Optional
 
 from pydantic import AfterValidator, Field, StringConstraints
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, refuse_offensive_name
 from api.schemas.decklist_request_schemas import (
     MAX_DECKLIST_ITEMS,
     MAX_SAVED_AT,
@@ -20,6 +20,7 @@ DecklistName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=60),
     AfterValidator(refuse_control),
+    AfterValidator(refuse_offensive_name),
 ]
 
 

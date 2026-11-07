@@ -445,6 +445,10 @@ class TestSignupInfo(SocialLoginTestCase):
             "日本語": "jogador",
             "x" * 150: "x" * 100,
             "a b": "ab123",
+            # A name the signup would refuse is not suggested.
+            "Hitler Oficial": "jogador",
+            "h i t l e r": "jogador",
+            "Cássio Pinto": "CassioPinto",
         }
 
         for name, expected in cases.items():

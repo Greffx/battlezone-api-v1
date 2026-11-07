@@ -1,9 +1,11 @@
 """
 @module: social auth request schemas
 """
+from typing import Annotated
+
 from pydantic import Field
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, NO_OFFENSIVE_TERMS
 from application.domain.enums.account_type import AccountType
 
 
@@ -28,6 +30,6 @@ class SocialSignupRequest(ApiModel):
     """
 
     ticket: str
-    username: str = Field(min_length=5, max_length=100)
+    username: Annotated[str, NO_OFFENSIVE_TERMS] = Field(min_length=5, max_length=100)
     phone: str = Field(min_length=8, max_length=20)
     account_type: AccountType

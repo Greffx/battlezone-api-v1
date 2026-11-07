@@ -7,7 +7,7 @@ from typing import Annotated, Optional
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, field_validator
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, refuse_offensive_name
 from api.schemas.decklist_request_schemas import refuse_control
 from application.domain.enums.profile_motion import ProfileMotion
 from application.domain.models.player_customization import (
@@ -102,6 +102,7 @@ PlayerName = Annotated[
     ),
     AfterValidator(refuse_control),
     AfterValidator(refuse_empty_name),
+    AfterValidator(refuse_offensive_name),
 ]
 
 
