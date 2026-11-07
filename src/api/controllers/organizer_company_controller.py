@@ -261,10 +261,11 @@ def put_company_image(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the company does not belong to the organizer
+        SubscriptionInactiveException: 403 when the plan cannot be used
         CompanyException: 400 when the file is not an accepted image
     """
     service = CompaniesService()
-    company = service.require_own_company(organizer=organizer, company_id=company_id)
+    company = service.require_editable_company(organizer=organizer, company_id=company_id)
 
     CompanyImagesService().save(
         company_id=company.id,

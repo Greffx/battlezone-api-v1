@@ -45,9 +45,9 @@ from infrastructure.repositories.tournaments_repository import TournamentsReposi
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
     ConflictException,
-    ForbiddenException,
     NotFoundException,
     RepositoryException,
+    SubscriptionInactiveException,
     TournamentException,
     UnprocessableException,
 )
@@ -380,6 +380,23 @@ class TournamentsService:
         """
         return self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
+    def require_editable_tournament(self, organizer: Organizer, tournament_id: int) -> Tournament:
+        """Get a tournament of the logged-in organizer to change something of it
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            tournament_id (int): tournament id
+        Returns:
+            Tournament: tournament in any status
+        Raises:
+            NotFoundException: the tournament does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan cannot be used
+        """
+        tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+        self._require_active_subscription(organizer_id=organizer.id)
+
+        return tournament
+
     def update_tournament(
         self,
         organizer: Organizer,
@@ -448,6 +465,7 @@ class TournamentsService:
             Tournament: tournament as stored
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan expired or was never paid
             ConflictException: the tournament is no longer editable, the
                 entry fee, the decklist requirement or the game changes after the
                 registrations opened, the card format changes after a decklist
@@ -461,6 +479,7 @@ class TournamentsService:
                 (reason `card_format_not_in_game`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
+        subscription = self._require_active_subscription(organizer_id=organizer.id)
 
         if not tournament.is_editable():
             raise ConflictException(
@@ -537,9 +556,7 @@ class TournamentsService:
             if tournament.entry_fee > 0 and updated.entry_fee == 0:
                 self._require_free_tournament_quota(
                     company_id=tournament.company.id,
-                    subscription=self._subscriptions_service.get_subscription_by_organizer_id(
-                        tournament.company.organizer_id
-                    ),
+                    subscription=subscription,
                     moment=tournament.created_at or now(),
                 )
 
@@ -1310,15 +1327,15 @@ class TournamentsService:
         Returns:
             Subscription: the subscription, which allows the platform
         Raises:
-            SubscriptionException: the organizer has no subscription
-            ForbiddenException: the subscription is inactive
+            SubscriptionInactiveException: 403, the organizer has no plan, or it was
+                never paid or has expired
         """
         subscription = self._subscriptions_service.get_subscription_by_organizer_id(
             organizer_id
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscription is inactive.")
+            raise SubscriptionInactiveException(subscription.state())
 
         return subscription
 

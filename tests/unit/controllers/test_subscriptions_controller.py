@@ -1,7 +1,7 @@
 """
 @module: test_subscriptions_controller
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -13,7 +13,9 @@ from application.domain.models.plan import Plan
 from application.domain.models.subscription import Subscription
 from application.domain.models.user import User
 from main import app
+from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
+    ConflictException,
     ExternalServiceException,
     SubscriptionException,
 )
@@ -105,46 +107,98 @@ class TestSubscriptionsController(ApiTestCase):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_get_my_subscription_success(self):
-        """Test GET /subscriptions/me returns 200"""
-
-        self.organizer_service.require_profile.return_value = Organizer.model_validate(self.organizer)
-
-        subscription = Subscription(
+    def _mine(self, status, expires_at, price=4990):
+        """Answer GET /subscriptions/me with a subscription in this status and expiry"""
+        organizer = Organizer.model_validate(self.organizer)
+        self.organizer_service.require_profile.return_value = organizer
+        self.subscription_service.find_subscription_by_organizer_id.return_value = Subscription(
             id=1,
-            organizer=Organizer.model_validate(self.organizer),
-            plan=Plan.model_validate(self.plan),
-            status=SubscriptionStatus.ACTIVE,
+            organizer=organizer,
+            plan=Plan.model_validate({**self.plan, "price": price}),
+            status=status,
             started_at=datetime(2026, 1, 1),
-            expires_at=datetime(2026, 2, 1),
+            expires_at=expires_at,
             created_at=datetime(2026, 1, 1),
             payment_reference=None,
         )
 
-        self.subscription_service.get_subscription_by_organizer_id.return_value = (
-            subscription
+        return self.client.get("/subscriptions/me")
+
+    def test_get_my_subscription_success(self):
+        """GET /subscriptions/me returns 200 with the state of the plan"""
+
+        response = self._mine(SubscriptionStatus.ACTIVE, now() + timedelta(days=12, hours=1))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["state"], "active")
+        self.assertEqual(body["daysLeft"], 13)
+        self.assertFalse(body["canRenew"])
+        self.assertEqual(body["planName"], self.plan["name"])
+        self.assertEqual(body["planPrice"], 49.9)
+        self.assertEqual(body["status"], "active")
+        self.assertEqual(body["planId"], self.plan["id"])
+        self.subscription_service.find_subscription_by_organizer_id.assert_called_once_with(
+            self.organizer["id"]
         )
+
+    def test_get_my_subscription_expiring_can_be_renewed(self):
+        """Up to 5 days left: expiring, and the renewal is open"""
+
+        body = self._mine(SubscriptionStatus.ACTIVE, now() + timedelta(days=4)).json()
+
+        self.assertEqual(body["state"], "expiring")
+        self.assertEqual(body["daysLeft"], 4)
+        self.assertTrue(body["canRenew"])
+
+    def test_get_my_subscription_expired(self):
+        """Past its expiry: expired, 0 days left, renewal open"""
+
+        body = self._mine(SubscriptionStatus.ACTIVE, now() - timedelta(days=3)).json()
+
+        self.assertEqual(body["state"], "expired")
+        self.assertEqual(body["daysLeft"], 0)
+        self.assertTrue(body["canRenew"])
+
+    def test_get_my_subscription_pending(self):
+        """A plan never paid: pending, renewal open"""
+
+        body = self._mine(SubscriptionStatus.PENDING, now()).json()
+
+        self.assertEqual(body["state"], "pending")
+        self.assertEqual(body["daysLeft"], 0)
+        self.assertTrue(body["canRenew"])
+
+    def test_get_my_subscription_without_a_plan_is_200_with_state_none(self):
+        """GET /subscriptions/me answers 200 and not 400 when there is no row"""
+
+        self.organizer_service.require_profile.return_value = Organizer.model_validate(self.organizer)
+        self.subscription_service.find_subscription_by_organizer_id.return_value = None
 
         response = self.client.get("/subscriptions/me")
 
         self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["state"], "none")
+        self.assertTrue(body["canRenew"])
+        for field in ("id", "planId", "status", "expiresAt", "daysLeft", "planName", "planPrice"):
+            self.assertIsNone(body[field], field)
 
-        self.subscription_service.get_subscription_by_organizer_id.assert_called_once_with(
-            self.organizer["id"]
-        )
-
-    def test_get_my_subscription_not_found(self):
-        """Test GET /subscriptions/me returns 400"""
-
+    def test_create_subscription_conflict_carries_its_reason(self):
+        """POST /subscriptions answers 409 with the reason the screen acts on"""
         self.organizer_service.require_profile.return_value = Organizer.model_validate(self.organizer)
-
-        self.subscription_service.get_subscription_by_organizer_id.side_effect = (
-            SubscriptionException("Subscription not found.")
+        self.subscription_service.create_subscription.side_effect = ConflictException(
+            "O plano gratuito é só para começar. Escolha um plano pago.", reason="trial_used"
         )
 
-        response = self.client.get("/subscriptions/me")
+        response = self.client.post("/subscriptions", json={"planId": 1})
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["resultData"]["reason"], "trial_used")
+        self.assertEqual(
+            response.json()["resultData"]["description"],
+            "O plano gratuito é só para começar. Escolha um plano pago.",
+        )
 
     def test_create_subscription_requires_auth(self):
         """Without authentication returns 401"""

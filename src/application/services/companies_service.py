@@ -26,7 +26,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     NotFoundException,
     PlanLimitException,
-    ForbiddenException,
+    SubscriptionInactiveException,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException(subscription.state())
 
         actives = self._validate_company_limit(organizer=organizer, subscription=subscription)
 
@@ -183,10 +183,11 @@ class CompaniesService:
         Raises:
             ForbiddenException: the user is not an organizer
             NotFoundException: the company does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the plan expired or was never paid
             ConflictException: the headquarters cannot be demoted directly
         """
         organizer = self._organizers_service.require_profile(user=user)
-        company = self.require_own_company(organizer=organizer, company_id=company_id)
+        company = self.require_editable_company(organizer=organizer, company_id=company_id)
 
         if is_headquarters is False and company.is_headquarters:
             raise ConflictException(
@@ -350,6 +351,29 @@ class CompaniesService:
 
         return company
 
+    def require_editable_company(self, organizer: Organizer, company_id: int) -> Company:
+        """Load a company of the organizer to change it, which takes a plan that can be used.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            company_id (int): company id
+        Returns:
+            Company: company with its address
+        Raises:
+            NotFoundException: the company does not exist or belongs to someone else
+            SubscriptionInactiveException: 403, the organizer has no plan, or it was
+                never paid or has expired
+        """
+        company = self.require_own_company(organizer=organizer, company_id=company_id)
+        subscription = self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        )
+
+        if not subscription.can_use_platform():
+            raise SubscriptionInactiveException(subscription.state())
+
+        return company
+
     def activate_company(self, user: User, company_id: int) -> None:
         """Activate a company of the logged-in organizer
 
@@ -375,7 +399,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException(subscription.state())
 
         self._validate_company_limit(organizer=organizer, subscription=subscription)
 
@@ -431,7 +455,15 @@ class CompaniesService:
             int: id of the `reverted` entry that was written
         Raises:
             ConflictException: the field no longer holds what the entry said
+            ForbiddenException: the subscription no longer allows the platform
         """
+        # Undoing an edit is editing the store: the same plan gate as PUT.
+        subscription = self._subscriptions_service.get_subscription_by_organizer_id(
+            organizer.id
+        )
+        if not subscription.can_use_platform():
+            raise SubscriptionInactiveException(subscription.state())
+
         logger.info(
             "Reverting the %s of company %s.", entry.field, company.id
         )
@@ -492,7 +524,7 @@ class CompaniesService:
         )
 
         if not subscription.can_use_platform():
-            raise ForbiddenException("The subscriptions is inactive.")
+            raise SubscriptionInactiveException(subscription.state())
 
         try:
             actives = self._validate_company_limit(

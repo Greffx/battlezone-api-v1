@@ -342,10 +342,13 @@ def put_tournament_image(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
+        SubscriptionInactiveException: 403 when the plan cannot be used
         TournamentException: 400 when the file is not an accepted image
     """
     service = TournamentsService()
-    tournament = service.get_my_tournament(organizer=organizer, tournament_id=tournament_id)
+    tournament = service.require_editable_tournament(
+        organizer=organizer, tournament_id=tournament_id
+    )
 
     TournamentImagesService().save(
         tournament_id=tournament.id,

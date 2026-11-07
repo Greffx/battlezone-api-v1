@@ -26,9 +26,13 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     PlanLimitException,
+    SubscriptionInactiveException,
 )
 
 ORGANIZER_ID = 7
+EXPIRED_MESSAGE = "Seu plano venceu. Renove para criar e editar torneios e lojas."
+PENDING_MESSAGE = "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas."
+NO_PLAN_MESSAGE = "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas."
 OTHER_ORGANIZER_ID = 99
 ADDRESS = Address(
     street="Av Ipiranga, 100", city="Porto Alegre", state="RS", zip_code="90160091"
@@ -503,10 +507,98 @@ class TestCompaniesService(_CompaniesServiceTestCase):
         subscription.expires_at = datetime_utils.now() - timedelta(days=1)
         self.repo.get_by_id.return_value = _company(active=False)
 
-        with self.assertRaises(ForbiddenException):
+        with self.assertRaises(ForbiddenException) as raised:
             self.sut.activate_company(user=user, company_id=1)
 
+        self.assertEqual(raised.exception.reason, "subscription_inactive")
+        self.assertEqual(
+            raised.exception.error_message,
+            "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+        )
         self.repo.activate.assert_not_called()
+
+    def test_update_company_with_an_unusable_plan_is_refused(self):
+        """Editing a store needs a plan that can be used: expired, never paid or cancelled"""
+        for status, expires_in, message in (
+            (SubscriptionStatus.ACTIVE, timedelta(days=-1), EXPIRED_MESSAGE),
+            (SubscriptionStatus.ACTIVE, timedelta(0), EXPIRED_MESSAGE),
+            (SubscriptionStatus.PENDING, timedelta(days=20), PENDING_MESSAGE),
+            (SubscriptionStatus.CANCELLED, timedelta(days=20), EXPIRED_MESSAGE),
+        ):
+            with self.subTest(status=status, expires_in=expires_in):
+                user = self._login_as(GOLD)
+                subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+                subscription.status = status
+                subscription.expires_at = datetime_utils.now() + expires_in
+                self.repo.get_by_id.return_value = _company()
+
+                with self.assertRaises(ForbiddenException) as raised:
+                    self.sut.update_company(user, 1, name="Loja Ferro 2")
+
+                self.assertEqual(raised.exception.reason, "subscription_inactive")
+                self.assertEqual(raised.exception.error_message, message)
+                self.repo.update.assert_not_called()
+
+    def test_a_store_cannot_be_created_without_a_plan_and_the_answer_says_what_to_do(self):
+        """No subscription at all is a 403 in Portuguese, not the 400 of a missing record"""
+        user = self._login_as(GOLD)
+        self.subscriptions_service.get_subscription_by_organizer_id.side_effect = (
+            SubscriptionInactiveException("none")
+        )
+
+        with self.assertRaises(ForbiddenException) as raised:
+            self.sut.create_company(user, name="Unidade", cnpj="12345678000200", address=ADDRESS)
+
+        self.assertEqual(raised.exception.error_message, NO_PLAN_MESSAGE)
+        self.assertEqual(raised.exception.reason, "subscription_inactive")
+        self.repo.create.assert_not_called()
+
+    def test_a_store_of_a_plan_never_paid_cannot_be_created_and_the_answer_says_pay(self):
+        """The pending plan asks for the payment, not for a renewal"""
+        user = self._login_as(GOLD)
+        subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+        subscription.status = SubscriptionStatus.PENDING
+
+        with self.assertRaises(ForbiddenException) as raised:
+            self.sut.create_company(user, name="Unidade", cnpj="12345678000200", address=ADDRESS)
+
+        self.assertEqual(raised.exception.error_message, PENDING_MESSAGE)
+
+    def test_the_picture_of_a_store_is_an_edit_and_needs_a_plan_that_can_be_used(self):
+        """require_editable_company is the door of the image route"""
+        self._login_as(GOLD)
+        self.repo.get_by_id.return_value = _company()
+
+        self.assertEqual(
+            self.sut.require_editable_company(self.organizer, 1).id, 1
+        )
+
+        subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+        subscription.expires_at = datetime_utils.now() - timedelta(seconds=1)
+
+        with self.assertRaises(SubscriptionInactiveException):
+            self.sut.require_editable_company(self.organizer, 1)
+
+    def test_the_picture_of_someone_elses_store_is_a_404_before_the_plan_is_asked(self):
+        """Not owning it is answered first"""
+        self._login_as(GOLD)
+        self.repo.get_by_id.return_value = _company(organizer_id=OTHER_ORGANIZER_ID)
+
+        with self.assertRaises(NotFoundException):
+            self.sut.require_editable_company(self.organizer, 1)
+
+        self.subscriptions_service.get_subscription_by_organizer_id.assert_not_called()
+
+    def test_deactivate_company_stays_open_with_an_expired_plan(self):
+        """Only deactivating a store is let through when the plan is gone"""
+        user = self._login_as(GOLD)
+        subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
+        self.repo.get_by_id.return_value = _company(is_headquarters=False)
+
+        self.sut.deactivate_company(user, 1)
+
+        self.repo.deactivate.assert_called_once()
 
     def test_activate_already_active_company_is_a_no_op(self):
         """An active company is left alone and does not count against the limit"""
@@ -835,6 +927,19 @@ class TestRevertCompanyAuditEntry(_CompaniesServiceTestCase):
             )
 
         self.repo.reactivate.assert_not_called()
+
+    def test_an_expired_plan_cannot_undo_an_edit(self):
+        """Undoing an edit writes to the store, like PUT: the same 403 with an expired plan"""
+        subscription = self._on_plan(GOLD)
+        subscription.expires_at = datetime_utils.now() - timedelta(days=1)
+
+        with self.assertRaises(ForbiddenException) as refused:
+            self.sut.revert_audit_entry(
+                organizer=self.organizer, company=_company(), entry=self._edit()
+            )
+
+        self.assertEqual(refused.exception.reason, "subscription_inactive")
+        self.repo.restore_field.assert_not_called()
 
     def test_the_store_that_comes_back_alone_becomes_the_headquarters(self):
         """An organizer with stores has exactly one active headquarters"""

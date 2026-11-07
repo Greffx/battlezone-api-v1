@@ -21,6 +21,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     StoreCreditException,
+    SubscriptionInactiveException,
 )
 
 from tests.helpers import service_mock
@@ -249,7 +250,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         self, companies_class, images_class
     ):
         """The id comes from the store the guard resolved, not from the name"""
-        service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_editable_company=_company())
         images = service_mock(images_class)
 
         response = self.client.put(
@@ -269,7 +270,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         """This one keeps the 404 the rest of the companies routes answer"""
         service_mock(
             companies_class,
-            require_own_company=NotFoundException("Company not found."),
+            require_editable_company=NotFoundException("Company not found."),
         )
 
         response = self.client.put(
@@ -282,11 +283,26 @@ class TestOrganizerCompanyImageController(ApiTestCase):
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
     @patch("api.controllers.organizer_company_controller.CompaniesService")
+    def test_put_image_with_an_unusable_plan_answers_403(self, companies_class, images_class):
+        """Changing the picture of a store is an edit: it needs a plan that can be used"""
+        service_mock(companies_class, require_editable_company=SubscriptionInactiveException())
+
+        response = self.client.put(
+            "/organizers/me/companies/10/image",
+            files={"file": ("loja.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["resultData"]["reason"], "subscription_inactive")
+        images_class.return_value.save.assert_not_called()
+
+    @patch("api.controllers.organizer_company_controller.CompanyImagesService")
+    @patch("api.controllers.organizer_company_controller.CompaniesService")
     def test_put_image_refuses_a_file_that_is_not_an_image(
         self, companies_class, images_class
     ):
         """The refusal comes from the service and lands as a 400"""
-        service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_editable_company=_company())
         service_mock(images_class, save=CompanyException("The picture must be one of jpg."))
 
         response = self.client.put(

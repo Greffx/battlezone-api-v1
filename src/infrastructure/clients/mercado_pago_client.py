@@ -50,6 +50,7 @@ class MercadoPagoClient:
         external_reference: str,
         back_url: str,
         notification_url: Optional[str] = None,
+        expires_at: Optional[datetime] = None,
     ) -> dict:
         """Create a Checkout Pro preference for a single item
 
@@ -59,6 +60,8 @@ class MercadoPagoClient:
             external_reference (str): our reference, sent back on the payment
             back_url (str): page the buyer returns to after the checkout
             notification_url (Optional[str]): webhook url, when not set on the panel
+            expires_at (Optional[datetime]): when the link stops taking payments,
+                timezone aware; the link never expires when omitted
         Returns:
             dict: the created preference, with the checkout url in init_point
         Raises:
@@ -72,6 +75,10 @@ class MercadoPagoClient:
             notification_url=notification_url,
             excluded_payment_types=EXCLUDED_PAYMENT_TYPES,
         )
+
+        if expires_at:
+            body["expires"] = True
+            body["expiration_date_to"] = expires_at.isoformat(timespec="milliseconds")
 
         return self._post_preference(body, access_token=self._access_token)
 
@@ -336,7 +343,10 @@ class MercadoPagoClient:
             body["auto_return"] = "approved"
 
         if notification_url:
-            body["notification_url"] = notification_url
+            # Without it the gateway also sends the old IPN (topic=...&id=...), which
+            # carries no data.id and is refused by the signature check.
+            separator = "&" if "?" in notification_url else "?"
+            body["notification_url"] = f"{notification_url}{separator}source_news=webhooks"
 
         return body
 
