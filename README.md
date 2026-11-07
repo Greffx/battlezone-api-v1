@@ -221,3 +221,31 @@ O passo "Instalar o cron das filas de espera" do deploy instala no crontab do `u
 minuto**, com a venv e o `.env` da API, gravando em `/home/ubuntu/projeto/battlezone-api/logs/waitlists.log`.
 A linha leva o comentário `# battlezone-advance-waitlists`; é por ele que o deploy a troca sem duplicar e sem
 tocar nas outras (inclusive a do catálogo). Uma oferta vence, no máximo, um minuto depois dos 30 minutos.
+
+## Conteúdo recusado: nomes e imagens (BP-73)
+
+**Nomes.** Todo nome público (conta, jogador, organizador, loja, torneio, decklist salva) passa por
+`application/domain/moderation/offensive_names.py`; a lista de termos, por categoria (palavrão, nazismo, racismo,
+xenofobia, homofobia, crime grave), fica em `offensive_terms.py`. A recusa é um 422 do Pydantic com o item do
+`detail` em `type: "offensive_name"`. O filtro tira acento, troca número e símbolo por letra (`0→o 1→i 3→e 4→a 5→s
+7→t @→a $→s`), reduz letra repetida e junta letras soltas ("h i t l e r"); o termo é uma palavra inteira do nome,
+exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra ("AdolfHitler99"). `1488` e `88` só
+valem como palavra inteira. Nome que não deve ser recusado entra em `COMMON` de
+`tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
+
+**Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
+(415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
+Nudez recusa com 422 `unsafe_image`; se o modelo falhar, 503 `moderation_unavailable` e nada é gravado. As classes e
+o limiar ficam em `image_moderation_service.py`.
+
+### Listar o que já está gravado (só leitura)
+
+```bash
+set -a; . ./.env; set +a
+python src/jobs/list_flagged_content.py            # nomes e imagens da pasta de mídia (MEDIA_DIR)
+python src/jobs/list_flagged_content.py --names    # só os nomes, sem carregar o modelo
+```
+
+Uma linha por item, separada por tab: tipo, id, nome (entre aspas) ou caminho, e o motivo (a categoria do termo, ou a
+classe e o score da imagem). Não grava, não apaga e não avisa ninguém; sai com 0 quando terminou e com 1 quando o banco
+ou o modelo falhou. As imagens são lidas da pasta `MEDIA_DIR`, então rode onde ela está (no servidor).
