@@ -16,7 +16,11 @@ from pydantic import ValidationError
 from api.schemas.company_request_schemas import CompanyRequest, CompanyUpdateRequest
 from api.schemas.customization_request_schemas import CustomizationUpdateRequest
 from api.schemas.store_credit_request_schemas import StoreCreditEntryRequest
-from api.schemas.tournament_request_schemas import TournamentRequest, TournamentUpdateRequest
+from api.schemas.tournament_request_schemas import (
+    MAX_DESCRIPTION_LENGTH,
+    TournamentRequest,
+    TournamentUpdateRequest,
+)
 
 OFFENSIVE = "Heil Hitler white power 1488"
 ADDRESS = {"street": "Rua das Flores", "city": "Porto Alegre", "state": "RS", "zipCode": "90000000"}
@@ -146,9 +150,9 @@ class TestOffensiveTextSchemas(TestCase):
 
     def test_the_whole_of_a_long_description_is_read(self):
         """The term is far from the start, in each window and across the edge of two"""
-        for position in (0, 100, 250, 254, 255, 256, 440, 900, 1500, 1980):
+        for position in (0, 100, 250, 254, 255, 256, 440, 700, 980):
             filler = "palavra de teste " * 200
-            text = (filler[:position] + " heil hitler " + filler)[:2000]
+            text = (filler[:position] + " heil hitler " + filler)[:MAX_DESCRIPTION_LENGTH]
 
             with self.subTest(position=position):
                 with self.assertRaises(ValidationError) as caught:
@@ -157,17 +161,32 @@ class TestOffensiveTextSchemas(TestCase):
                 self.assertEqual(caught.exception.errors()[0]["loc"], ("description",))
 
     def test_a_clean_long_description_of_the_longest_size_is_taken(self):
-        text = ("Torneio aberto a todos os jogadores, inscrição R$ 20, na Rua Pedro II, 1488. " * 40)[:2000]
+        text = ("Torneio aberto a todos os jogadores, inscrição R$ 20, na Rua Pedro II, 1488. " * 40)[:MAX_DESCRIPTION_LENGTH]
 
-        self.assertEqual(len(text), 2000)
+        self.assertEqual(len(text), MAX_DESCRIPTION_LENGTH)
         self.assertEqual(_tournament(description=text).description, text)
+
+    def test_the_description_of_a_tournament_is_at_most_a_thousand_characters(self):
+        self.assertEqual(MAX_DESCRIPTION_LENGTH, 1000)
+
+        for build in (
+            lambda text: _tournament(description=text),
+            lambda text: TournamentUpdateRequest.model_validate({"description": text}),
+        ):
+            build("a" * 1000)
+
+            with self.assertRaises(ValidationError) as caught:
+                build("a" * 1001)
+
+            error = caught.exception.errors()[0]
+            self.assertEqual((error["type"], error["loc"]), ("string_too_long", ("description",)))
 
     def test_the_longest_text_of_each_field_is_answered_at_once(self):
         """A coarse net: the cost is a name's for every 255 characters"""
         worst = "h!1|n g" * 286
 
         started = time.perf_counter()
-        _tournament(description=worst[:2000])
+        _tournament(description=worst[:MAX_DESCRIPTION_LENGTH])
         _tournament(prizes=[_prize(worst[:255])])
         _company(street=worst[:255], city=worst[:120])
         CustomizationUpdateRequest.model_validate({"bio": worst[:160]})
@@ -178,7 +197,7 @@ class TestOffensiveTextSchemas(TestCase):
     def test_sixteen_long_descriptions_in_a_row_are_answered_in_a_second(self):
         started = time.perf_counter()
         threads = [
-            threading.Thread(target=_tournament, kwargs={"description": ("h!1|n g" * 286)[:2000]})
+            threading.Thread(target=_tournament, kwargs={"description": ("h!1|n g" * 286)[:MAX_DESCRIPTION_LENGTH]})
             for _ in range(16)
         ]
 

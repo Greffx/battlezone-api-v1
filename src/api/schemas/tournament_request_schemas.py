@@ -15,6 +15,8 @@ from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_structure import TournamentStructure
 from utils.datetime_utils import APP_TIMEZONE
 
+# The description of a tournament: a paragraph or two. The column is TEXT, so the limit is only this.
+MAX_DESCRIPTION_LENGTH = 1000
 DATE_FIELDS = ("starts_at", "ends_at", "registration_closes_at")
 
 # A city is a short drive across, so this covers a player willing to travel
@@ -142,7 +144,7 @@ class TournamentRequest(ApiModel):
 
     company_id: int = Field(gt=0)
     name: Annotated[str, PUBLIC_NAME] = Field(min_length=3, max_length=255)
-    description: Optional[Annotated[str, Field(max_length=2000), PUBLIC_TEXT]] = None
+    description: Optional[Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]] = None
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
@@ -179,7 +181,7 @@ class TournamentUpdateRequest(ApiModel):
     """
 
     name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
-    description: Optional[Annotated[str, Field(max_length=2000), PUBLIC_TEXT]] = None
+    description: Optional[Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]] = None
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None

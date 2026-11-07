@@ -257,6 +257,8 @@ palavra). Todo nome precisa de ao menos uma letra ou um número (`EMOJI_ONLY_NAM
 mesmo filtro (`find_offense_in_text`), com o mesmo `offensive_name` e o `loc` do próprio campo. Tab e quebra de linha
 continuam permitidos neles; os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num
 preço são só números. Um texto maior que 255 caracteres é lido em janelas que começam numa palavra e se sobrepõem.
+A descrição do torneio tem no máximo 1000 caracteres (`MAX_DESCRIPTION_LENGTH`; a coluna é TEXT, o limite é só do
+schema). Pior caso medido, com todas as letras dos termos: 16 ms por campo (16 em paralelo: cerca de 240 ms).
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
 (415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
