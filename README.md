@@ -238,7 +238,7 @@ aceita qualquer um deles no lugar de `i` e de `l`, sem leituras e sem teto ("Hit
 uma palavra inteira do nome, exceto uma lista curta (`CONTAINED_TERMS`) que também vale dentro da palavra
 ("AdolfHitler99"), e ali cada letra do termo só pode se repetir ("Hannigan" e "Nigeria" passam).
 
-O nome é varrido em até **seis textos**, cada um por um disfarce que passa sem ele: (1) como está; (2) com as letras
+O nome (e o texto longo) é varrido em até **seis textos**, cada um por um disfarce que passa sem ele: (1) como está; (2) com as letras
 soltas juntadas ("h i t l e r"), `1`, `!` e `|` valendo como letra; (3) com `!` e `|` como espaço e as soltas juntadas;
 (4) o mesmo sem o `1` como letra ("Time 1! s h i t!"); (5) sem as marcas que fecham a palavra ("j | g a b o o!"); (6)
 com as peças curtas coladas ("Hit ler", "Hit.ler", "Pe do fi lo"). As corridas de letras soltas também são lidas sem
@@ -248,17 +248,26 @@ preenchimentos, o `Cn` e a ligadura que o NFKD expande para mais de 3 caracteres
 dois jeitos, apagados e como espaço ("Hi" + ligadura + "tler" e "Maria" + separador + "Puta" caem). Toda corrida de
 caracteres que nenhum padrão lê vira um espaço, então um nome de 255 caracteres é um texto de 255 no máximo.
 `1488` e "14 88" só valem como números inteiros do nome ("Torneio 88" passa). `ALLOWED_WORDS` (fodder, he11, he!!, he||,
-hei!, naz!, pak!) são palavras reais que o leet pegaria: passam sozinhas, e é uma decisão fácil de desfazer (apague a
-palavra). Todo nome precisa de ao menos uma letra ou um número (`EMOJI_ONLY_NAMES_ALLOWED = False` em
+hei!, hei1) são palavras reais que o leet pegaria: passam sozinhas, e é uma decisão fácil de desfazer (apague a
+palavra); "Naz!" e "Pak!" não estão nela, por decisão do dono da lista (nazismo e xenofobia não mudam). A frase
+real de duas palavras curtas "via do" (`UNJOINED_PHRASES`) não é colada pela cola de peças; a mesma frase sem espaço
+("Viado") ou soletrada ("Via d o") continua caindo. Um dígito ou símbolo que fica sozinho ("5 hit", "Shi 7") não é peça.
+O texto lido tem no máximo 2000 caracteres (`MAX_SEARCHED`): acima disso o filtro levanta `ValueError`, e os esquemas
+seguram o tamanho (30, 160, 255, 1000) antes de chamá-lo, para o custo nunca depender do que foi enviado. Todo nome precisa de ao menos uma letra ou um número (`EMOJI_ONLY_NAMES_ALLOWED = False` em
 `common_schemas.py`; ponha `True` para aceitar nome só de emoji). Nome que não deve ser recusado entra em `COMMON` de
 `tests/unit/models/test_offensive_names.py`: se um cair, ajuste o filtro, não a lista.
 
 **Textos longos** (descrição do torneio, descrição do prêmio, rua e cidade da loja, bio, nota de crédito) passam pelo
-mesmo filtro (`find_offense_in_text`), com o mesmo `offensive_name` e o `loc` do próprio campo. Tab e quebra de linha
-continuam permitidos neles; os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num
-preço são só números. Um texto maior que 255 caracteres é lido em janelas que começam numa palavra e se sobrepõem.
-A descrição do torneio tem no máximo 1000 caracteres (`MAX_DESCRIPTION_LENGTH`; a coluna é TEXT, o limite é só do
-schema). Pior caso medido, com todas as letras dos termos: 4 ms por campo (16 em paralelo: cerca de 60 ms).
+mesmo filtro (`find_offense_in_text`), com o mesmo `offensive_name` e o `loc` do próprio campo. O texto é lido inteiro,
+sem janelas, com teto de 2000 caracteres. Quando o termo é achado a tempo (60 ms), o `ctx` do erro leva `excerpt` (o
+trecho, de um dezesseis avos do texto) e `end`. Tab, quebra de linha e `\r` continuam permitidos neles (descrição tem
+parágrafo); a bio os troca por um espaço, uma corrida de cada vez, antes de contar os 160 caracteres. NUL e os outros
+controles, surrogate solto, não-caracteres e os bidi de embutir, sobrepor e isolar são recusados (`hidden_characters`)
+depois do palavrão. Os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num preço
+são só números. A descrição do torneio tem no máximo 1000 caracteres (`MAX_DESCRIPTION_LENGTH`; a coluna é TEXT, o
+limite é só do schema): uma descrição antiga com 1001 a 2000 caracteres volta no formulário e o `PUT` completo a
+recusa com `string_too_long` até o organizador aparar (sem migração). A lista de prêmios tem no máximo 5.
+Pior caso medido, com todas as letras dos termos: ver o relatório da BP-73.
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
 (415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
@@ -268,11 +277,14 @@ o limiar ficam em `image_moderation_service.py`; a parte comum dos três uploads
 O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado ou de 25
 megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). A imagem é reduzida a 1024 px no
 maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do maior lado, e uma faixa de 32000x2000
-chegava a 3,4 GB), e no máximo 3 imagens são decodificadas e analisadas ao mesmo tempo no processo: o teto é **por
-processo**, então com N workers do uvicorn ele sobe para 3N; dividir o limite entre processos pede memória
+chegava a 3,4 GB), e no máximo 2 imagens são decodificadas e analisadas ao mesmo tempo no processo (uma de 25 Mpx
+custa 120 a 130 MB; 4 envios de 8192x3051 ficam abaixo de 480 MB): o teto é **por
+processo**, então com N workers do uvicorn ele sobe para 2N; dividir o limite entre processos pede memória
 compartilhada ou um serviço externo, que é infra. O arquivo gravado é a imagem codificada de novo a partir dos pixels
-(sem EXIF, sem comentário, sem nada depois do fim da imagem) e entra com um arquivo temporário e `os.replace`; as
-imagens de outros formatos do mesmo id saem depois. Um corpo maior que 3 MB é recusado (413 `too_large`) no
+(sem EXIF, sem comentário, sem nada depois do fim da imagem; a transparência de um PNG e de um WebP fica, e o JPEG a
+compõe sobre branco) e entra com um arquivo temporário e `os.replace`; as imagens de outros formatos do mesmo id saem
+depois, sob a trava do id (a foto do jogador a segura do arquivo até a linha e a remoção; no Windows, `os.replace` e a
+remoção repetem até 5 vezes se o arquivo estiver em uso). Os três `GET` de imagem leem os bytes dentro do handler. Um corpo maior que 3 MB é recusado (413 `too_large`) no
 middleware, antes do login e sem ser lido. O script de listagem herda os mesmos limites.
 
 ### Listar o que já está gravado (só leitura)

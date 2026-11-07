@@ -210,7 +210,7 @@ class ImageModerationService:
             )
 
         try:
-            # The model reads three channels: the transparency is laid over white, as a page shows it
+            # The model reads three channels: the transparency is laid over white, as a page does
             return self._get_detector().detect(self._over_white(picture))
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.exception("Image moderation failed.")

@@ -19,9 +19,10 @@ from utils.exceptions.common_exceptions import UnsupportedMediaTypeException
 
 logger = logging.getLogger(__name__)
 
-# The folder of each kind of picture under the media folder, as the upload services name them.
+# The reason of a picture that could not be read from the disk (a permission, a file in the way).
 UNREADABLE_REASON = "unreadable"
 
+# The folder of each kind of picture under the media folder, as the upload services name them.
 IMAGE_FOLDERS = {
     "player_image": "players",
     "company_image": "companies",

@@ -106,7 +106,7 @@ def has_hidden_character(value: str) -> bool:
             while end < size and _is_tag(value[end]):
                 end += 1
 
-            if end > at + 1 and end < size and value[end] == CANCEL_TAG:
+            if at + 1 < end < size and value[end] == CANCEL_TAG:
                 at = end + 1
                 continue
         elif char == ZERO_WIDTH_NON_JOINER:

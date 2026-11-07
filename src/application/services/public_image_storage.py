@@ -50,7 +50,7 @@ PLACE_LOCKS = [threading.RLock() for _ in range(64)]
 # moment (PermissionError); on Linux the loop never runs. It tries this many times, this long apart.
 BUSY_ATTEMPTS = 5
 BUSY_WAIT = 0.02
-# A reader that meets the file replaced between finding it and opening it tries again, this many times.
+# A reader that meets the file replaced between finding it and opening it tries again, this often.
 READ_ATTEMPTS = 3
 
 
