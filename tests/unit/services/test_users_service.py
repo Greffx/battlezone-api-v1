@@ -162,13 +162,17 @@ class TestUsersService(TestCase):
         """Test create_user raises ProcessingError if email exists"""
         self.repo.email_exists.return_value = True
 
-        with self.assertRaises(InvalidEmailException):
+        with self.assertRaises(InvalidEmailException) as caught:
             self.sut.create_user(
                 username=self.user["name"],
                 phone=self.user["phone"],
                 password=self.user["password"],
                 email=self.user["email"],
             )
+
+        # In Portuguese, because the screen of the signup shows the sentence of the API as it is
+        self.assertEqual(caught.exception.error_message, "Este e-mail já está em uso.")
+        self.assertEqual(caught.exception.status_code, 400)
 
     def test_get_user_by_email_success(self):
         """Test get_user_by_email returns user"""

@@ -10,10 +10,11 @@ lets an `i` or an `l` be any of them. There is no cap to hide behind.
 """
 
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from functools import partial
-from typing import Optional
+from typing import Callable, Optional
 
 from application.domain.moderation.invisible_characters import is_breaking, is_dropped, is_gap
 from application.domain.moderation.offensive_terms import (
@@ -52,13 +53,20 @@ LOOSE_TERM_MAX = 20
 
 # A word of this many letters or fewer is a piece of a bigger one: "Hit ler", "Pe do fi lo".
 SHORT_PIECE = 3
+# Two short words that are a real phrase and not the two halves of a term: they are not joined.
+UNJOINED_PHRASES = frozenset({("via", "do")})
 
-# A long text (a description, an address) is read in windows of this many characters, each one
-# starting where a word starts and overlapping the last by about OVERLAP characters, so that a
-# term never falls half in one window and half in the next, and the time stays what a name costs
-# for every window.
-WINDOW = 255
-OVERLAP = 64
+# The most characters a text is searched for: the fields hold themselves to 255 or 1000 before the
+# filter reads them, and a longer one is a mistake of the caller, not a text to read.
+MAX_SEARCHED = 2000
+
+# To tell where in a long text the term is, the text is cut in this many pieces and the piece in
+# which the shortest refused beginning of it ends is shown (with a few characters before, for a
+# term that starts in the piece before). It is a courtesy of the screen: it gives up when it takes
+# more than the budget, in seconds.
+LOCATE_CHUNKS = 16
+LOCATE_LEAD = 6
+LOCATE_BUDGET = 0.06
 
 LETTERS_WITH_MARKS = "a-z1!|"
 LETTERS_WITH_ONE = "a-z1"
@@ -99,7 +107,7 @@ AMBIGUOUS_CHARACTERS = {"i": "i1!|", "l": "l1!|"}
 # Real words that read as a term only when a digit or a mark stands for a letter: the whole match
 # has to be one of them, alone in its word ("Sieg He11" is still found by the two-word term).
 # Each is a decision of the owner of the list, easy to take back: delete the word here.
-ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "naz!", "pak!"})
+ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
 TOKEN_CHAR = re.compile(r"[a-z0-9!|@$]")
 
 
@@ -147,60 +155,75 @@ def _is_allowed(text: str, found: re.Match) -> bool:
     return not (TOKEN_CHAR.match(before) or TOKEN_CHAR.match(after))
 
 
-def _join(not_a_letter: re.Pattern, found: re.Match) -> str:
-    """A run of loose letters as one word, and (when it can hold a term) without the stray
-    letters at its ends: "A p u t a" is "aputa puta".
+def _join(not_a_letter: re.Pattern, strays: list, found: re.Match) -> str:
+    """A run of loose letters as one word. The readings of it without the stray letters at its
+    ends ("A p u t a" is "aputa" and "puta") go to `strays`, to be put after the text: next to
+    the words around the run they would come between them and a term of two words ("D i r t y
+    Jew").
 
     Args:
         not_a_letter (re.Pattern): what is not a letter in this reading
+        strays (list): where the readings without the stray letters are collected
         found (re.Match): the run
     Returns:
-        str: the readings of the run, separated by a space
+        str: the run as one word
     """
     letters = not_a_letter.sub("", found.group())
     size = len(letters)
-    readings = [letters]
 
     if size <= LOOSE_TERM_MAX + 2 * STRAYS:
         for head in range(STRAYS + 1):
             for tail in range(STRAYS + 1):
                 if (head or tail) and MIN_LOOSE_RUN <= size - head - tail <= LOOSE_TERM_MAX:
-                    readings.append(letters[head : size - tail])
+                    strays.append(letters[head : size - tail])
 
-    return " ".join(readings)
+    return letters
 
 
-def _glue(text: str) -> str:
+def _read_runs(pattern: re.Pattern, not_a_letter: re.Pattern, text: str) -> str:
+    """The text with its loose runs joined, and the readings of the runs after it."""
+    strays = []
+    joined = pattern.sub(partial(_join, not_a_letter, strays), text)
+
+    return " ".join([joined, *dict.fromkeys(strays)]) if strays else joined
+
+
+def _glue(text: str, typed: str) -> str:
     """The words with the short pieces joined: "Hit ler", "Hi tler" and "Pe do fi lo" are one
     word, "Time Pu ta" is "Time Puta". A run of short words is joined first; a piece that is
-    still short joins the word after it. Only words made of letters are joined.
+    still short joins the word after it. Only words made of letters are joined, and a digit or
+    a symbol that stands alone is a number or a sign, not a piece ("5 hit", "Shi 7").
 
     Args:
-        text (str): the folded text
+        text (str): the folded text, the digits and signs read as the letters they stand for
+        typed (str): the same text before they were read as letters
     Returns:
         str: the text with the pieces joined
     """
     pieces = []
 
-    for word in text.split(" "):
-        short = word.isalpha() and len(word) <= SHORT_PIECE
+    for word, original in zip(text.split(" "), typed.split(" ")):
+        alpha = original.isalpha()
+        short = alpha and len(word) <= SHORT_PIECE
 
-        if pieces and short and pieces[-1][1]:
-            pieces[-1] = (pieces[-1][0] + word, True)
+        if pieces and short and pieces[-1][1] and (pieces[-1][0][-1], word) not in UNJOINED_PHRASES:
+            pieces[-1][0].append(word)
         else:
-            pieces.append((word, short))
+            pieces.append(([word], short, alpha))
 
     glued = []
 
-    for word, _ in pieces:
-        small = word.isalpha() and len(word) <= SHORT_PIECE
+    for parts, _, alpha in pieces:
+        word = "".join(parts)
+        small = alpha and len(word) <= SHORT_PIECE
 
-        if glued and glued[-1][1] and word.isalpha():
-            glued[-1] = (glued[-1][0] + word, False)
+        if glued and glued[-1][1] and alpha and (glued[-1][0][-1], word) not in UNJOINED_PHRASES:
+            glued[-1][0].append(word)
+            glued[-1][1] = False
         else:
-            glued.append((word, small))
+            glued.append([[word], small])
 
-    return " ".join(word for word, _ in glued)
+    return " ".join("".join(parts) for parts, _ in glued)
 
 
 def _clean(text: str, spaced: bool) -> str:
@@ -240,6 +263,13 @@ def _decompose(char: str, spaced: bool) -> str:
     decomposed = unicodedata.normalize("NFKD", char)
 
     if len(decomposed) <= MAX_EXPANSION:
+        # A sign that spells letters (TM, kg, No.) is a word of its own, not the end of the one
+        # before it: "Puta" + TM is "puta tm".
+        is_sign = unicodedata.category(char)[0] not in "LM"
+
+        if len(decomposed) > 1 and decomposed.isascii() and is_sign:
+            return f" {decomposed} "
+
         return decomposed
 
     return " " if spaced else ""
@@ -263,7 +293,7 @@ def _fold(text: str, spaced: bool = False) -> str:
     """Lowercase, without accent: the NFKD also turns full-width letters into plain ones.
 
     The dotless i of Turkish is an i here. The case is folded again after the NFKD, which turns a
-    mathematical or squared capital ("\U0001d4d7", "\U0001f137") into an ASCII one.
+    mathematical or squared capital letter into an ASCII capital.
 
     Args:
         text (str): the name already cleaned with `_clean`
@@ -330,9 +360,9 @@ def _build_terms() -> tuple[list, list]:
     Returns:
         tuple: the terms that count inside a word and the whole-word terms, each as (pattern,
             category, term, required letters, pairs of letters). A term may repeat its own letters
-            ("niggger"), never fewer, so "Niger" is not "nigger". A whole-word term ends where no letter follows: a one that
-            closes the name is a number ("Puta1"), a one before a letter is part of a word
-            ("Ass1stant").
+            ("niggger"), never fewer, so "Niger" is not "nigger". A whole-word term ends where no
+            letter follows: a one that closes the name is a number ("Puta1"), a one before a
+            letter is part of a word ("Ass1stant").
     """
     contained = [
         (re.compile(_behind(term) + _body(term)), category, term, _required(term), _pairs(term))
@@ -402,13 +432,13 @@ def _texts(folded: str) -> list[str]:
         list[str]: the distinct texts
     """
     translated = folded.translate(LOOK_ALIKES)
-    joined = LOOSE_WITH_MARKS.sub(partial(_join, NOT_A_LETTER_WITH_MARKS), translated)
+    joined = _read_runs(LOOSE_WITH_MARKS, NOT_A_LETTER_WITH_MARKS, translated)
     spaced = translated.replace("!", " ").replace("|", " ")
-    joined_spaced = LOOSE_WITH_ONE.sub(partial(_join, NOT_A_LETTER_WITH_ONE), spaced)
-    joined_only = LOOSE_ONLY.sub(partial(_join, NOT_A_LETTER_ONLY), spaced)
+    joined_spaced = _read_runs(LOOSE_WITH_ONE, NOT_A_LETTER_WITH_ONE, spaced)
+    joined_only = _read_runs(LOOSE_ONLY, NOT_A_LETTER_ONLY, spaced)
     bare = TRAILING_MARKS.sub("", translated)
-    joined_bare = LOOSE_WITH_MARKS.sub(partial(_join, NOT_A_LETTER_WITH_MARKS), bare)
-    glued = _glue(translated)
+    joined_bare = _read_runs(LOOSE_WITH_MARKS, NOT_A_LETTER_WITH_MARKS, bare)
+    glued = _glue(translated, folded)
     texts = []
 
     for text in (translated, joined, joined_spaced, joined_only, joined_bare, glued):
@@ -486,6 +516,9 @@ def find_offense(name: str, numbers: bool = True) -> Optional[Offense]:
     Returns:
         Optional[Offense]: the category and the term, None when nothing was found
     """
+    if len(name) > MAX_SEARCHED:
+        raise ValueError(f"A text of {len(name)} characters is too long to be searched.")
+
     found = _find(name, spaced=False, numbers=numbers)
 
     if found or not any(is_breaking(char) or is_gap(char) or grows_in_nfkd(char) for char in name):
@@ -494,52 +527,61 @@ def find_offense(name: str, numbers: bool = True) -> Optional[Offense]:
     return _find(name, spaced=True, numbers=numbers)
 
 
-def _windows(text: str) -> list[str]:
-    """A long text cut in windows of at most `WINDOW` characters that start where a word starts.
-
-    Args:
-        text (str): the text
-    Returns:
-        list[str]: the windows, each one overlapping the last by about `OVERLAP` characters
-    """
-    windows = []
-    start = 0
-
-    while True:
-        end = min(start + WINDOW, len(text))
-
-        if end < len(text):
-            # End the window at a space when there is one in its second half
-            space = text.rfind(" ", start + WINDOW // 2, end)
-            end = space if space > start else end
-
-        windows.append(text[start:end])
-
-        if end >= len(text):
-            return windows
-
-        # The next one starts at a word that begins in the last OVERLAP characters of this one
-        space = text.find(" ", max(end - OVERLAP, start + 1), end)
-        start = space + 1 if space != -1 else end
-
-
 def find_offense_in_text(text: str) -> Optional[Offense]:
     """The first offensive term in a long text, or None when it is clean.
 
-    The same terms and disguises as a name, with two differences: the numbers that are a code
-    ("1488", "14 88") do not count, because an address or a price is full of numbers, and a text
-    longer than `WINDOW` is read in windows, which keeps the cost of a description what the cost
-    of a name is.
+    The same terms and disguises as a name, with one difference: the numbers that are a code
+    ("1488", "14 88") do not count, because an address or a price is full of numbers. The text is
+    read whole: a term is never cut in two by a window, whatever stands between its letters.
 
     Args:
         text (str): the text as it was typed
     Returns:
         Optional[Offense]: the category and the term, None when nothing was found
+    Raises:
+        ValueError: the text is longer than `MAX_SEARCHED`; the schemas hold it to its own limit
+            first
     """
-    for window in _windows(text):
-        found = find_offense(window, numbers=False)
+    return find_offense(text, numbers=False)
 
-        if found:
-            return found
 
-    return None
+def locate_offense(
+    text: str, budget: float = LOCATE_BUDGET, clock: Callable[[], float] = time.perf_counter
+) -> Optional[dict]:
+    """Where in a long text the term is: the piece of it, of a sixteenth of the text, in which the
+    shortest beginning of the text that is refused ends.
+
+    The beginning of a text that is refused is refused for every longer one, so the piece is found
+    by halving the sixteen of them, in four calls of the filter.
+
+    Args:
+        text (str): a text that `find_offense_in_text` refuses
+        budget (float): the most it may take, in seconds; past it there is no answer
+        clock (Callable[[], float]): the clock, for a test to hold the time
+    Returns:
+        Optional[dict]: `excerpt` (the piece, with `LOCATE_LEAD` characters before it) and `end`
+            (where the piece ends in the text), None when the text is not refused or the budget
+            ended
+    """
+    started = clock()
+    size = len(text)
+    step = max(1, -(-size // LOCATE_CHUNKS))
+    low, high = 0, -(-size // step)
+
+    while low < high:
+        if clock() - started > budget:
+            return None
+
+        middle = (low + high) // 2
+
+        if find_offense_in_text(text[: min(size, (middle + 1) * step)]):
+            high = middle
+        else:
+            low = middle + 1
+
+    if low * step >= size:
+        return None
+
+    end = min(size, (low + 1) * step)
+
+    return {"excerpt": text[max(0, low * step - LOCATE_LEAD) : end], "end": end}

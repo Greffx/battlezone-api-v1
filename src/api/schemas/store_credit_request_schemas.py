@@ -6,7 +6,7 @@ from typing import Optional
 
 from pydantic import Field, field_validator
 
-from api.schemas.common_schemas import ApiModel, refuse_offensive_text
+from api.schemas.common_schemas import ApiModel, refuse_public_text
 from application.domain.enums.store_credit_reason import StoreCreditReason
 
 
@@ -46,4 +46,4 @@ class StoreCreditEntryRequest(ApiModel):
         if value is None:
             return None
 
-        return refuse_offensive_text(value).strip() or None
+        return refuse_public_text(value).strip() or None

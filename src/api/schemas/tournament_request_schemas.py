@@ -13,10 +13,12 @@ from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_structure import TournamentStructure
+from application.domain.models.ranking_points import MAX_PLACEMENT
 from utils.datetime_utils import APP_TIMEZONE
 
-# The description of a tournament: a paragraph or two. The column is TEXT, so the limit is only this.
+# The description of a tournament: a paragraph or two. The column is TEXT, the limit is only here.
 MAX_DESCRIPTION_LENGTH = 1000
+Description = Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]
 DATE_FIELDS = ("starts_at", "ends_at", "registration_closes_at")
 
 # A city is a short drive across, so this covers a player willing to travel
@@ -144,7 +146,7 @@ class TournamentRequest(ApiModel):
 
     company_id: int = Field(gt=0)
     name: Annotated[str, PUBLIC_NAME] = Field(min_length=3, max_length=255)
-    description: Optional[Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]] = None
+    description: Optional[Description] = None
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
@@ -159,7 +161,8 @@ class TournamentRequest(ApiModel):
     cashback: int = Field(default=0, ge=0)
     # What the top placements take home, in any order. A placement with no
     # prize is simply not in the list, and no list at all means no prizes.
-    prizes: Optional[list[TournamentPrizeRequest]] = None
+    # Only the placements 1 to 5 exist; a longer list is refused before any of its texts is read.
+    prizes: Optional[list[TournamentPrizeRequest]] = Field(default=None, max_length=MAX_PLACEMENT)
     requires_decklist: bool = False
     allows_waitlist: bool = False
     starts_at: datetime
@@ -181,7 +184,7 @@ class TournamentUpdateRequest(ApiModel):
     """
 
     name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
-    description: Optional[Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]] = None
+    description: Optional[Description] = None
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None
@@ -195,7 +198,7 @@ class TournamentUpdateRequest(ApiModel):
     cashback: Optional[int] = Field(default=None, ge=0)
     # The list that arrives replaces the stored one as a whole, so an empty
     # list clears the prizes. Omitting the field keeps what is stored.
-    prizes: Optional[list[TournamentPrizeRequest]] = None
+    prizes: Optional[list[TournamentPrizeRequest]] = Field(default=None, max_length=MAX_PLACEMENT)
     requires_decklist: Optional[bool] = None
     allows_waitlist: Optional[bool] = None
     starts_at: Optional[datetime] = None

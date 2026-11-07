@@ -5,11 +5,15 @@ from uuid import uuid4
 from pydantic import AfterValidator, BaseModel, ConfigDict
 from pydantic_core import PydanticCustomError
 from application.domain.models.player_customization import MIN_NAME_LENGTH
-from application.domain.moderation.invisible_characters import has_hidden_character
+from application.domain.moderation.invisible_characters import (
+    has_hidden_character,
+    has_hidden_text_character,
+)
 from application.domain.moderation.offensive_names import (
     find_offense,
     find_offense_in_text,
     grows_in_nfkd,
+    locate_offense,
 )
 from utils.exceptions.common_exceptions import BaseApiException
 
@@ -41,8 +45,9 @@ def refuse_offensive_text(value: str) -> str:
     or a term of hate.
 
     The same refusal as a name, with the same `type`; the `loc` of the error says which field
-    it was. A tab and a line break stay allowed: a description has paragraphs. The numbers that
-    are a code ("1488") do not count: they are a street number or a price.
+    it was, and the `ctx` says where in the text (`excerpt`, `end`) when that is found in time.
+    A tab and a line break stay allowed: a description has paragraphs. The numbers that are a code
+    ("1488") do not count: they are a street number or a price.
 
     Args:
         value (str): the text
@@ -52,9 +57,41 @@ def refuse_offensive_text(value: str) -> str:
         PydanticCustomError: `offensive_name`, when the text has an offensive term
     """
     if find_offense_in_text(value):
-        raise PydanticCustomError("offensive_name", "O texto tem uma palavra ofensiva.")
+        raise PydanticCustomError(
+            "offensive_name", "O texto tem uma palavra ofensiva.", locate_offense(value) or {}
+        )
 
     return value
+
+
+def refuse_hidden_text(value: str) -> str:
+    """Refuse a long text with a control that is not a tab or a line break, a lone surrogate, a
+    noncharacter or a bidi that embeds, overrides or isolates: a NUL is an error of the database
+    and the others bend the lists the text is printed in.
+
+    Args:
+        value (str): the text
+    Returns:
+        str: the same text
+    Raises:
+        PydanticCustomError: `hidden_characters`
+    """
+    if has_hidden_text_character(value):
+        raise hidden_characters_error()
+
+    return value
+
+
+def refuse_public_text(value: str) -> str:
+    """Everything a public text is held to besides its size: the swear word first, then the
+    character that cannot be there.
+
+    Args:
+        value (str): the text
+    Returns:
+        str: the same text
+    """
+    return refuse_hidden_text(refuse_offensive_text(value))
 
 
 def hidden_characters_error() -> PydanticCustomError:
@@ -73,7 +110,7 @@ def no_visible_letter_error() -> PydanticCustomError:
     minimum; the minimum is in the `ctx` (`min_visible`) for the screen to write it."""
     return PydanticCustomError(
         "no_visible_letter",
-        "O nome precisa de ao menos {min_visible} caracteres visíveis, com uma letra ou número.",
+        "O nome precisa de ao menos {min_visible} caracteres e de uma letra ou número.",
         {"min_visible": MIN_NAME_LENGTH},
     )
 
@@ -143,7 +180,7 @@ def refuse_public_name(value: str) -> str:
 # Put it in the Annotated of every field that holds a public name.
 PUBLIC_NAME = AfterValidator(refuse_public_name)
 # And this one in the Annotated of every free text that other users read.
-PUBLIC_TEXT = AfterValidator(refuse_offensive_text)
+PUBLIC_TEXT = AfterValidator(refuse_public_text)
 
 def to_camel(string: str) -> str:
     parts = string.split("_")

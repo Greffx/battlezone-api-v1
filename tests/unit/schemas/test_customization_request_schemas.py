@@ -112,10 +112,37 @@ class TestNameAndBio(TestCase):
                     CustomizationUpdateRequest.model_validate({"name": text})
 
     def test_the_bio_refuses_the_same_characters(self):
+        """The tab is the one that is not refused: it is a space (see the test of the line breaks)"""
         for label, text in INVISIBLE_TEXTS.items():
+            if label == "tab":
+                continue
+
             with self.subTest(label):
                 with self.assertRaises(ValidationError):
                     CustomizationUpdateRequest.model_validate({"bio": "oi " + text})
+
+    def test_a_bio_with_a_tab_a_line_break_or_a_carriage_return_is_one_line(self):
+        """Each run of them is one space, as the screen shows a bio: in a single line"""
+        for text, expected in (
+            ("Jogo TCG.\nMoro em Cuiab\u00e1.", "Jogo TCG. Moro em Cuiab\u00e1."),
+            ("a\tb", "a b"),
+            ("a\r\nb", "a b"),
+            ("a\n\n\n\tb", "a b"),
+            ("\n\nab\n", "ab"),
+        ):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(
+                    CustomizationUpdateRequest.model_validate({"bio": text}).bio, expected
+                )
+
+    def test_the_runs_of_line_breaks_count_as_one_space_for_the_limit_of_the_bio(self):
+        text = ("x" * 79 + "\n\n\n") * 2
+
+        self.assertEqual(len(text.strip()), 161)
+        self.assertEqual(
+            CustomizationUpdateRequest.model_validate({"bio": text}).bio,
+            "x" * 79 + " " + "x" * 79,
+        )
 
     def test_the_bio_refuses_them_at_the_edge_where_the_trim_would_take_them_off(self):
         for text in (NEL + "ab", chr(0x2028) + "ab", "ab" + chr(0x2029), chr(0x200F) + "ab"):

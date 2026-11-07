@@ -2,10 +2,12 @@
 @module: customization request schemas
 """
 
+import re
 import unicodedata
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, field_validator
+from pydantic_core import PydanticCustomError
 
 from api.schemas.common_schemas import (
     ApiModel,
@@ -15,7 +17,6 @@ from api.schemas.common_schemas import (
     refuse_offensive_name,
     refuse_offensive_text,
 )
-from api.schemas.decklist_request_schemas import refuse_control
 from application.domain.enums.profile_motion import ProfileMotion
 from application.domain.moderation.invisible_characters import FILLERS, has_hidden_character
 from application.domain.models.player_customization import (
@@ -32,6 +33,9 @@ from application.domain.models.player_customization import (
 # refused, is defined with them in `invisible_characters`.
 VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
 MIN_BIO_VISIBLE = 1
+# A bio is one line on the screen: a tab, a line break or a carriage return (and a run of them)
+# is one space, and it is counted so.
+BIO_LINE_BREAKS = re.compile(r"[\t\n\r]+")
 
 
 def refuse_hidden(value: object) -> object:
@@ -67,16 +71,29 @@ def refuse_swearing_then_hidden(value: object) -> object:
     In this order so that "Maria" + a line separator + "Puta" answers with the sentence of the
     swear word, not with the one of the invisible character that hid it.
 
+    A name past the limit is answered `string_too_long` before any of it is read, so the time of
+    this check never depends on how long the name sent is. (It is answered here and not by the
+    `StringConstraints` below because a validator that runs before them turns their refusal into
+    a generic `too_long`, which is not the type the screen reads.)
+
     Args:
         value (object): the value of the field; anything that is not text is left to the type
     Returns:
         object: the same value
     Raises:
-        PydanticCustomError: `offensive_name`
-        PydanticCustomError: `hidden_characters`
+        PydanticCustomError: `string_too_long`, `offensive_name` or `hidden_characters`
     """
-    if isinstance(value, str):
-        refuse_offensive_name(value)
+    if not isinstance(value, str):
+        return value
+
+    if len(value.strip()) > MAX_NAME_LENGTH:
+        raise PydanticCustomError(
+            "string_too_long",
+            "O nome passa de {max_length} caracteres.",
+            {"max_length": MAX_NAME_LENGTH},
+        )
+
+    refuse_offensive_name(value)
 
     return refuse_hidden(value)
 
@@ -165,24 +182,34 @@ class CustomizationUpdateRequest(ApiModel):
     def trim_bio(cls, value: Optional[str]) -> Optional[str]:
         """Trim the bio, then hold it to its limit; a blank one becomes None.
 
+        The size comes first, so that the time of what follows never depends on how long the text
+        sent is; then the swear word, then the character that cannot be there.
+
         Args:
             value (Optional[str]): bio as it came
         Returns:
             Optional[str]: the trimmed text, None when it is blank
         Raises:
-            ValueError: the trimmed text is longer than the limit, or has no visible character
+            PydanticCustomError: `string_too_long`, `offensive_name` or `hidden_characters`
+            ValueError: the text has no visible character
         """
         if value is None:
             return None
 
-        refuse_hidden(value)
+        value = BIO_LINE_BREAKS.sub(" ", value)
+
+        if len(value.strip()) > MAX_BIO_LENGTH:
+            raise PydanticCustomError(
+                "string_too_long",
+                "A bio passa de {max_length} caracteres.",
+                {"max_length": MAX_BIO_LENGTH},
+            )
+
         refuse_offensive_text(value)
+        # The same invisible characters as a name, in the text as it came (NEL at an edge would
+        # be taken by the trim): the bio is printed on the profile, in one line.
+        refuse_hidden(value)
         value = value.strip()
-
-        if len(value) > MAX_BIO_LENGTH:
-            raise ValueError(f"The bio must have at most {MAX_BIO_LENGTH} characters.")
-
-        value = refuse_control(value)
 
         if value and count_visible(value) < MIN_BIO_VISIBLE:
             raise ValueError("The bio must have a visible character, or be empty.")

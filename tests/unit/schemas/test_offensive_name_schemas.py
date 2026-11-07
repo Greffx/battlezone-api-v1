@@ -177,7 +177,14 @@ class TestOffensiveNameSchemas(TestCase):
 
     def test_a_name_with_no_letter_and_no_number_is_refused_in_every_form(self):
         for label, (field, build) in CASES.items():
-            for name in ("\ufdfa" * 20, "!!!!!", ".....", "\U0001f525" * 5):
+            for name in (
+            "\ufdfa" * 20,
+            "!!!!!",
+            ".....",
+            "\U0001f525" * 5,
+            "\u2605" * 5,
+            "\U0001f1e7\U0001f1f7" * 3,
+        ):
                 with self.subTest(label, name=ascii(name)):
                     with self.assertRaises(ValidationError) as caught:
                         build(name)
@@ -186,7 +193,15 @@ class TestOffensiveNameSchemas(TestCase):
                     self.assertEqual(error["loc"], (field,))
                     self.assertEqual(error["type"], "no_visible_letter")
                     self.assertEqual(error["ctx"], {"min_visible": 2})
-                    self.assertIn("2 caracteres visíveis", error["msg"])
+                    self.assertEqual(
+                        error["msg"], "O nome precisa de ao menos 2 caracteres e de uma letra ou número."
+                    )
+
+    def test_a_name_with_a_symbol_and_a_number_or_an_emoji_and_a_name_is_taken(self):
+        for name in ("\u26bd 1000", "\U0001f600 Ana", "12345"):
+            for label, (_, build) in CASES.items():
+                with self.subTest(label, name=ascii(name)):
+                    build(name)
 
     def test_a_name_made_only_of_emoji_is_taken_when_the_owner_allows_it(self):
         with patch.object(common_schemas, "EMOJI_ONLY_NAMES_ALLOWED", True):
