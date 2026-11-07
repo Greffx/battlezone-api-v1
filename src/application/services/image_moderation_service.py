@@ -53,6 +53,9 @@ DETECTION_SIDE = 1024
 # written, with its transparency); measured with a new server, 3 at once reach 467 MB and 4 reach
 # 512 MB, 2 stay near 400 MB, under the 480 MB the server may use. The web server runs 40 requests
 # in parallel: the others wait for their place.
+# The decoder needs a second copy of the picture while it works (a png of 25 megapixels with
+# transparency: 96 MB for the pixels and 96 MB more, for a moment), so one picture is decoded at a
+# time: two of them at once reached 510 MB, one after the other 434 MB.
 MAX_CONCURRENT = 2
 
 # How a picture is written back: the file is encoded again from the pixels, which leaves out
@@ -87,6 +90,7 @@ class ImageModerationService:
     _shared_detector: Any = None
     _load_lock = threading.Lock()
     _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+    _decoding = threading.Lock()
 
     def __init__(self, detector: Optional[Any] = None):
         self._detector = detector
@@ -154,7 +158,8 @@ class ImageModerationService:
         # in memory only while it holds one.
         with ImageModerationService._slots:
             try:
-                picture = self._decode(content)
+                with ImageModerationService._decoding:
+                    picture = self._decode(content)
             except TooManyPixels as exc:
                 raise self._too_many_pixels() from exc
             except Exception as exc:  # pylint: disable=broad-exception-caught

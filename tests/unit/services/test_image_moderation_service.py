@@ -337,6 +337,54 @@ class TestImageModerationService(TestCase):
 
         self.assertEqual(detector.detect.call_count, MAX_CONCURRENT + 1)
 
+    def test_two_pictures_are_never_decoded_at_the_same_time(self):
+        """The decoder holds a second copy of the picture while it works: one at a time"""
+        decoding = []
+        most = []
+        guard = threading.Lock()
+        real_decode = ImageModerationService._decode
+
+        def watched(content):
+            with guard:
+                decoding.append(1)
+                most.append(len(decoding))
+
+            try:
+                threading.Event().wait(0.05)
+
+                return real_decode(content)
+            finally:
+                with guard:
+                    decoding.pop()
+
+        content = picture()
+        threads = [
+            threading.Thread(
+                target=ImageModerationService(detector=detector_saying()).clean,
+                args=(content, "image/png"),
+            )
+            for _ in range(MAX_CONCURRENT * 2)
+        ]
+
+        with patch.object(ImageModerationService, "_decode", staticmethod(watched)):
+            for thread in threads:
+                thread.start()
+
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(most), MAX_CONCURRENT * 2)
+        self.assertEqual(max(most), 1)
+
+    def test_a_picture_that_fails_to_decode_gives_the_decoding_place_back(self):
+        service = ImageModerationService(detector=detector_saying())
+
+        with self.assertRaises(UnsupportedMediaTypeException):
+            service.clean(b"\x89PNG" + b"0" * 40, "image/png")
+
+        self.assertTrue(ImageModerationService._decoding.acquire(blocking=False))
+        ImageModerationService._decoding.release()
+
     def test_the_shrinking_of_the_picture_averages_the_pixels(self):
         with patch("cv2.resize", wraps=cv2.resize) as resize:
             ImageModerationService(detector=detector_saying()).clean(

@@ -278,7 +278,9 @@ O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodific
 megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). A imagem é reduzida a 1024 px no
 maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do maior lado, e uma faixa de 32000x2000
 chegava a 3,4 GB), e no máximo 2 imagens são decodificadas e analisadas ao mesmo tempo no processo (uma de 25 Mpx
-custa 120 a 130 MB; 4 envios de 8192x3051 ficam abaixo de 480 MB): o teto é **por
+custa 120 a 130 MB, e o decodificador precisa de uma segunda cópia enquanto trabalha, por isso uma só imagem é
+decodificada por vez; 4 envios paralelos de 8192x3051 ou de 5000x5000 chegam a 368 MB e 4 PNG com alfa de 5000x5000 a
+442 MB, medidos em servidor novo, abaixo dos 480 MB): o teto é **por
 processo**, então com N workers do uvicorn ele sobe para 2N; dividir o limite entre processos pede memória
 compartilhada ou um serviço externo, que é infra. O arquivo gravado é a imagem codificada de novo a partir dos pixels
 (sem EXIF, sem comentário, sem nada depois do fim da imagem; a transparência de um PNG e de um WebP fica, e o JPEG a
