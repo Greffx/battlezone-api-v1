@@ -123,5 +123,13 @@ async def request_connection():
     """
     # Must stay `async`: a sync dependency runs on a thread with a copy of the context,
     # and the scope set there would die with the copy before the route sees it.
-    with DbUtils.shared():
-        yield
+    # A request never takes the scope it finds: uvicorn starts the next request of a connection
+    # from the context of the previous one, while that one still runs its background tasks, and
+    # the scope inherited that way is closed under the new request.
+    token = _shared.set(None)
+
+    try:
+        with DbUtils.shared():
+            yield
+    finally:
+        _shared.reset(token)

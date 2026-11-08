@@ -4,6 +4,9 @@
 The command line of the read only listing of stored names and pictures the filters refuse.
 """
 
+# pylint: disable=protected-access
+# the line writer of the job is tested on its own
+
 import os
 import subprocess
 import sys
@@ -29,7 +32,7 @@ IMAGE = FlaggedItem(
 class TestListFlaggedContentJob(TestCase):
     """python src/jobs/list_flagged_content.py [--names]"""
 
-    def test_it_prints_one_line_per_item_and_exits_0(self, mock_shared, mock_service, _log):
+    def test_it_prints_one_line_per_item_and_exits_0(self, mock_shared, mock_service, unused_log):
         """kind, id, the name or path, and the reason, separated by tabs"""
         mock_service.return_value.list_flagged_names.return_value = iter([NAME])
         mock_service.return_value.list_flagged_images.return_value = iter([IMAGE])
@@ -46,7 +49,9 @@ class TestListFlaggedContentJob(TestCase):
         )
         mock_shared.return_value.__exit__.assert_called_once()
 
-    def test_a_name_with_a_tab_or_a_break_stays_on_its_line(self, _shared, mock_service, _log):
+    def test_a_name_with_a_tab_or_a_break_stays_on_its_line(
+        self, unused_shared, mock_service, unused_log
+    ):
         tricky = FlaggedItem(kind="user", ref=1, value="a\tb\nc", reason="racism")
         mock_service.return_value.list_flagged_names.return_value = iter([tricky])
         mock_service.return_value.list_flagged_images.return_value = iter([])
@@ -58,7 +63,7 @@ class TestListFlaggedContentJob(TestCase):
         self.assertEqual(line, 'user\t1\t"a\\tb\\nc"\tracism')
 
     def test_a_text_direction_override_is_written_out_and_does_not_turn_the_line(
-        self, _shared, mock_service, _log
+        self, unused_shared, mock_service, unused_log
     ):
         tricky = FlaggedItem(kind="user", ref=1, value="Hi\u202etler\u2028x", reason="nazism")
         mock_service.return_value.list_flagged_names.return_value = iter([tricky])
@@ -99,7 +104,7 @@ class TestListFlaggedContentJob(TestCase):
 
         self.assertIn("\\u0085", line)
 
-    def test_names_only_does_not_read_a_picture(self, _shared, mock_service, _log):
+    def test_names_only_does_not_read_a_picture(self, unused_shared, mock_service, unused_log):
         mock_service.return_value.list_flagged_names.return_value = iter([NAME])
 
         with patch("builtins.print"):
@@ -107,7 +112,7 @@ class TestListFlaggedContentJob(TestCase):
 
         mock_service.return_value.list_flagged_images.assert_not_called()
 
-    def test_it_writes_nothing(self, _shared, mock_service, _log):
+    def test_it_writes_nothing(self, unused_shared, mock_service, unused_log):
         """Only the two listing calls exist on the service: nothing to change, delete or warn"""
         mock_service.return_value.list_flagged_names.return_value = iter([NAME])
         mock_service.return_value.list_flagged_images.return_value = iter([IMAGE])
@@ -120,7 +125,7 @@ class TestListFlaggedContentJob(TestCase):
             ["list_flagged_images", "list_flagged_names"],
         )
 
-    def test_a_failure_of_the_database_exits_with_1(self, mock_shared, mock_service, _log):
+    def test_a_failure_of_the_database_exits_with_1(self, mock_shared, mock_service, unused_log):
         mock_service.return_value.list_flagged_names.side_effect = RepositoryException("down")
 
         with self.assertLogs(JOB, "ERROR"):
@@ -128,7 +133,7 @@ class TestListFlaggedContentJob(TestCase):
 
         mock_shared.return_value.__exit__.assert_called_once()
 
-    def test_a_model_that_does_not_load_exits_with_1(self, _shared, mock_service, _log):
+    def test_a_model_that_does_not_load_exits_with_1(self, unused_shared, mock_service, unused_log):
         mock_service.return_value.list_flagged_names.return_value = iter([])
         mock_service.return_value.list_flagged_images.side_effect = ExternalServiceException(
             "down", reason="moderation_unavailable"

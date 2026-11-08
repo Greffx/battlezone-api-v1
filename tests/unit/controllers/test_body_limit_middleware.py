@@ -26,7 +26,7 @@ class Harness:
         self.inner_called = False
         self._chunks = list(chunks)
         headers = [] if declared is None else [(b"content-length", str(declared).encode())]
-        self._scope = {"type": "http", "method": "POST", "path": "/", "headers": headers}
+        self.unused_scope = {"type": "http", "method": "POST", "path": "/", "headers": headers}
         self._app = BodyLimitMiddleware(self._wrap(inner), limit=limit)
 
     def _wrap(self, inner):
@@ -36,26 +36,34 @@ class Harness:
 
         return app
 
-    async def _receive(self):
+    async def unused_receive(self):
         self.received += 1
 
         if self._chunks:
-            return {"type": "http.request", "body": self._chunks.pop(0), "more_body": bool(self._chunks)}
+            return {
+                "type": "http.request",
+                "body": self._chunks.pop(0),
+                "more_body": bool(self._chunks),
+            }
 
         return {"type": "http.disconnect"}
 
-    async def _send(self, message):
+    async def unused_send(self, message):
         self.sent.append(message)
 
     def run(self, scope=None):
-        asyncio.run(self._app(scope or self._scope, self._receive, self._send))
+        asyncio.run(self._app(scope or self.unused_scope, self.unused_receive, self.unused_send))
 
         return self
 
     @property
     def status(self):
         return next(
-            (message["status"] for message in self.sent if message["type"] == "http.response.start"),
+            (
+                message["status"]
+                for message in self.sent
+                if message["type"] == "http.response.start"
+            ),
             None,
         )
 
@@ -64,7 +72,7 @@ class Harness:
         return [message for message in self.sent if message["type"] == "http.response.start"]
 
 
-async def read_all_and_answer(_scope, receive, send):
+async def read_all_and_answer(unused_scope, receive, send):
     """An application that reads the whole body and says 200"""
     while (await receive()).get("more_body"):
         pass
@@ -142,7 +150,9 @@ class TestBodyLimitMiddleware(ApiTestCase):
                 yield b"0"
 
         with patch("api.controllers.user_controller.UsersService"):
-            at_limit = self.client.post("/users", content=pieces(0), headers={"content-type": "x/y"})
+            at_limit = self.client.post(
+                "/users", content=pieces(0), headers={"content-type": "x/y"}
+            )
             over = self.client.post("/users", content=pieces(1), headers={"content-type": "x/y"})
 
         self.assertNotEqual(at_limit.status_code, 413)
@@ -185,10 +195,12 @@ class TestBodyLimitProtocol(ApiTestCase):
 
         self.assertEqual(harness.status, 200)
 
-    def test_an_application_that_turns_the_failure_into_its_own_answer_is_answered_413_instead(self):
+    def test_an_application_that_turns_the_failure_into_its_own_answer_is_answered_413_instead(
+        self,
+    ):
         """FastAPI answers 400 when it cannot parse the body: the refusal takes its place"""
 
-        async def swallowing(_scope, receive, send):
+        async def swallowing(unused_scope, receive, send):
             try:
                 while (await receive()).get("more_body"):
                     pass
@@ -199,7 +211,9 @@ class TestBodyLimitProtocol(ApiTestCase):
         harness = Harness(swallowing, [b"0" * MEGABYTE] * 4).run()
 
         self.assertEqual([message["status"] for message in harness.starts], [413])
-        bodies = [message["body"] for message in harness.sent if message["type"] == "http.response.body"]
+        bodies = [
+            message["body"] for message in harness.sent if message["type"] == "http.response.body"
+        ]
         self.assertEqual(len(bodies), 1)
         self.assertNotEqual(bodies[0], b"bad")
 
@@ -210,7 +224,9 @@ class TestBodyLimitProtocol(ApiTestCase):
 
     def test_the_refusal_is_the_envelope_of_the_api_without_empty_fields(self):
         harness = Harness(read_all_and_answer, [], declared=10 * MEGABYTE).run()
-        body = next(message["body"] for message in harness.sent if message["type"] == "http.response.body")
+        body = next(
+            message["body"] for message in harness.sent if message["type"] == "http.response.body"
+        )
 
         import json  # pylint: disable=import-outside-toplevel
 
@@ -221,7 +237,7 @@ class TestBodyLimitProtocol(ApiTestCase):
     def test_after_the_answer_began_the_failure_adds_no_second_answer(self):
         """The application had already started to answer: there is nothing to say over it"""
 
-        async def starts_then_reads(_scope, receive, send):
+        async def starts_then_reads(unused_scope, receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": []})
 
             while (await receive()).get("more_body"):
@@ -232,7 +248,7 @@ class TestBodyLimitProtocol(ApiTestCase):
         self.assertEqual([message["status"] for message in harness.starts], [200])
 
     def test_a_failure_of_the_application_that_is_not_ours_goes_up(self):
-        async def broken(_scope, _receive, _send):
+        async def broken(unused_scope, unused_receive, unused_send):
             raise RuntimeError("down")
 
         with self.assertRaises(RuntimeError):
@@ -241,7 +257,7 @@ class TestBodyLimitProtocol(ApiTestCase):
     def test_what_is_not_a_request_goes_through_untouched(self):
         seen = []
 
-        async def lifespan(scope, _receive, _send):
+        async def lifespan(scope, unused_receive, unused_send):
             seen.append(scope["type"])
 
         Harness(lifespan, []).run(scope={"type": "lifespan"})
@@ -252,3 +268,17 @@ class TestBodyLimitProtocol(ApiTestCase):
         harness = Harness(read_all_and_answer, [b"0"]).run()
 
         self.assertEqual(harness.status, 200)
+
+    def test_a_body_that_comes_before_the_start_of_the_answer_does_not_count_as_a_start(self):
+        """The ASGI forbids it, but the refusal must not depend on the order of the messages:
+        only a `http.response.start` means the application began to answer"""
+
+        async def body_first(unused_scope, receive, send):
+            await send({"type": "http.response.body", "body": b"early"})
+
+            while (await receive()).get("more_body"):
+                pass
+
+        harness = Harness(body_first, [b"0" * MEGABYTE] * 4).run()
+
+        self.assertEqual([message["status"] for message in harness.starts], [413])

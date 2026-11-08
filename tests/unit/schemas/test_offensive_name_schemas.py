@@ -6,6 +6,7 @@ Every schema that writes a public name refuses an offensive one with the error t
 """
 
 from datetime import datetime
+from typing import Callable, NamedTuple
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -27,37 +28,46 @@ OFFENSIVE = "Hitler Oficial"
 COMMON = "Matheus Giovani"
 ADDRESS = {"street": "Rua das Flores", "city": "Porto Alegre", "state": "RS", "zipCode": "90000000"}
 
-# Field in the body (the camelCase of the JSON), and a function that builds the body with it.
+
+class Case(NamedTuple):
+    """The field in the body (the camelCase of the JSON) and the function that builds the body"""
+
+    field: str
+    build: Callable[[str], object]
+
+
 CASES = {
-    "signup username": (
+    "signup username": Case(
         "username",
         lambda name: UserRequest.model_validate(
             {"username": name, "password": "12345678", "phone": "51999999999", "email": "a@b.com"}
         ),
     ),
-    "social signup username": (
+    "social signup username": Case(
         "username",
         lambda name: SocialSignupRequest.model_validate(
             {"ticket": "t", "username": name, "phone": "51999999999", "accountType": "player"}
         ),
     ),
-    "player name": ("name", lambda name: CustomizationUpdateRequest.model_validate({"name": name})),
-    "organizer name": ("name", lambda name: OrganizerRequest.model_validate({"name": name})),
-    "organizer update name": (
+    "player name": Case(
+        "name", lambda name: CustomizationUpdateRequest.model_validate({"name": name})
+    ),
+    "organizer name": Case("name", lambda name: OrganizerRequest.model_validate({"name": name})),
+    "organizer update name": Case(
         "name",
         lambda name: OrganizerUpdateRequest.model_validate({"name": name}),
     ),
-    "company name": (
+    "company name": Case(
         "name",
         lambda name: CompanyRequest.model_validate(
             {"name": name, "cnpj": "12345678000199", "address": ADDRESS}
         ),
     ),
-    "company update name": (
+    "company update name": Case(
         "name",
         lambda name: CompanyUpdateRequest.model_validate({"name": name}),
     ),
-    "tournament name": (
+    "tournament name": Case(
         "name",
         lambda name: TournamentRequest.model_validate(
             {
@@ -74,15 +84,15 @@ CASES = {
             }
         ),
     ),
-    "tournament update name": (
+    "tournament update name": Case(
         "name",
         lambda name: TournamentUpdateRequest.model_validate({"name": name}),
     ),
-    "saved decklist name": (
+    "saved decklist name": Case(
         "name",
         lambda name: SavedDecklistCreateRequest.model_validate({"name": name, "game": "magic"}),
     ),
-    "saved decklist update name": (
+    "saved decklist update name": Case(
         "name",
         lambda name: SavedDecklistUpdateRequest.model_validate({"name": name}),
     ),
@@ -152,7 +162,7 @@ class TestOffensiveNameSchemas(TestCase):
                     self.assertEqual(error["type"], "offensive_name")
 
     def test_a_name_with_the_joiner_of_an_emoji_is_taken(self):
-        family = "\U0001F469\u200d\U0001F469\u200d\U0001F467 Cards \U0001F525\u2764\ufe0f"
+        family = "\U0001f469\u200d\U0001f469\u200d\U0001f467 Cards \U0001f525\u2764\ufe0f"
 
         for label in ("company name", "saved decklist name", "tournament name"):
             with self.subTest(label):
@@ -186,13 +196,13 @@ class TestOffensiveNameSchemas(TestCase):
     def test_a_name_with_no_letter_and_no_number_is_refused_in_every_form(self):
         for label, (field, build) in CASES.items():
             for name in (
-            "\ufdfa" * 20,
-            "!!!!!",
-            ".....",
-            "\U0001f525" * 5,
-            "\u2605" * 5,
-            "\U0001f1e7\U0001f1f7" * 3,
-        ):
+                "\ufdfa" * 20,
+                "!!!!!",
+                ".....",
+                "\U0001f525" * 5,
+                "\u2605" * 5,
+                "\U0001f1e7\U0001f1f7" * 3,
+            ):
                 with self.subTest(label, name=ascii(name)):
                     with self.assertRaises(ValidationError) as caught:
                         build(name)
@@ -202,7 +212,8 @@ class TestOffensiveNameSchemas(TestCase):
                     self.assertEqual(error["type"], "no_visible_letter")
                     self.assertEqual(error["ctx"], {"min_visible": 2})
                     self.assertEqual(
-                        error["msg"], "O nome precisa de ao menos 2 caracteres e de uma letra ou número."
+                        error["msg"],
+                        "O nome precisa de ao menos 2 caracteres e de uma letra ou número.",
                     )
 
     def test_a_name_with_a_symbol_and_a_number_or_an_emoji_and_a_name_is_taken(self):

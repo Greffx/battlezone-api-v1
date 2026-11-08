@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, Optional, TypeVar
+from typing import BinaryIO, Callable, Iterator, Optional, TypeVar
 
 from application.services.image_moderation_service import ImageModerationService
 from utils.exceptions.common_exceptions import (
@@ -37,6 +37,7 @@ ALLOWED_TYPES = {
 }
 
 MEDIA_TYPES = {extension: content_type for content_type, extension in ALLOWED_TYPES.items()}
+MEDIA_TYPES_BY_PRIORITY = tuple(MEDIA_TYPES.items())
 
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -48,8 +49,10 @@ PLACE_LOCKS = [threading.RLock() for _ in range(64)]
 
 # A reader on Windows holds the file open and the replace or the removal of it is refused for a
 # moment (PermissionError); on Linux the loop never runs. It tries this many times, this long apart.
+# Two seconds of patience: measured with 6 uploads and 4 readers in a tight loop on the same
+# picture, 5 tries (0.1 s) left 20 to 50 of 90 uploads with a 500, and 50 tries left 1 in 2000.
 IS_WINDOWS = os.name == "nt"
-BUSY_ATTEMPTS = 5
+BUSY_ATTEMPTS = 100
 BUSY_WAIT = 0.02
 # A reader that meets the file replaced between finding it and opening it tries again, this often.
 READ_ATTEMPTS = 3
@@ -130,7 +133,7 @@ def place_lock(folder: Path, stem: str) -> Iterator[None]:
         yield
 
 
-def _when_busy(action: Callable[[], T]) -> T:
+def when_busy(action: Callable[[], T]) -> T:
     """Run a file operation, again a few times if Windows says the file is in use.
 
     Args:
@@ -176,7 +179,7 @@ def store_public_image(
         temporary.write_bytes(content)
 
         with place_lock(folder, stem):
-            _when_busy(lambda: os.replace(temporary, folder / f"{stem}.{extension}"))
+            when_busy(lambda: os.replace(temporary, folder / f"{stem}.{extension}"))
 
             if remove_others:
                 remove_public_images(folder, stem, keep=extension)
@@ -230,29 +233,41 @@ def locate_public_image(folder: Path, stem: str) -> Optional[Path]:
     return None
 
 
-def read_public_image(folder: Path, stem: str) -> Optional[tuple[bytes, str]]:
-    """Read the picture of an id: its bytes and its media type.
+def open_public_image(folder: Path, stem: str) -> Optional[tuple[BinaryIO, str]]:
+    """Open the picture of an id: the handle and its media type.
 
-    The bytes are read here, in the handler, and not by a response that opens the file after the
-    handler returned: an upload that replaces the picture in between would leave it without a file.
-    A file replaced between the search and the opening is searched again.
+    The file is opened here, in the handler, and not by a response that opens it after the handler
+    returned: an upload that replaces the picture in between would leave it without a file. The
+    opening is the test of existence (there is no `is_file` between the search and the opening),
+    and the formats are tried in turn, the whole round again up to `READ_ATTEMPTS` times: a reader
+    that looked at the jpeg before it was born and at the webp after it was removed finds the png
+    the next round. A file in use (Windows) is tried again for a moment.
 
     Args:
         folder (Path): where the pictures of this kind are
         stem (str): the name of the file without the extension (the id)
     Returns:
-        Optional[tuple[bytes, str]]: the bytes and the media type, None when there is none
+        Optional[tuple[BinaryIO, str]]: the open file, which the caller must close, and the media
+            type; None when there is none
     """
     for _ in range(READ_ATTEMPTS):
-        path = locate_public_image(folder, stem)
+        for extension, media_type in MEDIA_TYPES_BY_PRIORITY:
+            path = folder / f"{stem}.{extension}"
 
-        if path is None:
-            return None
+            try:
+                handle = when_busy(
+                    lambda path=path: open(path, "rb")  # pylint: disable=consider-using-with
+                )
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except PermissionError:
+                # Windows answers "denied" to the opening of a folder that has the name of the file
+                if path.is_dir():
+                    continue
 
-        try:
-            return path.read_bytes(), MEDIA_TYPES[path.suffix[1:]]
-        except FileNotFoundError:
-            continue
+                raise
+
+            return handle, media_type
 
     return None
 
@@ -270,4 +285,4 @@ def remove_public_images(folder: Path, stem: str, keep: Optional[str] = None) ->
     for extension in ALLOWED_TYPES.values():
         if extension != keep:
             stale = folder / f"{stem}.{extension}"
-            _when_busy(lambda stale=stale: stale.unlink(missing_ok=True))
+            when_busy(lambda stale=stale: stale.unlink(missing_ok=True))

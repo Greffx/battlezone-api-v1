@@ -2,6 +2,9 @@
 @module: test_image_moderation_service
 """
 
+# pylint: disable=protected-access
+# the semaphores and the decoder of the service are tested on their own
+
 import importlib.util
 import struct
 import threading
@@ -72,7 +75,9 @@ class TestImageModerationService(TestCase):
 
                 self.assertEqual(caught.exception.status_code, 422)
                 self.assertEqual(caught.exception.reason, "unsafe_image")
-                self.assertEqual(caught.exception.error_message, "The image looks like adult content.")
+                self.assertEqual(
+                    caught.exception.error_message, "The image looks like adult content."
+                )
 
     def test_the_covered_classes_the_face_the_feet_and_the_armpits_do_not_refuse(self):
         harmless = (
@@ -91,21 +96,21 @@ class TestImageModerationService(TestCase):
             "ARMPITS_COVERED",
         )
 
-        ImageModerationService(detector=detector_saying(*((name, 0.99) for name in harmless))).clean(
-            picture()
-        , "image/png")
+        ImageModerationService(
+            detector=detector_saying(*((name, 0.99) for name in harmless))
+        ).clean(picture(), "image/png")
 
     def test_the_score_of_the_threshold_refuses_and_the_one_below_does_not(self):
         self.assertEqual(UNSAFE_SCORE, 0.5)
 
         ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.49))).clean(
-            picture()
-        , "image/png")
+            picture(), "image/png"
+        )
 
         with self.assertRaises(UnprocessableException):
             ImageModerationService(detector=detector_saying(("BUTTOCKS_EXPOSED", 0.50))).clean(
-                picture()
-            , "image/png")
+                picture(), "image/png"
+            )
 
     def test_one_refused_detection_among_harmless_ones_is_enough(self):
         sut = ImageModerationService(
@@ -114,7 +119,10 @@ class TestImageModerationService(TestCase):
             )
         )
 
-        self.assertEqual(sut.find_unsafe(picture()), {"class": "FEMALE_BREAST_EXPOSED", "score": 0.6, "box": [0, 0, 1, 1]})
+        self.assertEqual(
+            sut.find_unsafe(picture()),
+            {"class": "FEMALE_BREAST_EXPOSED", "score": 0.6, "box": [0, 0, 1, 1]},
+        )
 
     def test_the_detector_is_given_the_decoded_picture_in_every_format(self):
         for extension in (".png", ".jpg", ".webp"):
@@ -130,7 +138,9 @@ class TestImageModerationService(TestCase):
         detector = detector_saying()
 
         with self.assertRaises(UnsupportedMediaTypeException) as caught:
-            ImageModerationService(detector=detector).clean(b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png")
+            ImageModerationService(detector=detector).clean(
+                b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png"
+            )
 
         self.assertEqual(caught.exception.status_code, 415)
         self.assertEqual(caught.exception.reason, "invalid_format")
@@ -140,7 +150,9 @@ class TestImageModerationService(TestCase):
         detector = detector_saying()
 
         with self.assertRaises(UnsupportedMediaTypeException) as caught:
-            ImageModerationService(detector=detector).clean(picture(width=300, height=300)[:80], "image/png")
+            ImageModerationService(detector=detector).clean(
+                picture(width=300, height=300)[:80], "image/png"
+            )
 
         self.assertEqual(caught.exception.reason, "invalid_format")
         detector.detect.assert_not_called()
@@ -230,8 +242,8 @@ class TestImageModerationService(TestCase):
         for width, height in ((5000, 5000), (MAX_SIDE, 3051), (MAX_SIDE, 1), (1, 1)):
             with self.subTest(width=width, height=height):
                 ImageModerationService(detector=detector_saying()).clean(
-                    picture(".png", width, height)
-                , "image/png")
+                    picture(".png", width, height), "image/png"
+                )
 
     def test_a_big_picture_is_shrunk_to_the_detection_side_before_the_model(self):
         for width, height, expected in (
@@ -244,7 +256,9 @@ class TestImageModerationService(TestCase):
             with self.subTest(width=width, height=height):
                 detector = detector_saying()
 
-                ImageModerationService(detector=detector).clean(picture(".png", width, height), "image/png")
+                ImageModerationService(detector=detector).clean(
+                    picture(".png", width, height), "image/png"
+                )
 
                 (shrunk,), _ = detector.detect.call_args
                 self.assertEqual(shrunk.shape[:2], expected)
@@ -254,7 +268,7 @@ class TestImageModerationService(TestCase):
         working, most = [0], [0]
         lock = threading.Lock()
 
-        def slow_detect(_picture):
+        def slow_detect(unused_picture):
             with lock:
                 working[0] += 1
                 most[0] = max(most[0], working[0])
@@ -270,7 +284,9 @@ class TestImageModerationService(TestCase):
         detector.detect.side_effect = slow_detect
         content = picture()
         threads = [
-            threading.Thread(target=ImageModerationService(detector=detector).clean, args=(content, "image/png"))
+            threading.Thread(
+                target=ImageModerationService(detector=detector).clean, args=(content, "image/png")
+            )
             for _ in range(MAX_CONCURRENT * 3)
         ]
 
@@ -284,18 +300,19 @@ class TestImageModerationService(TestCase):
         self.assertEqual(most[0], MAX_CONCURRENT)
 
     def test_the_size_is_refused_before_a_place_of_the_semaphore_is_taken(self):
-        """A picture too big for its header must not wait its turn behind the others to be refused"""
-        slots = MagicMock()
-        slots.__enter__.side_effect = AssertionError("entered the semaphore")
+        """A picture too big for its header does not wait behind the others to be refused"""
+        slots, admission = MagicMock(), MagicMock()
 
         with patch.object(ImageModerationService, "_slots", slots):
-            with self.assertRaises(UnsupportedMediaTypeException) as caught:
-                ImageModerationService(detector=detector_saying()).clean(
-                    picture(".png", MAX_SIDE + 1, 10), "image/png"
-                )
+            with patch.object(ImageModerationService, "_admission", admission):
+                with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                    ImageModerationService(detector=detector_saying()).clean(
+                        picture(".png", MAX_SIDE + 1, 10), "image/png"
+                    )
 
         self.assertEqual(caught.exception.reason, "too_many_pixels")
-        slots.__enter__.assert_not_called()
+        slots.acquire.assert_not_called()
+        admission.acquire.assert_not_called()
 
     def test_two_pictures_are_worked_on_together_and_the_third_waits(self):
         """The limit is two, not one and not three, and no clock decides it: the second arrives
@@ -304,7 +321,7 @@ class TestImageModerationService(TestCase):
         inside = threading.Semaphore(0)
         release = threading.Event()
 
-        def hold(_picture):
+        def hold(unused_picture):
             inside.release()
             release.wait(timeout=10)
 
@@ -325,7 +342,7 @@ class TestImageModerationService(TestCase):
                 thread.start()
 
             for _ in range(MAX_CONCURRENT):
-                self.assertTrue(inside.acquire(timeout=10))
+                self.assertTrue(inside.acquire(timeout=10))  # pylint: disable=consider-using-with
 
             # three are inside; the fourth is waiting for a place, so none is free
             self.assertFalse(ImageModerationService._slots.acquire(blocking=False))
@@ -465,7 +482,10 @@ class TestImageModerationService(TestCase):
     def test_a_model_that_does_not_load_is_503(self):
         """Closed on failure: with no model nothing is accepted"""
         with patch.object(ImageModerationService, "_shared_detector", None):
-            with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=MagicMock(side_effect=OSError("no model")))}):
+            with patch.dict(
+                "sys.modules",
+                {"nudenet": MagicMock(NudeDetector=MagicMock(side_effect=OSError("no model")))},
+            ):
                 with self.assertRaises(ExternalServiceException) as caught:
                     ImageModerationService().clean(picture(), "image/png")
 
@@ -497,7 +517,9 @@ class TestImageModerationService(TestCase):
         with patch.object(ImageModerationService, "_shared_detector", None):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
                 threads = [
-                    threading.Thread(target=ImageModerationService().clean, args=(content, "image/png"))
+                    threading.Thread(
+                        target=ImageModerationService().clean, args=(content, "image/png")
+                    )
                     for _ in range(MAX_CONCURRENT)
                 ]
 
@@ -529,9 +551,9 @@ class TestRealModel(TestCase):
 
 def transparent_half(extension=".png"):
     """64x64, the left half with alpha 0 and the right half opaque dark blue"""
-    picture = numpy.zeros((64, 64, 4), numpy.uint8)
-    picture[:, 32:] = (200, 30, 10, 255)
-    _, encoded = cv2.imencode(extension, picture)
+    pixels = numpy.zeros((64, 64, 4), numpy.uint8)
+    pixels[:, 32:] = (200, 30, 10, 255)
+    _, encoded = cv2.imencode(extension, pixels)
 
     return encoded.tobytes()
 
@@ -581,9 +603,9 @@ class TestTransparency(TestCase):
         self.assertEqual(tuple(int(v) for v in seen[5, 50]), (200, 30, 10))
 
     def test_a_half_transparent_pixel_is_laid_over_white_in_proportion(self):
-        picture = numpy.zeros((4, 4, 4), numpy.uint8)
-        picture[:, :] = (0, 0, 0, 128)
-        _, encoded = cv2.imencode(".png", picture)
+        pixels = numpy.zeros((4, 4, 4), numpy.uint8)
+        pixels[:, :] = (0, 0, 0, 128)
+        _, encoded = cv2.imencode(".png", pixels)
 
         detector = detector_saying()
         self._clean(encoded.tobytes(), detector=detector)
@@ -592,22 +614,27 @@ class TestTransparency(TestCase):
         self.assertEqual(int(seen[0, 0, 0]), 127)
 
     def test_a_png_whose_transparency_is_not_used_comes_back_as_three_channels(self):
-        picture = numpy.full((32, 32, 4), 255, numpy.uint8)
-        _, encoded = cv2.imencode(".png", picture)
+        pixels = numpy.full((32, 32, 4), 255, numpy.uint8)
+        _, encoded = cv2.imencode(".png", pixels)
 
         self.assertEqual(decode_unchanged(self._clean(encoded.tobytes())).shape, (32, 32, 3))
 
-    def test_a_grey_png_and_a_png_of_16_bits_come_back_as_pictures_of_three_channels_of_8_bits(self):
+    def test_a_grey_png_and_a_png_of_16_bits_come_back_as_pictures_of_three_channels_of_8_bits(
+        self,
+    ):
         grey = numpy.full((32, 32), 100, numpy.uint8)
         wide = numpy.full((32, 32, 3), 40000, numpy.uint16)
 
-        for picture in (grey, wide):
-            with self.subTest(shape=picture.shape, dtype=str(picture.dtype)):
-                _, encoded = cv2.imencode(".png", picture)
+        for pixels in (grey, wide):
+            with self.subTest(shape=pixels.shape, dtype=str(pixels.dtype)):
+                _, encoded = cv2.imencode(".png", pixels)
 
                 back = decode_unchanged(self._clean(encoded.tobytes()))
 
                 self.assertEqual(back.shape, (32, 32, 3))
                 self.assertEqual(back.dtype, numpy.uint8)
 
-        self.assertEqual(int(decode_unchanged(self._clean(cv2.imencode(".png", wide)[1].tobytes()))[0, 0, 0]), 156)
+        self.assertEqual(
+            int(decode_unchanged(self._clean(cv2.imencode(".png", wide)[1].tobytes()))[0, 0, 0]),
+            156,
+        )

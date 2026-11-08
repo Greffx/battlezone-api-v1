@@ -79,7 +79,9 @@ class TestFlaggedContentService(TestCase):
 
         (item,) = list(self.sut.list_flagged_images())
 
-        self.assertEqual((item.kind, item.ref, item.reason), ("tournament_image", 7, "invalid_format"))
+        self.assertEqual(
+            (item.kind, item.ref, item.reason), ("tournament_image", 7, "invalid_format")
+        )
 
     def test_what_is_not_a_stored_picture_is_left_alone(self):
         """Other extensions and names that are not an id are not the upload services files"""
@@ -134,5 +136,7 @@ class TestFlaggedContentWithTheRealLimits(TestCase):
 
             (item,) = list(sut.list_flagged_images())
 
-            self.assertEqual((item.kind, item.ref, item.reason), ("company_image", 4, "invalid_format"))
+            self.assertEqual(
+                (item.kind, item.ref, item.reason), ("company_image", 4, "invalid_format")
+            )
             detector.detect.assert_not_called()

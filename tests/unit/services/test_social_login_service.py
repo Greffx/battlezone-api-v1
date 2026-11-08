@@ -6,7 +6,6 @@ mocks; the security service is the real one, so the tickets and tokens are real.
 """
 
 import hashlib
-import time
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -482,13 +481,19 @@ class TestSignupInfo(SocialLoginTestCase):
         )
 
     def test_a_name_of_thousands_of_characters_is_cut_before_anything_reads_it(self):
-        started = time.perf_counter()
+        """No clock: whatever the size of the name, the filter is given at most 255 characters"""
+        with patch("application.services.social_login_service.find_offense") as find:
+            find.return_value = None
 
-        for name in ("a" * 3000, "\ufdfa" * 3000, "h!1|" * 750, "a b " * 750):
-            with self.subTest(name=name[:6]):
-                self.assertTrue(SocialLoginService.suggest_username(name))
+            for name in ("a" * 3000, "\ufdfa" * 3000, "h!1|" * 750, "a b " * 750):
+                find.reset_mock()
 
-        self.assertLess(time.perf_counter() - started, 0.2)
+                with self.subTest(name=name[:6]):
+                    self.assertTrue(SocialLoginService.suggest_username(name))
+                    self.assertTrue(find.called)
+
+                    for call in find.call_args_list:
+                        self.assertLessEqual(len(call.args[0]), 255)
 
     def test_the_cut_of_the_provider_name_keeps_what_comes_before_it(self):
         self.assertEqual(

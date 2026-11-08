@@ -12,8 +12,9 @@ from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.user import User
+from application.services import player_avatar_service
 from application.services.player_avatar_service import PlayerAvatarService
-from application.services.public_image_storage import MAX_BYTES
+from application.services.public_image_storage import BUSY_WAIT, MAX_BYTES
 from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
@@ -148,10 +149,18 @@ class TestPlayerAvatarService(TestCase):
         self.assertEqual(
             names,
             [
-                "lock_player", "save_avatar_ext", "commit",
-                "lock_player", "get_customization", "release",
-                "lock_player", "save_avatar_ext", "commit",
-                "lock_player", "get_customization", "release",
+                "lock_player",
+                "save_avatar_ext",
+                "commit",
+                "lock_player",
+                "get_customization",
+                "release",
+                "lock_player",
+                "save_avatar_ext",
+                "commit",
+                "lock_player",
+                "get_customization",
+                "release",
             ],
         )
         self.repo.lock_player.assert_called_with(40)
@@ -191,12 +200,32 @@ class TestPlayerAvatarService(TestCase):
 
         self.repo.commit.assert_called_once()
 
-    def test_read_answers_the_bytes_and_the_type(self):
+    def _read(self, player_id=40):
+        """The photo as the controller gets it: the open file and its type, closed at the end."""
+        handle, media_type = self.sut.read(player_id)
+
+        with handle:
+            return handle.read(), media_type
+
+    def test_read_answers_the_open_file_and_the_type(self):
         self.sut.save(USER, WEBP, "image/webp")
 
-        content, media_type = self.sut.read(40)
+        handle, media_type = self.sut.read(40)
+        self.addCleanup(handle.close)
 
-        self.assertEqual((content, media_type), (WEBP, "image/webp"))
+        self.assertEqual((handle.read(), media_type), (WEBP, "image/webp"))
+        self.assertEqual(handle.mode, "rb")
+
+    def test_read_answers_each_format_with_its_own_type(self):
+        for content, content_type in (
+            (JPEG, "image/jpeg"),
+            (PNG, "image/png"),
+            (WEBP, "image/webp"),
+        ):
+            with self.subTest(content_type):
+                self.sut.save(USER, content, content_type)
+
+                self.assertEqual(self._read(), (content, content_type))
 
     def test_read_is_a_404_without_a_row_without_a_photo_or_without_the_file(self):
         for custom in (
@@ -221,7 +250,29 @@ class TestPlayerAvatarService(TestCase):
             player_id=player_id, avatar_ext=next(answers)
         )
 
-        self.assertEqual(self.sut.read(40), (JPEG, "image/jpeg"))
+        self.assertEqual(self._read(), (JPEG, "image/jpeg"))
+
+    def test_read_waits_for_a_photo_in_use_and_opens_it(self):
+        """On Windows a file being replaced is refused for a moment: four refusals, then it opens"""
+        self.sut.save(USER, PNG, "image/png")
+        real_open = open
+        attempts = []
+
+        def busy_four_times(path, mode="r"):
+            attempts.append(1)
+
+            if len(attempts) < 5:
+                raise PermissionError("in use")
+
+            return real_open(path, mode)
+
+        with patch.object(player_avatar_service, "open", busy_four_times, create=True):
+            with patch("application.services.public_image_storage.IS_WINDOWS", True):
+                with patch("application.services.public_image_storage.time.sleep") as sleep:
+                    self.assertEqual(self._read(), (PNG, "image/png"))
+
+        self.assertEqual(len(attempts), 5)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(BUSY_WAIT,)] * 4)
 
     def test_read_gives_up_after_three_tries(self):
         self.repo.get_customization.side_effect = lambda player_id: PlayerCustomization(
@@ -305,7 +356,7 @@ class TestPlayerAvatarService(TestCase):
         def held_now():
             return any(lock._is_owned() for lock in storage.PLACE_LOCKS)  # pylint: disable=W0212
 
-        def spy_row(player_id, ext):
+        def spy_row(unused_player_id, ext):
             held.append(("row", held_now()))
             self.row["ext"] = ext
 
@@ -320,6 +371,4 @@ class TestPlayerAvatarService(TestCase):
             self.sut.save(USER, PNG, "image/png")
             self.sut.delete(USER)
 
-        self.assertEqual(
-            held, [("row", True), ("remove", True), ("row", True), ("remove", True)]
-        )
+        self.assertEqual(held, [("row", True), ("remove", True), ("row", True), ("remove", True)])

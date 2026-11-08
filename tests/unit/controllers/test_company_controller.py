@@ -196,7 +196,7 @@ class TestGetCompanyImage(ApiTestCase):
 
     def setUp(self):
         super().setUp()
-        self._folder = TemporaryDirectory()
+        self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._folder.cleanup)
 
     @patch("api.controllers.company_controller.CompanyImagesService")
@@ -206,7 +206,9 @@ class TestGetCompanyImage(ApiTestCase):
         A picture served at all also pins the route order: /companies/{company_id}
         sits above this route and must not swallow it.
         """
-        images_class.return_value.read.return_value = (b"\x89PNG\r\n\x1a\n", "image/png")
+        path = Path(self._folder.name) / "10.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        images_class.return_value.read.return_value = (open(path, "rb"), "image/png")  # pylint: disable=consider-using-with
 
         response = self.client.get("/companies/10/image")
 

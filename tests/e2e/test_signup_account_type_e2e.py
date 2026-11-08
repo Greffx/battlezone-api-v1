@@ -106,6 +106,7 @@ class TestSignupAccountTypeE2E(TestCase):
         self.assertEqual(
             second.json()["resultData"]["description"], "Este e-mail já está em uso."
         )
+        self.assertEqual(second.json()["resultData"]["reason"], "email_in_use")
 
     def test_the_profile_is_born_on_zero(self):
         """Nobody signs up already holding points, wins or coins

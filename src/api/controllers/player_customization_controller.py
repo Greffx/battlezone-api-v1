@@ -3,8 +3,9 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Response, UploadFile
 
 from api.mappers import customization_mapper
 from api.schemas.customization_request_schemas import CustomizationUpdateRequest
@@ -14,6 +15,7 @@ from application.domain.models.user import User
 from application.services.customization_service import CustomizationService
 from application.services.player_avatar_service import PlayerAvatarService
 from application.services.public_image_storage import MAX_BYTES
+from utils.image_response import image_response
 
 # Included before player_controller, whose `/{player_id}` would otherwise be tried first.
 player_customization_controller = APIRouter(prefix="/players", tags=["customization"])
@@ -106,16 +108,19 @@ def delete_my_avatar(user: User = Depends(get_current_user)) -> Response:
 
 
 @player_customization_controller.get("/{player_id}/avatar")
-def get_player_avatar(player_id: int) -> Response:
+def get_player_avatar(
+    player_id: int, if_none_match: Optional[str] = Header(default=None)
+) -> Response:
     """Read the photo of a player. Open to anyone, like the public profile
 
     Args:
         player_id (int): player id
+        if_none_match (Optional[str]): the tag of the photo the client already has
     Returns:
-        Response: the image, read whole
+        Response: the image streamed from the open file, or 304 when the client has this one
     Raises:
         NotFoundException: 404 when the player does not exist or has no photo
     """
-    content, media_type = PlayerAvatarService().read(player_id)
+    handle, media_type = PlayerAvatarService().read(player_id)
 
-    return Response(content=content, media_type=media_type)
+    return image_response(handle, media_type, if_none_match)

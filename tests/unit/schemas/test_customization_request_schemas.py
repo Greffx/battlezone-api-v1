@@ -2,15 +2,18 @@
 @module: test_customization_request_schemas
 """
 
-import time
 from unittest import TestCase
+from unittest.mock import MagicMock, patch
 
 from pydantic import ValidationError
 
+from api.schemas import customization_request_schemas
 from api.schemas.customization_request_schemas import (
+    MAX_BIO_RAW_FACTOR,
     CustomizationUpdateRequest,
     refuse_empty_name,
     refuse_hidden,
+    refuse_swearing_then_hidden,
 )
 
 ZWSP = chr(0x200B)
@@ -92,9 +95,10 @@ class TestNullsInThePatch(TestCase):
 
         request = CustomizationUpdateRequest.model_validate(body)
 
-        self.assertEqual(request.model_fields_set, {
-            "background", "border", "frame", "title", "emblems", "bio", "favorite_decklist_id"
-        })
+        self.assertEqual(
+            request.model_fields_set,
+            {"background", "border", "frame", "title", "emblems", "bio", "favorite_decklist_id"},
+        )
 
     def test_a_field_not_sent_is_not_in_the_set(self):
         request = CustomizationUpdateRequest.model_validate({"accent": 0})
@@ -112,15 +116,61 @@ class TestNameAndBio(TestCase):
                 with self.assertRaises(ValidationError):
                     CustomizationUpdateRequest.model_validate({"name": text})
 
-    def test_the_bio_refuses_the_same_characters(self):
-        """The tab is the one that is not refused: it is a space (see the test of the line breaks)"""
-        for label, text in INVISIBLE_TEXTS.items():
-            if label == "tab":
-                continue
-
+    def test_the_bio_refuses_what_a_long_text_refuses(self):
+        """A bio is held to the rule of the long texts, not to the one of a name: a control, a bidi
+        that embeds or isolates, a tag that is no flag. The marks and the joiners of a name in
+        Hebrew or of an emoji are taken, and so is the zero width space, as in a description."""
+        for label in (
+            "text then a bidi override",
+            "C1 control first",
+            "bidi isolate",
+            "DEL",
+            "C0 control",
+            "last C1 control",
+            "last bidi isolate",
+            "tag letter",
+            "cancel tag",
+            "NEL at the edge",
+        ):
             with self.subTest(label):
-                with self.assertRaises(ValidationError):
-                    CustomizationUpdateRequest.model_validate({"bio": "oi " + text})
+                with self.assertRaises(ValidationError) as caught:
+                    CustomizationUpdateRequest.model_validate(
+                        {"bio": "oi " + INVISIBLE_TEXTS[label]}
+                    )
+
+                self.assertEqual(caught.exception.errors()[0]["type"], "hidden_characters")
+
+    def test_the_bio_takes_the_marks_the_joiners_and_the_line_separators(self):
+        for label in (
+            "left-to-right mark",
+            "right-to-left mark",
+            "zero width non-joiner",
+            "zero width space inside",
+            "soft hyphen",
+        ):
+            with self.subTest(label):
+                text = "oi " + INVISIBLE_TEXTS[label]
+
+                self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": text}).bio, text)
+
+    def test_the_line_and_the_paragraph_separators_are_a_space_in_a_bio(self):
+        for text, expected in (
+            ("x" + chr(0x2028) + "y", "x y"),
+            ("x" + chr(0x2029) + "y", "x y"),
+            ("x" + chr(0x2028) + chr(0x2029) + "\n" + "y", "x y"),
+        ):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(
+                    CustomizationUpdateRequest.model_validate({"bio": text}).bio, expected
+                )
+
+    def test_a_nul_and_a_bidi_override_in_the_bio_are_hidden_characters(self):
+        for text in ("x\x00y", "ab" + RLO + "cd"):
+            with self.subTest(text=ascii(text)):
+                with self.assertRaises(ValidationError) as caught:
+                    CustomizationUpdateRequest.model_validate({"bio": text})
+
+                self.assertEqual(caught.exception.errors()[0]["type"], "hidden_characters")
 
     def test_a_bio_with_a_tab_a_line_break_or_a_carriage_return_is_one_line(self):
         """Each run of them is one space, as the screen shows a bio: in a single line"""
@@ -146,7 +196,7 @@ class TestNameAndBio(TestCase):
         )
 
     def test_the_bio_refuses_them_at_the_edge_where_the_trim_would_take_them_off(self):
-        for text in (NEL + "ab", chr(0x2028) + "ab", "ab" + chr(0x2029), chr(0x200F) + "ab"):
+        for text in (NEL + "ab", "ab" + NEL):
             with self.subTest(text=text):
                 with self.assertRaises(ValidationError):
                     CustomizationUpdateRequest.model_validate({"bio": text})
@@ -251,7 +301,11 @@ class TestShowcasesBound(TestCase):
 
     def test_sixteen_entries_reach_the_service_and_seventeen_do_not(self):
         self.assertEqual(
-            len(CustomizationUpdateRequest.model_validate({"showcases": self._entries(16)}).showcases),
+            len(
+                CustomizationUpdateRequest.model_validate(
+                    {"showcases": self._entries(16)}
+                ).showcases
+            ),
             16,
         )
         with self.assertRaises(ValidationError):
@@ -279,24 +333,96 @@ class TestTheSizeComesBeforeTheFilter(TestCase):
         self.assertEqual(error["ctx"], {"max_length": 160})
         self.assertEqual(error["msg"], "A bio passa de 160 caracteres.")
 
-    def test_a_name_or_a_bio_of_millions_of_characters_is_refused_at_once(self):
+    def test_a_name_or_a_bio_of_millions_of_characters_is_refused_before_anything_reads_it(self):
+        """No clock: the replacement of the line breaks and the filters are never called"""
         for field in ("name", "bio"):
-            started = time.perf_counter()
+            for text in ("a " * 1_400_000, "a\n" * 1_400_000):
+                breaks = MagicMock()
 
-            with self.assertRaises(ValidationError) as caught:
-                CustomizationUpdateRequest.model_validate({field: "a " * 1_400_000})
+                with patch.object(customization_request_schemas, "BIO_LINE_BREAKS", breaks):
+                    with patch.object(
+                        customization_request_schemas, "refuse_offensive_text"
+                    ) as swearing, patch.object(
+                        customization_request_schemas, "refuse_offensive_name"
+                    ) as name_swearing, patch.object(
+                        customization_request_schemas, "refuse_hidden_text"
+                    ) as hidden:
+                        with self.assertRaises(ValidationError) as caught:
+                            CustomizationUpdateRequest.model_validate({field: text})
 
-            self.assertEqual(caught.exception.errors()[0]["type"], "string_too_long")
-            self.assertLess(time.perf_counter() - started, 0.05)
+                with self.subTest(field=field, size=len(text)):
+                    self.assertEqual(caught.exception.errors()[0]["type"], "string_too_long")
+                    breaks.sub.assert_not_called()
+                    swearing.assert_not_called()
+                    name_swearing.assert_not_called()
+                    hidden.assert_not_called()
+
+    def test_a_bio_is_refused_at_more_than_eight_times_the_limit_before_the_breaks_are_turned(self):
+        self.assertEqual(MAX_BIO_RAW_FACTOR, 8)
+        taken = "x" * 160 + "\n" * (8 * 160 - 160)
+        refused = taken + "\n"
+
+        self.assertEqual(len(taken), 1280)
+        self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": taken}).bio, "x" * 160)
+
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": refused})
+
+        self.assertEqual(caught.exception.errors()[0]["type"], "string_too_long")
+
+    def test_a_bio_of_the_limit_and_blanks_at_its_ends_is_taken(self):
+        for text in ("x" * 160 + "   ", "   " + "x" * 160, " \n" + "x" * 160 + "\n "):
+            with self.subTest(text=ascii(text[:4])):
+                self.assertEqual(
+                    CustomizationUpdateRequest.model_validate({"bio": text}).bio, "x" * 160
+                )
+
+    def test_a_name_of_the_limit_and_blanks_at_its_ends_is_taken_and_stored_without_them(self):
+        for text in ("a" * 30 + "   ", "   " + "a" * 30, "  " + "a" * 30 + "  "):
+            with self.subTest(text=ascii(text[:4])):
+                self.assertEqual(
+                    CustomizationUpdateRequest.model_validate({"name": text}).name, "a" * 30
+                )
+
+    def test_the_name_comes_back_without_the_blanks_and_a_value_that_is_not_text_is_left_alone(
+        self,
+    ):
+        self.assertEqual(refuse_swearing_then_hidden("  Ana  "), "Ana")
+        self.assertEqual(refuse_swearing_then_hidden(7), 7)
+
+    def test_the_place_of_the_term_in_a_bio_counts_the_blanks_at_its_start(self):
+        """The place is told on the text the filter read, with the blanks it still had"""
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "   Hitler"})
+
+        error = caught.exception.errors()[0]
+        self.assertEqual(
+            (error["type"], error["ctx"]), ("offensive_name", {"excerpt": "   Hitler", "end": 9})
+        )
+
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "Oi\n\n   Hitler  "})
+
+        self.assertEqual(caught.exception.errors()[0]["ctx"]["end"], 12)
 
     def test_the_limits_themselves_are_taken(self):
         CustomizationUpdateRequest.model_validate({"name": "a" * 30, "bio": "x" * 160})
 
-    def test_a_swear_word_hidden_by_a_line_separator_is_the_swear_word_in_the_name_and_the_bio(self):
+    def test_a_bio_with_a_line_separator_between_a_word_and_a_term_is_the_term(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "Rua" + chr(0x2028) + "Hitler"})
+
+        self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
+
+    def test_a_swear_word_hidden_by_a_line_separator_is_the_swear_word_in_the_name_and_the_bio(
+        self,
+    ):
         for field in ("name", "bio"):
             with self.subTest(field):
                 with self.assertRaises(ValidationError) as caught:
-                    CustomizationUpdateRequest.model_validate({field: "Maria" + chr(0x2028) + "Puta"})
+                    CustomizationUpdateRequest.model_validate(
+                        {field: "Maria" + chr(0x2028) + "Puta"}
+                    )
 
                 self.assertEqual(caught.exception.errors()[0]["type"], "offensive_name")
 

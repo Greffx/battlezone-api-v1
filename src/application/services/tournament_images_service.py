@@ -4,12 +4,12 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from application.services.image_moderation_service import ImageModerationService
 from application.services.public_image_storage import (
     locate_public_image,
-    read_public_image,
+    open_public_image,
     save_public_image,
 )
 from utils.config import ApiConfig
@@ -76,17 +76,17 @@ class TournamentImagesService:
 
         return art
 
-    def read(self, tournament_id: int) -> tuple[bytes, str]:
-        """Read the art of a tournament: its bytes and its media type
+    def read(self, tournament_id: int) -> tuple[BinaryIO, str]:
+        """Open the art of a tournament: the file and its media type
 
         Args:
             tournament_id (int): tournament id
         Returns:
-            tuple[bytes, str]: the file and its media type
+            tuple[BinaryIO, str]: the open file, which the caller closes, and its media type
         Raises:
             NotFoundException: the tournament has no art
         """
-        art = read_public_image(self._folder, str(tournament_id))
+        art = open_public_image(self._folder, str(tournament_id))
 
         if art is None:
             raise NotFoundException("Tournament art not found.")

@@ -61,12 +61,21 @@ UNJOINED_PHRASES = frozenset({("via", "do")})
 MAX_SEARCHED = 2000
 
 # To tell where in a long text the term is, the text is cut in this many pieces and the piece in
-# which the shortest refused beginning of it ends is shown (with a few characters before, for a
-# term that starts in the piece before). It is a courtesy of the screen: it gives up when it takes
+# which the shortest refused beginning of it ends is shown (with the characters before it that a
+# term starting in the piece before may take: twice the longest term, for one spelled letter by
+# letter). A cut falls on the next blank within `LOCATE_EXTEND` characters, so that a beginning
+# never ends in the middle of a word. It is a courtesy of the screen: it gives up when it takes
 # more than the budget, in seconds.
 LOCATE_CHUNKS = 16
-LOCATE_LEAD = 6
+LOCATE_LEAD = 2 * max(
+    len(term)
+    for terms in (*CATEGORIES.values(), CONTAINED_TERMS)
+    for term in terms
+    if term.isascii()
+)
+LOCATE_EXTEND = 20
 LOCATE_BUDGET = 0.06
+BLANK = re.compile(r"\s")
 
 LETTERS_WITH_MARKS = "a-z1!|"
 LETTERS_WITH_ONE = "a-z1"
@@ -108,7 +117,7 @@ AMBIGUOUS_CHARACTERS = {"i": "i1!|", "l": "l1!|"}
 # has to be one of them, alone in its word ("Sieg He11" is still found by the two-word term).
 # Each is a decision of the owner of the list, easy to take back: delete the word here.
 ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
-TOKEN_CHAR = re.compile(r"[a-z0-9!|@$]")
+TOKEN_CHAR = re.compile(r"[a-z0-9!|]")
 
 
 def _loose_letters(letters: str) -> re.Pattern:
@@ -123,7 +132,10 @@ def _loose_letters(letters: str) -> re.Pattern:
     letter = f"[{letters}]"
 
     return re.compile(
-        f"(?<!{letter}){letter}(?!{letter})"
+        # The `+` of the separator and the lookahead of the first letter are the same thing said
+        # twice: the `[^letters]+` that follows already forbids a letter right after it, and the
+        # `(?!letter)` after each letter already forbids a separator of nothing.
+        f"(?<!{letter}){letter}"
         f"(?:[^{letters}]+{letter}(?!{letter})){{{MIN_LOOSE_RUN - 1},}}"
     )
 
@@ -192,7 +204,8 @@ def _glue(text: str, typed: str) -> str:
     """The words with the short pieces joined: "Hit ler", "Hi tler" and "Pe do fi lo" are one
     word, "Time Pu ta" is "Time Puta". A run of short words is joined first; a piece that is
     still short joins the word after it. Only words made of letters are joined, and a digit or
-    a symbol that stands alone is a number or a sign, not a piece ("5 hit", "Shi 7").
+    a symbol that stands alone is a number or a sign, not a piece ("5 hit", "Shi 7"); a digit
+    inside a word of letters is a letter written as a digit ("H*7 l**").
 
     Args:
         text (str): the folded text, the digits and signs read as the letters they stand for
@@ -203,7 +216,9 @@ def _glue(text: str, typed: str) -> str:
     pieces = []
 
     for word, original in zip(text.split(" "), typed.split(" ")):
-        alpha = original.isalpha()
+        # Read as letters only AND typed with at least one letter: "H*7 l**" is two pieces (the 7
+        # is a leet letter inside a word), "5 hit" is not (the 5 stands alone).
+        alpha = word.isalpha() and any(char.isalpha() for char in original)
         short = alpha and len(word) <= SHORT_PIECE
 
         if pieces and short and pieces[-1][1] and (pieces[-1][0][-1], word) not in UNJOINED_PHRASES:
@@ -257,17 +272,29 @@ def grows_in_nfkd(char: str) -> bool:
     return len(unicodedata.normalize("NFKD", char)) > MAX_EXPANSION
 
 
+def spells_letters(char: str) -> bool:
+    """Whether a sign (not a letter or a mark) is NFKD of two or three ASCII letters: TM, kg, No."""
+    if char.isascii():
+        return False
+
+    decomposed = unicodedata.normalize("NFKD", char)
+
+    return (
+        1 < len(decomposed) <= MAX_EXPANSION
+        and decomposed.isascii()
+        and unicodedata.category(char)[0] not in "LM"
+    )
+
+
 def _decompose(char: str, spaced: bool) -> str:
     """NFKD of one character; when it would become more than `MAX_EXPANSION`, a space (`spaced`)
-    or nothing, the two ways the name is read, like a line separator."""
+    or nothing, the two ways the name is read, like a line separator. A sign that spells letters
+    (TM, kg, No.) is a word of its own in one reading ("Puta" + TM is "puta tm") and part of the
+    word around it in the other (the sign in the middle of a term)."""
     decomposed = unicodedata.normalize("NFKD", char)
 
     if len(decomposed) <= MAX_EXPANSION:
-        # A sign that spells letters (TM, kg, No.) is a word of its own, not the end of the one
-        # before it: "Puta" + TM is "puta tm".
-        is_sign = unicodedata.category(char)[0] not in "LM"
-
-        if len(decomposed) > 1 and decomposed.isascii() and is_sign:
+        if spaced and spells_letters(char):
             return f" {decomposed} "
 
         return decomposed
@@ -302,6 +329,8 @@ def _fold(text: str, spaced: bool = False) -> str:
         str: the folded text
     """
     lowered = _read_lookalikes(text).casefold().translate(LATIN_LOOKALIKES).replace("ı", "i")
+    # The second case fold is kept for the capitals the NFKD makes; `lower()` would give the same
+    # text here (the first fold already took the few characters in which the two differ).
     decomposed = "".join(_decompose(char, spaced) for char in lowered).casefold()
     letters = "".join(char for char in decomposed if not unicodedata.combining(char))
 
@@ -482,6 +511,9 @@ def _find(name: str, spaced: bool, numbers: bool) -> Optional[Offense]:
                 return Offense(category, phrase)
 
     for text in _texts(folded):
+        # Speed, not meaning: `present`, `required` and `pairs` only skip the patterns that cannot
+        # match. Without them, for the contained and the whole-word terms alike, the same terms are
+        # found, slower.
         present = set(text)
         neighbours = {text[at : at + 2] for at in range(len(text) - 1)}
 
@@ -521,7 +553,10 @@ def find_offense(name: str, numbers: bool = True) -> Optional[Offense]:
 
     found = _find(name, spaced=False, numbers=numbers)
 
-    if found or not any(is_breaking(char) or is_gap(char) or grows_in_nfkd(char) for char in name):
+    if found or not any(
+        is_breaking(char) or is_gap(char) or grows_in_nfkd(char) or spells_letters(char)
+        for char in name
+    ):
         return found
 
     return _find(name, spaced=True, numbers=numbers)
@@ -551,8 +586,10 @@ def locate_offense(
     """Where in a long text the term is: the piece of it, of a sixteenth of the text, in which the
     shortest beginning of the text that is refused ends.
 
-    The beginning of a text that is refused is refused for every longer one, so the piece is found
-    by halving the sixteen of them, in four calls of the filter.
+    The beginning of a text that is refused is refused for every longer one (a beginning ends at a
+    blank, never in the middle of a word), so the piece is found by halving the sixteen of them, in
+    four calls of the filter. The piece is checked before it is given: if the filter does not
+    refuse it by itself, there is no answer.
 
     Args:
         text (str): a text that `find_offense_in_text` refuses
@@ -568,13 +605,20 @@ def locate_offense(
     step = max(1, -(-size // LOCATE_CHUNKS))
     low, high = 0, -(-size // step)
 
+    def cut(at: int) -> int:
+        """The next blank within `LOCATE_EXTEND` characters of the point, or the point itself."""
+        at = min(size, at)
+        blank = BLANK.search(text, at, min(size, at + LOCATE_EXTEND))
+
+        return blank.start() if blank else at
+
     while low < high:
         if clock() - started > budget:
             return None
 
         middle = (low + high) // 2
 
-        if find_offense_in_text(text[: min(size, (middle + 1) * step)]):
+        if find_offense_in_text(text[: cut((middle + 1) * step)]):
             high = middle
         else:
             low = middle + 1
@@ -582,6 +626,10 @@ def locate_offense(
     if low * step >= size:
         return None
 
-    end = min(size, (low + 1) * step)
+    end = cut((low + 1) * step)
+    excerpt = text[max(0, low * step - LOCATE_LEAD) : end]
 
-    return {"excerpt": text[max(0, low * step - LOCATE_LEAD) : end], "end": end}
+    if clock() - started > budget or not find_offense_in_text(excerpt):
+        return None
+
+    return {"excerpt": excerpt, "end": end}

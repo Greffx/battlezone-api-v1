@@ -60,13 +60,18 @@ class BaseApiException(Exception):
 class InvalidEmailException(BaseApiException):
     """
     InvalidEmailException class
+
+    The signup of an e-mail that is taken gives it a `reason` (`email_in_use`), so that the
+    screen puts the sentence on the field and not only on a toast; the links that are invalid or
+    expired do not carry one.
     """
 
     def __init__(
         self,
         error_message: str,
+        reason: Optional[str] = None,
     ):
-        super().__init__(error_message, HTTPStatus.BAD_REQUEST)
+        super().__init__(error_message, HTTPStatus.BAD_REQUEST, reason=reason)
 
 class UserException(BaseApiException):
     """

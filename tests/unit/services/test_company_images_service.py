@@ -26,7 +26,7 @@ class TestCompanyImagesService(TestCase):
     """Test CompanyImagesService class"""
 
     def setUp(self):
-        self._folder = TemporaryDirectory()
+        self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._folder.cleanup)
         self.moderation = MagicMock()
         self.moderation.clean.side_effect = lambda content, content_type: content
@@ -46,19 +46,16 @@ class TestCompanyImagesService(TestCase):
         other, and the wrong picture being served for the rest of time.
         """
         tournaments = TournamentImagesService(
-            media_dir=self._folder.name, moderation=MagicMock(**{"clean.side_effect": lambda content, content_type: content})
+            media_dir=self._folder.name,
+            moderation=MagicMock(**{"clean.side_effect": lambda content, content_type: content}),
         )
 
         self.sut.save(company_id=7, content=PNG, content_type="image/png")
         tournaments.save(tournament_id=7, content=PNG, content_type="image/png")
 
         self.assertTrue((self.companies / "7.png").is_file())
-        self.assertTrue(
-            (Path(self._folder.name) / "tournaments" / "7.png").is_file()
-        )
-        self.assertNotEqual(
-            self.sut.find(company_id=7), tournaments.find(tournament_id=7)
-        )
+        self.assertTrue((Path(self._folder.name) / "tournaments" / "7.png").is_file())
+        self.assertNotEqual(self.sut.find(company_id=7), tournaments.find(tournament_id=7))
 
     def test_save_replaces_the_picture_in_another_format(self):
         """Two files for the same store would make the lookup ambiguous"""
@@ -103,7 +100,9 @@ class TestCompanyImagesService(TestCase):
         self.moderation.clean.assert_not_called()
 
     def test_exactly_two_megabytes_are_accepted_and_one_more_byte_is_not(self):
-        self.sut.save(company_id=7, content=PNG + b"0" * (MAX_BYTES - len(PNG)), content_type="image/png")
+        self.sut.save(
+            company_id=7, content=PNG + b"0" * (MAX_BYTES - len(PNG)), content_type="image/png"
+        )
 
         with self.assertRaises(PayloadTooLargeException):
             self.sut.save(

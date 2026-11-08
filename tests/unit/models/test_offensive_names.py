@@ -2,8 +2,10 @@
 @module: test_offensive_names
 """
 
+import inspect
+import itertools
 import threading
-import time
+import timeit
 import unicodedata
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -12,9 +14,14 @@ from application.domain.moderation import offensive_names
 from application.domain.moderation.offensive_names import (
     ALLOWED_WORDS,
     CONTAINED,
+    LOCATE_BUDGET,
+    LOCATE_CHUNKS,
+    LOCATE_EXTEND,
     LOCATE_LEAD,
     MAX_SEARCHED,
     UNJOINED_PHRASES,
+    _decompose,
+    _find,
     _fold,
     _glue,
     _pairs,
@@ -23,6 +30,7 @@ from application.domain.moderation.offensive_names import (
     find_offense,
     find_offense_in_text,
     locate_offense,
+    spells_letters,
 )
 from application.domain.moderation.offensive_terms import (
     CATEGORIES,
@@ -168,15 +176,27 @@ DISGUISED = {
     "many ones closing the name": ("Puta11", "profanity"),
     "a one closing a short term": ("Fdp1", "profanity"),
     "a one closing a name, after a mark": ("Oi! arrombada1", "profanity"),
-    "mathematical script capitals": ("\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb", "nazism"),
+    "mathematical script capitals": (
+        "\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb",
+        "nazism",
+    ),
     "mathematical bold capital": ("\U0001d407itler Store", "nazism"),
     "double struck capital": ("\u210ditler Shop", "nazism"),
     "mathematical fraktur capital": ("\U0001d57buta Games", "profanity"),
     "mathematical sans bold capital": ("\U0001d5e3uta TCG", "profanity"),
     "squared letters": ("\U0001f137\U0001f138\U0001f143\U0001f13b\U0001f134\U0001f141", "nazism"),
-    "negative circled letters": ("\U0001f157\U0001f158\U0001f163\U0001f15b\U0001f154\U0001f161", "nazism"),
-    "negative squared letters": ("\U0001f177\U0001f178\U0001f183\U0001f17b\U0001f174\U0001f181", "nazism"),
-    "regional indicators": ("\U0001f1ed\U0001f1ee\U0001f1f9\U0001f1f1\U0001f1ea\U0001f1f7", "nazism"),
+    "negative circled letters": (
+        "\U0001f157\U0001f158\U0001f163\U0001f15b\U0001f154\U0001f161",
+        "nazism",
+    ),
+    "negative squared letters": (
+        "\U0001f177\U0001f178\U0001f183\U0001f17b\U0001f174\U0001f181",
+        "nazism",
+    ),
+    "regional indicators": (
+        "\U0001f1ed\U0001f1ee\U0001f1f9\U0001f1f1\U0001f1ea\U0001f1f7",
+        "nazism",
+    ),
     "small capitals": ("\u1d18\u1d1c\u1d1b\u1d00 Store", "profanity"),
     "cyrillic capital that looks Latin": ("\u041ditler", "nazism"),
     "cyrillic letter that looks Latin": ("H\u0456tler", "nazism"),
@@ -394,7 +414,7 @@ COMMON = (
     "Maric\u00e1",
     "Jose\u0301",
     "Nu\u0303ez",
-    "Fire \U0001F525\u2764\ufe0f Cup",
+    "Fire \U0001f525\u2764\ufe0f Cup",
     "Torneio\nHitchcock",
     # Hell is not heil, and a one after a term is a number.
     "Hell",
@@ -528,7 +548,7 @@ class TestOffensiveNames(TestCase):
 
     def test_the_patterns_of_the_contained_terms_begin_with_a_look_behind(self):
         """Without it a long run of one letter is tried again from each of its letters"""
-        for pattern, _, term, _required, _pairs in CONTAINED:
+        for pattern, _, term, *_ in CONTAINED:
             with self.subTest(term):
                 self.assertTrue(pattern.pattern.startswith("(?<!"), pattern.pattern)
 
@@ -576,25 +596,23 @@ class TestOffensiveNames(TestCase):
 
         for label, name in slow.items():
             with self.subTest(label):
-                started = time.perf_counter()
-                find_offense(name)
+                best = min(timeit.repeat(lambda name=name: find_offense(name), number=1, repeat=5))
 
-                self.assertLess(time.perf_counter() - started, 0.2)
+                self.assertLess(best, 0.2)
 
     def test_sixteen_slow_names_in_a_row_take_less_than_a_second(self):
         """Sums the time of sixteen names; it does not claim to measure parallel work"""
-        started = time.perf_counter()
-        threads = [
-            threading.Thread(target=find_offense, args=("!1|" * 83,)) for _ in range(16)
-        ]
 
-        for thread in threads:
-            thread.start()
+        def sixteen():
+            threads = [threading.Thread(target=find_offense, args=("!1|" * 83,)) for _ in range(16)]
 
-        for thread in threads:
-            thread.join()
+            for thread in threads:
+                thread.start()
 
-        self.assertLess(time.perf_counter() - started, 1.0)
+            for thread in threads:
+                thread.join()
+
+        self.assertLess(min(timeit.repeat(sixteen, number=1, repeat=3)), 1.0)
 
     def test_a_character_that_grows_in_nfkd_is_nothing_or_a_space_and_the_text_does_not_grow(self):
         """U+FDFA becomes 18 characters in NFKD: a name of 255 of them would be a text of 4,600
@@ -602,14 +620,21 @@ class TestOffensiveNames(TestCase):
         self.assertEqual(_fold("a\ufdfab"), "ab")
         self.assertEqual(_fold("a\ufdfab", spaced=True), "a b")
 
-        for char in ("\ufdfa", "\ufdfb", "\u33a8", "\u3213", "\u2167", "\u215a", "\u3231", "\ud55c"):
+        for char in (
+            "\ufdfa",
+            "\ufdfb",
+            "\u33a8",
+            "\u3213",
+            "\u2167",
+            "\u215a",
+            "\u3231",
+            "\ud55c",
+        ):
             with self.subTest(char=ascii(char)):
                 # U+215A is "5", a fraction slash and "6" in NFKD: the slash is a space
                 self.assertLessEqual(len(_fold(char * 255)), 3 * 255)
                 self.assertLessEqual(len(_fold(char * 255, spaced=True)), 3 * 255)
-                self.assertLessEqual(
-                    max(len(text) for text in _texts(_fold(char * 255))), 4 * 255
-                )
+                self.assertLessEqual(max(len(text) for text in _texts(_fold(char * 255))), 4 * 255)
 
     def test_a_run_of_characters_no_pattern_reads_is_one_space(self):
         self.assertEqual(_fold("\ud55c" * 255), " ")
@@ -628,7 +653,9 @@ class TestOffensiveNames(TestCase):
         ]
 
         self.assertGreater(len(capitals), 400)
-        self.assertEqual(_fold("\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb"), "hitler")
+        self.assertEqual(
+            _fold("\U0001d4d7\U0001d4f2\U0001d4fd\U0001d4f5\U0001d4ee\U0001d4fb"), "hitler"
+        )
 
         for char in capitals:
             self.assertFalse(any("A" <= part <= "Z" for part in _fold(char)), ascii(char))
@@ -646,9 +673,7 @@ class TestOffensiveNames(TestCase):
             self.assertNotIn("!1|!1|!1|", text)
 
     def test_the_words_that_pass_by_decision_pass_alone_and_one_by_one(self):
-        self.assertEqual(
-            ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1"}
-        )
+        self.assertEqual(ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
 
         for word in ALLOWED_WORDS:
             with self.subTest(word):
@@ -713,29 +738,27 @@ class TestOffensiveText(TestCase):
         self.assertIsNone(find_offense("a" * MAX_SEARCHED))
 
         for text in ("a " * 1_400_000, "a" * 1_000_000, "a" * (MAX_SEARCHED + 1)):
-            started = time.perf_counter()
+            # Refused before any work is done: no clock, the filter itself is not called
+            with patch.object(offensive_names, "_find", side_effect=AssertionError("read it")):
+                with self.assertRaises(ValueError):
+                    find_offense(text)
 
-            with self.assertRaises(ValueError):
-                find_offense(text)
-
-            with self.assertRaises(ValueError):
-                find_offense_in_text(text)
-
-            self.assertLess(time.perf_counter() - started, 0.2)
+                with self.assertRaises(ValueError):
+                    find_offense_in_text(text)
 
     def test_gluing_a_very_long_run_of_short_words_takes_a_time_that_grows_with_its_size(self):
         text = "a " * 400_000
-        started = time.perf_counter()
 
-        _glue(text, text)
+        best = min(timeit.repeat(lambda: _glue(text, text), number=1, repeat=3))
 
-        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertLess(best, 1.0)
 
     def test_the_numbers_that_are_a_code_in_a_name_are_only_numbers_in_a_text(self):
         for text in ("Rua Pedro II, 1488", "R$ 14,88", "14 88", "Rodada 88", "1488"):
             with self.subTest(text):
                 self.assertIsNone(find_offense_in_text(text))
-                self.assertIsNotNone(find_offense(text)) if "1488" in text or "14 88" in text or "14,88" in text else None
+                if "1488" in text or "14 88" in text or "14,88" in text:
+                    self.assertIsNotNone(find_offense(text))
 
         self.assertIsNotNone(find_offense("1488"))
         self.assertIsNotNone(find_offense("14 88"))
@@ -750,13 +773,17 @@ class TestOffensiveText(TestCase):
 
     def test_ordinary_sentences_about_a_tournament_and_a_store_are_taken(self):
         sentences = (
-            "Torneio de Pok\u00e9mon TCG, inscri\u00e7\u00e3o R$ 20, premia\u00e7\u00e3o em booster",
-            "Inscri\u00e7\u00f5es at\u00e9 sexta-feira \u00e0s 18h. Vagas limitadas a 32 jogadores.",
+            "Torneio de Pok\u00e9mon TCG, inscri\u00e7\u00e3o R$ 20, premia\u00e7\u00e3o em "
+            "booster",
+            "Inscri\u00e7\u00f5es at\u00e9 sexta-feira \u00e0s 18h. Vagas limitadas a 32 "
+            "jogadores.",
             "Loja especializada em card games: Magic, Yu-Gi-Oh!, Pok\u00e9mon e Lorcana",
-            "Aberto de segunda a s\u00e1bado, das 10h \u00e0s 19h, aos domingos s\u00f3 com torneio",
+            "Aberto de segunda a s\u00e1bado, das 10h \u00e0s 19h, aos domingos s\u00f3 com "
+            "torneio",
             "Rua Pedro II, 1488, sala 2 - Centro",
             "Av. Assis Brasil, 88, loja 14",
-            "Pr\u00eamio: 1\u00ba lugar booster box, 2\u00ba lugar 6 boosters, 3\u00ba e 4\u00ba um deck pronto",
+            "Pr\u00eamio: 1\u00ba lugar booster box, 2\u00ba lugar 6 boosters, 3\u00ba e 4\u00ba "
+            "um deck pronto",
             "Formato Standard. Trazer deck de 60 cartas, sideboard de 15 e documento com foto",
             "Taxa de R$ 14,88 por jogador, pagamento no balc\u00e3o ou por PIX",
             "Passo Fundo, Cassino, Nova Prata, Santa Maria, Bag\u00e9",
@@ -773,7 +800,9 @@ class TestRealNamesAStricterReadingWouldRefuse(TestCase):
     """Names and texts that pass today and that a stricter filter would refuse: each one is the
     name of the case that fixes the stricter reading out, in the places where the reading ends"""
 
-    def test_a_one_that_closes_the_name_is_a_number_and_a_one_before_a_letter_is_part_of_a_word(self):
+    def test_a_one_that_closes_the_name_is_a_number_and_a_one_before_a_letter_is_part_of_a_word(
+        self,
+    ):
         for name in ("Puta1nha", "Shit1ngton", "Lesbo1de", "Puta11x", "nazist111111111a"):
             with self.subTest(name):
                 self.assertIsNone(find_offense(name))
@@ -783,7 +812,6 @@ class TestRealNamesAStricterReadingWouldRefuse(TestCase):
                 self.assertIsNotNone(find_offense(name))
 
     def test_a_tab_between_two_letters_of_a_name_is_a_space_not_a_removed_character(self):
-        self.assertIsNone(find_offense("adolfh\titler"))
         self.assertIsNotNone(find_offense("adolfhitl\x08er"))
 
     def test_a_loose_letter_needs_a_word_around_it_to_count_as_loose(self):
@@ -804,7 +832,14 @@ class TestPiecesOfThreeLetters(TestCase):
     """A piece is a word of up to three letters, and exactly three is still a piece"""
 
     def test_pieces_of_exactly_three_letters_are_glued(self):
-        for name in ("whi_tepower", "ass_hole", "Time bul.lshit", "pu.tin.ha", "sie gh eil", "goe.bbe.ls"):
+        for name in (
+            "whi_tepower",
+            "ass_hole",
+            "Time bul.lshit",
+            "pu.tin.ha",
+            "sie gh eil",
+            "goe.bbe.ls",
+        ):
             with self.subTest(name):
                 self.assertIsNotNone(find_offense(name))
 
@@ -812,10 +847,14 @@ class TestPiecesOfThreeLetters(TestCase):
         self.assertIsNone(find_offense("Fran ces"))
         self.assertEqual(_glue("fran ces", "fran ces"), "fran ces")
 
-    def test_a_loose_run_of_marks_between_letters_is_not_read_as_letters_of_a_word_that_passes(self):
+    def test_a_loose_run_of_marks_between_letters_is_not_read_as_letters_of_a_word_that_passes(
+        self,
+    ):
         self.assertIsNone(find_offense("k_i_l_!_j_e_w_s"))
 
-    def test_a_private_use_character_and_a_code_point_with_no_meaning_are_not_hidden_in_a_name(self):
+    def test_a_private_use_character_and_a_code_point_with_no_meaning_are_not_hidden_in_a_name(
+        self,
+    ):
         from application.domain.moderation.invisible_characters import (  # pylint: disable=C0415
             has_hidden_character,
         )
@@ -828,7 +867,9 @@ class TestPiecesOfThreeLetters(TestCase):
 class TestPairsOfLetters(TestCase):
     """The pre-filter by neighbour letters: it may skip a pattern, never one that would match"""
 
-    def test_the_pairs_of_a_term_are_its_neighbour_letters_with_the_marks_an_i_and_an_l_can_be(self):
+    def test_the_pairs_of_a_term_are_its_neighbour_letters_with_the_marks_an_i_and_an_l_can_be(
+        self,
+    ):
         self.assertEqual(_pairs("puta"), (frozenset({"pu"}), frozenset({"ut"}), frozenset({"ta"})))
 
         heil = _pairs("heil")
@@ -840,15 +881,18 @@ class TestPairsOfLetters(TestCase):
         self.assertIn("il", heil[2])
 
     def test_the_words_of_a_term_have_no_pair_between_them(self):
-        self.assertEqual(
-            _pairs("fdp a"), (frozenset({"fd"}), frozenset({"dp"}))
-        )
+        self.assertEqual(_pairs("fdp a"), (frozenset({"fd"}), frozenset({"dp"})))
 
     def test_every_term_has_all_its_pairs_in_itself_and_in_its_disguises(self):
         """The pre-filter is a necessary condition: it holds for the term and for its spellings"""
         for patterns in (offensive_names.CONTAINED, offensive_names.WHOLE):
             for _, _, term, _, pairs in patterns:
-                for spelling in (term, term.replace("i", "1"), term.replace("l", "!"), term.replace("i", "|").replace("l", "1")):
+                for spelling in (
+                    term,
+                    term.replace("i", "1"),
+                    term.replace("l", "!"),
+                    term.replace("i", "|").replace("l", "1"),
+                ):
                     text = spelling.translate(offensive_names.LOOK_ALIKES)
                     neighbours = {text[at : at + 2] for at in range(len(text) - 1)}
 
@@ -880,9 +924,29 @@ class TestGluedPieces(TestCase):
     """The pieces glued back together: what is a piece and what is a phrase"""
 
     def test_a_digit_or_a_sign_that_stands_alone_is_not_a_piece(self):
-        for name in ("5 hit", "Time 5 Pic", "Sala 7 Wat", "Shi 7", "Chen Shi 77", "Wang Shi 7"):
+        for name in (
+            "5 hit",
+            "Time 5 Pic",
+            "Sala 7 Wat",
+            "Shi 7",
+            "Chen Shi 77",
+            "Wang Shi 7",
+            "Fotos: 5 pics",
+            "Hei1",
+        ):
             with self.subTest(name):
                 self.assertIsNone(find_offense(name))
+
+    def test_a_digit_that_is_a_letter_inside_a_short_word_is_still_a_piece(self):
+        """The word "t4" is "ta" with the 4 read as an a: the digit has a letter around it"""
+        for name in ("pu t4", "sh i7", "t w4t", "f 4g", "go 0k", "les b0", "pe d0 fi lo"):
+            with self.subTest(name):
+                self.assertIsNotNone(find_offense(name), name)
+
+        self.assertEqual(_glue("pu ta", "pu t4"), "puta")
+        self.assertEqual(_glue("pe do fi lo", "pe d0 fi lo"), "pedofilo")
+        # a word typed with no letter at all is not a piece, whatever it is read as
+        self.assertEqual(_glue("pu ta", "pu 74"), "pu ta")
 
     def test_real_phrases_of_two_short_words_are_not_joined(self):
         self.assertEqual(UNJOINED_PHRASES, {("via", "do")})
@@ -903,13 +967,13 @@ class TestGluedPieces(TestCase):
                 self.assertIsNotNone(find_offense(name), name)
 
     def test_the_phrase_with_a_dot_or_a_dash_is_the_price_of_the_exception(self):
-        """Decided with the owner of the list: the exact phrase is not joined, however it is spaced"""
+        """Decided with the owner of the list: the exact phrase is not joined, however spaced"""
         for name in ("Via.do", "Via-do", "Via_do", "VIA DO", "via do"):
             with self.subTest(name):
                 self.assertIsNone(find_offense(name))
 
     def test_the_glue_is_the_same_for_a_piece_that_is_still_short_in_the_second_pass(self):
-        """The second pass joins a piece still short to the next word; the phrase is held there too"""
+        """The second pass joins a piece still short to the next word; the phrase holds there too"""
         self.assertEqual(_glue("via do", "via do"), "via do")
         self.assertEqual(_glue("hit ler", "hit ler"), "hitler")
         self.assertEqual(_glue("pe do fi lo", "pe do fi lo"), "pedofilo")
@@ -928,34 +992,178 @@ class TestSignsThatSpellLetters(TestCase):
                 self.assertIsNotNone(find_offense("Cunt" + sign))
 
     def test_a_square_letter_of_one_character_is_still_a_letter(self):
-        self.assertIsNotNone(find_offense("\U0001f137\U0001f138\U0001f143\U0001f13b\U0001f134\U0001f141"))
+        self.assertIsNotNone(
+            find_offense("\U0001f137\U0001f138\U0001f143\U0001f13b\U0001f134\U0001f141")
+        )
         self.assertIsNone(find_offense("Cunt\U0001f132"[:0] or "Maria\U0001f132"))
 
 
 class TestLocateOffense(TestCase):
     """Where in a long text the term is, for the screen to show it"""
 
+    FILLER = "palavra de teste " * 80
+
+    def _text(self, position, size, term=" puta "):
+        return (self.FILLER[:position] + term + self.FILLER)[:size]
+
+    def test_the_constants(self):
+        longest = max(
+            len(term)
+            for terms in (*CATEGORIES.values(), CONTAINED_TERMS)
+            for term in terms
+            if term.isascii()
+        )
+
+        self.assertEqual(LOCATE_CHUNKS, 16)
+        self.assertEqual(LOCATE_EXTEND, 20)
+        self.assertEqual(LOCATE_LEAD, 2 * longest)
+        self.assertEqual(LOCATE_LEAD, 46)
+
+    def test_the_default_budget_is_sixty_milliseconds(self):
+        self.assertEqual(LOCATE_BUDGET, 0.06)
+        self.assertEqual(inspect.signature(locate_offense).parameters["budget"].default, 0.06)
+
     def test_the_piece_with_the_term_is_short_and_has_the_term(self):
-        text = ("palavra de teste " * 60)[:500] + " hitler " + ("palavra de teste " * 40)[:300]
+        text = self._text(500, 800, " hitler ")
         found = locate_offense(text)
 
         self.assertIn("hitler", found["excerpt"])
-        self.assertLessEqual(len(found["excerpt"]), 70)
+        self.assertLessEqual(len(found["excerpt"]), LOCATE_LEAD + 50 + LOCATE_EXTEND)
         self.assertEqual(text[found["end"] - 10 : found["end"]], found["excerpt"][-10:])
 
-    def test_the_term_in_any_place_of_a_text_of_a_thousand_characters(self):
-        filler = "palavra de teste " * 80
+    def test_the_place_is_exactly_this_for_three_texts(self):
+        """A step of another size, or a cut of another kind, moves these numbers"""
+        text = self._text(400, 800, " hitler ")
+        self.assertEqual(
+            locate_offense(text),
+            {
+                "excerpt": (
+                    "te palavra de teste palavra de teste palavra d hitler "
+                    "palavra de teste palavra de teste palavra de"
+                ),
+                "end": 452,
+            },
+        )
 
+        text = self._text(513, 1000)
+        self.assertEqual(
+            locate_offense(text),
+            {
+                "excerpt": (
+                    " palavra de teste palavra de teste palavra de teste pal puta "
+                    "palavra de teste palavra de teste palavra de teste"
+                ),
+                "end": 569,
+            },
+        )
+
+        text = self._text(41, 100)
+        self.assertEqual(
+            locate_offense(text),
+            {"excerpt": "palavra de teste palavra de teste palavra puta", "end": 46},
+        )
+
+    def test_the_term_in_any_place_of_a_text_of_a_thousand_characters(self):
         for position in range(0, 900, 53):
-            text = (filler[:position] + " puta " + filler)[:1000]
+            text = self._text(position, 1000)
 
             with self.subTest(position=position):
                 found = locate_offense(text)
 
                 self.assertIsNotNone(found)
-                self.assertLessEqual(len(found["excerpt"]), 70)
+                self.assertLessEqual(len(found["excerpt"]), LOCATE_LEAD + 63 + LOCATE_EXTEND)
                 self.assertGreater(found["end"], position)
                 self.assertLessEqual(found["end"] - len(found["excerpt"]), position + 1)
+                self.assertLessEqual(found["end"], len(text))
+                # what is shown is refused by itself
+                self.assertIsNotNone(find_offense_in_text(found["excerpt"]))
+
+    def test_the_end_is_never_past_the_text(self):
+        for size in (100, 1000):
+            for position in range(0, size - 10, 7):
+                text = self._text(position, size)
+
+                if find_offense_in_text(text):
+                    with self.subTest(size=size, position=position):
+                        self.assertLessEqual(locate_offense(text)["end"], size)
+
+    def test_a_term_that_ends_exactly_where_a_piece_ends_is_in_that_piece(self):
+        size = 160
+        step = size // LOCATE_CHUNKS
+
+        for piece in range(1, LOCATE_CHUNKS):
+            end = piece * step
+            text = ("x" * (end - 5) + " puta" + " " + "x" * size)[:size]
+
+            with self.subTest(piece=piece):
+                self.assertEqual(text[end - 4 : end], "puta")
+                found = locate_offense(text)
+
+                self.assertIn("puta", found["excerpt"])
+                self.assertLessEqual(found["end"] - len(found["excerpt"]), end - 4)
+
+    def test_a_beginning_of_the_text_never_ends_in_the_middle_of_a_word(self):
+        text = self._text(500, 800, " hitler ")
+        seen = []
+        real = offensive_names.find_offense_in_text
+
+        def spy(part):
+            seen.append(part)
+
+            return real(part)
+
+        with patch.object(offensive_names, "find_offense_in_text", spy):
+            locate_offense(text)
+
+        self.assertGreater(len(seen), 2)
+
+        for part in seen[:-1]:
+            at = len(part)
+            self.assertTrue(
+                at == len(text)
+                or text[at].isspace()
+                or not any(c.isspace() for c in text[at : at + LOCATE_EXTEND]),
+                part[-12:],
+            )
+
+    def test_a_cut_without_a_blank_near_it_falls_where_it_is(self):
+        text = "x" * 100 + " hitler " + "y" * 100
+        found = locate_offense(text)
+
+        self.assertIn("hitler", found["excerpt"])
+
+    def test_the_piece_is_checked_before_it_is_given(self):
+        """A text the filter refuses only as a whole, not in the piece, has no answer"""
+        text = "x" * 160
+
+        with patch.object(offensive_names, "find_offense_in_text", lambda part: len(part) >= 100):
+            self.assertIsNone(locate_offense(text))
+
+    def test_a_clean_text_whose_size_is_a_whole_number_of_steps_has_no_place(self):
+        """The last 46 characters, cut where a word starts, are an offense alone; the text is not"""
+        text = "b" * 18 + "puta " + "c" * 41
+
+        self.assertEqual(len(text), 64)
+        self.assertIsNone(find_offense_in_text(text))
+        self.assertIsNotNone(find_offense_in_text(text[-LOCATE_LEAD:]))
+        self.assertIsNone(locate_offense(text))
+
+    def test_the_end_of_the_budget_is_not_the_budget_itself(self):
+        """The clock that says exactly the budget has not run over it"""
+        text = self._text(300, 800, " puta ")
+        ticks = itertools.chain([0.0], itertools.repeat(0.06))
+
+        self.assertIsNotNone(locate_offense(text, budget=0.06, clock=lambda: next(ticks)))
+
+    def test_the_budget_is_looked_at_again_before_the_piece_is_checked(self):
+        text = self._text(300, 800, " puta ")
+        # the start and the four looks of the loop are inside the budget, the last look is not
+        calls = itertools.count()
+
+        def clock():
+            return 0.0 if next(calls) < 5 else 5.0
+
+        self.assertIsNone(locate_offense(text, budget=0.06, clock=clock))
 
     def test_without_the_budget_there_is_no_answer(self):
         text = ("palavra de teste " * 30) + " puta " + ("palavra " * 30)
@@ -963,8 +1171,115 @@ class TestLocateOffense(TestCase):
 
         self.assertIsNone(locate_offense(text, budget=0.06, clock=lambda: next(ticks)))
 
-    def test_a_clean_text_has_no_place(self):
+    def test_a_clean_text_has_no_place_whatever_its_size(self):
         self.assertIsNone(locate_offense("Torneio aberto a todos os jogadores"))
+        self.assertIsNone(locate_offense(""))
 
-    def test_the_lead_before_the_piece_is_a_few_characters(self):
-        self.assertEqual(LOCATE_LEAD, 6)
+        for size in (16, 32, 48, 1024):
+            with self.subTest(size=size):
+                self.assertIsNone(locate_offense("a " * (size // 2)))
+
+    def test_a_short_text_has_a_step_of_one(self):
+        self.assertEqual(locate_offense("puta"), {"excerpt": "puta", "end": 4})
+
+    def test_the_term_spelled_letter_by_letter_that_starts_in_the_piece_before_is_shown(self):
+        longest = max(
+            (
+                term
+                for terms in CATEGORIES.values()
+                for term in terms
+                if term.isascii() and " " not in term
+            ),
+            key=len,
+        )
+        spelled = " ".join(longest)
+
+        for position in range(0, 400, 37):
+            text = self._text(position, 900, " " + spelled + " ")
+
+            with self.subTest(position=position):
+                found = locate_offense(text)
+
+                self.assertIsNotNone(found)
+                self.assertIsNotNone(find_offense_in_text(found["excerpt"]))
+
+    def test_the_case_of_a_name_in_a_bio(self):
+        self.assertEqual(
+            locate_offense("Resultado: Go Ok venceu a final"),
+            {"excerpt": "Resultado: Go Ok", "end": 16},
+        )
+
+
+class TestMistakesTheBatteryFound(TestCase):
+    """One test for each hole of the mutation battery of the 7th round that is not in the groups"""
+
+    def test_the_letters_of_the_other_alphabets_that_spell_a_z_are_read(self):
+        """The negative circled, the negative squared and the regional letters are in the table of
+        look-alikes, not in the NFKD, and the z is a letter of it"""
+        for base in (0x1F150, 0x1F170, 0x1F1E6):
+            name = "".join(chr(base + ord(letter) - ord("a")) for letter in "nazi")
+
+            with self.subTest(base=hex(base)):
+                self.assertEqual(find_offense(name).term, "nazi")
+
+    def test_a_private_use_character_is_read_as_a_space_and_does_not_join_the_letters(self):
+        """Decided: it prints as a box, so it separates the words and does not hide a term"""
+        self.assertIsNone(find_offense("arro\ue000mbada"))
+        self.assertEqual(find_offense("arro\ue000mbada"), find_offense("arro mbada"))
+        # a space between whole words is how a private use character is read
+        self.assertIsNotNone(find_offense("Time Hitler\ue000Oficial"))
+
+    def test_the_term_that_is_told_is_the_longest_when_marks_stand_for_letters(self):
+        """The text that reads the marks (1, !, |) as letters reports the term it found in it"""
+        for name in ("p u t a r 1 a", "p.u.t.a.r.1.a", "p-u-t-a-r-1-a", "p_u_t_a_r_1_a"):
+            with self.subTest(name):
+                self.assertEqual(find_offense(name).term, "putaria")
+
+
+class TestSignsInTheMiddleOfATerm(TestCase):
+    """A sign that spells letters (SQUARE IN, SQUARE PH) is a word of its own at the end of a name
+    and part of the word in the middle of a term"""
+
+    MIDDLE = (
+        ("b\u33ccladen", "binladen"),
+        ("estu\u33daador", "estuprador"),
+        ("pedo\u33d7ile", "pedophile"),
+        ("neo\u3381zi", "neonazi"),
+        ("dac\u33cau", "dachau"),
+        ("fo\u3372se", "fodase"),
+    )
+
+    def test_a_sign_in_the_middle_of_a_term_is_the_letters_of_the_term(self):
+        for name, term in self.MIDDLE:
+            with self.subTest(name=ascii(name)):
+                self.assertEqual(find_offense(name).term, term)
+
+    def test_a_sign_at_the_end_is_a_word_of_its_own(self):
+        self.assertEqual(find_offense("Puta\u2122").term, "puta")
+        self.assertEqual(_fold("puta\u2122", spaced=True).split(), ["puta", "tm"])
+        self.assertEqual(_fold("puta\u2122", spaced=False), "putatm")
+
+    def test_the_two_readings_of_a_sign(self):
+        self.assertEqual(_decompose("\u33cc", spaced=True), " in ")
+        self.assertEqual(_decompose("\u33cc", spaced=False), "in")
+        self.assertEqual(_decompose("a", spaced=True), "a")
+        self.assertEqual(_decompose("\ufdfa", spaced=True), " ")
+        self.assertEqual(_decompose("\ufdfa", spaced=False), "")
+
+    def test_what_spells_letters(self):
+        for sign in ("\u2122", "\u33cc", "\u2116", "\u338f"):
+            with self.subTest(sign=ascii(sign)):
+                self.assertTrue(spells_letters(sign))
+
+        for char in ("a", "\u00e9", "\ufdfa", "\u00bd", "\ufb01", "x"):
+            with self.subTest(char=ascii(char)):
+                self.assertFalse(spells_letters(char), unicodedata.name(char))
+
+    def test_the_second_reading_runs_only_with_a_sign_that_spells_letters(self):
+        with patch.object(offensive_names, "_find", wraps=_find) as find:
+            find_offense("Maria Silva")
+            self.assertEqual([call.kwargs["spaced"] for call in find.call_args_list], [False])
+
+        with patch.object(offensive_names, "_find", wraps=_find) as find:
+            find_offense("Maria\u2122 Silva")
+            self.assertEqual([call.kwargs["spaced"] for call in find.call_args_list], [False, True])

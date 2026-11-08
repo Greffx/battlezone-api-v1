@@ -1,0 +1,114 @@
+"""
+@module unit.image_support
+
+Pictures made for the tests of the image code: a png, a webp and a jpeg that carry an EXIF with
+an orientation, and the table of what each of the eight orientations must do to a picture.
+"""
+
+import struct
+import zlib
+
+import cv2
+import numpy
+
+EXIF_TAG_ORIENTATION = 0x0112
+
+
+def tiff_block(orientation: int, big_endian: bool = False, other_tag_first: bool = False) -> bytes:
+    """The TIFF block of an EXIF with the orientation (and, if asked, another tag before it)."""
+    order = ">" if big_endian else "<"
+    entries = []
+
+    if other_tag_first:
+        entries.append(struct.pack(order + "HHIHH", 0x010F, 3, 1, 7, 0))
+
+    entries.append(struct.pack(order + "HHIHH", EXIF_TAG_ORIENTATION, 3, 1, orientation, 0))
+    header = (b"MM\x00*" if big_endian else b"II*\x00") + struct.pack(order + "I", 8)
+
+    return header + struct.pack(order + "H", len(entries)) + b"".join(entries) + b"\x00\x00\x00\x00"
+
+
+def chunk(kind: bytes, data: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
+
+
+def png_with_exif(picture, block: bytes, after_the_image: bool = False) -> bytes:
+    """A png of the picture with an `eXIf` chunk, after the header or just before the end."""
+    png = cv2.imencode(".png", picture)[1].tobytes()
+    exif = chunk(b"eXIf", block)
+
+    if after_the_image:
+        return png[:-12] + exif + png[-12:]
+
+    return png[:33] + exif + png[33:]
+
+
+def webp_with_exif(picture, block: bytes, prefix: bytes = b"") -> bytes:
+    """A lossless webp of the picture in the extended format, with an `EXIF` chunk at the end."""
+    encoded = cv2.imencode(".webp", picture, [cv2.IMWRITE_WEBP_QUALITY, 101])[1].tobytes()
+    height, width = picture.shape[:2]
+    alpha = 0x10 if picture.shape[2] == 4 else 0
+    header = (
+        b"VP8X"
+        + struct.pack("<I", 10)
+        + bytes([0x08 | alpha, 0, 0, 0])
+        + (width - 1).to_bytes(3, "little")
+        + (height - 1).to_bytes(3, "little")
+    )
+    data = prefix + block
+    exif = b"EXIF" + struct.pack("<I", len(data)) + data + (b"\x00" if len(data) % 2 else b"")
+    body = b"WEBP" + header + encoded[12:] + exif
+
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def jpeg_with_exif(picture, block: bytes) -> bytes:
+    """A jpeg of the picture with an APP1 segment of EXIF right after the start of the image."""
+    jpeg = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 100])[1].tobytes()
+    payload = b"Exif\x00\x00" + block
+
+    return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload + jpeg[2:]
+
+
+def pattern(width: int = 3, height: int = 2, channels: int = 3):
+    """A picture of which every pixel is different (for the small sizes the tests use), so that a
+    turn or a mirror is seen."""
+    index = numpy.arange(height * width).reshape(height, width)
+    picture = numpy.zeros((height, width, channels), numpy.uint8)
+
+    for channel in range(min(channels, 3)):
+        picture[:, :, channel] = (10 * index + channel + 1) % 256
+
+    if channels == 4:
+        picture[:, :, 3] = 255 - (10 * index) % 256
+
+    return picture
+
+
+def upright(picture, orientation: int):
+    """What the picture must look like after the EXIF orientation is applied, pixel by pixel,
+    written out from the table of the standard and not with the calls the code under test uses."""
+    height, width = picture.shape[:2]
+    size = (height, width) if orientation in (1, 2, 3, 4) else (width, height)
+    result = numpy.zeros(size + picture.shape[2:], numpy.uint8)
+
+    for y in range(size[0]):
+        for x in range(size[1]):
+            source = {
+                1: (y, x),
+                2: (y, width - 1 - x),
+                3: (height - 1 - y, width - 1 - x),
+                4: (height - 1 - y, x),
+                5: (x, y),
+                6: (height - 1 - x, y),
+                7: (height - 1 - x, width - 1 - y),
+                8: (x, width - 1 - y),
+            }[orientation]
+            result[y, x] = picture[source]
+
+    return result

@@ -3,6 +3,7 @@
 """
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
@@ -459,7 +460,11 @@ class TestAvatarRoutes(ApiTestCase):
     @patch(AVATAR)
     def test_get_is_public_and_serves_the_file_with_its_type(self, mock_service_cls):
         app.dependency_overrides.clear()
-        service_mock(mock_service_cls, read=(PNG, "image/png"))
+        folder = TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "40.png"
+        path.write_bytes(PNG)
+        service_mock(mock_service_cls, read=(open(path, "rb"), "image/png"))  # pylint: disable=consider-using-with
 
         response = self.client.get("/players/40/avatar")
 

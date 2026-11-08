@@ -25,14 +25,36 @@ RIGHT_TO_LEFT_MARK = chr(0x200F)
 DIRECTION_MARKS = (LEFT_TO_RIGHT_MARK, RIGHT_TO_LEFT_MARK)
 BLACK_FLAG = chr(0x1F3F4)
 CANCEL_TAG = chr(0xE007F)
+TAG_BASE = 0xE0000
+# The three flags of a subdivision that exist as an emoji (England, Scotland, Wales): the black
+# flag, the tags that spell the code and the cancel tag. Any other row of tags hides a text.
+FLAG_SUBDIVISIONS = frozenset({"gbeng", "gbsct", "gbwls"})
+FLAG_SEQUENCES = frozenset(
+    BLACK_FLAG + "".join(chr(TAG_BASE + ord(letter)) for letter in code) + CANCEL_TAG
+    for code in FLAG_SUBDIVISIONS
+)
+TAG_RANGE = (TAG_BASE, 0xE007F)
 # The most direction marks a name may have, in a name that has a letter written from right to left.
 MAX_DIRECTION_MARKS = 2
 # The blocks of the scripts written from right to left (Hebrew, Arabic and the blocks around them).
 RIGHT_TO_LEFT_RANGES = ((0x0590, 0x08FF), (0xFB1D, 0xFDFF), (0xFE70, 0xFEFF))
+# The blocks of the scripts in which the ZWNJ is part of the spelling: Arabic and Persian, the
+# Indic scripts, Burmese and Khmer. In a Latin name it is only a way to hide something.
+JOINER_RANGES = (
+    (0x0600, 0x06FF),
+    (0x0750, 0x077F),
+    (0x08A0, 0x08FF),
+    (0xFB50, 0xFDFF),
+    (0xFE70, 0xFEFF),
+    (0x0900, 0x0DFF),
+    (0x1000, 0x109F),
+    (0x1780, 0x17FF),
+)
 
 # What a long text (a description, a bio) refuses besides: the controls that are not a tab, a line
 # break or a carriage return, a lone surrogate, the noncharacters and the bidi that embed, override
-# and isolate. The marks LRM and RLM, the joiner and U+2028/U+2029 (a line break) are allowed.
+# and isolate, and the tags that are not part of the flag of a subdivision. The marks LRM and RLM,
+# the joiner and U+2028/U+2029 (a line break) are allowed.
 TEXT_CONTROLS_ALLOWED = frozenset("\t\n\r")
 BIDI_CONTROLS = frozenset(chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 
@@ -52,13 +74,13 @@ def is_noncharacter(char: str) -> bool:
     return 0xFDD0 <= code <= 0xFDEF or (code & 0xFFFE) == 0xFFFE
 
 
-def _is_tag(char: str) -> bool:
-    """Whether a character is one of the tags that spell the subdivision of a flag."""
-    return 0xE0020 <= ord(char) <= 0xE007E
+def _in_ranges(char: str, ranges: tuple) -> bool:
+    return any(low <= ord(char) <= high for low, high in ranges)
 
 
 def _is_right_to_left(char: str) -> bool:
-    return any(low <= ord(char) <= high for low, high in RIGHT_TO_LEFT_RANGES)
+    """A letter of a script written from right to left: a digit or a sign of the block is not."""
+    return char.isalpha() and _in_ranges(char, RIGHT_TO_LEFT_RANGES)
 
 
 def _is_letter_or_mark(char: str) -> bool:
@@ -66,8 +88,8 @@ def _is_letter_or_mark(char: str) -> bool:
 
 
 def _is_joiner_between_letters(value: str, at: int) -> bool:
-    """Whether the ZWNJ at a position stands between two letters or marks, one of them not ASCII:
-    in Persian and in Hindi it is part of the word ("می‌خواهم")."""
+    """Whether the ZWNJ at a position stands between two letters or marks, one of them from a
+    script that spells with it: in Persian and in Hindi it is part of the word ("می‌خواهم")."""
     before = value[at - 1] if at else ""
     after = value[at + 1] if at + 1 < len(value) else ""
 
@@ -75,7 +97,7 @@ def _is_joiner_between_letters(value: str, at: int) -> bool:
         bool(before and after)
         and _is_letter_or_mark(before)
         and _is_letter_or_mark(after)
-        and not (before.isascii() and after.isascii())
+        and (_in_ranges(before, JOINER_RANGES) or _in_ranges(after, JOINER_RANGES))
     )
 
 
@@ -83,9 +105,10 @@ def has_hidden_character(value: str) -> bool:
     """Whether a name has a character that prints as nothing or bends the text.
 
     The characters of `HIDDEN_CATEGORIES` and the noncharacters are hidden, except: the joiner of
-    the emojis; a ZWNJ between two letters or marks of which one is not ASCII; at most two LRM or
-    RLM, never at an edge, never two in a row, and only in a name that has a letter written from
-    right to left; and the tags that end the flag of a subdivision (U+1F3F4, tags, U+E007F).
+    the emojis; a ZWNJ between two letters or marks of which one is of a script that spells with
+    it; at most two LRM or RLM, never at an edge, never two in a row, and only in a name that has a
+    letter written from right to left; and the flags of England, Scotland and Wales (U+1F3F4, the
+    tags of the code, U+E007F). Any other tag is hidden.
 
     Args:
         value (str): the name, as it came: NEL and the line separators count as whitespace for
@@ -101,13 +124,10 @@ def has_hidden_character(value: str) -> bool:
         char = value[at]
 
         if char == BLACK_FLAG:
-            end = at + 1
+            flag = next((flag for flag in FLAG_SEQUENCES if value.startswith(flag, at)), None)
 
-            while end < size and _is_tag(value[end]):
-                end += 1
-
-            if at + 1 < end < size and value[end] == CANCEL_TAG:
-                at = end + 1
+            if flag:
+                at += len(flag)
                 continue
         elif char == ZERO_WIDTH_NON_JOINER:
             if not _is_joiner_between_letters(value, at):
@@ -142,15 +162,21 @@ def has_hidden_character(value: str) -> bool:
 def has_hidden_text_character(value: str) -> bool:
     """Whether a long text has a character that cannot be stored or that bends the text: a control
     that is not a tab, a line break or a carriage return (a NUL is an error of the database), a
-    lone surrogate, a noncharacter, or a bidi that embeds, overrides or isolates.
+    lone surrogate, a noncharacter, a bidi that embeds, overrides or isolates, or a tag that is not
+    part of the flag of England, Scotland or Wales (a row of tags prints as nothing and spells a
+    text).
 
     Args:
         value (str): the text
     Returns:
         bool: True when there is one
     """
+    for flag in FLAG_SEQUENCES:
+        value = value.replace(flag, BLACK_FLAG)
+
     return any(
         char in BIDI_CONTROLS
+        or TAG_RANGE[0] <= ord(char) <= TAG_RANGE[1]
         or is_noncharacter(char)
         or unicodedata.category(char) == "Cs"
         or (unicodedata.category(char) == "Cc" and char not in TEXT_CONTROLS_ALLOWED)

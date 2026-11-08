@@ -15,6 +15,7 @@ from api.schemas.common_schemas import (
     no_visible_letter_error,
     refuse_name_without_letter,
     refuse_offensive_name,
+    refuse_hidden_text,
     refuse_offensive_text,
 )
 from application.domain.enums.profile_motion import ProfileMotion
@@ -33,9 +34,12 @@ from application.domain.models.player_customization import (
 # refused, is defined with them in `invisible_characters`.
 VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
 MIN_BIO_VISIBLE = 1
-# A bio is one line on the screen: a tab, a line break or a carriage return (and a run of them)
-# is one space, and it is counted so.
-BIO_LINE_BREAKS = re.compile(r"[\t\n\r]+")
+# A bio is one line on the screen: a tab, a line break, a carriage return or a line or paragraph
+# separator (and a run of them) is one space, and it is counted so.
+BIO_LINE_BREAKS = re.compile("[\t\n\r\u2028\u2029]+")
+# A text past this many times the limit is not a bio with a few line breaks: it is refused before
+# anything is done to it, so that the time of the check never depends on the size sent.
+MAX_BIO_RAW_FACTOR = 8
 
 
 def refuse_hidden(value: object) -> object:
@@ -79,7 +83,8 @@ def refuse_swearing_then_hidden(value: object) -> object:
     Args:
         value (object): the value of the field; anything that is not text is left to the type
     Returns:
-        object: the same value
+        object: the name without the blanks at its ends, which the `StringConstraints` would
+            otherwise count (a name of 30 and three spaces is a name of 30)
     Raises:
         PydanticCustomError: `string_too_long`, `offensive_name` or `hidden_characters`
     """
@@ -95,7 +100,16 @@ def refuse_swearing_then_hidden(value: object) -> object:
 
     refuse_offensive_name(value)
 
-    return refuse_hidden(value)
+    return refuse_hidden(value).strip()
+
+
+def bio_too_long() -> PydanticCustomError:
+    """The refusal of a bio past the limit: the type the screen reads, with the limit."""
+    return PydanticCustomError(
+        "string_too_long",
+        "A bio passa de {max_length} caracteres.",
+        {"max_length": MAX_BIO_LENGTH},
+    )
 
 
 def count_visible(value: str) -> int:
@@ -183,7 +197,11 @@ class CustomizationUpdateRequest(ApiModel):
         """Trim the bio, then hold it to its limit; a blank one becomes None.
 
         The size comes first, so that the time of what follows never depends on how long the text
-        sent is; then the swear word, then the character that cannot be there.
+        sent is: a text of more than eight times the limit before anything is done to it, then the
+        limit itself, on the bio with its line breaks turned into spaces and without the blanks at
+        its ends. After that the swear word, then the character that cannot be there (the rule of
+        the long texts: a bio may have the direction marks and the joiner of a name in Hebrew or an
+        emoji, and a NUL, a bidi override or a row of tags is refused).
 
         Args:
             value (Optional[str]): bio as it came
@@ -196,19 +214,16 @@ class CustomizationUpdateRequest(ApiModel):
         if value is None:
             return None
 
+        if len(value) > MAX_BIO_RAW_FACTOR * MAX_BIO_LENGTH:
+            raise bio_too_long()
+
         value = BIO_LINE_BREAKS.sub(" ", value)
 
         if len(value.strip()) > MAX_BIO_LENGTH:
-            raise PydanticCustomError(
-                "string_too_long",
-                "A bio passa de {max_length} caracteres.",
-                {"max_length": MAX_BIO_LENGTH},
-            )
+            raise bio_too_long()
 
         refuse_offensive_text(value)
-        # The same invisible characters as a name, in the text as it came (NEL at an edge would
-        # be taken by the trim): the bio is printed on the profile, in one line.
-        refuse_hidden(value)
+        refuse_hidden_text(value)
         value = value.strip()
 
         if value and count_visible(value) < MIN_BIO_VISIBLE:

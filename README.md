@@ -261,13 +261,24 @@ seguram o tamanho (30, 160, 255, 1000) antes de chamá-lo, para o custo nunca de
 mesmo filtro (`find_offense_in_text`), com o mesmo `offensive_name` e o `loc` do próprio campo. O texto é lido inteiro,
 sem janelas, com teto de 2000 caracteres. Quando o termo é achado a tempo (60 ms), o `ctx` do erro leva `excerpt` (o
 trecho, de um dezesseis avos do texto) e `end`. Tab, quebra de linha e `\r` continuam permitidos neles (descrição tem
-parágrafo); a bio os troca por um espaço, uma corrida de cada vez, antes de contar os 160 caracteres. NUL e os outros
+parágrafo); a bio os troca por um espaço, uma corrida de cada vez (tab, `
+`, ``, U+2028 e U+2029), e os 160
+caracteres contam sobre o texto aparado. Mais de 1.280 caracteres (8 x 160) é `string_too_long` antes de qualquer troca:
+quem manda tanto não está mandando uma bio, e o custo não depende do que foi enviado. A bio segue a regra dos textos
+longos e não a dos nomes: LRM e RLM (U+200E, U+200F) e o ZWJ passam ("x" + LRM + "y" é aceito). NUL e os outros
 controles, surrogate solto, não-caracteres e os bidi de embutir, sobrepor e isolar são recusados (`hidden_characters`)
-depois do palavrão. Os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num preço
+depois do palavrão. Tag (U+E0000 a U+E007F) só vale como parte das três bandeiras que existem como emoji (Inglaterra,
+Escócia e País de Gales: a bandeira preta, as tags `gbeng`, `gbsct` ou `gbwls` e o cancelar), nos nomes e nos textos;
+qualquer outra fila de tags, tag solta ou sem o cancelar é recusada, porque é um jeito de escrever um texto que não
+aparece (um termo em tags depois de "Maria " é `hidden_characters` em nome, bio, descrição, rua, cidade, prêmio e nota).
+O nome volta sem os espaços das pontas e o limite (30, 255) conta o nome aparado. Os números que são código num nome ("1488", "14 88") não contam, porque num endereço ou num preço
 são só números. A descrição do torneio tem no máximo 1000 caracteres (`MAX_DESCRIPTION_LENGTH`; a coluna é TEXT, o
 limite é só do schema): uma descrição antiga com 1001 a 2000 caracteres volta no formulário e o `PUT` completo a
 recusa com `string_too_long` até o organizador aparar (sem migração). A lista de prêmios tem no máximo 5.
-Pior caso medido, com todas as letras dos termos: ver o relatório da BP-73.
+Pior caso medido, com todas as letras dos termos (os piores textos que a busca por colina achou, mínimo de 15 chamadas,
+máquina quieta; entre parênteses o máximo medido sob carga): nome de 217 caracteres, 2,6 ms (5,1 ms); texto de 910
+caracteres, 11,7 ms (22,5 ms); achar o trecho do termo nesse texto, 38 ms, para um orçamento de 60 ms. O custo é igual
+para o nome limpo e para o hostil: o que muda o tempo é o tamanho, que os esquemas seguram antes do filtro.
 
 **Imagens.** Os três uploads (perfil, loja, torneio) conferem tamanho (413 `too_large`), tipo e primeiros bytes
 (415 `invalid_format`) e passam pelo NudeNet (`nudenet`, no próprio processo; o modelo carrega no primeiro upload).
@@ -275,19 +286,40 @@ Nudez recusa com 422 `unsafe_image`; se o modelo falhar, 503 `moderation_unavail
 o limiar ficam em `image_moderation_service.py`; a parte comum dos três uploads, em `public_image_storage.py`.
 
 O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado ou de 25
-megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). A imagem é reduzida a 1024 px no
-maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do maior lado, e uma faixa de 32000x2000
-chegava a 3,4 GB), e no máximo 2 imagens são decodificadas e analisadas ao mesmo tempo no processo (uma de 25 Mpx
-custa 120 a 130 MB, e o decodificador precisa de uma segunda cópia enquanto trabalha, por isso uma só imagem é
-decodificada por vez; 4 envios paralelos de 8192x3051 ou de 5000x5000 chegam a 368 MB e 4 PNG com alfa de 5000x5000 a
-442 MB, medidos em servidor novo, abaixo dos 480 MB): o teto é **por
-processo**, então com N workers do uvicorn ele sobe para 2N; dividir o limite entre processos pede memória
-compartilhada ou um serviço externo, que é infra. O arquivo gravado é a imagem codificada de novo a partir dos pixels
-(sem EXIF, sem comentário, sem nada depois do fim da imagem; a transparência de um PNG e de um WebP fica, e o JPEG a
-compõe sobre branco) e entra com um arquivo temporário e `os.replace`; as imagens de outros formatos do mesmo id saem
-depois, sob a trava do id (a foto do jogador a segura do arquivo até a linha e a remoção; no Windows, `os.replace` e a
-remoção repetem até 5 vezes se o arquivo estiver em uso). Os três `GET` de imagem leem os bytes dentro do handler. Um corpo maior que 3 MB é recusado (413 `too_large`) no
-middleware, antes do login e sem ser lido. O script de listagem herda os mesmos limites.
+megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). Um PNG de 16 bits tem metade do
+teto (12,5 megapixels): o `convertScaleAbs` mantém o original de 16 bits vivo ao lado da cópia de 8. Medido: RGBA de 16
+bits de 5000x5000 dá 415 sem decodificar e sem mexer na memória do servidor; de 3535x3535, 2 envios paralelos chegam a
+340 MB. A imagem é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do
+maior lado, e uma faixa de 32000x2000 chegava a 3,4 GB) e uma só imagem é decodificada por vez no processo (uma de 25 Mpx
+custa 120 a 130 MB, e o decodificador precisa de uma segunda cópia enquanto trabalha). Há uma fila para entrar na
+moderação: 2 em trabalho e 10 esperando (`MAX_CONCURRENT`, `MAX_WAITING`); o 13º envio recebe na hora 503
+`moderation_unavailable`, e quem espera mais de 15 s (`SLOT_WAIT`) também. Medido em servidor novo: 45 envios paralelos
+de PNG RGBA 5000x5000 chegam a 449 MB (12 gravados, 33 recusados; sem a fila e sem o teto do arquivo eram 797 MB), abaixo
+dos 480 MB; 40 envios ao mesmo tempo dão 12 x 204 e 28 x 503 em menos de 1 s, o mais lento termina em 5,9 s e `GET
+/tournaments` responde em 0,21 s no pior momento. O teto é **por processo**, então com N workers do uvicorn ele sobe para
+2N; dividir o limite entre processos pede memória compartilhada ou um serviço externo, que é infra.
+
+O arquivo gravado é a imagem codificada de novo a partir dos pixels (sem EXIF, sem comentário, sem nada depois do fim da
+imagem; a transparência de um PNG e de um WebP fica, e o JPEG a compõe sobre branco). Antes disso a orientação do EXIF
+(JPEG, `eXIf` do PNG, `EXIF` do WebP) é aplicada aos pixels, então a foto do celular fica em pé. O arquivo tem no máximo
+4 MiB (`MAX_STORED_BYTES`): o codificador tenta do mais rápido ao mais forte (PNG padrão e depois compressão 9; JPEG
+qualidade 95, 85, 75 e 60; WebP 90, 75, 60 e 40) e grava a primeira que cabe; se nenhuma cabe, 413 `too_heavy`. Um PNG
+RGB 5000x5000 de linhas iguais (86 KB enviado) é gravado com 86 KB (antes eram 75 MB). A gravação usa um arquivo
+temporário e `os.replace`; as imagens de outros formatos do mesmo id saem depois, sob a trava do id (a foto do jogador a
+segura do arquivo até a linha e a remoção). No Windows, a troca e a remoção de um arquivo que alguém está lendo repetem até
+100 vezes, a cada 20 ms (`BUSY_ATTEMPTS`): com 5 vezes, 20 a 50 de 90 envios davam 500 quando 4 leitores em laço
+mantinham a imagem aberta.
+
+Os três `GET` abrem o arquivo dentro do handler (`open_public_image`: tenta jpg, png e webp, em até 3 varreduras, então um
+envio que troca o formato no meio não vira 404) e o entregam em fluxo, em blocos de 64 KB (`utils/image_response.py`), com
+`Content-Length`, `ETag` (tamanho e data de modificação, em hex, entre aspas) e `Cache-Control: no-cache`. Com
+`If-None-Match` igual ao ETag a resposta é 304 sem corpo. O arquivo é fechado quando o fluxo acaba, quando o cliente some
+e quando a resposta é 304. Medido: 20 `GET` paralelos de 4 MiB custam 6 MB de pico (antes, lendo tudo, 1,6 GB com 75 MB);
+100 clientes que leem 1 KB e param deixam a contagem de handles do processo parada (162, 186 e 186 depois de dois lotes) e
+o arquivo pode ser renomeado logo depois; 90 envios em 6 threads, alternando JPG, PNG e WebP, com 4 leitores em laço,
+3 rodadas na loja, no torneio e na foto: 0 respostas 500 e 0 respostas 404 em mais de 20 mil leituras. Um corpo maior que
+3 MB é recusado (413 `too_large`) no middleware, antes do login e sem ser lido. O script de listagem herda os mesmos
+limites.
 
 ### Listar o que já está gravado (só leitura)
 

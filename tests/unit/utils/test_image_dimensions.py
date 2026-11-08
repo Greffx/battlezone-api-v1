@@ -8,7 +8,15 @@ from unittest import TestCase
 import cv2
 import numpy
 
-from utils.image_dimensions import read_dimensions
+from tests.unit.image_support import (
+    chunk,
+    jpeg_with_exif,
+    pattern,
+    png_with_exif,
+    tiff_block,
+    webp_with_exif,
+)
+from utils.image_dimensions import read_bit_depth, read_dimensions, read_orientation
 
 
 def encoded(extension: str, width: int, height: int, *params: int) -> bytes:
@@ -162,3 +170,118 @@ class TestReadDimensions(TestCase):
 
     def test_a_jpeg_made_only_of_markers_ends(self):
         self.assertIsNone(read_dimensions(b"\xff\xd8\xff\xff\xff\xff\xff\xff\xff\xff"))
+
+
+class TestReadBitDepth(TestCase):
+    """Bits of each channel of a png, from the header"""
+
+    def test_a_png_of_eight_bits_and_one_of_sixteen(self):
+        eight = cv2.imencode(".png", numpy.zeros((4, 4, 3), numpy.uint8))[1].tobytes()
+        sixteen = cv2.imencode(".png", numpy.zeros((4, 4, 3), numpy.uint16))[1].tobytes()
+
+        self.assertEqual(read_bit_depth(eight), 8)
+        self.assertEqual(read_bit_depth(sixteen), 16)
+
+    def test_the_depth_is_the_byte_after_the_size_in_the_header(self):
+        header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 5, 5)
+
+        for depth in (1, 2, 4, 8, 16):
+            self.assertEqual(read_bit_depth(header + bytes([depth, 2, 0, 0, 0])), depth)
+
+    def test_a_jpeg_a_webp_and_what_is_not_a_picture_are_eight(self):
+        self.assertEqual(read_bit_depth(encoded(".jpg", 20, 10)), 8)
+        self.assertEqual(read_bit_depth(encoded(".webp", 20, 10)), 8)
+        self.assertEqual(read_bit_depth(b""), 8)
+        self.assertEqual(read_bit_depth(b"text" * 20), 8)
+
+    def test_a_header_cut_before_the_depth_is_eight(self):
+        sixteen = cv2.imencode(".png", numpy.zeros((4, 4, 3), numpy.uint16))[1].tobytes()
+
+        self.assertEqual(read_bit_depth(sixteen[:24]), 8)
+        self.assertEqual(read_bit_depth(sixteen[:25]), 16)
+
+    def test_a_png_signature_without_the_header_chunk_is_eight(self):
+        self.assertEqual(read_bit_depth(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40), 8)
+
+
+class TestReadOrientation(TestCase):
+    """The orientation of the EXIF of a png and of a webp, found by walking the chunks"""
+
+    def test_each_of_the_eight_orientations_in_a_png_and_in_a_webp(self):
+        for orientation in range(1, 9):
+            with self.subTest(orientation=orientation):
+                block = tiff_block(orientation)
+
+                self.assertEqual(read_orientation(png_with_exif(pattern(), block)), orientation)
+                self.assertEqual(read_orientation(webp_with_exif(pattern(), block)), orientation)
+
+    def test_the_block_in_either_byte_order(self):
+        for big_endian in (False, True):
+            with self.subTest(big_endian=big_endian):
+                block = tiff_block(6, big_endian=big_endian)
+
+                self.assertEqual(read_orientation(png_with_exif(pattern(), block)), 6)
+                self.assertEqual(read_orientation(webp_with_exif(pattern(), block)), 6)
+
+    def test_the_orientation_after_another_tag_of_the_same_directory(self):
+        block = tiff_block(8, other_tag_first=True)
+
+        self.assertEqual(read_orientation(png_with_exif(pattern(), block)), 8)
+
+    def test_the_chunk_after_the_image_data_is_found_too(self):
+        self.assertEqual(
+            read_orientation(png_with_exif(pattern(), tiff_block(3), after_the_image=True)), 3
+        )
+
+    def test_a_webp_exif_that_starts_with_the_exif_prefix_is_found(self):
+        self.assertEqual(
+            read_orientation(webp_with_exif(pattern(), tiff_block(6), prefix=b"Exif\x00\x00")), 6
+        )
+
+    def test_a_picture_with_no_exif_is_upright(self):
+        self.assertEqual(read_orientation(encoded(".png", 20, 10)), 1)
+        self.assertEqual(read_orientation(encoded(".webp", 20, 10)), 1)
+
+    def test_a_jpeg_is_upright_here_because_the_decoder_turns_it_by_itself(self):
+        self.assertEqual(
+            read_orientation(
+                jpeg_with_exif(numpy.full((20, 40, 3), 128, numpy.uint8), tiff_block(6))
+            ),
+            1,
+        )
+
+    def test_a_value_that_is_not_an_orientation_is_upright(self):
+        for value in (0, 9, 255):
+            with self.subTest(value=value):
+                self.assertEqual(read_orientation(png_with_exif(pattern(), tiff_block(value))), 1)
+
+    def test_the_text_exif_inside_another_chunk_is_not_a_chunk(self):
+        """The chunks are walked, the file is not searched: a comment that says eXIf is a comment"""
+        png = cv2.imencode(".png", pattern())[1].tobytes()
+        comment = chunk(b"tEXt", b"key\x00eXIf" + tiff_block(6))
+
+        self.assertIn(b"eXIf", comment)
+        self.assertEqual(read_orientation(png[:33] + comment + png[33:]), 1)
+
+    def test_a_block_that_is_not_tiff_or_is_cut_short_is_upright(self):
+        for block in (
+            b"",
+            b"XX*\x00\x08\x00\x00\x00",
+            tiff_block(6)[:6],
+            tiff_block(6)[:12],
+            b"II*\x00\xff\xff\xff\x7f",
+        ):
+            with self.subTest(block=block[:8]):
+                self.assertEqual(read_orientation(png_with_exif(pattern(), block)), 1)
+                self.assertEqual(read_orientation(webp_with_exif(pattern(), block)), 1)
+
+    def test_what_is_not_a_picture_is_upright(self):
+        self.assertEqual(read_orientation(b""), 1)
+        self.assertEqual(read_orientation(b"\x89PNG\r\n\x1a\n"), 1)
+        self.assertEqual(read_orientation(b"RIFF\x04\x00\x00\x00WEBP"), 1)
+        self.assertEqual(read_orientation(b"hello world" * 10), 1)
+
+    def test_a_png_whose_chunks_are_cut_ends_the_walk(self):
+        png = png_with_exif(pattern(), tiff_block(6))
+
+        self.assertEqual(read_orientation(png[:40]), 1)

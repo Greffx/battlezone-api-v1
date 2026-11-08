@@ -4,19 +4,26 @@
 
 import logging
 import threading
-from typing import Any, Optional, TypedDict
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional, TypedDict
 
 from utils.exceptions.common_exceptions import (
     ExternalServiceException,
+    PayloadTooLargeException,
     UnprocessableException,
     UnsupportedMediaTypeException,
 )
-from utils.image_dimensions import read_dimensions
+from utils.image_dimensions import (
+    read_bit_depth,
+    read_dimensions,
+    read_orientation,
+)
 
 logger = logging.getLogger(__name__)
 
 INVALID_FORMAT_REASON = "invalid_format"
 TOO_MANY_PIXELS_REASON = "too_many_pixels"
+TOO_HEAVY_REASON = "too_heavy"
 UNSAFE_IMAGE_REASON = "unsafe_image"
 MODERATION_UNAVAILABLE_REASON = "moderation_unavailable"
 
@@ -41,6 +48,9 @@ UNSAFE_SCORE = 0.5
 # of today takes 12). Measured on BP-73: a 65 KB PNG of 32000x2000 took the process to 3.4 GB.
 MAX_SIDE = 8192
 MAX_PIXELS = 25_000_000
+# A png of 16 bits a channel is decoded into a copy that is turned into 8 bits next to the
+# original: the same memory as a picture of 8 bits with twice the pixels, so it has half of them.
+MAX_PIXELS_16_BIT = MAX_PIXELS // 2
 
 # The model works on 320 px, so a bigger picture is shrunk to this longest side before the
 # detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
@@ -57,18 +67,31 @@ DETECTION_SIDE = 1024
 # transparency: 96 MB for the pixels and 96 MB more, for a moment), so one picture is decoded at a
 # time: two of them at once reached 510 MB, one after the other 434 MB.
 MAX_CONCURRENT = 2
+# How many more may wait for a place, and for how long. Past that the answer is 503 at once: a
+# burst of uploads would otherwise hold every thread of the server (40) for half a minute, with
+# the pages that have nothing to do with pictures waiting behind them.
+MAX_WAITING = 10
+SLOT_WAIT = 15.0
 
 # How a picture is written back: the file is encoded again from the pixels, which leaves out
 # everything that is not a pixel (EXIF and GPS, comments, a page after the end of the image).
 # Rows laid over white at a time, when a picture with transparency is flattened.
 FLATTEN_BAND = 256
-JPEG_QUALITY = 95
-WEBP_QUALITY = 90
+# What is written is never more than this (twice what may be sent): a plain picture of 25
+# megapixels is 100 KB as a png, but 75 MB when the encoder is quick, and the file written
+# is the one that every visitor reads. Each format has its attempts, from the quickest or the
+# best to the strongest, and the first that fits is the file; if none does, the picture is too
+# heavy (a png is tried with the default compression and then with the highest one).
+MAX_STORED_BYTES = 4 * 1024 * 1024
+JPEG_QUALITIES = (95, 85, 75, 60)
+WEBP_QUALITIES = (90, 75, 60, 40)
+PNG_COMPRESSIONS = (None, 9)
 ENCODERS = {
-    "image/jpeg": (".jpg", "IMWRITE_JPEG_QUALITY", JPEG_QUALITY),
-    "image/png": (".png", None, None),
-    "image/webp": (".webp", "IMWRITE_WEBP_QUALITY", WEBP_QUALITY),
+    "image/jpeg": (".jpg", "IMWRITE_JPEG_QUALITY", JPEG_QUALITIES),
+    "image/png": (".png", "IMWRITE_PNG_COMPRESSION", PNG_COMPRESSIONS),
+    "image/webp": (".webp", "IMWRITE_WEBP_QUALITY", WEBP_QUALITIES),
 }
+JPEG_SIGNATURE = b"\xff\xd8\xff"
 
 
 # A detection of the model that makes a picture unsafe: its class and its score.
@@ -90,6 +113,7 @@ class ImageModerationService:
     _shared_detector: Any = None
     _load_lock = threading.Lock()
     _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+    _admission = threading.BoundedSemaphore(MAX_CONCURRENT + MAX_WAITING)
     _decoding = threading.Lock()
 
     def __init__(self, detector: Optional[Any] = None):
@@ -156,7 +180,7 @@ class ImageModerationService:
 
         # Decoded, searched and encoded inside the same place of the semaphore: the picture is
         # in memory only while it holds one.
-        with ImageModerationService._slots:
+        with self._place():
             try:
                 with ImageModerationService._decoding:
                     picture = self._decode(content)
@@ -175,6 +199,42 @@ class ImageModerationService:
                 return unsafe, None
 
             return None, self._encode(picture, content_type)
+
+    @staticmethod
+    @contextmanager
+    def _place() -> Iterator[None]:
+        """A place to work on a picture: at most `MAX_CONCURRENT` work and `MAX_WAITING` wait.
+
+        Whoever finds the queue full is refused at once, and whoever waits more than `SLOT_WAIT`
+        seconds is refused too. Both places are given back whatever happens inside.
+
+        Yields:
+            None: while the place is held
+        Raises:
+            ExternalServiceException: 503 `moderation_unavailable`, there is no place
+        """
+        if not ImageModerationService._admission.acquire(blocking=False):
+            raise ImageModerationService._busy()
+
+        try:
+            if not ImageModerationService._slots.acquire(timeout=SLOT_WAIT):
+                raise ImageModerationService._busy()
+
+            try:
+                yield
+            finally:
+                ImageModerationService._slots.release()
+        finally:
+            ImageModerationService._admission.release()
+
+    @staticmethod
+    def _busy() -> ExternalServiceException:
+        """The refusal of a picture when there is no place to work on it."""
+        logger.warning("Image moderation is full, an upload was turned away.")
+
+        return ExternalServiceException(
+            "The image could not be checked right now.", reason=MODERATION_UNAVAILABLE_REASON
+        )
 
     def _worst(self, detections: list) -> Optional[Detection]:
         """The highest detection of a refused class that reaches the score, if there is one."""
@@ -257,7 +317,8 @@ class ImageModerationService:
         """The picture written in the format it came in, from its pixels.
 
         A picture with transparency keeps it in a png and in a webp; a jpeg has none, so it is
-        laid over white first.
+        laid over white first. The file is the first attempt of the format that is no more than
+        `MAX_STORED_BYTES`.
 
         Args:
             picture (numpy.ndarray): the picture, BGR or BGRA
@@ -266,28 +327,37 @@ class ImageModerationService:
             bytes: the file
         Raises:
             UnsupportedMediaTypeException: the encoder gave nothing (`invalid_format`)
+            PayloadTooLargeException: 413 `too_heavy`, not even the last attempt fits
         """
         import cv2  # pylint: disable=import-outside-toplevel
 
         if content_type == "image/jpeg":
             picture = ImageModerationService._over_white(picture)
 
-        extension, flag, quality = ENCODERS[content_type]
-        parameters = [getattr(cv2, flag), quality] if flag else []
-        done, encoded = cv2.imencode(extension, picture, parameters)
+        extension, flag, attempts = ENCODERS[content_type]
 
-        if not done:
-            raise UnsupportedMediaTypeException(
-                "The image could not be written.", reason=INVALID_FORMAT_REASON
-            )
+        for attempt in attempts:
+            parameters = [] if attempt is None else [getattr(cv2, flag), attempt]
+            done, encoded = cv2.imencode(extension, picture, parameters)
 
-        return encoded.tobytes()
+            if not done:
+                raise UnsupportedMediaTypeException(
+                    "The image could not be written.", reason=INVALID_FORMAT_REASON
+                )
+
+            if encoded.nbytes <= MAX_STORED_BYTES:
+                return encoded.tobytes()
+
+        raise PayloadTooLargeException(
+            "The image is too heavy once cleaned.", reason=TOO_HEAVY_REASON
+        )
 
     @staticmethod
     def _too_many_pixels() -> UnsupportedMediaTypeException:
         """The refusal of a picture with more pixels than the limits."""
         return UnsupportedMediaTypeException(
-            "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side.",
+            "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
+            "(12.5 megapixels in a png of 16 bits a channel).",
             reason=TOO_MANY_PIXELS_REASON,
         )
 
@@ -298,8 +368,9 @@ class ImageModerationService:
         Args:
             content (bytes): image file
         Raises:
-            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS` (`too_many_pixels`),
-                or a header that is not a jpeg, png or webp one (`invalid_format`)
+            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS` (`MAX_PIXELS_16_BIT`
+                for a png of 16 bits) (`too_many_pixels`), or a header that is not a jpeg, png or
+                webp one (`invalid_format`)
         """
         size = read_dimensions(content)
 
@@ -309,7 +380,9 @@ class ImageModerationService:
                 "The image could not be read.", reason=INVALID_FORMAT_REASON
             )
 
-        if max(size) > MAX_SIDE or size[0] * size[1] > MAX_PIXELS:
+        limit = MAX_PIXELS_16_BIT if read_bit_depth(content) == 16 else MAX_PIXELS
+
+        if max(size) > MAX_SIDE or size[0] * size[1] > limit:
             logger.info("Image refused, the size is %s.", size)
             raise ImageModerationService._too_many_pixels()
 
@@ -317,28 +390,37 @@ class ImageModerationService:
     def _decode(content: bytes):
         """Decode the file into the array of the picture
 
+        A jpeg is read in colour: it has no transparency, and the decoder turns it upright by its
+        EXIF. A png and a webp keep their transparency, and are turned upright here by the
+        orientation of their own EXIF.
+
         Args:
             content (bytes): image file
         Returns:
             numpy.ndarray: the picture, BGR, or BGRA when it has transparency
         Raises:
-            TooManyPixels: what the decoder made is past `MAX_SIDE` or `MAX_PIXELS` (the header
-                read before the decoding said less)
+            TooManyPixels: what the decoder made is past `MAX_SIDE` or `MAX_PIXELS` (half of it in
+                16 bits a channel; the header read before the decoding said less)
             ValueError: the decoder gave nothing back. It is checked here, and not left to the
                 `AttributeError` of the next line, so that the refusal does not depend on it.
         """
         import cv2  # pylint: disable=import-outside-toplevel
         import numpy  # pylint: disable=import-outside-toplevel
 
-        picture = cv2.imdecode(numpy.frombuffer(content, dtype=numpy.uint8), cv2.IMREAD_UNCHANGED)
+        is_jpeg = content[:3] == JPEG_SIGNATURE
+        picture = cv2.imdecode(
+            numpy.frombuffer(content, dtype=numpy.uint8),
+            cv2.IMREAD_COLOR if is_jpeg else cv2.IMREAD_UNCHANGED,
+        )
 
         if picture is None:
             raise ValueError("not an image")
 
         height, width = picture.shape[:2]
+        limit = MAX_PIXELS_16_BIT if picture.dtype == numpy.uint16 else MAX_PIXELS
 
         # The header said the picture was fine; what the decoder made is the last word.
-        if max(height, width) > MAX_SIDE or height * width > MAX_PIXELS:
+        if max(height, width) > MAX_SIDE or height * width > limit:
             raise TooManyPixels("the picture is bigger than its header said")
 
         if picture.dtype != numpy.uint8:
@@ -351,7 +433,36 @@ class ImageModerationService:
             # Transparency that is not used is not kept: the file is what it was, three channels
             picture = picture[:, :, :3]
 
-        return picture
+        return picture if is_jpeg else ImageModerationService._upright(
+            picture, read_orientation(content)
+        )
+
+    @staticmethod
+    def _upright(picture, orientation: int):
+        """The picture turned as its EXIF orientation says it must be shown.
+
+        Args:
+            picture (numpy.ndarray): the picture as it is stored
+            orientation (int): 1 to 8, as the EXIF numbers them (1 is upright)
+        Returns:
+            numpy.ndarray: the picture, upright (the same array when it already is)
+        """
+        import numpy  # pylint: disable=import-outside-toplevel
+
+        if orientation == 1:
+            return picture
+
+        transforms = {
+            2: lambda image: numpy.flip(image, 1),
+            3: lambda image: numpy.rot90(image, 2),
+            4: lambda image: numpy.flip(image, 0),
+            5: lambda image: numpy.swapaxes(image, 0, 1),
+            6: lambda image: numpy.rot90(image, -1),
+            7: lambda image: numpy.rot90(numpy.swapaxes(image, 0, 1), 2),
+            8: lambda image: numpy.rot90(image, 1),
+        }
+
+        return numpy.ascontiguousarray(transforms[orientation](picture))
 
     def _get_detector(self):
         """The detector of this service, or the one of the process, loaded on the first use

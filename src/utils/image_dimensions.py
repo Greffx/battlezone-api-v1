@@ -2,7 +2,8 @@
 @module: image dimensions
 
 Width and height of a jpeg, png or webp read from its header, without decoding it: a file of a
-few kilobytes can unpack into gigabytes, so the size has to be known before the decoder runs.
+few kilobytes can unpack into gigabytes, so the size has to be known before the decoder runs. The
+bit depth of a png and the orientation of the EXIF of a png and a webp are read the same way.
 """
 
 import struct
@@ -13,6 +14,13 @@ JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 # Markers with no length after them.
 JPEG_STANDALONE = frozenset({0x01, *range(0xD0, 0xDA)})
 MARKER_START_OF_SCAN = 0xDA
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# The tag of the orientation in the EXIF, and the orientations there are (1 is upright).
+EXIF_ORIENTATION_TAG = 0x0112
+ORIENTATIONS = range(1, 9)
+UPRIGHT = 1
+EXIF_PREFIX = b"Exif\x00\x00"
 
 
 def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
@@ -25,7 +33,7 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
             formats or is cut short
     """
     try:
-        if content[:8] == b"\x89PNG\r\n\x1a\n" and content[12:16] == b"IHDR":
+        if content[:8] == PNG_SIGNATURE and content[12:16] == b"IHDR":
             return struct.unpack(">II", content[16:24])
 
         if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
@@ -40,6 +48,103 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
         return None
 
     return None
+
+
+def read_bit_depth(content: bytes) -> int:
+    """Bits of each channel of a png, from its header; 8 for the other formats (a jpeg and a
+    webp have no more than that).
+
+    Args:
+        content (bytes): jpeg, png or webp file
+    Returns:
+        int: the bit depth of the `IHDR` of a png, 8 when it is not one or the header is cut short
+    """
+    if content[:8] == PNG_SIGNATURE and content[12:16] == b"IHDR" and len(content) > 24:
+        return content[24]
+
+    return 8
+
+
+def read_orientation(content: bytes) -> int:
+    """Orientation of the EXIF of a png (chunk `eXIf`) or of a webp (chunk `EXIF`), found by
+    walking the chunks and not by searching for the text.
+
+    Args:
+        content (bytes): jpeg, png or webp file
+    Returns:
+        int: 1 to 8, as the EXIF numbers them; 1 (upright) when there is none, it is not valid or
+            the file is a jpeg (the decoder turns a jpeg by itself)
+    """
+    try:
+        if content[:8] == PNG_SIGNATURE:
+            return _png_orientation(content)
+
+        if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+            return _webp_orientation(content)
+    except struct.error:
+        return UPRIGHT
+
+    return UPRIGHT
+
+
+def _png_orientation(content: bytes) -> int:
+    """The orientation in the `eXIf` chunk of a png, walking the chunks up to the end."""
+    position = 8
+
+    while position + 8 <= len(content):
+        length, kind = struct.unpack(">I4s", content[position : position + 8])
+
+        if kind == b"eXIf":
+            return _tiff_orientation(content[position + 8 : position + 8 + length])
+
+        if kind == b"IEND":
+            break
+
+        position += 12 + length
+
+    return UPRIGHT
+
+
+def _webp_orientation(content: bytes) -> int:
+    """The orientation in the `EXIF` chunk of a webp, walking the chunks up to the end."""
+    position = 12
+
+    while position + 8 <= len(content):
+        kind, length = struct.unpack("<4sI", content[position : position + 8])
+
+        if kind == b"EXIF":
+            data = content[position + 8 : position + 8 + length]
+
+            if data.startswith(EXIF_PREFIX):
+                data = data[len(EXIF_PREFIX) :]
+
+            return _tiff_orientation(data)
+
+        position += 8 + length + (length & 1)
+
+    return UPRIGHT
+
+
+def _tiff_orientation(data: bytes) -> int:
+    """The orientation in the first directory of a TIFF block (the body of the EXIF)."""
+    if data[:4] == b"II*\x00":
+        order = "<"
+    elif data[:4] == b"MM\x00*":
+        order = ">"
+    else:
+        return UPRIGHT
+
+    offset = struct.unpack(order + "I", data[4:8])[0]
+    count = struct.unpack(order + "H", data[offset : offset + 2])[0]
+
+    for entry in range(count):
+        start = offset + 2 + 12 * entry
+        tag, _, _, value = struct.unpack(order + "HHIH", data[start : start + 10])
+
+        if tag == EXIF_ORIENTATION_TAG:
+            return value if value in ORIENTATIONS else UPRIGHT
+
+    return UPRIGHT
 
 
 def _webp(content: bytes) -> Optional[tuple[int, int]]:

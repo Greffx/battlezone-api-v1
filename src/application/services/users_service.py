@@ -76,7 +76,7 @@ class UsersService:
         """
         # Inclui contas excluídas: o email continua reservado (uq_user_email).
         if self._repo.email_exists(email=email):
-            raise InvalidEmailException("Este e-mail já está em uso.")
+            raise InvalidEmailException("Este e-mail já está em uso.", reason="email_in_use")
 
         hashed_password = self._security_service.hash_password(password)
 

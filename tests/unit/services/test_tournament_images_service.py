@@ -25,7 +25,7 @@ class TestTournamentImagesService(TestCase):
     """Test TournamentImagesService class"""
 
     def setUp(self):
-        self._folder = TemporaryDirectory()
+        self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._folder.cleanup)
         self.moderation = MagicMock()
         self.moderation.clean.side_effect = lambda content, content_type: content

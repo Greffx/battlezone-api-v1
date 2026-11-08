@@ -4,7 +4,7 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from application.domain.models.user import User
 from application.services.image_moderation_service import ImageModerationService
@@ -16,6 +16,7 @@ from application.services.public_image_storage import (
     prepare_public_image,
     remove_public_images,
     store_public_image,
+    when_busy,
 )
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
@@ -120,17 +121,18 @@ class PlayerAvatarService:
 
         logger.info("Photo removed for player %s.", player.id)
 
-    def read(self, player_id: int) -> tuple[bytes, str]:
-        """Read the photo of a player: its bytes and its media type
+    def read(self, player_id: int) -> tuple[BinaryIO, str]:
+        """Open the photo of a player: the file and its media type
 
-        The bytes are read here and not by a response that opens the file after the handler
-        returned, so a new upload cannot take the file from under the answer. If the file of the
-        extension the row says is not there (an upload swapping it), the row is read again.
+        The file is opened here and not by a response that opens it after the handler returned, so
+        a new upload cannot take it from under the answer. If the file of the extension the row
+        says is not there (an upload swapping it), the row is read again; a file in use (Windows)
+        is tried again for a moment.
 
         Args:
             player_id (int): player id
         Returns:
-            tuple[bytes, str]: the file and its media type
+            tuple[BinaryIO, str]: the open file, which the caller closes, and its media type
         Raises:
             NotFoundException: the player does not exist or has no photo
         """
@@ -143,7 +145,11 @@ class PlayerAvatarService:
             try:
                 path = self._folder / f"{player_id}.{customization.avatar_ext}"
 
-                return path.read_bytes(), MEDIA_TYPES[customization.avatar_ext]
+                handle = when_busy(
+                    lambda path=path: open(path, "rb")  # pylint: disable=consider-using-with
+                )
+
+                return handle, MEDIA_TYPES[customization.avatar_ext]
             except FileNotFoundError:
                 continue
 

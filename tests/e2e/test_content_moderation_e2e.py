@@ -24,9 +24,11 @@ import cv2
 import numpy
 from fastapi.testclient import TestClient
 
+from application.services import image_moderation_service
 from application.services.flagged_content_service import FlaggedContentService
 from application.services.image_moderation_service import ImageModerationService
 from main import app
+from tests.unit.image_support import pattern, png_with_exif, tiff_block
 from tests.e2e.e2e_support import (
     STRANGER_EMAIL,
     E2ETestCase,
@@ -456,11 +458,13 @@ class TestUnsafeImageE2E(E2ETestCase):
             for index in range(first, first + 5):
                 content_type, content = formats[index % 3]
                 statuses.append(
-                    TestClient(app).put(
+                    TestClient(app)
+                    .put(
                         self.image_url,
                         headers=self.organizer,
                         files={"file": ("loja", content, content_type)},
-                    ).status_code
+                    )
+                    .status_code
                 )
 
         def read() -> None:
@@ -487,6 +491,94 @@ class TestUnsafeImageE2E(E2ETestCase):
         self.assertEqual(statuses, [204] * 30)
         self.assertEqual(set(reads), {200}, set(reads))
         self.assertEqual(len(list((self.media / "companies").iterdir())), 1)
+
+    def test_a_png_of_equal_rows_is_stored_in_a_few_kilobytes_and_no_file_passes_the_ceiling(self):
+        """The quick encoder makes 27 MB of it, the strong one 42 KB: the small one is written"""
+        row = numpy.random.default_rng(3).integers(0, 255, (1, 3000, 3), dtype=numpy.uint8)
+        picture = numpy.repeat(row, 3000, axis=0).copy()
+        content = cv2.imencode(".png", picture, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes()
+
+        self.assertEqual(self._put(content).status_code, 204)
+
+        stored = self.media / "companies" / f"{self.company_id}.png"
+        served = TestClient(app).get(f"/companies/{self.company_id}/image")
+
+        self.assertLessEqual(stored.stat().st_size, 100 * 1024)
+        self.assertEqual(served.content, stored.read_bytes())
+
+        for path in self.media.rglob("*"):
+            if path.is_file():
+                self.assertLessEqual(path.stat().st_size, 4 * 1024 * 1024, path)
+
+    def test_a_picture_too_heavy_once_cleaned_is_413_and_the_previous_one_stays(self):
+        self.assertEqual(self._put().status_code, 204)
+        stored = self.media / "companies" / f"{self.company_id}.png"
+        before = stored.read_bytes()
+
+        with patch.object(image_moderation_service, "MAX_STORED_BYTES", 10):
+            refused = self._put(plain_image(".jpg"), "image/jpeg")
+
+        self.assertEqual(refused.status_code, 413, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "too_heavy")
+        self.assertEqual(stored.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in stored.parent.iterdir()), [stored.name])
+
+    def test_a_png_with_an_orientation_in_its_exif_is_stored_upright(self):
+        content = png_with_exif(pattern(40, 20), tiff_block(6))
+
+        self.assertEqual(self._put(content).status_code, 204)
+
+        served = TestClient(app).get(f"/companies/{self.company_id}/image").content
+        stored = cv2.imdecode(numpy.frombuffer(served, numpy.uint8), cv2.IMREAD_UNCHANGED)
+
+        self.assertEqual(stored.shape, (40, 20, 3))
+
+    def test_the_second_read_with_the_tag_of_the_first_is_304_and_a_new_picture_has_another_tag(
+        self,
+    ):
+        self.assertEqual(self._put().status_code, 204)
+        client = TestClient(app)
+        url = f"/companies/{self.company_id}/image"
+        first = client.get(url)
+        tag = first.headers["etag"]
+
+        again = client.get(url, headers={"If-None-Match": tag})
+
+        self.assertEqual((first.status_code, again.status_code), (200, 304))
+        self.assertEqual(again.content, b"")
+
+        self.assertEqual(self._put(plain_image(".png", 80, 40)).status_code, 204)
+
+        self.assertNotEqual(client.get(url).headers["etag"], tag)
+        self.assertEqual(client.get(url, headers={"If-None-Match": tag}).status_code, 200)
+
+    def test_a_full_queue_is_503_at_once_and_the_places_come_back(self):
+        with patch.object(ImageModerationService, "_admission", threading.BoundedSemaphore(0)):
+            refused = self._put()
+
+        self.assertEqual(refused.status_code, 503, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "moderation_unavailable")
+        self.assertFalse((self.media / "companies").exists())
+        self.assertEqual(self._put().status_code, 204)
+
+    def test_five_prizes_are_taken_when_a_tournament_is_changed(self):
+        self.tournament_id = self.create_tournament(name="E2E - torneio de cinco premios")
+        prizes = [
+            {"placement": place, "kind": "product", "description": f"Booster {place}"}
+            for place in range(1, 6)
+        ]
+
+        response = self.client.put(
+            f"/organizers/me/tournaments/{self.tournament_id}",
+            json={"prizes": prizes},
+            headers=self.organizer,
+        )
+
+        self.assertLess(response.status_code, 300, response.text)
+        stored = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
+        ).json()
+        self.assertEqual(len(stored["prizes"]), 5)
 
     def test_a_list_of_more_than_five_prizes_is_422_too_long_at_once(self):
         self.tournament_id = self.create_tournament(name="E2E - torneio de premios")
