@@ -16,6 +16,7 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     in_lots,
     to_cards,
 )
@@ -101,8 +102,13 @@ class OptcgClient:
 
         for path in FULL_LISTS:
             _PACE.wait()
-            response = requests.get(
-                f"{self._base_url}/{path}", headers=HEADERS, timeout=CATALOG_TIMEOUT_SECONDS
+            response = capped(
+                requests.get(
+                    f"{self._base_url}/{path}",
+                    headers=HEADERS,
+                    timeout=CATALOG_TIMEOUT_SECONDS,
+                    stream=True,
+                )
             )
 
             response.raise_for_status()
@@ -155,8 +161,13 @@ class OptcgClient:
             requests.RequestException: the API is unreachable or failed
         """
         _PACE.wait()
-        response = requests.get(
-            f"{self._base_url}/{path}", headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
+        response = capped(
+            requests.get(
+                f"{self._base_url}/{path}",
+                headers=HEADERS,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+                stream=True,
+            )
         )
 
         # No such code in that list answers 404, which is an answer and not an outage.
@@ -179,11 +190,14 @@ class OptcgClient:
             requests.RequestException: the API is unreachable or failed
         """
         _PACE.wait()
-        response = requests.get(
-            f"{self._base_url}/{catalog}/filtered/",
-            params={"card_name": query},
-            headers=HEADERS,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        response = capped(
+            requests.get(
+                f"{self._base_url}/{catalog}/filtered/",
+                params={"card_name": query},
+                headers=HEADERS,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+                stream=True,
+            )
         )
 
         # No card in that list answers 404, which is an answer and not an outage.

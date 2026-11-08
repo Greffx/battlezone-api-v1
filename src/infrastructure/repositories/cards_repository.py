@@ -14,6 +14,7 @@ from infrastructure.db.queries.card_queries import (
     DELETE_STALE_CARDS,
     GET_CARD,
     EXISTS_COMPLETE_SEARCH_CONTAINED,
+    GET_LAST_CARD_ID,
     GET_CARD_CATALOG,
     GET_CARD_CATALOG_SIZES,
     GET_CARD_SEARCH,
@@ -22,6 +23,7 @@ from infrastructure.db.queries.card_queries import (
     LIST_CARDS_BY_NAME_ONE_PER_NAME,
     LIST_CARDS_NAMED,
     RELEASE_CATALOG_LOCK,
+    SET_SESSION_STATEMENT_TIMEOUT,
     SET_STATEMENT_TIMEOUT,
     TRY_CATALOG_LOCK,
     UPSERT_CARD,
@@ -49,9 +51,10 @@ CATALOG_LOCK_KEYS = {
 }
 # The cards written to a round trip when a catalog is stored.
 UPSERT_PAGE_SIZE = 1000
-# The most the delete of the cards a source dropped may run: 0.6 s was measured with 2,000 saved
-# decklists of 200 cards, and a lock someone holds on `card` must not hold the job past this.
-STALE_DELETE_TIMEOUT_MS = 120_000
+# The longest any call of the catalog job to the database may run: the delete of the cards a
+# source dropped took 0.6 s with 2,000 saved decklists of 200 cards, and a lock someone holds on
+# `card` must not hold the job, and the lock of its game, past this.
+CATALOG_STATEMENT_TIMEOUT_MS = 120_000
 
 
 def _escape_like(term: str) -> str:
@@ -243,7 +246,7 @@ class CardsRepository:
             raise RepositoryException(f"Error while listing cards named: {exc}") from exc
 
     def delete_stale_cards(
-        self, game: CardGame, lang: str, *, before: datetime, limit: int
+        self, game: CardGame, lang: str, *, before: datetime, limit: int, after_id: int = 0
     ) -> int:
         """Delete the cards of a game and language that no load has stamped since `before`
         and that no decklist uses, the oldest first and at most `limit`
@@ -251,13 +254,15 @@ class CardsRepository:
         The writes of a load stamp every card the source still has, so what is older is gone
         from the source. A card in a decklist or in a saved decklist stays, whatever its age:
         the format check and the picture read it by `api_id`. The delete runs for
-        `STALE_DELETE_TIMEOUT_MS` at most.
+        `CATALOG_STATEMENT_TIMEOUT_MS` at most, and its plan has no nested loop.
 
         Args:
             game (CardGame): game of the catalog
             lang (str): language that was just loaded to the end
             before (datetime): the oldest stamp that is kept
             limit (int): the most cards to delete
+            after_id (int): only the cards with an id higher than this one, those a load created
+                after `last_card_id` read it; 0 for all
         Returns:
             int: how many cards were deleted
         Raises:
@@ -266,10 +271,16 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(SET_STATEMENT_TIMEOUT, {"ms": str(STALE_DELETE_TIMEOUT_MS)})
+                cur.execute(SET_STATEMENT_TIMEOUT, {"ms": str(CATALOG_STATEMENT_TIMEOUT_MS)})
                 cur.execute(
                     DELETE_STALE_CARDS,
-                    {"game": game.value, "lang": lang, "before": before, "limit": limit},
+                    {
+                        "game": game.value,
+                        "lang": lang,
+                        "before": before,
+                        "limit": limit,
+                        "after_id": after_id,
+                    },
                 )
                 deleted = cur.rowcount
             self._conn.commit()
@@ -279,6 +290,51 @@ class CardsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while deleting stale cards: {exc}") from exc
+
+    def last_card_id(self) -> int:
+        """The highest id in `card`, 0 when it is empty
+
+        A card created after this call has a higher id, and one only updated keeps its own: it
+        tells the rows a load created from those it found. Ends the transaction.
+
+        Returns:
+            int: the id
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_LAST_CARD_ID)
+                last = cur.fetchone()["id"]
+
+            self._conn.commit()
+
+            return last
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading the last card id: {exc}") from exc
+
+    def set_session_timeout(self) -> None:
+        """Limit every statement of this connection to `CATALOG_STATEMENT_TIMEOUT_MS`
+
+        The timeout of PostgreSQL counts the wait for a lock too, so a table someone holds ends
+        a call in an error. It lasts for the connection, the commits included.
+
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    SET_SESSION_STATEMENT_TIMEOUT, {"ms": str(CATALOG_STATEMENT_TIMEOUT_MS)}
+                )
+
+            self._conn.commit()
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while limiting the statements: {exc}") from exc
 
     def save_search(
         self,

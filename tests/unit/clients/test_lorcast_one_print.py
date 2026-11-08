@@ -7,8 +7,10 @@ and in a set the lower collector number (the base card before its Enchanted).
 """
 
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from application.domain.enums.card_game import CardGame
+from application.services.card_catalog_service import CardCatalogService
 from infrastructure.clients.card_results import CATALOG_LOT_SIZE
 from infrastructure.clients.lorcast_client import LorcastClient
 
@@ -201,3 +203,328 @@ class TestLorcastOnePrintForEachName(TestCase):
             [call.args[0].rsplit("/", 2)[-2] for call in mock_get.call_args_list[1:]],
             ["1", "2", "P1"],
         )
+
+
+def _spelled(set_code: str, number: str, name: str, **fields) -> dict:
+    """A print whose card name is spelled as given (no version)."""
+    return _print(set_code, number, name=name, version="", **fields)
+
+
+# A picture address that does not carry the (huge) collector number, which would be too long.
+SMALL = {"digital": {"small": "https://cards.lorcast.io/x.avif"}}
+
+
+def _order_of_requests(mock_get) -> list:
+    """The codes of the sets asked for, in order (the first call is the list of sets)."""
+    return [call.args[0].rsplit("/", 2)[-2] for call in mock_get.call_args_list[1:]]
+
+
+@patch("infrastructure.clients.lorcast_client._PACE")
+@patch("infrastructure.clients.lorcast_client.requests.get")
+class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
+    """Emenda 4, item 1: two prints are one name when they differ only in case or in double
+    quotes (nine pairs of the real catalog differ in case, 24 Format Coconut prints in quotes)"""
+
+    load = staticmethod(TestLorcastOnePrintForEachName._load)  # pylint: disable=protected-access
+
+    def _cards(self, mock_get, sets, cards) -> list:
+        """The cards yielded, lot after lot."""
+        return [card for lot in self.load(mock_get, sets, cards) for card in lot]
+
+    def test_a_print_in_another_case_is_the_same_name_and_the_first_by_the_rule_wins(
+        self, mock_get, _pace
+    ):
+        """(a) `Foo Bar` in set 1 and `foo bar` in P1, in both orders of the API: the set 1 print,
+        with the spelling it has"""
+        for listed in (["1", "P1"], ["P1", "1"]):
+            with self.subTest(listed=listed):
+                sets = [_set(code) for code in listed]
+                cards = {
+                    "1": [_spelled("1", "1", "Foo Bar")],
+                    "P1": [_spelled("P1", "1", "foo bar")],
+                }
+
+                [card] = self._cards(mock_get, sets, cards)
+
+                self.assertEqual((card.api_id, card.name), ("crd_1_1", "Foo Bar"))
+
+    def test_the_case_is_folded_and_not_only_lowered(self, mock_get, _pace):
+        """(a) `Straße` and `STRASSE` are one name: `casefold` and not `lower`"""
+        sets = [_set("1"), _set("P1")]
+        cards = {
+            "1": [_spelled("1", "1", "Straße")],
+            "P1": [_spelled("P1", "1", "STRASSE")],
+        }
+
+        [card] = self._cards(mock_get, sets, cards)
+
+        self.assertEqual((card.api_id, card.name), ("crd_1_1", "Straße"))
+
+    def test_two_spellings_in_one_set_leave_the_lower_collector_number_with_its_spelling(
+        self, mock_get, _pace
+    ):
+        """(b) `Foo Bar` 5 and `foo bar` 3 in the same set: number 3, spelled `foo bar`"""
+        sets = [_set("1")]
+        cards = {"1": [_spelled("1", "5", "Foo Bar"), _spelled("1", "3", "foo bar")]}
+
+        [card] = self._cards(mock_get, sets, cards)
+
+        self.assertEqual((card.api_id, card.name), ("crd_1_3", "foo bar"))
+
+    def test_a_print_with_no_picture_in_another_case_waits_and_does_not_enter(
+        self, mock_get, _pace
+    ):
+        """(c) The picture-less `Foo Bar` of set 1 waits; the `foo bar` of P1 has a picture and is
+        the card. The reverse: `foo bar` with a picture first, the picture-less one after, which
+        is dropped. Nothing waits in the end"""
+        sets = [_set("1"), _set("P1")]
+
+        for first, second in ((False, True), (True, False)):
+            with self.subTest(picture_first=first):
+                cards = {
+                    "1": [_spelled("1", "1", "Foo Bar", picture=first)],
+                    "P1": [_spelled("P1", "1", "foo bar", picture=second)],
+                }
+
+                self.assertEqual(
+                    [card.api_id for card in self._cards(mock_get, sets, cards)],
+                    ["crd_P1_1"] if second else ["crd_1_1"],
+                )
+
+    def test_a_print_that_waits_keeps_its_spelling_and_is_dropped_by_the_other_case(
+        self, mock_get, _pace
+    ):
+        """(c) The waiting card is `Foo Bar`, the print with a picture is `foo bar`: it is the
+        card, and the waiting one is not yielded again at the end"""
+        sets = [_set("1"), _set("2", "2023-11-17")]
+        cards = {
+            "1": [_spelled("1", "1", "Foo Bar", picture=False)],
+            "2": [_spelled("2", "1", "foo bar")],
+        }
+
+        flat = self._cards(mock_get, sets, cards)
+
+        self.assertEqual([(card.api_id, card.name) for card in flat], [("crd_2_1", "foo bar")])
+
+    def test_the_format_coconut_print_is_the_normal_card_and_does_not_enter(
+        self, mock_get, _pace
+    ):
+        """(d) `Mickey Mouse - "Brave Little Tailor"` of the Coconut and the one without quotes
+        of set 1: the normal one, only"""
+        sets = [_set("Coconut", "2026-07-28"), _set("1")]
+        cards = {
+            "Coconut": [_spelled("Coconut", "1", 'Mickey Mouse - "Brave Little Tailor"')],
+            "1": [_spelled("1", "115", "Mickey Mouse - Brave Little Tailor")],
+        }
+
+        [card] = self._cards(mock_get, sets, cards)
+
+        self.assertEqual(
+            (card.api_id, card.name), ("crd_1_115", "Mickey Mouse - Brave Little Tailor")
+        )
+
+    def test_the_quotes_are_taken_out_of_the_key_and_not_of_the_name(self, mock_get, _pace):
+        """(e) A name with quotes and no plain twin is a card of its own, written as it is"""
+        sets = [_set("Coconut", "2026-07-28")]
+        cards = {"Coconut": [_spelled("Coconut", "9", "Flotsam - Ursula's \"Baby\"")]}
+
+        [card] = self._cards(mock_get, sets, cards)
+
+        self.assertEqual(card.name, "Flotsam - Ursula's \"Baby\"")
+
+    def test_the_catalog_of_the_real_size_is_2720_names(self, mock_get, _pace):
+        """The nine pairs of case and the 24 of quotes of the real catalog: 2,753 prints, 2,720
+        names. A small copy of each kind"""
+        sets = [_set("1"), _set("Coconut", "2026-07-28")]
+        cards = {
+            "1": [
+                _spelled("1", "1", "Can't Hold It Back Anymore"),
+                _spelled("1", "2", "Brave Little Tailor"),
+                _spelled("1", "3", "Other"),
+            ],
+            "Coconut": [
+                _spelled("Coconut", "1", "Can't hold it back anymore"),
+                _spelled("Coconut", "2", '"Brave Little Tailor"'),
+                _spelled("Coconut", "3", 'Only "Quoted"'),
+            ],
+        }
+
+        flat = self._cards(mock_get, sets, cards)
+
+        self.assertEqual(
+            [card.name for card in flat],
+            ["Can't Hold It Back Anymore", "Brave Little Tailor", "Other", 'Only "Quoted"'],
+        )
+
+
+@patch("infrastructure.clients.lorcast_client._PACE")
+@patch("infrastructure.clients.lorcast_client.requests.get")
+class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
+    """Emenda 4, item 3: a print with no picture waits in memory, so it counts as an item of the
+    ceiling when it starts to wait"""
+
+    load = staticmethod(TestLorcastOnePrintForEachName._load)  # pylint: disable=protected-access
+
+    def test_a_set_of_prints_with_no_picture_counts_them_all_in_the_skipped(self, mock_get, _pace):
+        """10 names with no picture: they wait, 10 are counted, and they are yielded at the end"""
+        sets = [_set("1")]
+        cards = {"1": [_spelled("1", str(i + 1), f"Name {i}", picture=False) for i in range(10)]}
+
+        lots = self.load(mock_get, sets, cards)
+
+        self.assertEqual(sum(lot.skipped for lot in lots), 10)
+        self.assertEqual(sum(len(lot) for lot in lots), 10)
+
+    def test_the_held_back_of_every_set_are_summed(self, mock_get, _pace):
+        """3 in the first set, 4 in the second (other names): 7 in all, and the same name held
+        twice counts once"""
+        sets = [_set("1"), _set("2", "2023-11-17")]
+        cards = {
+            "1": [_spelled("1", str(i + 1), f"A {i}", picture=False) for i in range(3)],
+            "2": [_spelled("2", str(i + 1), f"B {i}", picture=False) for i in range(4)]
+            + [_spelled("2", "9", "A 0", picture=False)],
+        }
+
+        lots = self.load(mock_get, sets, cards)
+
+        self.assertEqual(sum(lot.skipped for lot in lots), 7)
+
+    def test_a_print_that_waits_and_then_gets_a_picture_is_one_card_and_counted_twice(
+        self, mock_get, _pace
+    ):
+        """It is counted when it starts to wait and as the card it ends up: a known cost, 0 in the
+        real catalog"""
+        sets = [_set("1"), _set("2", "2023-11-17")]
+        cards = {
+            "1": [_spelled("1", "1", "Foo", picture=False)],
+            "2": [_spelled("2", "1", "Foo")],
+        }
+
+        lots = self.load(mock_get, sets, cards)
+
+        self.assertEqual([card.api_id for lot in lots for card in lot], ["crd_2_1"])
+        self.assertEqual(sum(lot.skipped for lot in lots), 1)
+
+    def test_a_set_of_only_held_back_prints_still_yields_the_lot_that_carries_the_count(
+        self, mock_get, _pace
+    ):
+        """No card of the set enters, and the count is not lost"""
+        sets = [_set("1")]
+        cards = {"1": [_spelled("1", "1", "Foo", picture=False)]}
+
+        lots = self.load(mock_get, sets, cards)
+
+        self.assertEqual([(len(lot), lot.skipped) for lot in lots], [(0, 1), (1, 0)])
+
+    def test_the_skipped_of_a_set_are_in_its_first_lot_only(self, mock_get, _pace):
+        """1,500 cards, 3 discarded: two lots, and the 3 are counted once"""
+        bad = _print("1", "1", name="Bad")
+        bad["image_uris"] = {"digital": {"small": "http://insecure.example/x.png"}}
+        sets = [_set("1")]
+        cards = {
+            "1": [_spelled("1", str(i + 2), f"Name {i:04}") for i in range(1500)]
+            + [bad, {**bad, "name": "Bad 2"}, {**bad, "name": "Bad 3"}]
+        }
+
+        lots = self.load(mock_get, sets, cards)
+
+        self.assertEqual([lot.skipped for lot in lots], [3, 0])
+        self.assertEqual([len(lot) for lot in lots], [1000, 500])
+
+    def test_three_sets_of_nameless_pictures_stop_at_the_ceiling_before_the_third_request(
+        self, mock_get, _pace
+    ):
+        """The service: sets of 3,000 new names with no picture. The first set counts 3,000, the
+        second passes the ceiling of 5,600: the load fails there and the third set is never
+        asked"""
+        sets = [_set("1"), _set("2", "2023-11-17"), _set("3", "2024-05-17")]
+        cards = {
+            code: [
+                _spelled(code, str(i + 1), f"Set {code} name {i}", picture=False)
+                for i in range(3000)
+            ]
+            for code in ("1", "2", "3")
+        }
+        repo = MagicMock()
+        repo.get_catalog.return_value = {}
+        repo.get_catalog_sizes.return_value = {}
+        repo.try_lock_catalog.return_value = True
+        repo.delete_stale_cards.return_value = 0
+        repo.last_card_id.return_value = 7
+
+        def serve(url, **_):
+            if url.endswith("/sets"):
+                return _answer({"results": sets})
+
+            return _answer(cards[url.rsplit("/", 2)[-2]])
+
+        mock_get.side_effect = serve
+
+        with self.assertRaisesRegex(ValueError, "more than 5600 cards"):
+            CardCatalogService(
+                repo=repo, clients={CardGame.LORCANA: LorcastClient()}
+            ).sync_game(CardGame.LORCANA)
+
+        self.assertEqual(_order_of_requests(mock_get), ["1", "2"])
+        repo.mark_catalog_synced.assert_not_called()
+
+
+@patch("infrastructure.clients.lorcast_client._PACE")
+@patch("infrastructure.clients.lorcast_client.requests.get")
+class TestLorcanaOrderDoesNotStopTheGame(TestCase):
+    """Emenda 4, item 5: the order of the sets and of the cards never raises for what the source
+    sends in them, apart from the sets themselves being broken"""
+
+    load = staticmethod(TestLorcastOnePrintForEachName._load)  # pylint: disable=protected-access
+
+    def test_a_collector_number_of_thousands_of_digits_is_not_a_number(self, mock_get, _pace):
+        """5,000 and 4,300 digits go after the numbers, with the other texts, and the load runs:
+        Python refuses to turn them into an int. Eighteen digits are still a number, nineteen not"""
+        sets = [_set("1")]
+        cards = {
+            "1": [
+                {**_spelled("1", "9" * 5000, "A"), "id": "crd_a", "image_uris": SMALL},
+                {**_spelled("1", "9" * 4300, "B"), "id": "crd_b", "image_uris": SMALL},
+                _spelled("1", "9" * 19, "C"),
+                _spelled("1", "9" * 18, "D"),
+                _spelled("1", "4a", "E"),
+                _spelled("1", "5", "F"),
+            ]
+        }
+
+        flat = [card for lot in self.load(mock_get, sets, cards) for card in lot]
+
+        self.assertEqual([card.name for card in flat], ["F", "D", "E", "C", "B", "A"])
+
+    def test_a_release_date_of_any_type_only_orders(self, mock_get, _pace):
+        """A number, a list and a text in different sets: the load runs, in the order of the
+        texts the dates make"""
+        sets = [
+            {**_set("1"), "released_at": 5},
+            {**_set("2"), "released_at": [1]},
+            {**_set("3"), "released_at": "2023-01-01"},
+        ]
+        cards = {code: [] for code in ("1", "2", "3")}
+
+        self.load(mock_get, sets, cards)
+
+        self.assertEqual(_order_of_requests(mock_get), ["3", "1", "2"])
+
+    def test_a_set_with_no_date_comes_last_in_its_group(self, mock_get, _pace):
+        """Numbered and not numbered: the set with no `released_at` after the dated one"""
+        sets = [
+            {"code": "2", "name": "Two", "released_at": None},
+            _set("1"),
+            {"code": "P2", "name": "Promo 2"},
+            _set("P1"),
+        ]
+        cards = {code: [] for code in ("1", "2", "P1", "P2")}
+
+        self.load(mock_get, sets, cards)
+
+        self.assertEqual(_order_of_requests(mock_get), ["1", "2", "P1", "P2"])
+
+    def test_a_set_with_no_code_stops_the_load_on_purpose(self, mock_get, _pace):
+        """A catalog without a set must not look complete"""
+        with self.assertRaises(KeyError):
+            self.load(mock_get, [{"name": "No code", "released_at": "2023-01-01"}], {})

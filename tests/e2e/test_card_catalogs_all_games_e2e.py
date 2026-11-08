@@ -17,8 +17,10 @@ import gc
 import gzip
 import io
 import json
+import re
 import unittest
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -48,6 +50,19 @@ NAME = "bp74zz"
 BACKUP = "card_catalog_bak_e2e"
 SEARCH_BACKUP = "card_search_bak_e2e"
 SEARCH_KEY = "game, term, lang"
+# What follows `bp74zz ` in every term the e2e files of the catalogs search (a guard test keeps
+# the list whole). A term of a real player that is inside one of them ("bolt", "ma") makes a search
+# of ours "held by a shorter term", which never reaches the API these tests watch
+# (EXISTS_COMPLETE_SEARCH_CONTAINED): only those rows of `card_search` are put aside.
+SEARCH_PHRASES = (
+    "agumon", "anna", "bla", "bolt", "card", "cart", "carta", "counter", "counterspell", "d",
+    "down in new orleans", "dragon", "elf", "elsa", "frozen", "gabumon", "in decklist",
+    "in saved", "jinx", "lightning bolt", "luffy", "ma", "magia", "magic", "magician", "mago",
+    "mickey", "mickey mouse", "mon", "nami", "nothing here", "nul", "old", "other game", "pt",
+    "raio", "roronoa zoro", "roronoa zoro op", "spell", "surrogate", "vi", "zoro",
+)
+SEARCH_TERMS = "|".join(f"{NAME} {phrase}" for phrase in ("", *SEARCH_PHRASES))
+SEARCH_WHERE = f"strpos(lower('{SEARCH_TERMS}'), term) > 0"
 HAS_CATALOG = table_exists("card") and table_exists("card_catalog")
 DAY = timedelta(days=1)
 
@@ -58,6 +73,7 @@ def _answer(body=None, status: int = 200, *, pieces=None, raw=None, text: str = 
     response.status_code = status
     response.json.return_value = body
     response.text = text
+    response.headers = {}
     response.iter_content.return_value = pieces or []
     response.raw = raw
     response.__enter__.return_value = response
@@ -424,8 +440,8 @@ class _Case(TestCase):
         # The terms real players searched (a database that was used) hold a term inside ours, and a
         # search that is "held by a shorter term" never reaches the API these tests watch.
         print("bp74 searches put aside:",
-              put_aside(SEARCH_BACKUP, "TRUE", "card_search", SEARCH_KEY))
-        self.addCleanup(restore, SEARCH_BACKUP, "TRUE", "card_search", SEARCH_KEY)
+              put_aside(SEARCH_BACKUP, SEARCH_WHERE, "card_search", SEARCH_KEY))
+        self.addCleanup(restore, SEARCH_BACKUP, SEARCH_WHERE, "card_search", SEARCH_KEY)
 
         for floors in CATALOG_MIN_SIZE.values():
             patcher = patch.dict(floors, {lang: 1 for lang in floors})
@@ -894,3 +910,26 @@ class TestACatalogOlderThan30Days(_Case):
                 CardGame.DIGIMON: CatalogSyncOutcome.UP_TO_DATE,
             },
         )
+
+
+class TestTheSearchTermsPutAsideAreWhole(TestCase):
+    """No database: the list of terms whose `card_search` rows are put aside covers every term
+    these e2e files search, so a new test cannot be fooled by a real player's term"""
+
+    def test_every_term_of_the_e2e_files_of_the_catalogs_is_in_the_list(self):
+        """`bp74zz` and a phrase, in the source of both files"""
+        here = Path(__file__).parent
+        found = set()
+
+        for name in (
+            "test_card_catalogs_all_games_e2e.py",
+            "test_card_catalogs_hardening_e2e.py",
+        ):
+            source = (here / name).read_text(encoding="utf-8")
+            found |= {
+                phrase.strip().lower()
+                for phrase in re.findall(r"\{NAME\} ([A-Za-z ]+)", source)
+            }
+
+        self.assertTrue(found)
+        self.assertEqual(sorted(found - set(SEARCH_PHRASES)), [])

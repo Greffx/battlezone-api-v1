@@ -21,6 +21,7 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     chunks,
     in_lots,
     to_cards,
@@ -189,9 +190,12 @@ class ScryfallClient:
             EOFError: the download ends before the file does
         """
         _PACE.wait()
-        entry = requests.get(BULK_URL, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS)
+        entry = requests.get(
+            BULK_URL, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS, stream=True
+        )
 
         entry.raise_for_status()
+        entry = capped(entry)
         url = entry.json().get("jsonl_download_uri")
 
         if not url:
@@ -215,14 +219,14 @@ class ScryfallClient:
                 raise ValueError(f"The oracle file answered {response.status_code}, not 200.")
 
             with gzip.GzipFile(fileobj=response.raw) as unzipped:
-                cards = (
-                    card
-                    for card in _json_lines(unzipped)
-                    if card.get("layout") not in EXTRA_LAYOUTS
-                )
+                # The lots are cut before the extras go, and the extras count as discarded: a
+                # file of nothing else reaches the ceiling of the service instead of going on.
+                for lot in in_lots(_json_lines(unzipped)):
+                    kept = [card for card in lot if card.get("layout") not in EXTRA_LAYOUTS]
+                    parsed = to_cards(CardGame.MAGIC, kept, _translate, allow_no_image=True)
+                    parsed.skipped += len(lot) - len(kept)
 
-                for lot in in_lots(cards):
-                    yield to_cards(CardGame.MAGIC, lot, _translate, allow_no_image=True)
+                    yield parsed
 
     def get_printing(self, code: str, number: str, lang: str = "en") -> Optional[Card]:
         """One printing of a card, by the code of its set and its number

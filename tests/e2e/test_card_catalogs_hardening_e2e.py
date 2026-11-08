@@ -21,6 +21,7 @@ from unittest import mock
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
+from application.domain.models.card import Card
 from application.services import card_catalog_service
 from application.services.card_catalog_service import CATALOG_LANGUAGES, CATALOG_MIN_SIZE
 from infrastructure.db.queries.card_queries import DELETE_STALE_CARDS
@@ -208,9 +209,10 @@ class TestOneLineANameE2E(_Case):
     def test_lorcana_is_loaded_one_print_a_name_and_the_import_takes_that_print(self):
         """The load keeps, of "Mickey Mouse - Brave Little Tailor", the print of the numbered
         set that came out first (not the promo of the same day, not the later set, not the
-        number 1 of a later set), and "Mickey Mouse - \"Brave Little Tailor\"" of the Coconut
-        format is another name, with its own card; "Elsa - Snow Queen" has a print without a
-        picture in the first set, and the one with a picture of the second is kept"""
+        number 1 of a later set), and the Format Coconut print, whose name has quotes, is that
+        same card (the key of the name has no quotes) and does not enter; "Elsa - Snow Queen"
+        has a print without a picture in the first set, and the one with a picture of the second
+        is kept"""
         fake = self._fakes(CardGame.LORCANA)[CardGame.LORCANA]
         mickey = {"name": "Mickey Mouse", "version": "Brave Little Tailor"}
         fake.RELEASED = {"1": "2023-08-18", "P1": "2023-08-18", "9": "2025-08-29",
@@ -232,8 +234,8 @@ class TestOneLineANameE2E(_Case):
 
         self._sync(CardGame.LORCANA)
 
-        self.assertEqual(self._stored(CardGame.LORCANA, "en"), ["bp74-le3", "bp74-lm1", "bp74-lmc"])
-        self.assertEqual(self._catalog(CardGame.LORCANA)["en"] >= 3, True)
+        self.assertEqual(self._stored(CardGame.LORCANA, "en"), ["bp74-le3", "bp74-lm1"])
+        self.assertEqual(self._catalog(CardGame.LORCANA)["en"], 2)
         found = self._search(CardGame.LORCANA, f"{NAME} mickey")
         imported = self.client.post(
             "/cards/import",
@@ -247,16 +249,13 @@ class TestOneLineANameE2E(_Case):
         )
 
         self.assertEqual(
-            sorted((c["name"], c["apiId"]) for c in found),
-            [
-                (f'{NAME} Mickey Mouse - "Brave Little Tailor"', "bp74-lmc"),
-                (f"{NAME} Mickey Mouse - Brave Little Tailor", "bp74-lm1"),
-            ],
+            [(c["name"], c["apiId"]) for c in found],
+            [(f"{NAME} Mickey Mouse - Brave Little Tailor", "bp74-lm1")],
         )
         self.assertEqual(
             [(c["apiId"], c["qty"]) for c in imported.json()["cards"]], [("bp74-lm1", 2)]
         )
-        self.assertEqual([c["apiId"] for c in quoted.json()["cards"]], ["bp74-lmc"])
+        self.assertEqual(quoted.json()["cards"], [])
         self.assertEqual(
             [c["apiId"] for c in self._search(CardGame.LORCANA, f"{NAME} elsa")], ["bp74-le3"]
         )
@@ -356,6 +355,7 @@ class TestStaleCardsE2E(_Case):
             with connection.cursor() as cur:
                 params = {
                     "game": "lorcana", "lang": "en", "before": datetime_utils.now(), "limit": 1000,
+                    "after_id": 0,
                 }
                 cur.execute("EXPLAIN " + DELETE_STALE_CARDS, params)
                 plan = "\n".join(list(row.values())[0] for row in cur.fetchall())
@@ -427,7 +427,9 @@ class TestWhatOneLoadMayDeleteE2E(_Case):
     def test_60000_ids_in_2000_decklists_and_20000_candidates_are_read_in_seconds(self):
         """The ids of the decklists are compared with an anti-join: 20,000 old rows, half of them
         in a decklist, are 10,000 deleted in under 5 seconds with a timeout of 20 s (a `NOT IN`
-        over the same ids would run for minutes and be cut by it)"""
+        over the same ids would run for minutes and be cut by it). No `ANALYZE` on purpose: with
+        the statistics of a table that just grew the planner chose a nested loop that took 57 s,
+        and this is the test of that plan; the delete forbids it (`enable_nestloop = off`)"""
         self._plant(CardGame.LORCANA, "en", 20_000, "bp74-z")
         player = _run("SELECT id FROM player ORDER BY id LIMIT 1", fetch=True)[0]["id"]
         _run(
@@ -443,7 +445,7 @@ class TestWhatOneLoadMayDeleteE2E(_Case):
         repo = CardsRepository(DbUtils.connect())
         self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
 
-        with mock.patch.object(cards_repository, "STALE_DELETE_TIMEOUT_MS", 20_000):
+        with mock.patch.object(cards_repository, "CATALOG_STATEMENT_TIMEOUT_MS", 20_000):
             started = time.monotonic()
             deleted = repo.delete_stale_cards(
                 CardGame.LORCANA, "en", before=datetime_utils.now() - 30 * DAY, limit=50_000
@@ -481,7 +483,7 @@ class TestWhatOneLoadMayDeleteE2E(_Case):
         self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
         started = time.monotonic()
 
-        with mock.patch.object(cards_repository, "STALE_DELETE_TIMEOUT_MS", 300):
+        with mock.patch.object(cards_repository, "CATALOG_STATEMENT_TIMEOUT_MS", 300):
             with self.assertRaises(RepositoryException):
                 repo.delete_stale_cards(
                     CardGame.LORCANA, "en", before=datetime_utils.now() - 30 * DAY, limit=100
@@ -769,3 +771,227 @@ class TestTheRowsPutAsideSurviveAKilledRun(_Case):
             ]["total"],
             0,
         )
+
+
+class _Stream:
+    """A client whose catalog is the lots it is given, for a test that needs no HTTP at all."""
+
+    def __init__(self, lots):
+        self.lots = lots
+
+    def iter_catalog(self, unused_lang="en"):
+        """The lots, as a client yields them."""
+        yield from self.lots
+
+
+def _digimon_cards(prefix: str, count: int) -> list:
+    """`count` Digimon cards of the `bp74zz` family, the ids `prefix` + number."""
+    return [
+        Card(
+            game=CardGame.DIGIMON, lang="en", api_id=f"{prefix}{index}",
+            name=f"{NAME} {prefix}{index}", image_url="https://x.example/c.jpg", type="T",
+            set_name="S",
+        )
+        for index in range(count)
+    ]
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with the card tables")
+class TestEmenda4E2E(_Case):
+    """Emenda 4: the name of Lorcana without case and quotes, the load refused by the ceiling that
+    cleans what it created, the timeout of the session, and the import of Magic that reads the
+    database before Scryfall"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_run, "DELETE FROM saved_decklist WHERE name = 'bp74zz saved4'")
+        _require_no_old_rows(self, CardGame.DIGIMON, "en")
+
+    def test_lorcana_names_that_differ_in_case_or_in_quotes_are_one_card(self):
+        """"Brave Little Tailor" has the Coconut print with quotes, and "Down in New Orleans" a
+        promo spelled with a capital: the search shows one card each, the numbered set's, and the
+        import of the name in any case takes it; the name with quotes is not a card"""
+        fake = self._fakes(CardGame.LORCANA)[CardGame.LORCANA]
+        tailor = {"name": "Mickey Mouse", "version": "Brave Little Tailor"}
+        fake.RELEASED = {"1": "2023-08-18", "Coconut": "2026-07-28", "5": "2024-02-09",
+                         "P1": "2023-08-18"}
+        fake.SETS = {
+            "1": [_lorcast_item("t1", collector_number="115", **tailor)],
+            "Coconut": [
+                _lorcast_item("tc", name="Mickey Mouse", version='"Brave Little Tailor"')
+            ],
+            "5": [_lorcast_item("n5", "Down in New Orleans", collector_number="100")],
+            "P1": [_lorcast_item("n1", "Down In New Orleans", collector_number="1")],
+        }
+
+        self._sync(CardGame.LORCANA)
+
+        self.assertEqual(self._stored(CardGame.LORCANA, "en"), ["bp74-ln5", "bp74-lt1"])
+        self.assertEqual(
+            [c["apiId"] for c in self._search(CardGame.LORCANA, f"{NAME} mickey")], ["bp74-lt1"]
+        )
+        imported = self._import_lorcana(f"1 {NAME} down in new orleans")
+        quoted = self._import_lorcana(f'1 {NAME} Mickey Mouse - "Brave Little Tailor"')
+
+        self.assertEqual([c["apiId"] for c in imported["cards"]], ["bp74-ln5"])
+        self.assertEqual(quoted["cards"], [])
+
+    def _import_lorcana(self, text: str) -> dict:
+        """POST /cards/import of a Lorcana list as the seeded player, 200."""
+        response = self.client.post(
+            "/cards/import", json={"game": "lorcana", "text": text}, headers=self.player
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        return response.json()
+
+    def _run_refused_load(self, new_lots: list[int], citing: str = None) -> None:
+        """A Digimon load of 100 cards that exist (stamped 40 days ago) and then lots of new ones
+        until the ceiling (400) is passed. Raises nothing: the refusal is asserted."""
+        _run(
+            "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, fetched_at) "
+            "SELECT 'digimon', 'bp74-keep' || i, 'bp74zz keep' || i, '', 'T', 'S', 'en', "
+            "now() - interval '40 days' FROM generate_series(0, 99) AS i"
+        )
+
+        if citing:
+            player = _run("SELECT id FROM player ORDER BY id LIMIT 1", fetch=True)[0]["id"]
+            _run(
+                "INSERT INTO saved_decklist (player_id, game, name, cards, created_at, updated_at)"
+                " VALUES (%(p)s, 'digimon', 'bp74zz saved4', %(cards)s::jsonb, now(), now())",
+                {"p": player, "cards": json.dumps(
+                    [{"apiId": citing, "name": "x", "imageUrl": "", "section": "main", "qty": 1}]
+                )},
+            )
+
+        lots = [_digimon_cards("bp74-keep", 100)]
+        lots += [_digimon_cards(f"bp74-new{n}-", size) for n, size in enumerate(new_lots)]
+        connection = DbUtils.connect()
+
+        try:
+            with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.DIGIMON], {"en": 100}), \
+                    mock.patch.object(card_catalog_service, "CATALOG_CEILING_FACTOR", 4):
+                service = card_catalog_service.CardCatalogService(
+                    repo=CardsRepository(connection), clients={CardGame.DIGIMON: _Stream(lots)}
+                )
+
+                with self.assertRaisesRegex(ValueError, "more than 400 cards"):
+                    service.sync_game(CardGame.DIGIMON)
+        finally:
+            connection.close()
+
+    def _digimon_rows(self) -> list:
+        """The `bp74zz` Digimon English rows that are left."""
+        return sorted(
+            row["api_id"]
+            for row in _run(
+                "SELECT api_id FROM card WHERE game = 'digimon' AND lang = 'en' "
+                "AND left(name, 6) = 'bp74zz'", fetch=True,
+            )
+        )
+
+    def test_a_load_refused_by_the_ceiling_deletes_what_it_created_and_nothing_else(self):
+        """100 rows that were there (and are stamped again by the load) and 300 new ones stored
+        before the lot that passes the ceiling: the 300 are deleted, the 100 stay; a row of
+        another game, and a new one that a saved decklist cites, stay too"""
+        _insert_card(CardGame.MAGIC, "bp74-other", f"{NAME} Other game", age_days=40)
+
+        self._run_refused_load([150, 150, 100], citing="bp74-new0-7")
+
+        self.assertEqual(
+            self._digimon_rows(),
+            sorted([f"bp74-keep{i}" for i in range(100)] + ["bp74-new0-7"]),
+        )
+        self.assertEqual(
+            _run("SELECT count(*) AS total FROM card WHERE api_id = 'bp74-other'", fetch=True)[0][
+                "total"
+            ],
+            1,
+        )
+        self.assertEqual(self._catalog(CardGame.DIGIMON).get("en"), None)
+
+    def test_a_load_that_is_not_refused_keeps_every_card_it_created(self):
+        """The cleaning is only for the refusal by the ceiling: a source that comes under it keeps
+        what it brought"""
+        _insert_card(CardGame.DIGIMON, "bp74-old", f"{NAME} old", age_days=1)
+        connection = DbUtils.connect()
+
+        try:
+            with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.DIGIMON], {"en": 100}):
+                card_catalog_service.CardCatalogService(
+                    repo=CardsRepository(connection),
+                    clients={CardGame.DIGIMON: _Stream([_digimon_cards("bp74-new", 150)])},
+                ).sync_game(CardGame.DIGIMON)
+        finally:
+            connection.close()
+
+        self.assertEqual(len(self._digimon_rows()), 151)
+
+    def test_a_table_held_by_another_session_ends_the_game_in_failed_and_frees_its_lock(self):
+        """`card` locked for 3 s, the timeout of the session at 300 ms: Digimon is FAILED in under
+        2 s, and the advisory lock of the game is let go"""
+        self._fakes(CardGame.DIGIMON)
+        holding, release = threading.Event(), threading.Event()
+
+        def hold():
+            connection = DbUtils.connect()
+
+            try:
+                with connection.cursor() as cur:
+                    cur.execute("LOCK TABLE card IN ACCESS EXCLUSIVE MODE")
+                    holding.set()
+                    release.wait(3)
+            finally:
+                connection.rollback()
+                connection.close()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        self.addCleanup(holder.join)
+        self.addCleanup(release.set)
+        self.assertTrue(holding.wait(5))
+        started = time.monotonic()
+
+        with mock.patch.object(cards_repository, "CATALOG_STATEMENT_TIMEOUT_MS", 300):
+            with self.assertLogs("infrastructure.repositories.cards_repository", "ERROR"):
+                outcomes = self._sync(CardGame.DIGIMON)
+
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(outcomes, {CardGame.DIGIMON: CatalogSyncOutcome.FAILED})
+        release.set()
+        holder.join()
+        held = _run(
+            "SELECT count(*) AS total FROM pg_locks WHERE locktype = 'advisory' AND objid = 610007",
+            fetch=True,
+        )[0]["total"]
+        self.assertEqual(held, 0)
+
+    def test_the_import_of_an_english_name_of_magic_never_asks_scryfall(self):
+        """The catalog holds the English cards: "bp74zz Bolt" is found with no call, even cold;
+        the same line in Portuguese is asked once, in Portuguese, and the card is the
+        Portuguese print"""
+        fake = self._fakes(CardGame.MAGIC)[CardGame.MAGIC]
+        fake.PORTUGUESE = [
+            _magic_item("5", "Raio", lang="pt", printed_name=f"{NAME} Raio", id="bp74-mp5")
+        ]
+        self._sync(CardGame.MAGIC)
+        fake.calls.clear()
+
+        english = self._import_magic(f"2 {NAME} Bolt")
+
+        self.assertEqual([(c["apiId"], c["qty"]) for c in english["cards"]], [("bp74-m1", 2)])
+        self.assertEqual(fake.calls, [])
+
+        portuguese = self._import_magic(f"1 {NAME} Raio")
+
+        self.assertEqual([c["apiId"] for c in portuguese["cards"]], ["bp74-mp5"])
+        self.assertEqual([c[1]["q"] for c in fake.calls], [f"lang:pt {NAME} raio"])
+
+    def _import_magic(self, text: str) -> dict:
+        """POST /cards/import of a Magic list as the seeded player, 200."""
+        response = self.client.post(
+            "/cards/import", json={"game": "magic", "text": text}, headers=self.player
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        return response.json()

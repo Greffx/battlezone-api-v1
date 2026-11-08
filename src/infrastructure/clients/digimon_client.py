@@ -15,6 +15,7 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     in_lots,
     to_cards,
 )
@@ -138,14 +139,18 @@ class DigimonClient:
         Raises:
             requests.RequestException: the API is unreachable or failed, or the queue for
                 its pace is full
-            ValueError: the API answered 200 with something that is not a list
+            ValueError: the API answered 200 with something that is not a list, or with a
+                body longer than `MAX_BODY_BYTES`
         """
         _PACE.wait()
-        response = requests.get(
-            self._base_url,
-            params={**params, "series": SERIES},
-            headers=HEADERS,
-            timeout=timeout,
+        response = capped(
+            requests.get(
+                self._base_url,
+                params={**params, "series": SERIES},
+                headers=HEADERS,
+                timeout=timeout,
+                stream=True,
+            )
         )
 
         if response.status_code == HTTPStatus.BAD_REQUEST and NO_CARDS_ERROR in response.text:

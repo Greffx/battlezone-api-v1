@@ -787,25 +787,68 @@ class TestImportOfANameReadsEveryPrint(TestCase):
                 search.assert_not_called()
                 repo.list_named.assert_called()
 
-    def test_magic_searches_first_because_the_search_stores_its_portuguese(self):
-        """The Portuguese of Magic is not in the catalog: the search stores what the API says
-        of the name, and only then the prints are read from the database, both languages"""
+    def _magic_import(self, stored: dict):
+        """An import of 'Forest' in Magic with the English catalog complete. `stored` is what the
+        database holds by language, and by (language, True) what it holds once the search has run.
+        Returns the calls in order, the search, the repository and the result."""
         order = MagicMock()
         repo = MagicMock()
         repo.get_catalog.return_value = {"en": datetime_utils.now()}
-        repo.list_named.return_value = []
         sut = CardsService(repo=repo, clients={})
+        searched = []
+
+        def search(*unused_args):
+            searched.append(True)
+
+            return []
+
+        # The Portuguese print appears in the database only after the search stored it.
+        repo.list_named.side_effect = lambda game, name, lang: stored.get(
+            (lang, bool(searched)), stored.get(lang, [])
+        )
         order.attach_mock(repo.list_named, "list_named")
 
-        with patch.object(sut, "search", return_value=[]) as search:
-            order.attach_mock(search, "search")
-            sut.import_list(CardGame.MAGIC, "1 Forest")
+        with patch.object(sut, "search", side_effect=search) as mock_search:
+            order.attach_mock(mock_search, "search")
+            result = sut.import_list(CardGame.MAGIC, "1 Forest")
+
+        return order, mock_search, repo, result
+
+    def test_magic_reads_the_database_first_and_does_not_ask_the_api_for_a_name_it_has(self):
+        """The English name is in the catalog: the prints come from the database, both languages,
+        and the search (which would ask the Portuguese API) never runs"""
+        order, search, repo, result = self._magic_import({"en": [self._card("f1", name="Forest")]})
+
+        self.assertEqual([name for name, *_ in order.mock_calls], ["list_named", "list_named"])
+        search.assert_not_called()
+        self.assertEqual([c.args[2] for c in repo.list_named.call_args_list], ["pt", "en"])
+        self.assertEqual([c.api_id for c in result.cards], ["f1"])
+
+    def test_magic_asks_the_api_when_the_database_does_not_have_the_name_and_reads_again(self):
+        """The Portuguese of Magic is not in the catalog: with nothing found the search stores
+        what the API says of the name, and only then the database is read again, both languages;
+        what that reading finds is the card"""
+        stored_by_search = self._card("pt-1", name="Floresta").model_copy(
+            update={"lang": "pt", "name_en": "Forest"}
+        )
+        order, search, repo, result = self._magic_import({("pt", True): [stored_by_search]})
 
         self.assertEqual(
-            [name for name, *_ in order.mock_calls], ["search", "list_named", "list_named"]
+            [name for name, *_ in order.mock_calls],
+            ["list_named", "list_named", "search", "list_named", "list_named"],
         )
         search.assert_called_once_with(CardGame.MAGIC, "Forest")
-        self.assertEqual([c.args[2] for c in repo.list_named.call_args_list], ["pt", "en"])
+        self.assertEqual(
+            [c.args[2] for c in repo.list_named.call_args_list], ["pt", "en", "pt", "en"]
+        )
+        self.assertEqual([c.api_id for c in result.cards], ["pt-1"])
+
+    def test_magic_with_nothing_anywhere_asks_the_api_once_and_does_not_find_the_name(self):
+        """Neither the database nor the API has it"""
+        _, search, _, result = self._magic_import({})
+
+        search.assert_called_once_with(CardGame.MAGIC, "Forest")
+        self.assertEqual([line.name for line in result.not_found], ["Forest"])
 
     def test_without_the_catalog_only_the_search_runs(self):
         """The prints are those the search shows: nothing is read from the database"""

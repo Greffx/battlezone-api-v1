@@ -20,6 +20,7 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     chunks,
     in_lots,
     to_cards,
@@ -75,11 +76,13 @@ def _send(method: str, url: str, **kwargs) -> requests.Response:
         url (str): address
         **kwargs: arguments of the requests call
     Returns:
-        requests.Response: the answer
+        requests.Response: the answer, its body read (at most `MAX_BODY_BYTES`)
+    Raises:
+        ValueError: the body is longer than that
     """
     _PACE.wait()
 
-    return getattr(_SESSION, method)(url, **kwargs)
+    return capped(getattr(_SESSION, method)(url, stream=True, **kwargs))
 
 
 class TcgdexSet(BaseModel):

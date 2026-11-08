@@ -128,12 +128,20 @@ class TestCardController(ApiTestCase):
         the same on main)"""
         service = service_mock(mock_service_cls, search=[])
 
-        for query in ("%00abc", "abc%00", "ab%00c", "pika%09chu", "a%0Abc", "a%0Bbc"):
+        for query in ("%00abc", "abc%00", "ab%00c", "pika%09chu", "a%0Abc", "a%0Bbc", "dra%1f"):
             with self.subTest(query=query):
                 response = self.client.get(f"/cards/search?game=pokemon&q={query}")
 
                 self.assertEqual(response.status_code, 422)
-                self.assertIn("O termo tem tab, quebra de linha", response.text)
+                detail = response.json()["detail"][0]["msg"]
+                self.assertIn(
+                    "O termo tem tab, quebra de linha ou outro caractere de controle; "
+                    "apague e digite de novo.",
+                    detail,
+                )
+                self.assertNotIn("no meio", detail)
+                # The English phrase of `refuse_control` does not leak through.
+                self.assertNotIn("control character", detail)
 
         service.search.assert_not_called()
         self.assertEqual(

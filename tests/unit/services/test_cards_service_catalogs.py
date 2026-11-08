@@ -318,6 +318,24 @@ class TestMagicInPortuguese(TestCase):
         self.assertEqual(cold, warm)
         self.client.search.assert_called_once()
 
+    def test_the_list_read_after_the_search_is_not_cut(self, unused_now):
+        """61 Portuguese rows of the term in the database: the reread gives all 61 (the cut is
+        made after the join, by the page), so the page 60 has the cards past the first 60"""
+        self.memory.put(
+            *(
+                _card(CardGame.MAGIC, f"pt{i:03}", f"Raio {i:03}", "pt", name_en=f"Lightning {i:03}")
+                for i in range(61)
+            )
+        )
+        self.client.search.return_value = CardList([self.bolt_pt], complete=True)
+
+        first = self.sut.search(CardGame.MAGIC, "lightning")
+        second = self.sut.search(CardGame.MAGIC, "lightning", 60)
+
+        self.assertEqual(self.memory.limits[0], ("pt", None))
+        # 61 + the bolt (Portuguese, hiding the English one) + the helix (English) = 63 cards.
+        self.assertEqual((len(first), len(second)), (60, 3))
+
     def test_the_list_read_after_the_search_keeps_one_line_a_name(self, unused_now):
         """The reread is the list the search shows: Magic keeps one card for each name in it"""
         self.client.search.return_value = CardList([self.bolt_pt], complete=True)
@@ -390,16 +408,49 @@ class TestMagicInPortuguese(TestCase):
         with self.assertLogs(SERVICE, "ERROR"), self.assertRaises(BadGatewayException):
             self.sut.search(CardGame.MAGIC, "nothing like it")
 
-    def test_the_import_finds_a_card_by_its_portuguese_name_in_the_cache_and_by_the_english_one(
+    def test_the_import_of_an_english_name_of_the_catalog_never_asks_the_api(self, unused_now):
+        """'Lightning Bolt' is in the English catalog: the database answers it with the English
+        print, and the Portuguese API (1.6 s a name) is not asked"""
+        result = self.sut.import_list(CardGame.MAGIC, "4 Lightning Bolt")
+
+        self.assertEqual([(c.name, c.qty) for c in result.cards], [("Lightning Bolt", 4)])
+        self.client.search.assert_not_called()
+
+    def test_the_import_of_an_english_name_takes_the_portuguese_print_a_search_stored(
         self, unused_now
     ):
-        """'Lightning Bolt' is found in the catalog; the Portuguese API is asked once"""
-        self.client.search.return_value = CardList([self.bolt_pt], complete=True)
+        """Once somebody searched the name the database holds the Portuguese print, which comes
+        first as everywhere; still no call"""
+        self.memory.put(self.bolt_pt)
 
         result = self.sut.import_list(CardGame.MAGIC, "4 Lightning Bolt")
 
         self.assertEqual([(c.name, c.qty) for c in result.cards], [("Raio Relâmpago", 4)])
-        self.assertEqual(self.client.search.call_args_list, [call("lightning bolt", lang="pt")])
+        self.client.search.assert_not_called()
+
+    def test_the_import_of_a_portuguese_name_asks_the_api_once_and_reads_what_it_stored(
+        self, unused_now
+    ):
+        """The name is not in the catalog: the search asks the API, stores the Portuguese print,
+        and the database is read again, which is where the card comes from"""
+        self.client.search.return_value = CardList([self.bolt_pt], complete=True)
+
+        result = self.sut.import_list(CardGame.MAGIC, "4 Raio Relâmpago")
+
+        self.assertEqual([(c.name, c.qty) for c in result.cards], [("Raio Relâmpago", 4)])
+        self.assertEqual(self.client.search.call_args_list, [call("raio relâmpago", lang="pt")])
+
+    def test_the_import_of_a_name_nobody_has_asks_the_api_once_and_does_not_find_it(
+        self, unused_now
+    ):
+        """No card in the catalog or in the API: one call, and the line is not found"""
+        self.client.search.return_value = CardList([], complete=True)
+
+        result = self.sut.import_list(CardGame.MAGIC, "4 Nothing Like It")
+
+        self.assertEqual(result.cards, [])
+        self.assertEqual([line.name for line in result.not_found], ["Nothing Like It"])
+        self.client.search.assert_called_once_with("nothing like it", lang="pt")
 
 
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)

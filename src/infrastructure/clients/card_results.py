@@ -47,6 +47,10 @@ MAX_FIELD_LENGTH = 500
 MAX_IMAGE_URL_LENGTH = 2000
 # A catalog that goes on past this many pages is a server that ignores `page`.
 MAX_CATALOG_PAGES = 50
+# The biggest answer read whole: 4.5 times the biggest real one (Digimon, 4.4 MB). A JSON of
+# this size takes about 84 MiB to parse; a source that sends hundreds of MB would not fit.
+MAX_BODY_BYTES = 20 * 1024 * 1024
+_BODY_PIECE_BYTES = 64 * 1024
 
 
 def chunks(items: list, size: int) -> list[list]:
@@ -59,6 +63,46 @@ def chunks(items: list, size: int) -> list[list]:
         list[list]: the pieces, none when there are no items
     """
     return [items[start : start + size] for start in range(0, len(items), size)]
+
+
+def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests.Response:
+    """The answer of a call made with `stream=True`, its body read up to `limit` bytes.
+
+    A body longer than that is refused by its `Content-Length` before any byte is read, or,
+    with no such header, as soon as it passes the limit (the bytes counted are the decoded ones,
+    so a compressed bomb is stopped too). What is returned has its body in place, so `.json()`
+    and `.text` work as on any answer.
+
+    Args:
+        response (requests.Response): the answer, with its body still unread
+        limit (int): the most bytes of body
+    Returns:
+        requests.Response: the same answer, body read
+    Raises:
+        ValueError: the body is longer than `limit`; the connection is closed
+    """
+    declared = response.headers.get("Content-Length")
+    pieces, size = [], 0
+    refused = bool(declared) and int(declared) > limit
+
+    if not refused:
+        for piece in response.iter_content(_BODY_PIECE_BYTES):
+            size += len(piece)
+
+            if size > limit:
+                refused = True
+                break
+
+            pieces.append(piece)
+
+    if refused:
+        response.close()
+
+        raise ValueError(f"The answer is longer than {limit} bytes.")
+
+    response._content = b"".join(pieces)  # pylint: disable=protected-access
+
+    return response
 
 
 def in_lots(items: Iterable, size: int = CATALOG_LOT_SIZE) -> Iterator[list]:

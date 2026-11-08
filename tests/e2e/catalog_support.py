@@ -55,7 +55,7 @@ def restore(
 
 def put_aside(
     backup: str, where: str = "TRUE", table: str = "card_catalog", key: str = "game, lang"
-) -> list:
+) -> int:
     """Move the rows of `table` that match `where` into the table `backup`.
 
     A table from an earlier run that did not finish is given back first. The caller gives the
@@ -67,8 +67,7 @@ def put_aside(
         table (str): the table whose rows are put aside
         key (str): the columns that tell a row of `table` from another
     Returns:
-        list: the (game, lang, cards) of the rows put aside of `card_catalog`; their count for
-            another table
+        int: how many rows were put aside
     """
     if restore(backup, None, table, key):
         print(f"e2e catalog: the rows of a run that was cut short were given back from {backup}")
@@ -76,9 +75,4 @@ def put_aside(
     _run(f"CREATE TABLE {backup} AS SELECT * FROM {table} WHERE {where}")
     _run(f"DELETE FROM {table} WHERE {where}")
 
-    if table != "card_catalog":
-        return _run(f"SELECT count(*) AS total FROM {backup}", fetch=True)[0]["total"]
-
-    rows = _run(f"SELECT game, lang, cards FROM {backup} ORDER BY 1, 2", fetch=True)
-
-    return [tuple(row.values()) for row in rows]
+    return _run(f"SELECT count(*) AS total FROM {backup}", fetch=True)[0]["total"]

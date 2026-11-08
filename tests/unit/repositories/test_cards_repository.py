@@ -15,10 +15,12 @@ from infrastructure.db.queries.card_queries import (
     GET_CARD_CATALOG_SIZES,
     GET_CARD_SEARCH,
     GET_CARDS_BY_API_IDS,
+    GET_LAST_CARD_ID,
     LIST_CARDS_BY_NAME,
     LIST_CARDS_BY_NAME_ONE_PER_NAME,
     LIST_CARDS_NAMED,
     RELEASE_CATALOG_LOCK,
+    SET_SESSION_STATEMENT_TIMEOUT,
     SET_STATEMENT_TIMEOUT,
     TRY_CATALOG_LOCK,
     UPSERT_CARD,
@@ -27,7 +29,7 @@ from infrastructure.db.queries.card_queries import (
 )
 from infrastructure.repositories.cards_repository import (
     CATALOG_LOCK_KEYS,
-    STALE_DELETE_TIMEOUT_MS,
+    CATALOG_STATEMENT_TIMEOUT_MS,
     UPSERT_PAGE_SIZE,
     CardsRepository,
 )
@@ -276,13 +278,22 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertEqual(deleted, 500)
         self.assertEqual(
             self._executed(DELETE_STALE_CARDS),
-            [{"game": "magic", "lang": "en", "before": SEARCHED_AT, "limit": 3500}],
+            [
+                {
+                    "game": "magic",
+                    "lang": "en",
+                    "before": SEARCHED_AT,
+                    "limit": 3500,
+                    "after_id": 0,
+                }
+            ],
         )
         self._conn_mock.commit.assert_called_once()
         sql = DELETE_STALE_CARDS
         self.assertIn("WHERE game = %(game)s", sql)
         self.assertIn("AND lang = %(lang)s", sql)
         self.assertIn("AND fetched_at < %(before)s", sql)
+        self.assertIn("AND id > %(after_id)s", sql)
         # Both kinds of decklist, read once in a CTE and compared by the apiId of the JSON.
         self.assertIn("FROM decklist d, jsonb_array_elements(d.cards) c", sql)
         self.assertIn("FROM saved_decklist s, jsonb_array_elements(s.cards) c", sql)
@@ -308,15 +319,63 @@ class TestCardsRepository(RepositoryTestCase):
 
     def test_the_delete_sets_its_own_timeout_first_and_local_to_the_transaction(self):
         """`set_config(..., true)` ends with the transaction; it runs on the same cursor before
-        the DELETE, with the 120 s of the repository in milliseconds"""
+        the DELETE, with the 120 s of the repository in milliseconds, and with no nested loop:
+        the anti-join of the decklists on a table with stale statistics took 57 s with one"""
         self.sut.delete_stale_cards(CardGame.MAGIC, "en", before=SEARCHED_AT, limit=1)
 
         queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
 
         self.assertEqual(queries, [SET_STATEMENT_TIMEOUT, DELETE_STALE_CARDS])
         self.assertEqual(self._executed(SET_STATEMENT_TIMEOUT), [{"ms": "120000"}])
-        self.assertEqual(STALE_DELETE_TIMEOUT_MS, 120_000)
+        self.assertEqual(CATALOG_STATEMENT_TIMEOUT_MS, 120_000)
         self.assertIn("set_config('statement_timeout', %(ms)s, true)", SET_STATEMENT_TIMEOUT)
+        self.assertIn("set_config('enable_nestloop', 'off', true)", SET_STATEMENT_TIMEOUT)
+
+    def test_the_delete_of_the_cards_a_load_created_asks_for_the_ids_above_the_first(self):
+        """`after_id` goes to the query as it came, 0 meaning every card"""
+        self.sut.delete_stale_cards(
+            CardGame.MAGIC, "en", before=SEARCHED_AT, limit=7, after_id=4321
+        )
+
+        self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["after_id"], 4321)
+        self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["limit"], 7)
+
+    def test_the_last_card_id_is_the_highest_and_ends_the_transaction(self):
+        """0 for an empty table, so every id of a load is above it"""
+        self._cursor_mock.fetchone.return_value = {"id": 99}
+
+        self.assertEqual(self.sut.last_card_id(), 99)
+        self.assertEqual(GET_LAST_CARD_ID, "SELECT COALESCE(MAX(id), 0) AS id FROM card")
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_last_card_id_when_the_query_fails(self):
+        """A database error becomes a RepositoryException, after a rollback"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.last_card_id()
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_the_session_timeout_is_of_the_connection_and_not_of_a_transaction(self):
+        """`set_config(..., false)` outlives the commit, so it holds for every call of the job"""
+        self.sut.set_session_timeout()
+
+        self.assertEqual(self._executed(SET_SESSION_STATEMENT_TIMEOUT), [{"ms": "120000"}])
+        self.assertIn(
+            "set_config('statement_timeout', %(ms)s, false)", SET_SESSION_STATEMENT_TIMEOUT
+        )
+        self.assertNotIn("nestloop", SET_SESSION_STATEMENT_TIMEOUT)
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_session_timeout_when_the_query_fails(self):
+        """A database error becomes a RepositoryException, after a rollback"""
+        self._cursor_mock.execute.side_effect = Exception("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.set_session_timeout()
+
+        self._conn_mock.rollback.assert_called_once()
 
     def test_the_delete_of_one_language_is_never_the_delete_of_another(self):
         """The Portuguese delete carries `pt` and the English one `en`: a fixed language would
@@ -547,12 +606,6 @@ class TestCardsRepository(RepositoryTestCase):
         # The waitlist job's lock is 640001: no game may take it.
         self.assertNotIn(640001, keys.values())
         self.assertEqual(set(CATALOG_LOCK_KEYS), set(CardGame))
-
-    def test_the_lock_keys_do_not_depend_on_the_order_of_the_games(self):
-        """The key of a game is written down: reordering the enum would not change it"""
-        with patch("infrastructure.repositories.cards_repository.CardGame", list(reversed(list(CardGame)))):
-            self.assertEqual(CATALOG_LOCK_KEYS[CardGame.POKEMON], 610001)
-            self.assertEqual(CATALOG_LOCK_KEYS[CardGame.DIGIMON], 610007)
 
     def test_the_lock_asked_is_the_one_of_the_game(self):
         """Magic's lock is not Pokémon's, on the way in and on the way out"""

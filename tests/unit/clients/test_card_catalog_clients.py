@@ -41,6 +41,7 @@ def _answer(body=None, status: int = 200, *, text: str = "", pieces=None, raw=No
     response.status_code = status
     response.json.return_value = body
     response.text = text
+    response.headers = {}
     response.iter_content.return_value = pieces or []
     response.raw = raw
     response.__enter__.return_value = response

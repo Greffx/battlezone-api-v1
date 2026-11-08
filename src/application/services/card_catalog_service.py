@@ -16,6 +16,7 @@ from application.domain.models.card import Card
 from infrastructure.clients.card_clients import default_clients
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils import datetime_utils
+from utils.exceptions.common_exceptions import RepositoryException
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +47,10 @@ CATALOG_NEEDS = {(CardGame.POKEMON, "pt"): "en"}
 # load has nothing to be compared with, and an API answering 50 cards is not a catalog. About
 # half of what each API had on 07/11/2026 (in parentheses): the sizes only grow, slowly.
 CATALOG_MIN_SIZE = {
-    CardGame.POKEMON: {"en": 10_000, "pt": 5_000},  # 21432 and 14189
+    CardGame.POKEMON: {"en": 10_000, "pt": 7_000},  # 21432 and 14189
     CardGame.MAGIC: {"en": 17_000},  # 35062 oracle cards, the extras left out
     CardGame.YUGIOH: {"en": 7_000, "pt": 5_000},  # 14656 and 10887
-    CardGame.LORCANA: {"en": 1_400},  # 2753 names, one print for each
+    CardGame.LORCANA: {"en": 1_400},  # 2720 names, one print for each
     CardGame.ONE_PIECE: {"en": 2_500},  # 5009 printings
     CardGame.RIFTBOUND: {"en": 700},  # 1451
     CardGame.DIGIMON: {"en": 2_300},  # 4586
@@ -172,7 +173,9 @@ class CardCatalogService:
         cards are stored, so a failure halfway leaves the cards written and the catalog
         incomplete, and the next run does everything again (the writes are upserts). Only
         the languages that are due are downloaded, each with its own 15 days. The game has
-        `CATALOG_GAME_DEADLINE_SECONDS` to finish.
+        `CATALOG_GAME_DEADLINE_SECONDS` to finish, plus the longest call to the database that was
+        running (every call is limited to `CATALOG_STATEMENT_TIMEOUT_MS`, set for the connection
+        as soon as the lock is taken).
 
         Args:
             game (CardGame): game of the catalog
@@ -203,6 +206,7 @@ class CardCatalogService:
             return CatalogSyncOutcome.BUSY
 
         try:
+            self._repo.set_session_timeout()
             moment = datetime_utils.now()
             languages = self._languages_to_load(game, moment, force)
 
@@ -271,12 +275,18 @@ class CardCatalogService:
         logger.info("%s catalog synchronization started.", game.value)
         totals = {}
         before = self._repo.get_catalog_sizes(game)
+        first_id = self._repo.last_card_id()
         client = self._clients[game]
 
         try:
             for lang in languages:
                 totals[lang] = self._store(
-                    game, lang, client.iter_catalog(lang), moment, before.get(lang, 0)
+                    game,
+                    lang,
+                    client.iter_catalog(lang),
+                    moment,
+                    before=before.get(lang, 0),
+                    first_id=first_id,
                 )
         except Exception:
             logger.exception(
@@ -295,13 +305,54 @@ class CardCatalogService:
             ", ".join(f"{lang} {total}" for lang, total in totals.items()),
         )
 
+    def _discard_created(
+        self, game: CardGame, lang: str, moment: datetime, ceiling: int, first_id: int
+    ) -> None:
+        """Delete what a load refused for the ceiling created in the language: the cards stamped
+        with its moment whose id is above `first_id`, the ones in a decklist left. A card the load
+        only updated keeps its id, and so does its place. Nothing is raised: the load fails with
+        its own error either way.
+
+        Args:
+            game (CardGame): game of the catalog
+            lang (str): language of the refused load
+            moment (datetime): start of the run, the stamp of its cards
+            ceiling (int): the most cards the load could have created
+            first_id (int): the highest id of `card` before the run
+        """
+        try:
+            deleted = self._repo.delete_stale_cards(
+                game,
+                lang,
+                before=moment + timedelta(microseconds=1),
+                limit=ceiling,
+                after_id=first_id,
+            )
+        except RepositoryException:
+            logger.error(
+                "%s catalog (%s): the cards of the refused load could not be deleted.",
+                game.value,
+                lang,
+            )
+
+            return
+
+        logger.warning(
+            "%s catalog (%s): %d cards the refused load had created were deleted.",
+            game.value,
+            lang,
+            deleted,
+        )
+
     def _store(
         self,
         game: CardGame,
         lang: str,
         pages: Iterable[list[Card]],
         moment: datetime,
+        *,
         before: int,
+        first_id: int,
     ) -> int:
         """Store the cards of one language lot by lot, then record it as done.
 
@@ -309,9 +360,9 @@ class CardCatalogService:
         floor with copies. After the floor and before the record, the cards the source no
         longer has are deleted (see `CardsRepository.delete_stale_cards`), a tenth of the
         language at most (`CATALOG_DELETE_MAX_SHARE`). A ceiling of four times the floor, on
-        the items the client yielded and the ones it discarded, stops a source without end;
-        a ceiling that was passed leaves the cards stored, which the first good load cleans
-        after 30 days.
+        the items the client yielded and the ones it discarded, stops a source without end,
+        and a load refused by it deletes the cards it created (the ones with an id above
+        `first_id`), so a source cannot fill the table with what it never finishes.
 
         Args:
             game (CardGame): game of the catalog
@@ -320,13 +371,16 @@ class CardCatalogService:
                 the API is called while this is iterated
             moment (datetime): the moment of the run
             before (int): the cards the last complete synchronization stored, 0 if none
+            first_id (int): the highest id of `card` before the run; a card above it was
+                created by the run
         Returns:
             int: how many different cards were stored
         Raises:
             CatalogTooSmallError: fewer than the floor of the language
                 (`CATALOG_MIN_SIZE`) or than half of `before`; what was stored stays, the
                 language is not recorded and the old record stands
-            ValueError: more items than the ceiling; same
+            ValueError: more items than the ceiling; the cards the load created are deleted
+                (the ones a decklist has stay) and the language is not recorded
         """
         ids = set()
         items = 0
@@ -338,6 +392,8 @@ class CardCatalogService:
             items += len(lot) + getattr(lot, "skipped", 0)
 
             if items > ceiling:
+                self._discard_created(game, lang, moment, ceiling, first_id)
+
                 raise ValueError(
                     f"The {game.value} {lang} catalog came with more than {ceiling} cards: "
                     "more than expected."

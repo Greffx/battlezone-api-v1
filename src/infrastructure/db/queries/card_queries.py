@@ -181,16 +181,30 @@ UPSERT_CARD = """
         regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)
 """
 
-# The most the delete below may run, set on its own transaction: a lock held by someone else, or
-# a table that grew past what was measured, ends in an error and the language is tried again the
-# next day, instead of a job that never ends holding the lock of the game.
-SET_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', %(ms)s, true)"
+# The statement timeout of the whole session of the catalog job, set after the lock of a game is
+# taken: a lock someone holds on `card` ends a call in an error instead of holding the job and the
+# lock of the game. It is the session's (`false`), so it lasts past the commits.
+SET_SESSION_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', %(ms)s, false)"
+
+# For the delete below, on its own transaction (`true`): the same timeout, and no nested loop. The
+# `NOT EXISTS` is an anti-join on the ids of the decklists; with no statistics on a table that just
+# grew the planner can choose a nested loop for it, and 20,000 candidates against 60,000 ids took
+# 57 s (a hash anti-join takes 0.1 s). A hash is the right plan whatever the sizes.
+SET_STATEMENT_TIMEOUT = (
+    "SELECT set_config('statement_timeout', %(ms)s, true), "
+    "set_config('enable_nestloop', 'off', true)"
+)
+
+# The highest id of `card`: a row a load creates has a higher one (`id` is an identity), and one it
+# only updates keeps its own.
+GET_LAST_CARD_ID = "SELECT COALESCE(MAX(id), 0) AS id FROM card"
 
 # The cards a load no longer brought (not stamped since `before`) and that no decklist has, the
-# oldest first and no more than `limit`: one load may delete only a share of the language, so a
-# source that answered half of itself does not empty the catalog. The `api_id` of a card in a
-# decklist or in a saved decklist is read once, in the CTE, and the anti-join probes it for each
-# candidate (`NOT IN` over it took minutes with 400,000 ids).
+# oldest first and no more than `limit`, and only the ones created after `after_id` (0 for any):
+# one load may delete only a share of the language, so a source that answered half of itself does
+# not empty the catalog. The `api_id` of a card in a decklist or in a saved decklist is read once,
+# in the CTE, and the anti-join probes it for each candidate (`NOT IN` over it took minutes with
+# 400,000 ids).
 DELETE_STALE_CARDS = """
     WITH in_decklists AS MATERIALIZED (
         SELECT c->>'apiId' AS api_id
@@ -203,6 +217,7 @@ DELETE_STALE_CARDS = """
         FROM card
         WHERE game = %(game)s
           AND lang = %(lang)s
+          AND id > %(after_id)s
           AND fetched_at < %(before)s
           AND NOT EXISTS (SELECT 1 FROM in_decklists u WHERE u.api_id = card.api_id)
         ORDER BY fetched_at, id

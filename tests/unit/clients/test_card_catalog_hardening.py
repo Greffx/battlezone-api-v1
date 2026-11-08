@@ -268,18 +268,20 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
     def test_a_line_of_exactly_the_limit_is_read_and_one_byte_more_is_not(self, _get, _pace):
         """The edge of the bound, the line break counted: MAX_LINE_BYTES bytes pass, one more
         is refused"""
+        # The literal first: with a limit of 10 GB the lines below would be built in memory.
+        self.assertEqual(MAX_LINE_BYTES, 1_048_576)
         empty = len(json.dumps({"p": ""}).encode()) + 1
 
         def line(size):
             return json.dumps({"p": "x" * (size - empty)}).encode() + b"\n"
 
-        self.assertEqual(len(line(MAX_LINE_BYTES)), MAX_LINE_BYTES)
+        self.assertEqual(len(line(1_048_576)), 1_048_576)
         self.assertEqual(
-            len(list(scryfall_client._json_lines(BytesIO(line(MAX_LINE_BYTES))))), 1  # pylint: disable=protected-access
+            len(list(scryfall_client._json_lines(BytesIO(line(1_048_576))))), 1  # pylint: disable=protected-access
         )
 
         with self.assertRaises(ValueError):
-            list(scryfall_client._json_lines(BytesIO(line(MAX_LINE_BYTES + 1))))  # pylint: disable=protected-access
+            list(scryfall_client._json_lines(BytesIO(line(1_048_576 + 1))))  # pylint: disable=protected-access
 
     def test_a_blank_line_in_the_middle_is_skipped(self, mock_get, _pace):
         """A line break too many does not stop the file"""
@@ -291,6 +293,56 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         cards = _flat(ScryfallClient().iter_catalog())
 
         self.assertEqual([card.api_id for card in cards], ["id-1", "id-2"])
+
+    def test_the_extras_count_as_discarded_and_are_not_stored(self, mock_get, _pace):
+        """2,500 lines, 1,200 of them tokens and the like: the lots are cut before the extras go,
+        so `skipped` carries them and the ceiling of the service counts them; the cards are the
+        1,300 that are not extras"""
+        extras = ("token", "emblem", "art_series", "planar")
+        cards = [
+            _scryfall_card(index, layout=extras[index % 4] if index % 25 < 12 else "normal")
+            for index in range(2500)
+        ]
+        wanted = sum(card["layout"] in extras for card in cards)
+        mock_get.side_effect = [_answer(self.ENTRY), self._file(_jsonl_gz(cards))]
+
+        lots = list(ScryfallClient().iter_catalog())
+
+        self.assertEqual(wanted, 1200)
+        self.assertEqual(sum(lot.skipped for lot in lots), 1200)
+        self.assertEqual(sum(len(lot) for lot in lots), 1300)
+        self.assertEqual([len(lot) + lot.skipped for lot in lots], [1000, 1000, 500])
+        extra_ids = {card["id"] for card in cards if card["layout"] in extras}
+        self.assertFalse(extra_ids & {c.api_id for lot in lots for c in lot})
+
+    def test_a_file_of_only_extras_reaches_the_ceiling_and_stores_nothing(self, mock_get, _pace):
+        """The source of the hacker: tokens without end. Every lot is empty with `skipped` of a
+        thousand, and the service stops the load at the ceiling with no card written"""
+        # pylint: disable=import-outside-toplevel
+        from application.services.card_catalog_service import (
+            CATALOG_CEILING_FACTOR,
+            CATALOG_MIN_SIZE,
+            CardCatalogService,
+        )
+
+        tokens = [_scryfall_card(index, layout="token") for index in range(1000)]
+        repo = MagicMock()
+        repo.get_catalog.return_value = {}
+        repo.get_catalog_sizes.return_value = {}
+        repo.try_lock_catalog.return_value = True
+        repo.delete_stale_cards.return_value = 0
+        repo.last_card_id.return_value = 5
+        data = _jsonl_gz(tokens * 100)
+        mock_get.side_effect = [_answer(self.ENTRY), self._file(data)]
+        ceiling = CATALOG_CEILING_FACTOR * CATALOG_MIN_SIZE[CardGame.MAGIC]["en"]
+
+        with self.assertRaisesRegex(ValueError, f"more than {ceiling} cards"):
+            CardCatalogService(
+                repo=repo, clients={CardGame.MAGIC: ScryfallClient()}
+            ).sync_game(CardGame.MAGIC)
+
+        self.assertTrue(all(not c.args[1] for c in repo.save_cards.call_args_list))
+        repo.mark_catalog_synced.assert_not_called()
 
     def test_an_address_outside_scryfall_is_never_fetched(self, mock_get, _pace):
         """An http address, a host of someone else, a host that only starts like Scryfall's"""

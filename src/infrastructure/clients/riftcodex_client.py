@@ -15,6 +15,7 @@ from infrastructure.clients.card_results import (
     MAX_CATALOG_PAGES,
     REQUEST_TIMEOUT_SECONDS,
     Pace,
+    capped,
     to_cards,
 )
 
@@ -78,11 +79,14 @@ class RiftcodexClient:
             requests.RequestException: the API is unreachable or failed
         """
         _PACE.wait()
-        response = requests.get(
-            self._base_url,
-            params={"fuzzy": query},
-            headers=HEADERS,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        response = capped(
+            requests.get(
+                self._base_url,
+                params={"fuzzy": query},
+                headers=HEADERS,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+                stream=True,
+            )
         )
 
         response.raise_for_status()
@@ -106,11 +110,14 @@ class RiftcodexClient:
         """
         for page in range(1, MAX_CATALOG_PAGES + 1):
             _PACE.wait()
-            response = requests.get(
-                CARDS_URL,
-                params={"size": CATALOG_PAGE, "page": page},
-                headers=HEADERS,
-                timeout=CATALOG_TIMEOUT_SECONDS,
+            response = capped(
+                requests.get(
+                    CARDS_URL,
+                    params={"size": CATALOG_PAGE, "page": page},
+                    headers=HEADERS,
+                    timeout=CATALOG_TIMEOUT_SECONDS,
+                    stream=True,
+                )
             )
 
             response.raise_for_status()

@@ -687,12 +687,14 @@ class CardsService:
         the dated ones; then the first, in the order of the search. The print of 1999 is
         rarely the one a player means.
 
-        With the catalog complete in every language of the game, the prints are read from the
-        database without the cut and the search does not run: it shows one line for some
-        games and cuts at 60 for all, and the newest prints of a name with more than 60 of
-        them (Pikachu) come after the cut. Magic is searched first, because its Portuguese
-        names come from the API and it is the search that stores them; the prints are then
-        read from the database the same way.
+        With a catalog, the prints are read from the database without the cut: the search
+        shows one line for some games and cuts at 60 for all, and the newest prints of a name
+        with more than 60 of them (Pikachu) come after the cut. The database is read first, and
+        the API only when a language of the game is outside the catalog and the name is not
+        found there (Magic, whose Portuguese names come from the API): the search then runs,
+        which stores what the API answered, and the database is read again. A Magic name in
+        English that the catalog has never reaches the API, so the card is the English print, or
+        the Portuguese one if an earlier search stored it. Without a catalog, the search.
 
         shortcut: the print the player meant (a legal reprint, a card of another mark) is
         not weighed, only the newest mark; weigh the printing by the format of the
@@ -714,14 +716,12 @@ class CardsService:
         if key not in found:
             langs = LANGUAGES.get(game, ENGLISH_ONLY)
             catalog = self._catalog_langs(game, langs, datetime_utils.now())
-            named = []
+            named = self._all_named(game, name) if catalog else []
 
             # A language outside the catalog (all of them without one) comes from the API.
-            if not set(langs) <= catalog:
-                named = [card for card in self.search(game, name) if card.is_named(name)]
-
-            if catalog:
-                named = self._all_named(game, name)
+            if not named and not set(langs) <= catalog:
+                searched = [card for card in self.search(game, name) if card.is_named(name)]
+                named = self._all_named(game, name) if catalog else searched
 
             found[key] = min(named, key=_import_preference, default=None)
 
