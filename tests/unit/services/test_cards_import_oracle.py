@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
-from application.domain.models.card import Card
+from application.domain.models.card import Card, fold
 from application.services.cards_service import CardsService
 from utils import datetime_utils
 from utils.exceptions.common_exceptions import UnprocessableException
@@ -40,8 +40,10 @@ class TestImportJoinsTheLanguagesOfAMagicCard(TestCase):
         """The deck of an import, the database holding `stored` by language."""
         repo = MagicMock()
         repo.get_catalog.return_value = {"pt": datetime_utils.now(), "en": datetime_utils.now()}
+        # A row is found by the name it is stored under, as the first search of a line finds it
+        # before the other language is in the database.
         repo.list_named.side_effect = lambda game_, name, lang: [
-            card for card in stored.get(lang, []) if card.is_named(name)
+            card for card in stored.get(lang, []) if fold(card.name) == fold(name)
         ]
         sut = CardsService(repo=repo, clients={})
 
@@ -64,7 +66,7 @@ class TestImportJoinsTheLanguagesOfAMagicCard(TestCase):
         self.assertEqual(len(cards), 1)
         self.assertEqual(
             (cards[0].api_id, cards[0].name, cards[0].image_url, cards[0].qty, cards[0].oracle_name),
-            ("pt-1", "Vigarista da Taverna", "https://example.com/pt-1.jpg", 4, "tavern swindler"),
+            ("en-1", TAVERN, "https://example.com/en-1.jpg", 4, "tavern swindler"),
         )
 
     def test_the_other_section_is_another_line(self):

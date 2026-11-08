@@ -342,13 +342,21 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
             "1": [
                 _spelled("1", "1", "Ursula's Lair - Eye of the Storm"),
                 _spelled("1", "2", "Ursula\u2019s Lair - Eye of the Storm"),
+                _spelled("1", "3", "Ursulas Lair - Eye of the Storm"),
             ]
         }
 
         names = [card.name for card in self._cards(mock_get, sets, cards)]
 
+        # The third, with no apostrophe at all, is a name of its own too: the key does not take
+        # the apostrophe out, straight or curly.
         self.assertEqual(
-            names, ["Ursula's Lair - Eye of the Storm", "Ursula\u2019s Lair - Eye of the Storm"]
+            names,
+            [
+                "Ursula's Lair - Eye of the Storm",
+                "Ursula\u2019s Lair - Eye of the Storm",
+                "Ursulas Lair - Eye of the Storm",
+            ],
         )
 
     def test_the_catalog_of_the_real_size_is_2720_names(self, mock_get, _pace):
