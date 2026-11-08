@@ -22,6 +22,7 @@ from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
+from tests.e2e.catalog_support import put_aside, restore
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 HAS_CARD_TABLES = table_exists("card") and table_exists("card_search")
@@ -132,6 +133,9 @@ def _api_answer(*cards: tuple) -> MagicMock:
     return response
 
 
+CATALOG_BACKUP = "card_catalog_bak_e2e_search"
+
+
 @unittest.skipUnless(HAS_CARD_TABLES, "needs a live database with changeSet 038 applied")
 class TestCardSearchE2E(TestCase):
     """GET /cards/search, answered from the database"""
@@ -144,6 +148,10 @@ class TestCardSearchE2E(TestCase):
         self.player = auth_header(PLAYER_EMAIL)
         _purge()
         self.addCleanup(_purge)
+        # A database with the catalogs loaded answers a search from them and never reaches the
+        # API these tests watch: no catalog rows while they run, given back at the end.
+        put_aside(CATALOG_BACKUP)
+        self.addCleanup(restore, CATALOG_BACKUP, "TRUE")
 
     def _search(self, term: str):
         """Search the test game as the seeded player."""

@@ -89,16 +89,14 @@ class RiftcodexClient:
 
         return to_cards(CardGame.RIFTBOUND, response.json()["items"], _translate)
 
-    def iter_catalog(
-        self, lang: str = "en"  # pylint: disable=unused-argument
-    ) -> Iterator[list[Card]]:
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
         """Every Riftbound card, a page of 100 at a time
 
         `/cards` is paged and answers an empty page past the last one, which is where the
         catalog ends. A card with no picture stays in, with an empty address.
 
         Args:
-            lang (str): "en", the only language of the API
+            unused_lang (str): "en", the only language of the API
         Yields:
             list[Card]: the cards of a page, in the order of the API
         Raises:

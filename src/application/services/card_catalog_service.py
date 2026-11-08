@@ -49,15 +49,22 @@ CATALOG_MIN_SIZE = {
     CardGame.POKEMON: {"en": 10_000, "pt": 5_000},  # 21432 and 14189
     CardGame.MAGIC: {"en": 17_000},  # 35062 oracle cards, the extras left out
     CardGame.YUGIOH: {"en": 7_000, "pt": 5_000},  # 14656 and 10887
-    CardGame.LORCANA: {"en": 1_700},  # 3519
+    CardGame.LORCANA: {"en": 1_400},  # 2753 names, one print for each
     CardGame.ONE_PIECE: {"en": 2_500},  # 5009 printings
     CardGame.RIFTBOUND: {"en": 700},  # 1451
     CardGame.DIGIMON: {"en": 2_300},  # 4586
 }
-# The most a language may come with: four times its floor (twice the real catalog of every
-# game) or twice what it had last time. A source that goes on without end is stopped here and
-# is no catalog, the same as one that comes short.
+# The most a language may come with: four times its floor, twice the real catalog of every game.
+# A source that goes on without end is stopped here and is no catalog, the same as one that
+# comes short. Past 75% of it a warning says the ceiling and the floor are due to be raised.
+# shortcut: absolute, and not relative to the last load, so a source cannot grow its own ceiling
+# by growing; raise the floor and the ceiling together when a game passes 75% of it.
 CATALOG_CEILING_FACTOR = 4
+CATALOG_CEILING_WARN_SHARE = 0.75
+# The most one load may delete of a language, as a share of what that load brought: a source that
+# answers half of itself (two partial answers in a row) loses a tenth of the catalog, not half;
+# what is left waits for the next load.
+CATALOG_DELETE_MAX_SHARE = 0.10
 # The longest a game may take: the slowest load measured was 375 s.
 CATALOG_GAME_DEADLINE_SECONDS = 45 * 60
 
@@ -68,11 +75,15 @@ class CatalogTooSmallError(Exception):
 
 
 @contextmanager
-def _deadline(seconds: float) -> Iterator[None]:
+def _deadline(seconds: float) -> Iterator[threading.Event]:
     """Stop the code inside after `seconds`, with a TimeoutError.
 
     The timeout of `requests` is for each wait on the socket, and a server that gives one byte
-    every few seconds never trips it; only an interruption of the process does.
+    every few seconds never trips it; only an interruption of the process does. The interruption
+    lands between two instructions of the code inside: if it is a call to the database, the
+    error comes after that call, so the deadline is `seconds` plus the longest call (the delete
+    of the stale cards is limited by its own statement timeout). The error can also arrive
+    changed into another, when the alarm falls inside the reading of `requests`.
 
     shortcut: SIGALRM exists on Linux only, where cron runs the job, and only the main thread
     can take it: elsewhere (Windows, a test in a thread) there is no deadline; move the
@@ -81,23 +92,28 @@ def _deadline(seconds: float) -> Iterator[None]:
     Args:
         seconds (float): the time allowed
     Yields:
-        None: the guarded block
+        threading.Event: set when the deadline was what stopped the block, whatever error
+            reaches the caller
     Raises:
         TimeoutError: from inside the block, when the time is over
     """
+    expired = threading.Event()
+
     if not (hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()):
-        yield
+        yield expired
 
         return
 
-    def expire(signum, frame):
+    def expire(unused_signum, unused_frame):
+        expired.set()
+
         raise TimeoutError(f"The synchronization took more than {seconds:.0f} s.")
 
     previous = signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, seconds)
 
     try:
-        yield
+        yield expired
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
@@ -155,13 +171,15 @@ class CardCatalogService:
         once. A language is only recorded as synchronized in `card_catalog` after all its
         cards are stored, so a failure halfway leaves the cards written and the catalog
         incomplete, and the next run does everything again (the writes are upserts). Only
-        the languages that are due are downloaded, each with its own 15 days.
+        the languages that are due are downloaded, each with its own 15 days. The game has
+        `CATALOG_GAME_DEADLINE_SECONDS` to finish.
 
         Args:
             game (CardGame): game of the catalog
             force (bool): sync every language even if the last synchronization is recent
         Returns:
-            CatalogSyncOutcome: `BUSY` when another run of the game holds the lock,
+            CatalogSyncOutcome: `BUSY` when another run of the game holds the lock (logged
+                as a warning: a lock that stays taken is a run stuck),
                 `UP_TO_DATE` when no language is 15 days old or missing,
                 `SYNCED` when the catalog was downloaded
         Raises:
@@ -169,11 +187,18 @@ class CardCatalogService:
             requests.RequestException: when the API was unreachable or failed
             ValueError: when the API answered in a shape it should not, or with more than
                 the ceiling
-            TimeoutError: when the game took more than `CATALOG_GAME_DEADLINE_SECONDS`
+            TimeoutError: when the game took more than `CATALOG_GAME_DEADLINE_SECONDS` plus
+                the longest call to the database that was running; as the read error of
+                `requests` when the alarm fell inside the download (the log says the deadline
+                either way)
             CatalogTooSmallError: when a language came with too few cards
         """
         if not self._repo.try_lock_catalog(game):
-            logger.info("Another %s catalog synchronization is running; leaving it.", game.value)
+            logger.warning(
+                "Another %s catalog synchronization holds the lock; if it is the cron of "
+                "yesterday, it is stuck.",
+                game.value,
+            )
 
             return CatalogSyncOutcome.BUSY
 
@@ -186,8 +211,18 @@ class CardCatalogService:
 
                 return CatalogSyncOutcome.UP_TO_DATE
 
-            with _deadline(CATALOG_GAME_DEADLINE_SECONDS):
-                self._download(game, languages, moment)
+            with _deadline(CATALOG_GAME_DEADLINE_SECONDS) as expired:
+                try:
+                    self._download(game, languages, moment)
+                except Exception:
+                    if expired.is_set():
+                        logger.error(
+                            "%s catalog synchronization stopped by the deadline of %d s.",
+                            game.value,
+                            CATALOG_GAME_DEADLINE_SECONDS,
+                        )
+
+                    raise
 
             return CatalogSyncOutcome.SYNCED
         finally:
@@ -272,7 +307,11 @@ class CardCatalogService:
 
         The cards are counted by `api_id`: a source that repeats itself does not reach the
         floor with copies. After the floor and before the record, the cards the source no
-        longer has are deleted (see `CardsRepository.delete_stale_cards`).
+        longer has are deleted (see `CardsRepository.delete_stale_cards`), a tenth of the
+        language at most (`CATALOG_DELETE_MAX_SHARE`). A ceiling of four times the floor, on
+        the items the client yielded and the ones it discarded, stops a source without end;
+        a ceiling that was passed leaves the cards stored, which the first good load cleans
+        after 30 days.
 
         Args:
             game (CardGame): game of the catalog
@@ -292,10 +331,11 @@ class CardCatalogService:
         ids = set()
         items = 0
         floor = CATALOG_MIN_SIZE[game][lang]
-        ceiling = max(CATALOG_CEILING_FACTOR * floor, 2 * before)
+        ceiling = CATALOG_CEILING_FACTOR * floor
 
         for lot in pages:
-            items += len(lot)
+            # The items the client discarded count too: a stream of only bad cards ends here.
+            items += len(lot) + getattr(lot, "skipped", 0)
 
             if items > ceiling:
                 raise ValueError(
@@ -315,10 +355,33 @@ class CardCatalogService:
                 f"before and a floor of {floor}."
             )
 
-        deleted = self._repo.delete_stale_cards(game, lang, before=moment - CATALOG_STALE_AFTER)
+        if total > CATALOG_CEILING_WARN_SHARE * ceiling:
+            logger.warning(
+                "The %s %s catalog is close to the ceiling: %d cards of %d; raise the floor and "
+                "the ceiling.",
+                game.value,
+                lang,
+                total,
+                ceiling,
+            )
+
+        limit = max(1, int(total * CATALOG_DELETE_MAX_SHARE))
+        deleted = self._repo.delete_stale_cards(
+            game, lang, before=moment - CATALOG_STALE_AFTER, limit=limit
+        )
         logger.info(
             "%s catalog (%s): %d cards no longer in the source deleted.", game.value, lang, deleted
         )
+
+        if deleted >= limit:
+            logger.warning(
+                "%s catalog (%s): %d cards no longer in the source deleted, the most one load "
+                "may; the rest wait for the next.",
+                game.value,
+                lang,
+                deleted,
+            )
+
         self._repo.mark_catalog_synced(game, lang, total, synced_at=moment)
 
         return total

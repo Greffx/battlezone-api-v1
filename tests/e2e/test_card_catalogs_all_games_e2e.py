@@ -46,6 +46,8 @@ from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 NAME = "bp74zz"
 BACKUP = "card_catalog_bak_e2e"
+SEARCH_BACKUP = "card_search_bak_e2e"
+SEARCH_KEY = "game, term, lang"
 HAS_CATALOG = table_exists("card") and table_exists("card_catalog")
 DAY = timedelta(days=1)
 
@@ -200,6 +202,7 @@ def _lorcast_item(code: str, name: str, **fields) -> dict:
     return {
         "id": f"bp74-l{code}",
         "name": f"{NAME} {name}",
+        "collector_number": code,
         "version": fields.pop("version", None),
         "image_uris": {"digital": {"small": f"https://cards.lorcast.io/bp74-l{code}.avif"}},
         "type": ["Character"],
@@ -217,13 +220,19 @@ class FakeLorcast(_Fake):
         "1": [_lorcast_item("1", "Elsa", version="Queen"), _lorcast_item("2", "Anna")],
         "P1": [_lorcast_item("3", "Frozen Promo", image_uris=None)],
     }
+    # The release date of a set, by code; the sets here are listed without one by default.
+    RELEASED = {}
 
     def is_search(self, url, params):
         return url.endswith("/cards/search")
 
     def route(self, url, params, kwargs):
         if url.endswith("/v0/sets"):
-            return _answer({"results": [{"code": code} for code in self.SETS]})
+            return _answer({"results": [
+                {"code": code, **({"released_at": self.RELEASED[code]} if code in self.RELEASED
+                                  else {})}
+                for code in self.SETS
+            ]})
 
         if url.endswith("/cards"):
             return _answer(self.SETS[url.split("/")[-2]])
@@ -403,9 +412,20 @@ class _Case(TestCase):
         self.player = auth_header(PLAYER_EMAIL)
         _purge()
         self.addCleanup(_purge)
+        # A run that died halfway left the rows in the table of the database: give them back
+        # first, then drop the `bp74` row some test of the catalog writes, so it is never put
+        # aside as if it were a real one.
+        restore(BACKUP)
+        restore(SEARCH_BACKUP, None, "card_search", SEARCH_KEY)
+        _run("DELETE FROM card_catalog WHERE lang = 'bp74'")
         # In a table of the database, so a run that is killed does not lose the rows.
         print("bp74 catalogs put aside:", put_aside(BACKUP))
         self.addCleanup(restore, BACKUP, "TRUE")
+        # The terms real players searched (a database that was used) hold a term inside ours, and a
+        # search that is "held by a shorter term" never reaches the API these tests watch.
+        print("bp74 searches put aside:",
+              put_aside(SEARCH_BACKUP, "TRUE", "card_search", SEARCH_KEY))
+        self.addCleanup(restore, SEARCH_BACKUP, "TRUE", "card_search", SEARCH_KEY)
 
         for floors in CATALOG_MIN_SIZE.values():
             patcher = patch.dict(floors, {lang: 1 for lang in floors})

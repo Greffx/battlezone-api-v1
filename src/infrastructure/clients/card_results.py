@@ -40,9 +40,11 @@ CATALOG_TIMEOUT_SECONDS = 60
 # What a row of `card` cannot hold: a NUL (PostgreSQL refuses it in text) or a lone surrogate (it
 # does not encode to UTF-8). Only these: a tab or a line break is a text like any other.
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
-# The longest id or name kept. The btree indexes of `card` (game and name, game and id) refuse an
-# entry past 2,704 bytes, and 500 characters are at most 2,000 bytes.
+# The longest id, name, type or set kept. The btree indexes of `card` (game and name, game and id)
+# refuse an entry past 2,704 bytes, and 500 characters are at most 2,000 bytes.
 MAX_FIELD_LENGTH = 500
+# The longest picture address kept: a real one is under 200, and the column is not indexed.
+MAX_IMAGE_URL_LENGTH = 2000
 # A catalog that goes on past this many pages is a server that ignores `page`.
 MAX_CATALOG_PAGES = 50
 
@@ -134,8 +136,9 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
 
 
 def is_storable(card: Card) -> bool:
-    """Whether the database can hold the card: no NUL or lone surrogate in a field, and the
-    ids and names not longer than `MAX_FIELD_LENGTH`.
+    """Whether the database can hold the card: no NUL or lone surrogate in a field, the
+    ids, names, type and set not longer than `MAX_FIELD_LENGTH` and the picture address not
+    longer than `MAX_IMAGE_URL_LENGTH`.
 
     Args:
         card (Card): the card an API sent
@@ -144,8 +147,10 @@ def is_storable(card: Card) -> bool:
     """
     texts = (card.api_id, card.name, card.name_en or "", card.type, card.set_name)
 
-    return not any(_UNSTORABLE.search(text) for text in texts) and all(
-        len(text) <= MAX_FIELD_LENGTH for text in (card.api_id, card.name, card.name_en or "")
+    return (
+        not any(_UNSTORABLE.search(text) for text in texts)
+        and all(len(text) <= MAX_FIELD_LENGTH for text in texts)
+        and len(card.image_url) <= MAX_IMAGE_URL_LENGTH
     )
 
 
@@ -171,11 +176,13 @@ class CardList(list):
     Args:
         cards (Iterable[Card]): the cards
         complete (bool): True when the API answered all of them, not a first page
+        skipped (int): how many items of the answer were discarded to make these cards
     """
 
-    def __init__(self, cards: Iterable[Card] = (), *, complete: bool = False):
+    def __init__(self, cards: Iterable[Card] = (), *, complete: bool = False, skipped: int = 0):
         super().__init__(cards)
         self.complete = complete
+        self.skipped = skipped
 
 
 def to_cards(
@@ -185,7 +192,7 @@ def to_cards(
     *,
     lang: str = "en",
     allow_no_image: bool = False,
-) -> list[Card]:
+) -> CardList:
     """Translate the items of an API one by one.
 
     An item with a missing field, no image, an image address that is not
@@ -193,6 +200,7 @@ def to_cards(
     the others go on: one bad card must not empty the whole search, nor stop a catalog.
     The catalog of a game keeps the card with no picture (an empty address, which the
     screen shows as its name in a frame), but never one with an address that is not https.
+    The skipped are counted in the answer and logged once, however many they are.
 
     Args:
         game (CardGame): game the API serves
@@ -201,23 +209,30 @@ def to_cards(
         lang (str): language of the names the API answered
         allow_no_image (bool): keep a card whose image address is empty
     Returns:
-        list[Card]: the cards that translated, in the order of the API
+        CardList: the cards that translated, in the order of the API; `skipped` is how many
+            items were left out
     """
-    cards = []
+    cards = CardList()
+    first = None
 
     for item in items:
         try:
             card = Card(game=game, lang=lang, **translate(item))
         except (LookupError, TypeError, AttributeError, ValueError) as exc:
-            logger.info("Skipped a %s card the API sent incomplete: %s", game, exc)
+            cards.skipped += 1
+            first = first or f"incomplete: {exc}"[:100]
             continue
 
-        if not is_storable(card):
-            logger.info("Skipped a %s card the database cannot hold: %r", game, card.api_id[:60])
-            continue
-
-        if is_image_url(card.image_url) or (allow_no_image and card.image_url == ""):
+        if is_storable(card) and (
+            is_image_url(card.image_url) or (allow_no_image and card.image_url == "")
+        ):
             cards.append(card)
+        else:
+            cards.skipped += 1
+            first = first or card.api_id[:60]
+
+    if cards.skipped:
+        logger.info("Skipped %d %s cards, the first %r", cards.skipped, game, first)
 
     return cards
 

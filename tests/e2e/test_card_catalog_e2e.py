@@ -288,10 +288,12 @@ class _CatalogCase(TestCase):
         self.addCleanup(ceiling.stop)
 
     def _put_the_catalog_aside(self) -> None:
-        """Take the catalog rows of Pokémon out, to a table of the database (a run killed in the
-        middle gives them back at the start of the next), and give them back at the end."""
-        print("bp61 catalog put aside:", put_aside(BACKUP, "game = 'pokemon'"))
-        self.addCleanup(restore, BACKUP, "game = 'pokemon'")
+        """Take every catalog row out, of every game (a database with the catalogs of the seven
+        games loaded changes what a search does for a game that goes to the API), to a table of
+        the database (a run killed in the middle gives them back at the start of the next), and
+        give them back at the end."""
+        print("bp61 catalog put aside:", put_aside(BACKUP))
+        self.addCleanup(restore, BACKUP, "TRUE")
 
     def _search(self, game: str, term: str):
         """GET /cards/search as the seeded player."""
@@ -680,9 +682,9 @@ class TestCatalogJobE2E(_CatalogCase):
             _count("SELECT count(*) AS total FROM card_catalog WHERE left(lang, 4) = 'bp61'"), 2
         )
 
-    def test_the_command_line_runs_it_and_a_busy_run_exits_quietly(self):
-        """main() on its own connection: 0 when it synchronized, 0 again when
-        another run holds the lock, and nothing is written then"""
+    def test_the_command_line_runs_it_and_a_busy_run_exits_with_1(self):
+        """main() on its own connection: 0 when it synchronized, 1 when another run holds the
+        lock (a run stuck, if it is the one of yesterday), and nothing is written then"""
         fake = FakeTcgdex()
         post, get = fake.installed()
         # The job sets up the logging of a process of its own: not in the test run.
@@ -699,7 +701,7 @@ class TestCatalogJobE2E(_CatalogCase):
 
         try:
             with post, get, self.assertLogs("jobs.sync_card_catalogs", "INFO"):
-                self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 0)
+                self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 1)
         finally:
             holder.unlock_catalog(CardGame.POKEMON)
             holder._conn.close()  # pylint: disable=protected-access

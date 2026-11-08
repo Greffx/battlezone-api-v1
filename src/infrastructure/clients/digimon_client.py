@@ -74,9 +74,7 @@ class DigimonClient:
             to_cards(CardGame.DIGIMON, self._get({"n": query}), _translate), complete=True
         )
 
-    def iter_catalog(
-        self, lang: str = "en"  # pylint: disable=unused-argument
-    ) -> Iterator[list[Card]]:
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
         """Every Digimon card, in one request
 
         `getAllCards` lists only the name and the number of each card (measured on 07/11/2026:
@@ -84,7 +82,7 @@ class DigimonClient:
         same 4586 cards with every field, 4.6 MB, and it takes the same series filter.
 
         Args:
-            lang (str): the language of the catalog, English, the only one of the API
+            unused_lang (str): the language of the catalog, English, the only one of the API
         Yields:
             list[Card]: all the cards in lots, in the order of the API; a card has a picture
                 address whatever the answer, since it is built from the number

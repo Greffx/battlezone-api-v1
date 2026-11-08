@@ -19,17 +19,23 @@ completo, piso próprio, e a falha de um jogo não impede os outros.
 | Pokémon | TCGdex, GraphQL em páginas (`en`) e lista REST (`pt`) | `en`, `pt` | 21.432 e 14.189 | 10.000 e 5.000 |
 | Magic | Scryfall `bulk-data` → `oracle_cards` (JSON Lines gzip, ~25 MB, uma carta por nome) | `en` | 35.062 | 17.000 |
 | Yu-Gi-Oh! | YGOPRODeck `cardinfo.php` e `cardinfo.php?language=pt` (~21 MB e ~18 MB) | `en`, `pt` | 14.656 e 10.887 | 7.000 e 5.000 |
-| Lorcana | Lorcast `/v0/sets` e `/v0/sets/{código}/cards` | `en` | 3.519 | 1.700 |
+| Lorcana | Lorcast `/v0/sets` e `/v0/sets/{código}/cards` (uma impressão por nome, veja abaixo) | `en` | 2.753 nomes (3.519 impressões) | 1.400 |
 | One Piece | optcgapi `allSetCards/`, `allSTCards/` e `allPromos/` | `en` | 5.009 impressões | 2.500 |
 | Riftbound | Riftcodex `/cards?size=100&page=n` | `en` | 1.451 | 700 |
 | Digimon | digimoncard.io `search?series=Digimon Card Game` (sem nome) | `en` | 4.586 | 2.300 |
 
 Os pisos são cerca de metade da contagem real; vale também `max(piso, metade da carga anterior)` por jogo e
 idioma (constante `CATALOG_MIN_SIZE`), e as cartas são contadas por `api_id` diferente (uma fonte que repete
-uma carta não chega ao piso com cópias). O teto é o maior entre 4 vezes o piso e 2 vezes a carga anterior
-(Magic: 68.000 contra 35.062): uma fonte sem fim para no teto, o jogo falha e nada é registrado. Cada jogo tem
-um prazo de 45 minutos (a carga mais lenta medida levou 375 s); estourado, o jogo falha e o lock é solto. O
-prazo usa `SIGALRM`, que só existe no Linux (onde o cron roda): no Windows ele não vale.
+uma carta não chega ao piso com cópias). O teto é **absoluto**, 4 vezes o piso (Magic: 68.000 contra 35.062; todo
+jogo está perto de 50% do teto): uma fonte sem fim para no teto, o jogo falha e nada é registrado. As cartas que
+o cliente descartou (campo faltando, endereço que não é `https`, campo que o banco não guarda) contam para o
+teto, então uma fonte só de cartas ruins também para; passou de 75% do teto, o log avisa ("close to the ceiling")
+e é hora de subir o piso e o teto juntos. Uma carga que estoura o teto deixa as linhas já gravadas, que o
+apagamento (abaixo) limpa na primeira carga boa depois de 30 dias. Cada jogo tem um prazo de **45 minutos mais a
+maior chamada ao banco em curso** (a carga mais lenta medida levou 375 s; a maior chamada, o apagamento, é
+limitada a 120 s); estourado, o jogo falha, o log diz "stopped by the deadline" e o lock é solto. O prazo usa
+`SIGALRM`, que só existe no Linux (onde o cron roda): no Windows ele não vale. O erro chega como `TimeoutError`,
+ou como o erro de leitura do `requests` quando o alarme cai dentro do download.
 
 O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos grandes (Scryfall, YGOPRODeck) são lidos
 em fluxo, em lotes de mil cartas, nunca inteiros na memória; uma linha do arquivo do Scryfall com mais de 1 MB
@@ -38,7 +44,8 @@ tem de ser `https` em `scryfall.io` (um redirecionamento não é seguido). Pági
 Riftbound passa do teto de 50 páginas de 100 (5.000 cartas, hoje são 1.451) com erro previsto, e uma lista que
 sumiu (404) ou que não é uma lista também é erro, e não um catálogo menor. Uma carta que o banco não guarda
 (um NUL ou um surrogate solto num campo, ou um `api_id` ou nome com mais de 500 caracteres, que estoura o
-btree) é descartada com um aviso no log, e o jogo segue.
+btree; ou um `type` ou `set_name` com mais de 500, ou um endereço de imagem com mais de 2.000) é descartada, e o
+jogo segue. O log traz uma linha por lote ("Skipped N cards, the first ...") e não uma por carta.
 
 ### Rodar à mão
 
@@ -70,11 +77,11 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
   As cartas do Pokémon TCG Pocket (um jogo de celular) ficam de fora, pela imagem ou, quando não têm
   imagem, pela edição (série `tcgp` do TCGdex). Só o catálogo guarda carta sem imagem: a busca pela API,
   que vale enquanto não há catálogo, e a dos outros jogos continuam descartando.
-- O código de saída é `0` quando todos os jogos sincronizaram, estavam recentes ou tinham outra execução
-  rodando (o jogo sai sem fazer nada), e `1` se algum jogo falhou; esse jogo tenta de novo no dia seguinte e
-  os outros não são afetados.
-- Uma execução por vez **por jogo**: o job pega um `pg_try_advisory_lock` do jogo; se não conseguir, registra
-  no log e passa ao próximo.
+- O código de saída é `0` quando todo jogo sincronizou ou estava em dia, e `1` quando algum falhou **ou estava
+  preso por outra execução**; esse jogo tenta de novo no dia seguinte e os outros não são afetados.
+- Uma execução por vez **por jogo**: o job pega um `pg_try_advisory_lock` do jogo; se não conseguir, avisa no
+  log (`WARNING`: "another run holds the lock; if it is the cron of yesterday, it is stuck"), sai com `1` para
+  aquele jogo e passa ao próximo. Um lock que continua pego dia após dia é uma execução presa.
 - Um idioma que volta com menos que o piso do jogo (a tabela acima) ou com menos da metade das cartas da
   carga anterior não é registrado: o jogo sai com falha, o catálogo antigo segue valendo e o dia seguinte
   tenta de novo. O piso vale também na primeira carga, que não tem anterior para comparar.
@@ -94,9 +101,21 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
 - **O catálogo apaga o que sumiu da fonte.** Ao fim de um idioma completo, depois do piso e antes do registro,
   o job apaga as linhas desse jogo e idioma que nenhuma carga carimbou nos últimos 30 dias (`fetched_at`: cada
   carga carimba todas as que vieram, então uma carta tem de faltar em duas cargas seguidas) **e** cujo `api_id`
-  não está em nenhuma decklist nem em nenhuma lista salva (um `api_id` de decklist nunca é apagado). O `pt` do
-  Magic, que vem de buscas e não do catálogo, nunca entra. O log diz quantas apagou; o apagamento de 500 linhas
-  levou 27 ms, com os ids das decklists lidos uma vez só (`hashed SubPlan`) e não por linha.
+  não está em nenhuma decklist nem em nenhuma lista salva (um `api_id` de decklist nunca é apagado; por isso a
+  busca pode mostrar, no lugar da impressão que a carga escolheu, uma que uma decklist guardou). O `pt` do
+  Magic, que vem de buscas e não do catálogo, nunca entra. **Uma carga apaga no máximo 10% do idioma** (do que
+  ela mesma trouxe, as mais velhas primeiro): uma fonte que responde a metade de si duas vezes seguidas perde um
+  décimo do catálogo e o resto espera a carga seguinte, em vez de o catálogo ser esvaziado (duas cargas parciais
+  de 53% apagariam 47%; apagam 10%); uma remoção legítima maior escoa em duas ou três cargas. Quando apaga o
+  máximo, o log avisa. O apagamento tem `statement_timeout` próprio de 120 s: se estourar (um lock na tabela
+  `card`, por exemplo), o idioma não é registrado e o dia seguinte refaz. Os ids das decklists são lidos uma vez
+  só (CTE `MATERIALIZED` e `NOT EXISTS`, que usa um hash; o `NOT IN` levava minutos com 400 mil ids):
+  com 2.000 listas salvas de 200 cartas (400 mil ids de 96 caracteres, 361 mil diferentes) e 14.656 candidatas, o
+  `NOT IN` passou de 60 s (cancelado) e o `NOT EXISTS` levou 1,3 s, com um `Seq Scan` em cada tabela de decklist;
+  com 500 listas de 3 cartas os dois levam 37 ms, e com 1.500 o `NOT IN` leva 6,2 s e o `NOT EXISTS` 52 ms.
+  Uma fonte que **troca todos os ids** de um idioma deixa a busca com a carta em dobro por 30 a 45 dias, até o
+  apagamento limpar as antigas (onde a junção é pelo `api_id`; as que estão em decklist ficam). A main não
+  apagava nada em `card`: lá as linhas dos ids velhos ficariam para sempre.
 - Para ver quando foi a última carga:
   `SELECT * FROM card_catalog;` (o `synced_at` e quantas cartas cada idioma tem).
 
@@ -108,9 +127,11 @@ regulamento mais nova** (A a Z; a carta sem marca fica por último), que é a qu
 mais recente** (coleção sem data por último, e entre datas vale o dia, não só o ano); em último caso, a primeira
 da busca. A marca é uma letra A-Z: o TCGdex manda "None" para carta sem marca, e qualquer valor que não seja
 exatamente uma letra (inclusive "ABCDEFG" ou "ß") vira NULL, no job e na escolha, sem nunca derrubar a carta.
-Não há lista fixa de marcas legais. A busca em si não muda. Quando a busca vem cheia (60 cartas) e o catálogo
-do jogo está completo, o import relê do banco todas as impressões do nome, porque a busca ordena por id e as
-impressões novas de um nome com mais de 60 ficam depois do corte (sem catálogo, não há releitura). Limite
+Não há lista fixa de marcas legais. A busca em si não muda. Com o catálogo do jogo completo em todos os idiomas
+dele, o import nem roda a busca: lê do banco todas as impressões do nome exato (`list_named`), na ordem "com
+imagem, depois menor `api_id`", porque a busca ordena por id, corta em 60 e em alguns jogos mostra uma linha por
+nome. No Magic o catálogo não tem o `pt`, então a busca roda primeiro (é ela que guarda o `pt` que vem da API) e
+as impressões são lidas do banco do mesmo jeito. Sem catálogo, só a busca roda. Limite
 conhecido: a impressão que o jogador queria (uma reimpressão legal no formato do torneio, por exemplo) não é
 pesada, só a marca mais nova. Em 29/10/2026 o import escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074`
 (H) para "Eevee", `me02.5-020` (J) para "Charmander", `sv03.5-129` (G) para "Magikarp", `mep-037` (J, sem
@@ -167,8 +188,11 @@ termos; onde difere:
    depois disso, na consulta (`DISTINCT ON`), então uma página de 60 são 60 nomes. No Magic a chave é o nome em
    inglês (a mesma de `same_card`), porque a tabela `card` também guarda as impressões que buscas e imports
    gravaram, além da carta do `oracle_cards`; no Lorcana a chave é o nome com a versão ("Elsa - Snow Queen").
-   O **import** escolhe entre todas as impressões do nome (`CardsRepository.list_named`, por nome exato), como
-   sempre escolheu, e não entre as linhas que a busca mostra.
+   O **Magic não tem desempate por impressão**: o `oracle_cards` já é uma carta por nome, escolhida pelo
+   Scryfall, e as linhas a mais vêm de buscas e imports; a linha mostrada é a com imagem e a de menor `api_id`,
+   que é o que a main fazia (`joined.setdefault`, a de menor id) mais o refinamento da imagem. O **import**
+   escolhe entre todas as impressões do nome (`CardsRepository.list_named`, por nome exato), como sempre
+   escolheu, e não entre as linhas que a busca mostra; no Magic, com a impressão com imagem na frente.
 2. **Magic: uma carta por nome.** O catálogo é o arquivo `oracle_cards` (uma linha por nome, em inglês); não
    são todas as impressões. O `api_id` da carta é o da impressão que o Scryfall escolhe para ela, que pode ser
    outra que a busca pela API devolvia (a busca a une pelo nome em inglês, então o resultado é o mesmo).
@@ -184,7 +208,9 @@ termos; onde difere:
    guarda a carta, a tela mostra o quadro com o nome. A busca pela API as descartava. Só o catálogo faz isso;
    o `to_cards` das buscas pela API não mudou. No One Piece uma promo **sem** imagem nunca substitui a carta de
    mesmo código que tem imagem em outra lista (`OP01-025`: 40 códigos estavam nesse caso); ficam sem imagem só os
-   98 códigos que não têm imagem em nenhuma lista.
+   98 códigos que não têm imagem em nenhuma lista. Cartas sem imagem no catálogo (07/11/2026): Pokémon 2.554
+   (1.763 em `en` e 791 em `pt`), One Piece 98, Lorcana 0 (depois da regra da impressão, abaixo), Magic, Yu-Gi-Oh!,
+   Riftbound e Digimon 0. A tela mostra o quadro com o nome da carta.
 5. **Riftbound deixa de ser aproximado.** O Riftcodex achava por aproximação (`fuzzy`) e devolvia 10 cartas no
    máximo; o catálogo acha pelo nome que contém o termo (sem acento e sem diferenciar maiúsculas) e devolve
    todas, cortadas em 60, com "Mostrar mais". O que a API achava só por aproximação, sem o termo no nome, já
@@ -200,11 +226,29 @@ termos; onde difere:
    cartas, dois campos), sem tipo nem coleção. O catálogo usa a própria busca sem nome
    (`search?series=Digimon Card Game`), que devolve as mesmas 4.586 cartas com todos os campos, numa
    requisição de 4,6 MB, e passa pelo mesmo `_translate` da busca.
-9. **Lorcana contra a API** (07/11/2026): "elsa" 14 nomes contra 15 cartas (a API devolvia duas impressões de
-   um nome, e a busca agora mostra o nome uma vez), "maleficent" 17 contra 17; "mickey" 34 contra 33, "stitch"
-   18 contra 17 e "mouse" 68 contra 67, porque o catálogo tem uma carta da coleção "Format Coconut"
-   (`Mickey Mouse - "Brave Little Tailor"`, `Stitch - "Rock Star"`) que a busca do Lorcast não devolve. Não é
-   carta sem imagem: tem imagem.
+9. **Lorcana: uma impressão por nome, escolhida na carga.** O Lorcast manda as cartas por coleção, e uma carta
+   do mesmo nome sai em várias. A carga grava **uma impressão por nome** (2.753 linhas contra as 3.519
+   impressões), pela regra: a coleção **numerada** (`1`, `2`... `14`) antes das demais (promos `P1`, `cp`, `D23`,
+   `Coconut`, `Q3`...), a que saiu **mais cedo**, e na coleção o **número de coleção menor** (a carta base, 88,
+   antes da Enchanted, 210; os números que não são número, como `4a` e `25ja`, por último). Uma impressão sem
+   imagem não toma o lugar de uma com imagem: espera e só entra, no último lote, se nenhuma impressão do nome tem
+   imagem (66 nomes só existem em coleção que não é numerada, e nenhum nome ficou sem imagem em todas). A regra
+   reproduz os três casos que a main escolhia: `Mickey Mouse - Brave Little Tailor` é The First Chapter nº 115,
+   `Stitch - Alien Buccaneer` é Azurite Sea nº 72 e `Stitch - Carefree Snowboarder` é Winterspell nº 7 (medido na
+   carga real de 08/11/2026). **"Igual à main" não é uma regra que se possa escrever**: a escolha do Lorcast
+   coincide com "a mais antiga" em 45 de 98 amostras, com "a mais nova" em 36 e com nenhuma das duas em 17, e a
+   regra acima coincide com a dele em 83 de 115 nomes de mais de uma impressão; os 32 restantes são gosto do
+   Lorcast, sem regra, e reproduzi-los pediria chamar a API em cada nome, que é o que o catálogo existe para não
+   fazer. Linhas antigas de buscas pela API podem aparecer no lugar da escolhida até saírem (30 a 45 dias, veja o
+   apagamento acima). A busca pela API, que vale sem catálogo, não mudou. O `CardPrintingsService` não trata o
+   Lorcana, então o catálogo não perde nada que o import use.
+   Contra a API (08/11/2026, na carga real): "elsa" 14 contra 15 (a API repete "Elsa - Ice Maker"), "maleficent"
+   17 contra 17, "mickey" 34 contra 33, "stitch" 18 contra 17 e "mouse" 68 contra 67. A diferença é a coleção
+   **Format Coconut**, cujos nomes vêm **com aspas**: `Mickey Mouse - "Brave Little Tailor"` e
+   `Stitch - "Rock Star"` são cartas à parte do Lorcast (24 cartas, 26 nomes com aspas) e aparecem ao lado de
+   `Mickey Mouse - Brave Little Tailor`. O import do nome sem aspas acha a impressão normal (The First
+   Chapter); o do nome com aspas acha só a Coconut. Não se apagam as aspas na comparação, para não criar duas
+   cartas com o mesmo nome dobrado.
 
 O import usa a mesma busca. `CardPrintingsService`, a validação de formato da BP-58 e a preferência de
 impressão do Pokémon não mudam.

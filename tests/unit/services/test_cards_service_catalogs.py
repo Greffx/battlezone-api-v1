@@ -299,6 +299,68 @@ class TestMagicInPortuguese(TestCase):
 
         self.client.search.assert_not_called()
 
+    def test_the_first_search_of_a_term_answers_what_the_second_one_will(self, unused_now):
+        """The API answered one Portuguese card, the database already held another one of the
+        term (stored by a search of a shorter or other term): the first answer is the list of the
+        database, and the same cards in the same order as the next call"""
+        other = _card(
+            CardGame.MAGIC, "print-helix", "Hélice Relâmpago", "pt", name_en="Lightning Helix"
+        )
+        self.memory.put(other)
+        self.client.search.return_value = CardList([self.bolt_pt], complete=True)
+
+        cold = self.sut.search(CardGame.MAGIC, "lightning")
+        warm = self.sut.search(CardGame.MAGIC, "lightning")
+
+        self.assertEqual(
+            [card.api_id for card in cold], ["print-bolt", "print-helix"]
+        )
+        self.assertEqual(cold, warm)
+        self.client.search.assert_called_once()
+
+    def test_the_list_read_after_the_search_keeps_one_line_a_name(self, unused_now):
+        """The reread is the list the search shows: Magic keeps one card for each name in it"""
+        self.client.search.return_value = CardList([self.bolt_pt], complete=True)
+
+        self.sut.search(CardGame.MAGIC, "lightning")
+
+        self.assertEqual(self.memory.one_per_name, [("pt", True), ("en", True)])
+
+    def test_the_cold_pages_do_not_repeat_a_card_of_the_page_before(self, unused_now):
+        """A page 0 of 60 made of the raw answer plus the catalog repeats cards of the database
+        in the page 60: both pages come from the same list"""
+        self.memory.put(
+            *(_card(CardGame.MAGIC, f"e{i:03}", f"Lightning {i:03}") for i in range(61))
+        )
+        self.memory.put(
+            _card(CardGame.MAGIC, "pt-5", "Raio 5", "pt", name_en="Lightning 005")
+        )
+        self.client.search.return_value = CardList(
+            [self.bolt_pt, _card(CardGame.MAGIC, "pt-x", "Raio X", "pt", name_en="Lightning 000")],
+            complete=True,
+        )
+
+        first = self.sut.search(CardGame.MAGIC, "lightning")
+        second = self.sut.search(CardGame.MAGIC, "lightning", 60)
+        warm = self.sut.search(CardGame.MAGIC, "lightning")
+
+        self.assertEqual(first, warm)
+        self.assertEqual(len(first), 60)
+        self.assertEqual({card.api_id for card in first} & {card.api_id for card in second}, set())
+
+    def test_a_game_with_no_catalog_answers_the_raw_api_list_as_ever(self, unused_now):
+        """Without the catalog the first page is straight from the API: no extra read"""
+        memory = _Memory()
+        client = MagicMock()
+        client.search.return_value = CardList([self.bolt_pt], complete=True)
+
+        found = CardsService(repo=memory, clients={CardGame.MAGIC: client}).search(
+            CardGame.MAGIC, "lightning"
+        )
+
+        self.assertEqual([card.api_id for card in found], ["print-bolt"])
+        self.assertEqual(memory.limits, [])
+
     def test_the_portuguese_list_is_not_cut_before_the_join(self, unused_now):
         """Only the English list of the catalog is cut at the page: Magic joins by English
         name, and a Portuguese printing is many rows of one card"""

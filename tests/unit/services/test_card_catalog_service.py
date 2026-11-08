@@ -8,6 +8,7 @@ recorded, the floor, the lock and the independence of the games.
 import signal
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta
 from itertools import count
 from types import SimpleNamespace
@@ -19,9 +20,11 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
+from infrastructure.clients.card_results import CardList
 from application.services import card_catalog_service
 from application.services.card_catalog_service import (
     CATALOG_CEILING_FACTOR,
+    CATALOG_DELETE_MAX_SHARE,
     CATALOG_GAME_DEADLINE_SECONDS,
     CATALOG_LANGUAGES,
     CATALOG_MAX_AGE,
@@ -150,10 +153,10 @@ class TestCardCatalogService(TestCase):
             [
                 call.save_cards(POKEMON, [_card("a"), _card("b")], fetched_at=NOW),
                 call.save_cards(POKEMON, [_card("c")], fetched_at=NOW),
-                call.delete_stale_cards(POKEMON, "en", before=NOW - CATALOG_STALE_AFTER),
+                call.delete_stale_cards(POKEMON, "en", before=NOW - CATALOG_STALE_AFTER, limit=1),
                 call.mark_catalog_synced(POKEMON, "en", 3, synced_at=NOW),
                 call.save_cards(POKEMON, [_card("a", "pt"), _card("b", "pt")], fetched_at=NOW),
-                call.delete_stale_cards(POKEMON, "pt", before=NOW - CATALOG_STALE_AFTER),
+                call.delete_stale_cards(POKEMON, "pt", before=NOW - CATALOG_STALE_AFTER, limit=1),
                 call.mark_catalog_synced(POKEMON, "pt", 2, synced_at=NOW),
             ],
         )
@@ -381,10 +384,11 @@ class TestCardCatalogService(TestCase):
         """It says why it left, and of which game"""
         self.repo.try_lock_catalog.return_value = False
 
-        with self.assertLogs(SERVICE, "INFO") as logs:
+        with self.assertLogs(SERVICE, "WARNING") as logs:
             self._sync()
 
-        self.assertIn("Another pokemon catalog synchronization is running", logs.output[0])
+        self.assertIn("Another pokemon catalog synchronization holds the lock", logs.output[0])
+        self.assertTrue(logs.output[0].startswith("WARNING"))
 
 
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
@@ -631,7 +635,7 @@ class TestFloorCountsDifferentCards(TestCase):
         cards = [_card(f"m{i % 100}", game=CardGame.MAGIC) for i in range(300)]
 
         with self.assertRaises(CatalogTooSmallError):
-            self._sync([cards], floor=10, before=400)
+            self._sync([cards], floor=100, before=400)
 
     def test_the_log_counts_different_cards(self, unused_now):
         """"N cards stored" is the number of api_ids so far."""
@@ -678,12 +682,52 @@ class TestCeiling(TestCase):
         self.repo.mark_catalog_synced.assert_not_called()
         self.repo.unlock_catalog.assert_called_once()
 
-    def test_the_ceiling_is_twice_the_last_load_when_that_is_more(self, unused_now):
-        """A floor of 10 and 100 stored before: 200 items pass, 201 do not"""
-        self.assertEqual(self._run([100, 100], before=100), CatalogSyncOutcome.SYNCED)
+    def test_the_ceiling_is_absolute_whatever_the_last_load_was(self, unused_now):
+        """A floor of 10 and 60 stored before: a ceiling of twice the last load would take 120
+        items, and the source could grow its own ceiling; 40 pass and 41 do not"""
+        self.assertEqual(self._run([40], before=60), CatalogSyncOutcome.SYNCED)
 
-        with self.assertRaisesRegex(ValueError, "more than 200 cards"):
-            self._run([100, 101], before=100)
+        with self.assertRaisesRegex(ValueError, "more than 40 cards"):
+            self._run([20, 21], before=60)
+
+    def test_a_catalog_past_three_quarters_of_the_ceiling_says_so(self, unused_now):
+        """30 different cards of a ceiling of 40 are exactly 75%: quiet; 31 are close"""
+        with self.assertNoLogs(SERVICE, "WARNING"):
+            self._run([30])
+
+        with self.assertLogs(SERVICE, "WARNING") as logs:
+            self._run([31])
+
+        self.assertIn("close to the ceiling", "\n".join(logs.output))
+        self.assertIn("31 cards of 40", "\n".join(logs.output))
+
+    def test_the_items_a_client_discarded_count_toward_the_ceiling(self, unused_now):
+        """A source of only bad cards yields empty lots with `skipped`: it reaches the ceiling
+        instead of turning for ever"""
+        turns = []
+
+        class OnlyBad:
+            """A client whose every lot is empty, with a thousand items thrown away."""
+
+            @staticmethod
+            def iter_catalog(lang):  # pylint: disable=unused-argument
+                for turn in range(10_000):
+                    turns.append(turn)
+                    lot = CardList()
+                    lot.skipped = 1000
+
+                    yield lot
+
+                raise AssertionError("the ceiling did not stop the load")
+
+        with patch.dict(CATALOG_MIN_SIZE[CardGame.MAGIC], {"en": 1000}):
+            with self.assertRaisesRegex(ValueError, "more than 4000 cards"):
+                CardCatalogService(
+                    repo=self.repo, clients={CardGame.MAGIC: OnlyBad()}
+                ).sync_game(CardGame.MAGIC)
+
+        self.assertEqual(len(turns), 5)
+        self.repo.mark_catalog_synced.assert_not_called()
 
     def test_the_ceiling_is_a_factor_of_the_floor_and_not_the_floor(self, unused_now):
         """11 items against a floor of 10 are fine: a ceiling of the floor itself would stop them"""
@@ -702,8 +746,10 @@ class TestCeiling(TestCase):
             def iter_catalog(lang):
                 ids = count()
 
-                while True:
+                for _ in range(CATALOG_CEILING_FACTOR * 10 + 10):
                     yield [_card(f"m{next(ids)}", lang, CardGame.MAGIC) for _ in range(15)]
+
+                raise AssertionError("the ceiling did not stop the load")
 
         with patch.dict(CATALOG_MIN_SIZE[CardGame.MAGIC], {"en": 10}):
             with self.assertRaises(ValueError):
@@ -750,11 +796,51 @@ class TestStaleCardsAreDeleted(TestCase):
         self.assertEqual(
             self.repo.delete_stale_cards.call_args_list,
             [
-                call(POKEMON, "en", before=NOW - timedelta(days=30)),
-                call(POKEMON, "pt", before=NOW - timedelta(days=30)),
+                call(POKEMON, "en", before=NOW - timedelta(days=30), limit=1),
+                call(POKEMON, "pt", before=NOW - timedelta(days=30), limit=1),
             ],
         )
         self.assertIn("(en): 7 cards no longer in the source deleted", "\n".join(logs.output))
+
+    def test_one_load_deletes_a_tenth_of_the_language_at_most(self, unused_now):
+        """The limit is 10% of the different cards of the load, and at least one"""
+        self.assertEqual(CATALOG_DELETE_MAX_SHARE, 0.10)
+
+        for size, limit in ((1, 1), (9, 1), (10, 1), (19, 1), (20, 2), (55, 5)):
+            with self.subTest(size=size):
+                self.repo.reset_mock()
+                client = _FakeClient(POKEMON, {"en": [_lots(POKEMON, "c", [size])[0]], "pt": [[_card("p")]]})
+
+                with patch.dict(CATALOG_MIN_SIZE[POKEMON], {"en": size}):
+                    CardCatalogService(repo=self.repo, clients={POKEMON: client}).sync_game(POKEMON)
+
+                self.assertEqual(self.repo.delete_stale_cards.call_args_list[0].kwargs["limit"], limit)
+
+    def test_deleting_the_most_a_load_may_is_a_warning(self, unused_now):
+        """The rest waits for the next load, and the log says so; less than the most is quiet"""
+        self.repo.delete_stale_cards.return_value = 1
+
+        with self.assertLogs(SERVICE, "WARNING") as logs:
+            self.sut.sync_game(POKEMON)
+
+        self.assertIn("the most one load may", "\n".join(logs.output))
+        self.repo.delete_stale_cards.return_value = 0
+
+        with self.assertNoLogs(SERVICE, "WARNING"):
+            self.sut.sync_game(POKEMON, force=True)
+
+    def test_every_card_is_stamped_with_the_moment_of_the_run(self, now):
+        """The stamp is what the delete reads: the start of the run, not the clock at each lot"""
+        now.side_effect = [NOW + timedelta(hours=hour) for hour in range(50)]
+
+        self.sut.sync_game(POKEMON)
+
+        self.assertEqual({c.kwargs["fetched_at"] for c in self.repo.save_cards.call_args_list}, {NOW})
+        self.assertEqual({c.kwargs["synced_at"] for c in self.repo.mark_catalog_synced.call_args_list}, {NOW})
+        self.assertEqual(
+            {c.kwargs["before"] for c in self.repo.delete_stale_cards.call_args_list},
+            {NOW - CATALOG_STALE_AFTER},
+        )
 
     def test_a_language_under_the_floor_deletes_nothing(self, unused_now):
         """A source that came short is the one that must not take cards away"""
@@ -794,7 +880,7 @@ class TestStaleCardsAreDeleted(TestCase):
 
         self.assertEqual(
             self.repo.delete_stale_cards.call_args_list,
-            [call(CardGame.MAGIC, "en", before=NOW - CATALOG_STALE_AFTER)],
+            [call(CardGame.MAGIC, "en", before=NOW - CATALOG_STALE_AFTER, limit=1)],
         )
 
 
@@ -924,6 +1010,95 @@ class TestDeadline(TestCase):
         self.assertIs(signal.getsignal(signal.SIGALRM), before)
 
     @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
+    def test_the_event_says_the_deadline_was_what_stopped_the_block(self):
+        """Set before the TimeoutError leaves the handler, and not set for a block that ends
+        in time or fails on its own"""
+        with _deadline(30) as in_time:
+            pass
+
+        with self.assertRaises(ValueError):
+            with _deadline(30) as failed:
+                raise ValueError("not the deadline")
+
+        with self.assertRaises(TimeoutError):
+            with _deadline(0.1) as expired:
+                time.sleep(5)
+
+        self.assertFalse(in_time.is_set())
+        self.assertFalse(failed.is_set())
+        self.assertTrue(expired.is_set())
+
+    def test_without_a_deadline_the_event_is_never_set(self):
+        """Windows or a thread: the block runs and the event stays quiet"""
+        with patch.object(card_catalog_service, "signal", SimpleNamespace()):
+            with _deadline(0.01) as expired:
+                time.sleep(0.05)
+
+        self.assertFalse(expired.is_set())
+
+    @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
+    def test_a_server_that_drips_a_byte_every_half_second_is_stopped_by_the_deadline(self):
+        """The timeout of `requests` is for each wait on the socket and never trips on a byte
+        now and then: only the deadline ends it. FAILED in under 3 s with a deadline of 1 s,
+        the lock let go, the log with the phrase of the deadline, the alarm cleared"""
+
+        class Drip(BaseHTTPRequestHandler):
+            """One byte of an endless body every half second."""
+
+            def do_GET(self):  # pylint: disable=invalid-name
+                """Answer 200 and drip."""
+                self.send_response(200)
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.5)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):  # pylint: disable=arguments-differ
+                """No noise."""
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        class Dripping:
+            """A client that reads the body of the local server, as a download does."""
+
+            @staticmethod
+            def iter_catalog(lang):  # pylint: disable=unused-argument
+                with requests.get(
+                    f"http://127.0.0.1:{server.server_port}/", stream=True, timeout=10
+                ) as response:
+                    for piece in response.iter_content(chunk_size=1):
+                        yield [_card(piece.decode(), game=CardGame.MAGIC)]
+
+        repo = _repository()
+        sut = CardCatalogService(repo=repo, clients={CardGame.MAGIC: Dripping()})
+        for patcher in _floors():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        started = time.monotonic()
+
+        with patch.object(card_catalog_service, "CATALOG_GAME_DEADLINE_SECONDS", 1):
+            with self.assertLogs(SERVICE, "ERROR") as logs:
+                outcomes = sut.sync(games=[CardGame.MAGIC])
+
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(outcomes[CardGame.MAGIC], CatalogSyncOutcome.FAILED)
+        self.assertIn(
+            "magic catalog synchronization stopped by the deadline of 1 s.", "\n".join(logs.output)
+        )
+        repo.unlock_catalog.assert_called_once_with(CardGame.MAGIC)
+        repo.mark_catalog_synced.assert_not_called()
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
+    @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
     def test_a_block_in_time_leaves_no_alarm(self):
         """Nothing fires later in the process."""
         with _deadline(30):
@@ -948,8 +1123,12 @@ class TestDeadline(TestCase):
                 patcher.start()
                 self.addCleanup(patcher.stop)
 
-            with self.assertLogs(SERVICE, "ERROR"):
+            with self.assertLogs(SERVICE, "ERROR") as logs:
                 outcomes = sut.sync(games=[CardGame.MAGIC, CardGame.DIGIMON])
+
+        self.assertIn(
+            "magic catalog synchronization stopped by the deadline of", "\n".join(logs.output)
+        )
 
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(outcomes[CardGame.MAGIC], CatalogSyncOutcome.FAILED)
@@ -980,15 +1159,15 @@ class TestCatalogFloor(TestCase):
         return [c.args[1] for c in self.repo.mark_catalog_synced.call_args_list]
 
     def test_the_floors_are_about_half_of_what_each_api_had_on_7_11(self, unused_now):
-        """Measured on 07/11/2026: Magic 35062 (extras out), Yu-Gi-Oh! 14656 and 10887, Lorcana 3519,
-        One Piece 5009, Riftbound 1451, Digimon 4586, Pokémon 21256 and 13907 (29/10)"""
+        """Measured on 07/11/2026: Magic 35062 (extras out), Yu-Gi-Oh! 14656 and 10887, Lorcana 2753
+        names, One Piece 5009, Riftbound 1451, Digimon 4586, Pokémon 21432 and 14189; Lorcana is 2753 names, one print for each"""
         self.assertEqual(
             CATALOG_MIN_SIZE,
             {
                 CardGame.POKEMON: {"en": 10_000, "pt": 5_000},
                 CardGame.MAGIC: {"en": 17_000},
                 CardGame.YUGIOH: {"en": 7_000, "pt": 5_000},
-                CardGame.LORCANA: {"en": 1_700},
+                CardGame.LORCANA: {"en": 1_400},
                 CardGame.ONE_PIECE: {"en": 2_500},
                 CardGame.RIFTBOUND: {"en": 700},
                 CardGame.DIGIMON: {"en": 2_300},

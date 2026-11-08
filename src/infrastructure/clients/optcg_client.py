@@ -78,9 +78,7 @@ class OptcgClient:
 
         return CardList({card.api_id: card for card in cards}.values(), complete=True)
 
-    def iter_catalog(
-        self, lang: str = "en"  # pylint: disable=unused-argument
-    ) -> Iterator[list[Card]]:
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
         """Every One Piece printing, in lots
 
         Three requests, one for each list of the API: the sets, the starter decks and the
@@ -91,7 +89,7 @@ class OptcgClient:
         The three lists are 3.5 MB, so they are held until the last one has come.
 
         Args:
-            lang (str): the language of the catalog, English, the only one of the API
+            unused_lang (str): the language of the catalog, English, the only one of the API
         Yields:
             list[Card]: the printings, a lot of a thousand at a time
         Raises:

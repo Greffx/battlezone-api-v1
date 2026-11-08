@@ -767,18 +767,57 @@ class TestImportOfANameReadsEveryPrint(TestCase):
         self.assertEqual(taken, "z-new")
         self.repo.list_named.assert_called()
 
-    def test_the_search_still_runs_first(self):
-        """It is the search that stores the Portuguese of Magic that comes from the API, so the
-        import keeps asking"""
+    def test_the_search_does_not_run_where_the_catalog_has_every_language_of_the_game(self):
+        """Pokémon with both languages in the catalog: the prints come from the database and the
+        search would be a query thrown away"""
+        for game, line in ((CardGame.POKEMON, "1 Pikachu"), (CardGame.LORCANA, "1 Elsa"),
+                           (CardGame.YUGIOH, "1 Dark Hole")):
+            with self.subTest(game=game):
+                repo = MagicMock()
+                repo.get_catalog.return_value = {
+                    "pt": datetime_utils.now(),
+                    "en": datetime_utils.now(),
+                }
+                repo.list_named.return_value = []
+                sut = CardsService(repo=repo, clients={})
+
+                with patch.object(sut, "search", return_value=[]) as search:
+                    sut.import_list(game, line)
+
+                search.assert_not_called()
+                repo.list_named.assert_called()
+
+    def test_magic_searches_first_because_the_search_stores_its_portuguese(self):
+        """The Portuguese of Magic is not in the catalog: the search stores what the API says
+        of the name, and only then the prints are read from the database, both languages"""
+        order = MagicMock()
         repo = MagicMock()
-        repo.get_catalog.return_value = {"pt": datetime_utils.now(), "en": datetime_utils.now()}
+        repo.get_catalog.return_value = {"en": datetime_utils.now()}
         repo.list_named.return_value = []
+        sut = CardsService(repo=repo, clients={})
+        order.attach_mock(repo.list_named, "list_named")
+
+        with patch.object(sut, "search", return_value=[]) as search:
+            order.attach_mock(search, "search")
+            sut.import_list(CardGame.MAGIC, "1 Forest")
+
+        self.assertEqual(
+            [name for name, *_ in order.mock_calls], ["search", "list_named", "list_named"]
+        )
+        search.assert_called_once_with(CardGame.MAGIC, "Forest")
+        self.assertEqual([c.args[2] for c in repo.list_named.call_args_list], ["pt", "en"])
+
+    def test_without_the_catalog_only_the_search_runs(self):
+        """The prints are those the search shows: nothing is read from the database"""
+        repo = MagicMock()
+        repo.get_catalog.return_value = {}
         sut = CardsService(repo=repo, clients={})
 
         with patch.object(sut, "search", return_value=[]) as search:
             sut.import_list(CardGame.POKEMON, "1 Pikachu")
 
         search.assert_called_once_with(CardGame.POKEMON, "Pikachu")
+        repo.list_named.assert_not_called()
 
     def test_the_portuguese_row_is_the_one_kept_for_a_card_in_both_languages(self):
         """Pt first, like the search: the same card in both languages is the Portuguese one"""

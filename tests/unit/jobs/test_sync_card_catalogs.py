@@ -78,15 +78,29 @@ class TestSyncCardCatalogsJob(TestCase):
         mock_connect.assert_not_called()
         mock_service.assert_not_called()
 
-    def test_a_recent_catalog_or_a_busy_lock_is_not_a_failure(
+    def test_a_recent_catalog_is_not_a_failure(
         self, unused_connect, mock_service, unused_repository, unused_log
     ):
         """Cron must not report the days the job has nothing to do"""
-        for outcome in (CatalogSyncOutcome.UP_TO_DATE, CatalogSyncOutcome.BUSY):
+        for outcome in (CatalogSyncOutcome.UP_TO_DATE, CatalogSyncOutcome.SYNCED):
             with self.subTest(outcome=outcome):
                 mock_service.return_value.sync.return_value = _outcomes(outcome)
 
                 self.assertEqual(sync_card_catalogs.main([]), 0)
+
+    def test_a_busy_lock_is_exit_1_alone_or_with_games_that_synced(
+        self, unused_connect, mock_service, unused_repository, unused_log
+    ):
+        """A game held by another run is a run stuck, if it is the one of yesterday: cron sees
+        it, and the game is tried again on the next run"""
+        mixed = _outcomes(CatalogSyncOutcome.SYNCED)
+        mixed[CardGame.YUGIOH] = CatalogSyncOutcome.BUSY
+
+        for outcomes in (_outcomes(CatalogSyncOutcome.BUSY, (CardGame.MAGIC,)), mixed):
+            with self.subTest(games=len(outcomes)):
+                mock_service.return_value.sync.return_value = outcomes
+
+                self.assertEqual(sync_card_catalogs.main([]), 1)
 
     def test_one_game_that_failed_is_exit_1_even_if_the_others_synced(
         self, mock_connect, mock_service, unused_repository, unused_log
@@ -150,13 +164,14 @@ class TestSyncCardCatalogsJob(TestCase):
     def test_a_game_held_by_another_run_is_in_the_log_as_busy(
         self, unused_connect, mock_service, unused_repository, unused_log
     ):
-        """The text cron keeps: "Done: magic busy" (and the exit code is 0)"""
+        """The text cron keeps: "Done: magic busy" (and the exit code is 1)"""
         outcomes = _outcomes(CatalogSyncOutcome.SYNCED)
         outcomes[CardGame.MAGIC] = CatalogSyncOutcome.BUSY
         mock_service.return_value.sync.return_value = outcomes
 
         with self.assertLogs(JOB, "INFO") as logs:
-            self.assertEqual(sync_card_catalogs.main([]), 0)
+            self.assertEqual(sync_card_catalogs.main([]), 1)
 
+        self.assertIn("Done: ", logs.output[0])
         self.assertIn("magic busy", logs.output[0])
         self.assertIn("pokemon synced", logs.output[0])

@@ -169,7 +169,12 @@ class TestCardTrigramIndexE2E(TestCase):
                     "%(lang)s, now())",
                     {"game": game.value, "id": api_id, "name": name, "lang": lang},
                 )
-        # The statistics the planner reads: the autovacuum would take its time.
+        # What the planner reads, with the autovacuum not there to do it: the statistics, and the
+        # pending list of the GIN indexes (their cost counts it, and the rows other tests wrote and
+        # deleted just before can fill it up and turn the plan to the other index).
+        for index in INDEXES:
+            _run("SELECT gin_clean_pending_list(%(index)s::regclass)", {"index": index})
+
         _run("ANALYZE card")
 
     @classmethod

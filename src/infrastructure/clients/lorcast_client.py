@@ -3,7 +3,7 @@
 """
 
 import re
-from typing import Iterator
+from typing import Any, Iterator
 from urllib.parse import quote
 
 import requests
@@ -11,10 +11,12 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from infrastructure.clients.card_results import (
+    CATALOG_LOT_SIZE,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    in_lots,
     to_cards,
 )
 
@@ -30,6 +32,24 @@ _PACE = Pace(MIN_INTERVAL_SECONDS)
 # Lorcast reads "Elsa - Snow Queen" as a search for the character, a dash and
 # the subtitle, and finds nothing; "Elsa Snow Queen" finds the card.
 _DASH = re.compile(r"\s+-\s+")
+
+
+def _set_order(card_set: dict) -> tuple:
+    """Where a set stands in the catalog: the numbered sets (1, 2, 3...) before the others
+    (promos, D23, Coconut...), each group by release; the sort is stable, so sets released the
+    same day stay in the order Lorcast listed them."""
+    return (
+        not str(card_set["code"]).isdecimal(),
+        card_set.get("released_at") or "9999-12-31",
+    )
+
+
+def _collector_order(item: Any) -> tuple:
+    """Where a card stands in its set: by collector number, the ones that are not a plain number
+    ("4a", "25ja") last, so the base card (88) comes before its Enchanted one (210)."""
+    number = str(item.get("collector_number") or "") if isinstance(item, dict) else ""
+
+    return (not number.isdecimal(), int(number) if number.isdecimal() else 0, number)
 
 
 def _translate(card: dict) -> dict:
@@ -76,32 +96,68 @@ class LorcastClient:
             complete=True,
         )
 
-    def iter_catalog(
-        self, lang: str = "en"  # pylint: disable=unused-argument
-    ) -> Iterator[list[Card]]:
-        """Every Lorcana card, a set at a time
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
+        """Every Lorcana name, once: one print for each, as the search shows it
 
-        One request for the list of sets and one per set, 28 in all. A card with no
-        picture stays in, with an empty address.
+        One request for the list of sets and one per set, 28 in all. A name printed in many sets
+        is kept as its first print: the numbered sets before the promos and the like, the older
+        set first, and in a set the lower collector number (the base card, not its Enchanted).
+        That is the print the deck builder and an import take. A print with no picture does not
+        take the place of one with it: it waits, and is yielded at the end only if no print of
+        the name has a picture. A card with no picture stays in, with an empty address.
 
         Args:
-            lang (str): the language of the catalog, English, the only one of Lorcast
+            unused_lang (str): the language of the catalog, English, the only one of Lorcast
         Yields:
-            list[Card]: the cards of a set, in the order of the sets
+            list[Card]: up to a thousand cards of a set, in the order above; no name comes twice
         Raises:
             requests.RequestException: the API is unreachable or failed
             ValueError: the answer is not a list of cards
         """
         sets = self._get(f"{API_URL}/sets")["results"]
+        seen = set()
+        waiting = {}
 
-        for card_set in sets:
+        for card_set in sorted(sets, key=_set_order):
             code = quote(str(card_set["code"]), safe="")
             cards = self._get(f"{API_URL}/sets/{code}/cards")
 
             if not isinstance(cards, list):
                 raise ValueError(f"Lorcast answered {type(cards).__name__}, not a list of cards.")
 
-            yield to_cards(CardGame.LORCANA, cards, _translate, allow_no_image=True)
+            parsed = to_cards(
+                CardGame.LORCANA, sorted(cards, key=_collector_order), _translate,
+                allow_no_image=True,
+            )
+            fresh = CardList(skipped=parsed.skipped)
+
+            for card in parsed:
+                if card.name in seen:
+                    continue
+
+                if card.image_url:
+                    seen.add(card.name)
+                    fresh.append(card)
+                else:
+                    waiting.setdefault(card.name, card)
+
+            yield from self._lots(fresh)
+
+        yield from self._lots(
+            CardList(card for name, card in waiting.items() if name not in seen)
+        )
+
+    @staticmethod
+    def _lots(cards: CardList) -> Iterator[CardList]:
+        """The cards in lots of the size of a commit; the discarded items are counted in the
+        first lot, and a set of only discarded ones still yields that one."""
+        lots = [CardList(lot) for lot in in_lots(cards, CATALOG_LOT_SIZE)]
+
+        if cards.skipped:
+            lots = lots or [CardList()]
+            lots[0].skipped = cards.skipped
+
+        yield from lots
 
     @staticmethod
     def _get(url: str, params: dict = None):

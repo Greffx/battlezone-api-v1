@@ -21,7 +21,12 @@ import requests
 from application.domain.enums.card_game import CardGame
 from infrastructure.clients import scryfall_client, ygoprodeck_client
 from infrastructure.clients.card_clients import default_clients
-from infrastructure.clients.card_results import MAX_FIELD_LENGTH, is_storable, to_cards
+from infrastructure.clients.card_results import (
+    MAX_FIELD_LENGTH,
+    MAX_IMAGE_URL_LENGTH,
+    is_storable,
+    to_cards,
+)
 from infrastructure.clients.digimon_client import DigimonClient
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
@@ -89,9 +94,71 @@ class TestToCardsKeepsOnlyWhatTheDatabaseHolds(TestCase):
                 self.assertEqual(_cards([_item(**{field: "x" * 501})]), [])
                 self.assertEqual(len(_cards([_item(**{field: "x" * 500})])), 1)
 
-    def test_the_type_and_the_set_may_be_longer(self):
-        """No index holds them: only the three that are in an index are limited"""
-        self.assertEqual(len(_cards([_item(type="x" * 900, set_name="y" * 900)])), 1)
+    def test_the_type_and_the_set_are_limited_to_500_characters_and_the_picture_to_2000(self):
+        """The three have no index, but a field a thousand times longer than any real one is
+        not a card: 501 characters of type or set, 2,001 of the picture address are discarded,
+        and the exact limits are kept"""
+        prefix = "https://images.example/"
+        long_url = prefix + "x" * (MAX_IMAGE_URL_LENGTH - len(prefix))
+
+        self.assertEqual(MAX_IMAGE_URL_LENGTH, 2000)
+        self.assertEqual(len(long_url), 2000)
+        self.assertEqual(
+            len(_cards([_item(type="x" * 500, set_name="y" * 500, image_url=long_url)])), 1
+        )
+
+        for field, value in (
+            ("type", "x" * 501),
+            ("set_name", "y" * 501),
+            ("image_url", long_url + "x"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(_cards([_item(**{field: value})]), [])
+
+    def test_the_discarded_are_counted_and_logged_once_however_many_they_are(self):
+        """1,000 bad cards are one line of log, not a thousand, and `skipped` says 1,000; the
+        first one is named so the log can be followed"""
+        items = [_item(api_id=f"bad-{index}", name="x\x00") for index in range(1000)]
+        items.append(_item(api_id="good"))
+
+        with self.assertLogs("infrastructure.clients.card_results", "INFO") as logs:
+            cards = _cards(items)
+
+        self.assertEqual([card.api_id for card in cards], ["good"])
+        self.assertEqual(cards.skipped, 1000)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Skipped 1000 magic cards, the first 'bad-0'", logs.output[0])
+
+    def test_every_way_of_being_left_out_is_counted(self):
+        """An item with a field missing, an address that is not https, an empty address where
+        it is not allowed, a NUL and an id too long: five items, five skipped"""
+
+        def translate(item):
+            if item == "missing":
+                raise KeyError("name")
+
+            return item
+
+        items = [
+            "missing",
+            _item(api_id="a", image_url="http://insecure.example/a.png"),
+            _item(api_id="b", image_url=""),
+            _item(api_id="c", name="a\x00"),
+            _item(api_id="d" * 501),
+            _item(api_id="ok"),
+        ]
+
+        cards = to_cards(CardGame.MAGIC, items, translate)
+
+        self.assertEqual([card.api_id for card in cards], ["ok"])
+        self.assertEqual(cards.skipped, 5)
+
+    def test_nothing_discarded_is_no_log_and_a_zero(self):
+        """The quiet case of every search"""
+        with self.assertNoLogs("infrastructure.clients.card_results", "INFO"):
+            cards = _cards([_item(api_id="a"), _item(api_id="b")])
+
+        self.assertEqual(cards.skipped, 0)
 
     def test_a_bad_card_among_three_leaves_the_other_two_and_says_so(self):
         """One in the middle: the others pass, and the log has the discard"""
@@ -101,7 +168,8 @@ class TestToCardsKeepsOnlyWhatTheDatabaseHolds(TestCase):
             cards = _cards(items)
 
         self.assertEqual([card.api_id for card in cards], ["a", "c"])
-        self.assertIn("cannot hold", "\n".join(logs.output))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Skipped 1 magic cards, the first 'b'", logs.output[0])
 
     def test_the_rule_is_the_one_of_the_search_by_the_api_too(self):
         """A NUL in a card of a search used to make the save of that term fail"""
@@ -198,16 +266,20 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         self.assertEqual(MAX_LINE_BYTES, 1024 * 1024)
 
     def test_a_line_of_exactly_the_limit_is_read_and_one_byte_more_is_not(self, _get, _pace):
-        """The edge of the bound"""
-        padding = "x" * (MAX_LINE_BYTES - 2 - len(json.dumps({"p": ""})) + 0)
-        exact = json.dumps({"p": padding}).encode() + b"\n"
-        self.assertLessEqual(len(exact), MAX_LINE_BYTES)
+        """The edge of the bound, the line break counted: MAX_LINE_BYTES bytes pass, one more
+        is refused"""
+        empty = len(json.dumps({"p": ""}).encode()) + 1
 
-        self.assertEqual(len(list(scryfall_client._json_lines(BytesIO(exact)))), 1)  # pylint: disable=protected-access
+        def line(size):
+            return json.dumps({"p": "x" * (size - empty)}).encode() + b"\n"
 
-        too_long = b'{"p": "' + b"x" * MAX_LINE_BYTES + b'"}\n'
+        self.assertEqual(len(line(MAX_LINE_BYTES)), MAX_LINE_BYTES)
+        self.assertEqual(
+            len(list(scryfall_client._json_lines(BytesIO(line(MAX_LINE_BYTES))))), 1  # pylint: disable=protected-access
+        )
+
         with self.assertRaises(ValueError):
-            list(scryfall_client._json_lines(BytesIO(too_long)))  # pylint: disable=protected-access
+            list(scryfall_client._json_lines(BytesIO(line(MAX_LINE_BYTES + 1))))  # pylint: disable=protected-access
 
     def test_a_blank_line_in_the_middle_is_skipped(self, mock_get, _pace):
         """A line break too many does not stop the file"""
@@ -378,13 +450,13 @@ class TestEveryClientHandsOverLotsOfAThousand(TestCase):
                 self.assertEqual([len(lot) for lot in client.iter_catalog("en")], [1000, 1000, 500])
                 self.assertEqual([len(lot) for lot in client.iter_catalog("pt")], [1000, 500])
 
-    def test_lorcana_yields_a_set_at_a_time_and_riftbound_a_page_of_100(self):
-        """Both are smaller than a lot already"""
+    def test_lorcana_yields_nothing_for_a_set_with_no_new_name(self):
+        """A set is a lot at most, and an empty one is no lot"""
         with patch("infrastructure.clients.lorcast_client._PACE"):
             with patch("infrastructure.clients.lorcast_client.requests.get") as get:
                 get.side_effect = [_answer({"results": [{"code": "1"}]}), _answer([])]
 
-                self.assertEqual(list(LorcastClient().iter_catalog()), [[]])
+                self.assertEqual(list(LorcastClient().iter_catalog()), [])
 
 
 class TestTheClientsOfTheSevenGames(TestCase):

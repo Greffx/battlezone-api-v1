@@ -116,7 +116,7 @@ LIST_CARDS_BY_NAME = f"""
 # by a search and again by the catalog) would otherwise use up the 60 of a page and be
 # joined into one card only afterwards.
 LIST_CARDS_BY_NAME_ONE_PER_NAME = f"""
-    SELECT{_CARD_COLUMNS}, name_fold, name_en_fold
+    SELECT{_CARD_COLUMNS}
     FROM (
         SELECT DISTINCT ON (lower(COALESCE(NULLIF(name_en, ''), name)))
             {_CARD_COLUMNS.strip()}, name_fold, name_en_fold
@@ -131,13 +131,17 @@ LIST_CARDS_BY_NAME_ONE_PER_NAME = f"""
 """
 
 # The cards of this exact name (folded), every print of it. The LIKE stays so the
-# trigram indexes find the rows; the equality keeps only the name asked for.
+# trigram indexes find the rows; the equality keeps only the name asked for. They all have
+# the same search key, so the order is only for the import, which keeps the first of an id:
+# the print with a picture, then the lowest id.
 LIST_CARDS_NAMED = f"""
     SELECT{_CARD_COLUMNS}
     FROM card
     WHERE game = %(game)s
       AND lang = %(lang)s{_CONTAINS}
-      AND (name_fold = {_FOLDED_EXACT} OR name_en_fold = {_FOLDED_EXACT}){_RANKED}"""
+      AND (name_fold = {_FOLDED_EXACT} OR name_en_fold = {_FOLDED_EXACT})
+    ORDER BY (image_url = ''), api_id COLLATE "C"
+"""
 
 UPSERT_CARD = """
     INSERT INTO card (
@@ -177,22 +181,36 @@ UPSERT_CARD = """
         regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)
 """
 
-# The cards a load no longer brought (not stamped since `before`) and that no decklist has: the
-# `api_id` of a card in a decklist or in a saved decklist is read once, in the CTE, and not
-# once for each row of `card`.
+# The most the delete below may run, set on its own transaction: a lock held by someone else, or
+# a table that grew past what was measured, ends in an error and the language is tried again the
+# next day, instead of a job that never ends holding the lock of the game.
+SET_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', %(ms)s, true)"
+
+# The cards a load no longer brought (not stamped since `before`) and that no decklist has, the
+# oldest first and no more than `limit`: one load may delete only a share of the language, so a
+# source that answered half of itself does not empty the catalog. The `api_id` of a card in a
+# decklist or in a saved decklist is read once, in the CTE, and the anti-join probes it for each
+# candidate (`NOT IN` over it took minutes with 400,000 ids).
 DELETE_STALE_CARDS = """
-    WITH in_decklists AS (
+    WITH in_decklists AS MATERIALIZED (
         SELECT c->>'apiId' AS api_id
         FROM decklist d, jsonb_array_elements(d.cards) c
         UNION
         SELECT c->>'apiId'
         FROM saved_decklist s, jsonb_array_elements(s.cards) c
+    ), stale AS (
+        SELECT id
+        FROM card
+        WHERE game = %(game)s
+          AND lang = %(lang)s
+          AND fetched_at < %(before)s
+          AND NOT EXISTS (SELECT 1 FROM in_decklists u WHERE u.api_id = card.api_id)
+        ORDER BY fetched_at, id
+        LIMIT %(limit)s
     )
     DELETE FROM card
-    WHERE game = %(game)s
-      AND lang = %(lang)s
-      AND fetched_at < %(before)s
-      AND api_id NOT IN (SELECT api_id FROM in_decklists WHERE api_id IS NOT NULL)
+    USING stale
+    WHERE card.id = stale.id
 """
 
 UPSERT_CARD_SEARCH = """

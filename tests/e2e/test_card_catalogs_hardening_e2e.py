@@ -1,10 +1,11 @@
 """
 @module e2e.test_card_catalogs_hardening_e2e
 
-End-to-end of BP-74, Emenda 2, against the real database: one line a name in Magic and Lorcana,
-the cards the source no longer has, the promo with no picture, the card the database cannot hold,
-the cards counted by id, the ceiling, the languages that are due, and the rows put aside by the
-other tests of the catalog.
+End-to-end of BP-74, Emendas 2 and 3, against the real database: one line a name in Magic and
+Lorcana (and one print a name in the Lorcana load), the cards the source no longer has and how many
+a load may delete, the promo with no picture, the card the database cannot hold, the cards counted
+by id, the ceiling, the languages that are due, and the rows put aside by the other tests of the
+catalog.
 
 Same fakes as `test_card_catalogs_all_games_e2e.py`: no test reaches a card API. Every card it
 writes has a name that starts with `bp74zz` and is deleted by that literal prefix.
@@ -12,6 +13,7 @@ writes has a name that starts with `bp74zz` and is deleted by that literal prefi
 
 import json
 import signal
+import threading
 import time
 import unittest
 from datetime import timedelta
@@ -20,10 +22,13 @@ from unittest import mock
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.services import card_catalog_service
-from application.services.card_catalog_service import CATALOG_MIN_SIZE
+from application.services.card_catalog_service import CATALOG_LANGUAGES, CATALOG_MIN_SIZE
 from infrastructure.db.queries.card_queries import DELETE_STALE_CARDS
+from infrastructure.repositories import cards_repository
+from infrastructure.repositories.cards_repository import CardsRepository
 from jobs import sync_card_catalogs
 from utils import datetime_utils
+from utils.exceptions.common_exceptions import RepositoryException
 from utils.sql_db_utils import DbUtils
 
 from tests.e2e.catalog_support import put_aside, restore
@@ -34,6 +39,7 @@ from tests.e2e.test_card_catalogs_all_games_e2e import (
     _Case,
     _digimon_item,
     _lorcast_item,
+    _magic_item,
     _optcg_item,
     _run,
     _ygo_item,
@@ -73,6 +79,20 @@ def _searched_lately(game, term, lang):
         "VALUES (%(game)s, %(term)s, %(lang)s, %(at)s, true)",
         {"game": game.value, "term": term, "lang": lang, "at": datetime_utils.now()},
     )
+
+
+def _require_no_old_rows(test, game, *langs) -> None:
+    """Skip the test, with the reason, when the database has rows of the game and these languages
+    older than 30 days that are not ours (`bp74zz`): the delete of a load would take them."""
+    old = _run(
+        "SELECT count(*) AS total FROM card WHERE game = %(game)s AND lang = ANY(%(langs)s) "
+        "AND fetched_at < %(before)s AND left(name, 6) <> 'bp74zz'",
+        {"game": game.value, "langs": list(langs), "before": datetime_utils.now() - 30 * DAY},
+        fetch=True,
+    )[0]["total"]
+
+    if old:
+        test.skipTest(f"the database has {old} real {game.value} rows older than 30 days")
 
 
 @unittest.skipUnless(HAS_CATALOG, "needs a live database with the card tables")
@@ -138,43 +158,108 @@ class TestOneLineANameE2E(_Case):
         self.assertEqual(len(cards), 1)
         self.assertEqual((cards[0]["apiId"], cards[0]["qty"]), ("bp74-b1", 3))
 
-    def test_lorcana_shows_a_name_once_and_the_import_takes_the_print_it_always_took(self):
-        """"Elsa - Snow Queen" in four prints (three with a picture, one without, other sets):
-        the search has the name once; the import takes the first of the prints that have a
-        picture, as it did with the four lines visible"""
-        fake = self._fakes(CardGame.LORCANA)[CardGame.LORCANA]
-        fake.SETS = {
-            "1": [
-                _lorcast_item("4", "Elsa", version="Snow Queen"),
-                _lorcast_item("2", "Elsa", version="Snow Queen", image_uris=None),
-            ],
-            "2": [
-                _lorcast_item("1", "Elsa", version="Snow Queen"),
-                _lorcast_item("3", "Elsa", version="Snow Queen"),
-                _lorcast_item("5", "Elsa", version="Concerned Sister"),
-            ],
-        }
-        with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.LORCANA], {"en": 5}):
-            self._sync(CardGame.LORCANA)
+    def test_the_import_of_magic_takes_the_print_with_a_picture(self):
+        """Two English rows of "Lightning Bolt", the one with the lower id without a picture:
+        the import takes the one with a picture (it used to take the one without)"""
+        _insert_card(CardGame.MAGIC, "bp74-b1", f"{NAME} Lightning Bolt", image="")
+        _insert_card(CardGame.MAGIC, "bp74-b2", f"{NAME} Lightning Bolt")
+        _complete_catalog(CardGame.MAGIC)
+        _searched_lately(CardGame.MAGIC, f"{NAME} lightning bolt", "pt")
 
-        found = self._search(CardGame.LORCANA, f"{NAME} elsa")
+        response = self.client.post(
+            "/cards/import",
+            json={"game": "magic", "text": f"1 {NAME} Lightning Bolt"},
+            headers=self.player,
+        )
+
+        self.assertEqual([c["apiId"] for c in response.json()["cards"]], ["bp74-b2"])
+
+    def test_the_first_search_of_a_new_magic_term_answers_what_the_second_one_does(self):
+        """61 English cards in the catalog, a Portuguese row of the term stored by another
+        search, the term never searched: the cold answer, the warm one and the page 60 are
+        one list, in one order, with no card on two pages"""
+        fake = self._fakes(CardGame.MAGIC)[CardGame.MAGIC]
+        fake.WORLD = [_magic_item(f"{i:03}", f"Spell {i:03}") for i in range(61)]
+        fake.PORTUGUESE = [
+            _magic_item(
+                "p000", "Spell 000", lang="pt", printed_name=f"{NAME} Magia 000", id="bp74-pt000"
+            )
+        ]
+        self._sync(CardGame.MAGIC)
+        _insert_card(
+            CardGame.MAGIC, "bp74-pt005", f"{NAME} Magia 005", lang="pt",
+            name_en=f"{NAME} Spell 005",
+        )
+        term = f"{NAME} spell"
+
+        cold = self._search(CardGame.MAGIC, term)
+        warm = self._search(CardGame.MAGIC, term)
+        second_page = self._search(CardGame.MAGIC, term, 60)
+
+        self.assertEqual(len(fake.searches()), 1)
+        self.assertEqual(len(cold), 60)
+        self.assertEqual([c["apiId"] for c in cold], [c["apiId"] for c in warm])
+        self.assertIn("bp74-pt005", [c["apiId"] for c in cold])
+        self.assertEqual(len(second_page), 1)
+        self.assertEqual(
+            {c["apiId"] for c in cold} & {c["apiId"] for c in second_page}, set()
+        )
+
+    def test_lorcana_is_loaded_one_print_a_name_and_the_import_takes_that_print(self):
+        """The load keeps, of "Mickey Mouse - Brave Little Tailor", the print of the numbered
+        set that came out first (not the promo of the same day, not the later set, not the
+        number 1 of a later set), and "Mickey Mouse - \"Brave Little Tailor\"" of the Coconut
+        format is another name, with its own card; "Elsa - Snow Queen" has a print without a
+        picture in the first set, and the one with a picture of the second is kept"""
+        fake = self._fakes(CardGame.LORCANA)[CardGame.LORCANA]
+        mickey = {"name": "Mickey Mouse", "version": "Brave Little Tailor"}
+        fake.RELEASED = {"1": "2023-08-18", "P1": "2023-08-18", "9": "2025-08-29",
+                         "Coconut": "2026-07-28", "2": "2023-11-17"}
+        fake.SETS = {
+            "P1": [_lorcast_item("mp", collector_number="1", **mickey)],
+            "9": [_lorcast_item("m9", collector_number="1", **mickey)],
+            "Coconut": [
+                _lorcast_item("mc", name="Mickey Mouse", version='"Brave Little Tailor"')
+            ],
+            "1": [
+                _lorcast_item("m2", collector_number="210", **mickey),
+                _lorcast_item("m1", collector_number="115", **mickey),
+                _lorcast_item("e88", "Elsa", version="Snow Queen", collector_number="88",
+                              image_uris=None),
+            ],
+            "2": [_lorcast_item("e3", "Elsa", version="Snow Queen", collector_number="3")],
+        }
+
+        self._sync(CardGame.LORCANA)
+
+        self.assertEqual(self._stored(CardGame.LORCANA, "en"), ["bp74-le3", "bp74-lm1", "bp74-lmc"])
+        self.assertEqual(self._catalog(CardGame.LORCANA)["en"] >= 3, True)
+        found = self._search(CardGame.LORCANA, f"{NAME} mickey")
         imported = self.client.post(
             "/cards/import",
-            json={"game": "lorcana", "text": f"2 {NAME} Elsa - Snow Queen"},
+            json={"game": "lorcana", "text": f"2 {NAME} Mickey Mouse - Brave Little Tailor"},
+            headers=self.player,
+        )
+        quoted = self.client.post(
+            "/cards/import",
+            json={"game": "lorcana", "text": f'1 {NAME} Mickey Mouse - "Brave Little Tailor"'},
             headers=self.player,
         )
 
         self.assertEqual(
-            sorted(card["name"] for card in found),
-            [f"{NAME} Elsa - Concerned Sister", f"{NAME} Elsa - Snow Queen"],
+            sorted((c["name"], c["apiId"]) for c in found),
+            [
+                (f'{NAME} Mickey Mouse - "Brave Little Tailor"', "bp74-lmc"),
+                (f"{NAME} Mickey Mouse - Brave Little Tailor", "bp74-lm1"),
+            ],
         )
         self.assertEqual(
-            [card["apiId"] for card in found if card["name"].endswith("Snow Queen")], ["bp74-l1"]
+            [(c["apiId"], c["qty"]) for c in imported.json()["cards"]], [("bp74-lm1", 2)]
         )
+        self.assertEqual([c["apiId"] for c in quoted.json()["cards"]], ["bp74-lmc"])
         self.assertEqual(
-            [(card["apiId"], card["qty"]) for card in imported.json()["cards"]], [("bp74-l1", 2)]
+            [c["apiId"] for c in self._search(CardGame.LORCANA, f"{NAME} elsa")], ["bp74-le3"]
         )
-        self.assertEqual(self._stored(CardGame.LORCANA, "en").count("bp74-l2"), 1)
 
 
 @unittest.skipUnless(HAS_CATALOG, "needs a live database with the card tables")
@@ -184,6 +269,9 @@ class TestStaleCardsE2E(_Case):
     def setUp(self):
         super().setUp()
         self.addCleanup(self._clean_decklists)
+        # The load deletes, in the whole database, the Lorcana English rows older than 30 days
+        # that no decklist has: a database with real old ones is not ours to clean.
+        _require_no_old_rows(self, CardGame.LORCANA, "en")
         self.fake = self._fakes(CardGame.LORCANA)[CardGame.LORCANA]
         self.fake.SETS = {"1": [_lorcast_item("1", "Elsa"), _lorcast_item("2", "Anna")]}
 
@@ -255,8 +343,8 @@ class TestStaleCardsE2E(_Case):
         self.assertLess(datetime_utils.now() - stamp["fetched_at"], timedelta(minutes=5))
 
     def test_the_delete_reads_the_decklists_once_and_not_for_each_card(self):
-        """The plan has the ids of the decklists as one hashed set (a CTE or a hashed subplan),
-        and the delete of 500 old rows takes well under 2 seconds"""
+        """The plan reads each table of decklists once (one Seq Scan on each), and the delete of
+        500 old rows takes well under 2 seconds"""
         _run(
             "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, fetched_at) "
             "SELECT 'lorcana', 'bp74-bulk' || i, 'bp74zz Bulk ' || i, '', 'T', 'S', 'en', "
@@ -266,7 +354,9 @@ class TestStaleCardsE2E(_Case):
 
         try:
             with connection.cursor() as cur:
-                params = {"game": "lorcana", "lang": "en", "before": datetime_utils.now()}
+                params = {
+                    "game": "lorcana", "lang": "en", "before": datetime_utils.now(), "limit": 1000,
+                }
                 cur.execute("EXPLAIN " + DELETE_STALE_CARDS, params)
                 plan = "\n".join(list(row.values())[0] for row in cur.fetchall())
                 started = time.monotonic()
@@ -279,13 +369,197 @@ class TestStaleCardsE2E(_Case):
 
         self.assertGreaterEqual(deleted, 500)
         self.assertLess(elapsed, 2)
-        # The ids of the decklists are one hashed set, built once (SubPlan 1), and not a query
-        # for each row of card.
-        self.assertIn("hashed SubPlan 1", plan)
-        self.assertEqual(plan.count("SubPlan 1"), 2)
-        self.assertNotIn("SubPlan 2", plan)
         self.assertEqual(plan.count("Seq Scan on decklist"), 1)
         self.assertEqual(plan.count("Seq Scan on saved_decklist"), 1)
+
+
+@unittest.skipUnless(HAS_CATALOG, "needs a live database with the card tables")
+class TestWhatOneLoadMayDeleteE2E(_Case):
+    """Items 5, 6 and 17: the decklists are read once, a load deletes a tenth at most, the
+    delete has its own timeout, and a language never takes the rows of the other"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self._clean)
+        _require_no_old_rows(self, CardGame.YUGIOH, "en", "pt")
+        _require_no_old_rows(self, CardGame.LORCANA, "en")
+
+    @staticmethod
+    def _clean():
+        """Delete the decklists these tests wrote, by their literal name prefix."""
+        _run("DELETE FROM saved_decklist WHERE left(name, 11) = 'bp74zz perf'")
+
+    @staticmethod
+    def _plant(game, lang, count, prefix, *, age_days=40, step=0.0):
+        """`count` rows of the game and language that no load will bring, `prefix` + number as
+        the id, stamped `age_days` ago and `step` days older with each number."""
+        _run(
+            "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, fetched_at) "
+            "SELECT %(game)s, %(prefix)s || i, 'bp74zz ' || %(prefix)s || i, '', 'T', 'S', "
+            "%(lang)s, %(now)s - (%(age)s + i * %(step)s) * interval '1 day' "
+            "FROM generate_series(0, %(last)s) AS i",
+            {"game": game.value, "lang": lang, "prefix": prefix, "age": age_days, "step": step,
+             "last": count - 1, "now": datetime_utils.now()},
+        )
+
+    @staticmethod
+    def _left(prefix):
+        """The numbers of the planted rows still there."""
+        return sorted(
+            int(row["api_id"][len(prefix):])
+            for row in _run(
+                "SELECT api_id FROM card WHERE left(api_id, %(n)s) = %(prefix)s",
+                {"n": len(prefix), "prefix": prefix}, fetch=True,
+            )
+        )
+
+    def _ygo(self, english: int, portuguese: int = 1):
+        """The fake of Yu-Gi-Oh! with this many cards in each language."""
+        fake = self._fakes(CardGame.YUGIOH)[CardGame.YUGIOH]
+        fake.ENGLISH = [_ygo_item(7000 + i, f"{NAME} Card {i:04}") for i in range(english)]
+        fake.PORTUGUESE = [
+            _ygo_item(7000 + i, f"{NAME} Carta {i:04}", name_en=f"{NAME} Card {i:04}")
+            for i in range(portuguese)
+        ]
+
+        return fake
+
+    def test_60000_ids_in_2000_decklists_and_20000_candidates_are_read_in_seconds(self):
+        """The ids of the decklists are compared with an anti-join: 20,000 old rows, half of them
+        in a decklist, are 10,000 deleted in under 5 seconds with a timeout of 20 s (a `NOT IN`
+        over the same ids would run for minutes and be cut by it)"""
+        self._plant(CardGame.LORCANA, "en", 20_000, "bp74-z")
+        player = _run("SELECT id FROM player ORDER BY id LIMIT 1", fetch=True)[0]["id"]
+        _run(
+            "INSERT INTO saved_decklist (player_id, game, name, cards, created_at, updated_at) "
+            "SELECT %(p)s, 'lorcana', 'bp74zz perf ' || d, ("
+            "SELECT jsonb_agg(jsonb_build_object('apiId', CASE WHEN n <= 10000 "
+            "THEN 'bp74-z' || (n - 1) ELSE 'bp74-fill' || n END, 'name', 'x', 'imageUrl', '', "
+            "'section', 'main', 'qty', 1)) FROM (SELECT (d - 1) * 30 + k AS n "
+            "FROM generate_series(1, 30) AS k) AS ids), now(), now() "
+            "FROM generate_series(1, 2000) AS d",
+            {"p": player},
+        )
+        repo = CardsRepository(DbUtils.connect())
+        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+
+        with mock.patch.object(cards_repository, "STALE_DELETE_TIMEOUT_MS", 20_000):
+            started = time.monotonic()
+            deleted = repo.delete_stale_cards(
+                CardGame.LORCANA, "en", before=datetime_utils.now() - 30 * DAY, limit=50_000
+            )
+            elapsed = time.monotonic() - started
+
+        self.assertEqual(deleted, 10_000)
+        self.assertLess(elapsed, 5)
+        self.assertEqual(self._left("bp74-z"), list(range(10_000)))
+
+    def test_a_delete_held_by_a_lock_gives_up_with_its_own_timeout_and_the_connection_goes_on(self):
+        """Another connection holds `card` for 3 s; with a timeout of 300 ms the delete raises
+        in under 2 s, and the next call on the same connection works"""
+        self._plant(CardGame.LORCANA, "en", 10, "bp74-lock")
+        holding, release = threading.Event(), threading.Event()
+
+        def hold():
+            connection = DbUtils.connect()
+
+            try:
+                with connection.cursor() as cur:
+                    cur.execute("LOCK TABLE card IN SHARE ROW EXCLUSIVE MODE")
+                    holding.set()
+                    release.wait(3)
+            finally:
+                connection.rollback()
+                connection.close()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        self.addCleanup(holder.join)
+        self.addCleanup(release.set)
+        self.assertTrue(holding.wait(5))
+        repo = CardsRepository(DbUtils.connect())
+        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+        started = time.monotonic()
+
+        with mock.patch.object(cards_repository, "STALE_DELETE_TIMEOUT_MS", 300):
+            with self.assertRaises(RepositoryException):
+                repo.delete_stale_cards(
+                    CardGame.LORCANA, "en", before=datetime_utils.now() - 30 * DAY, limit=100
+                )
+
+        self.assertLess(time.monotonic() - started, 2)
+        release.set()
+        holder.join()
+        self.assertEqual(repo.get_catalog(CardGame.LORCANA), self._catalog_dates(CardGame.LORCANA))
+        self.assertEqual(len(self._left("bp74-lock")), 10)
+
+    @staticmethod
+    def _catalog_dates(game) -> dict:
+        """The synchronization moments of the game, as the repository reads them."""
+        return {
+            row["lang"]: row["synced_at"]
+            for row in _run(
+                "SELECT lang, synced_at FROM card_catalog WHERE game = %(g)s",
+                {"g": game.value}, fetch=True,
+            )
+        }
+
+    def test_one_load_deletes_a_tenth_of_the_language_and_the_oldest_first(self):
+        """A source of 1,000 cards and 500 old rows it does not have: 100 are deleted, the
+        oldest, and the log says it was the most; the next load deletes 100 more"""
+        self._ygo(1000)
+        self._plant(CardGame.YUGIOH, "en", 500, "bp74-old", age_days=31, step=0.01)
+
+        with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.YUGIOH], {"en": 100, "pt": 1}):
+            with self.assertLogs("application.services.card_catalog_service", "WARNING") as logs:
+                self._sync(CardGame.YUGIOH)
+
+            self.assertEqual(self._left("bp74-old"), list(range(400)))
+            self.assertIn("the most one load may", "\n".join(logs.output))
+            self._sync(CardGame.YUGIOH)
+
+        self.assertEqual(self._left("bp74-old"), list(range(300)))
+        self.assertEqual(len(self._stored(CardGame.YUGIOH, "en")), 1000 + 300)
+
+    def test_two_partial_answers_in_a_row_do_not_empty_the_catalog(self):
+        """The case of the hacker, scaled: 1,000 cards, a load that brings 530 of them and, 16
+        days later, one that brings 530 others. 470 are missing from both: a tenth of what the
+        last one brought, 53, is deleted, not the 470 (47%)"""
+        self._plant(CardGame.YUGIOH, "en", 1000, "bp74-old", age_days=20)
+        fake = self._ygo(1000)
+        every = fake.ENGLISH
+        every_pt = fake.PORTUGUESE
+
+        with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.YUGIOH], {"en": 100, "pt": 1}):
+            # The planted rows have their own ids: the source does not bring them at all, so the
+            # two partial loads below bring cards of their own and miss all 1,000.
+            fake.ENGLISH = every[:530]
+            self._sync(CardGame.YUGIOH)
+            _run("UPDATE card SET fetched_at = fetched_at - interval '16 days' "
+                 "WHERE left(name, 6) = 'bp74zz'")
+            fake.ENGLISH, fake.PORTUGUESE = every[470:], every_pt
+            self._sync(CardGame.YUGIOH)
+
+        # 20 days old on the first load (not 30: kept); 36 on the second: stale, ten percent.
+        self.assertEqual(len(self._left("bp74-old")), 1000 - 53)
+
+    def test_the_load_of_one_language_deletes_only_the_old_rows_of_that_language(self):
+        """Old English and old Portuguese rows, outside the load: the Portuguese load takes the
+        Portuguese ones, the English load takes the English ones, never the other"""
+        self._ygo(60, 60)
+
+        with mock.patch.dict(CATALOG_MIN_SIZE[CardGame.YUGIOH], {"en": 10, "pt": 10}):
+            for loaded, other in (("pt", "en"), ("en", "pt")):
+                with self.subTest(loaded=loaded):
+                    self._plant(CardGame.YUGIOH, "en", 5, "bp74-en")
+                    self._plant(CardGame.YUGIOH, "pt", 5, "bp74-pt")
+
+                    with mock.patch.dict(CATALOG_LANGUAGES, {CardGame.YUGIOH: (loaded,)}):
+                        self._sync(CardGame.YUGIOH)
+
+                    self.assertEqual(self._left(f"bp74-{loaded}"), [])
+                    self.assertEqual(self._left(f"bp74-{other}"), list(range(5)))
+                    _run("DELETE FROM card WHERE left(api_id, 7) IN ('bp74-en', 'bp74-pt')")
 
 
 @unittest.skipUnless(HAS_CATALOG, "needs a live database with the card tables")
@@ -358,7 +632,7 @@ class TestWhatTheDatabaseCannotHoldE2E(_Case):
 
         self.assertEqual(len(self._stored(CardGame.YUGIOH, "en")), 197)
         self.assertEqual(len(self._stored(CardGame.YUGIOH, "pt")), 1)
-        self.assertEqual(sum("cannot hold" in line for line in logs.output), 3)
+        self.assertEqual(sum("Skipped 3 yugioh cards" in line for line in logs.output), 1)
         self.assertEqual(self._catalog(CardGame.YUGIOH), {"en": 197, "pt": 1})
 
     def test_a_source_that_repeats_one_card_is_no_catalog(self):
@@ -464,5 +738,34 @@ class TestTheRowsPutAsideSurviveAKilledRun(_Case):
         self.assertIsNone(
             _run("SELECT to_regclass(%(n)s) AS found", {"n": BACKUP}, fetch=True)[0]["found"]
         )
+        # The row of the scene goes before the last put aside, or the cleanup gives it back.
+        _run("DELETE FROM card_catalog WHERE lang = 'bp74'")
         # setUp's cleanup gives back what it put aside: nothing is left to give.
         put_aside(BACKUP)
+
+    def test_a_row_left_by_a_run_that_died_is_cleaned_by_the_next_setup(self):
+        """The `bp74` row of the test above, left in the table and in the backup: the setUp of
+        the next test removes it before putting the real rows aside"""
+        _run(
+            "INSERT INTO card_catalog (game, lang, synced_at, cards) "
+            "VALUES ('magic', 'bp74', now(), 7)"
+        )
+        restore(BACKUP)
+        put_aside(BACKUP)
+        # A run starts: what _Case.setUp does.
+        restore(BACKUP)
+        _run("DELETE FROM card_catalog WHERE lang = 'bp74'")
+        put_aside(BACKUP)
+
+        self.assertEqual(
+            _run("SELECT count(*) AS total FROM card_catalog WHERE lang = 'bp74'", fetch=True)[0][
+                "total"
+            ],
+            0,
+        )
+        self.assertEqual(
+            _run("SELECT count(*) AS total FROM " + BACKUP + " WHERE lang = 'bp74'", fetch=True)[
+                0
+            ]["total"],
+            0,
+        )

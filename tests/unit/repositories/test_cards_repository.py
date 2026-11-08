@@ -19,6 +19,7 @@ from infrastructure.db.queries.card_queries import (
     LIST_CARDS_BY_NAME_ONE_PER_NAME,
     LIST_CARDS_NAMED,
     RELEASE_CATALOG_LOCK,
+    SET_STATEMENT_TIMEOUT,
     TRY_CATALOG_LOCK,
     UPSERT_CARD,
     UPSERT_CARD_CATALOG,
@@ -26,9 +27,9 @@ from infrastructure.db.queries.card_queries import (
 )
 from infrastructure.repositories.cards_repository import (
     CATALOG_LOCK_KEYS,
+    STALE_DELETE_TIMEOUT_MS,
     UPSERT_PAGE_SIZE,
     CardsRepository,
-    catalog_lock_key,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -248,6 +249,14 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertNotIn("LIMIT", LIST_CARDS_NAMED)
         self.assertIn("AND lang = %(lang)s", LIST_CARDS_NAMED)
 
+    def test_list_named_puts_the_print_with_a_picture_first_then_the_lowest_id(self):
+        """The prints of a name share the search key, so the order is the import's: the first of
+        an id wins in `_all_named`, and that must be a print with a picture"""
+        order = LIST_CARDS_NAMED[LIST_CARDS_NAMED.index("ORDER BY"):]
+
+        self.assertEqual(order.split(), ["ORDER", "BY", "(image_url", "=", "''),", "api_id", "COLLATE", '"C"'])
+        self.assertNotIn("CASE", order)
+
     def test_list_named_when_the_query_fails(self):
         """A database error becomes a RepositoryException"""
         self._cursor_mock.execute.side_effect = Exception("boom")
@@ -260,30 +269,73 @@ class TestCardsRepository(RepositoryTestCase):
         not in any decklist; it commits at once and says how many it deleted"""
         self._cursor_mock.rowcount = 500
 
-        deleted = self.sut.delete_stale_cards(CardGame.MAGIC, "en", before=SEARCHED_AT)
+        deleted = self.sut.delete_stale_cards(
+            CardGame.MAGIC, "en", before=SEARCHED_AT, limit=3500
+        )
 
         self.assertEqual(deleted, 500)
         self.assertEqual(
             self._executed(DELETE_STALE_CARDS),
-            [{"game": "magic", "lang": "en", "before": SEARCHED_AT}],
+            [{"game": "magic", "lang": "en", "before": SEARCHED_AT, "limit": 3500}],
         )
         self._conn_mock.commit.assert_called_once()
         sql = DELETE_STALE_CARDS
-        self.assertIn("AND game = %(game)s".replace("AND ", "WHERE ", 1), sql)
+        self.assertIn("WHERE game = %(game)s", sql)
         self.assertIn("AND lang = %(lang)s", sql)
         self.assertIn("AND fetched_at < %(before)s", sql)
         # Both kinds of decklist, read once in a CTE and compared by the apiId of the JSON.
         self.assertIn("FROM decklist d, jsonb_array_elements(d.cards) c", sql)
         self.assertIn("FROM saved_decklist s, jsonb_array_elements(s.cards) c", sql)
         self.assertIn("c->>'apiId'", sql)
-        self.assertIn("api_id NOT IN (SELECT api_id FROM in_decklists WHERE api_id IS NOT NULL)", sql)
+
+    def test_the_delete_probes_the_decklists_with_not_exists_over_a_materialized_cte(self):
+        """`NOT IN` over 400,000 ids took minutes; the anti-join reads the CTE once"""
+        sql = DELETE_STALE_CARDS
+
+        self.assertIn("WITH in_decklists AS MATERIALIZED (", sql)
+        self.assertIn(
+            "AND NOT EXISTS (SELECT 1 FROM in_decklists u WHERE u.api_id = card.api_id)", sql
+        )
+        self.assertNotIn("NOT IN", sql)
+
+    def test_the_delete_takes_the_oldest_first_and_no_more_than_the_limit(self):
+        """The candidates are chosen in a CTE, the oldest first, and only those are deleted"""
+        sql = DELETE_STALE_CARDS
+
+        self.assertIn("ORDER BY fetched_at, id\n        LIMIT %(limit)s", sql)
+        self.assertIn("DELETE FROM card\n    USING stale\n    WHERE card.id = stale.id", sql)
+        self.assertLess(sql.index("LIMIT %(limit)s"), sql.index("DELETE FROM card"))
+
+    def test_the_delete_sets_its_own_timeout_first_and_local_to_the_transaction(self):
+        """`set_config(..., true)` ends with the transaction; it runs on the same cursor before
+        the DELETE, with the 120 s of the repository in milliseconds"""
+        self.sut.delete_stale_cards(CardGame.MAGIC, "en", before=SEARCHED_AT, limit=1)
+
+        queries = [call.args[0] for call in self._cursor_mock.execute.call_args_list]
+
+        self.assertEqual(queries, [SET_STATEMENT_TIMEOUT, DELETE_STALE_CARDS])
+        self.assertEqual(self._executed(SET_STATEMENT_TIMEOUT), [{"ms": "120000"}])
+        self.assertEqual(STALE_DELETE_TIMEOUT_MS, 120_000)
+        self.assertIn("set_config('statement_timeout', %(ms)s, true)", SET_STATEMENT_TIMEOUT)
+
+    def test_the_delete_of_one_language_is_never_the_delete_of_another(self):
+        """The Portuguese delete carries `pt` and the English one `en`: a fixed language would
+        wipe the other one's old rows"""
+        for lang in ("en", "pt"):
+            with self.subTest(lang=lang):
+                self._cursor_mock.execute.reset_mock()
+
+                self.sut.delete_stale_cards(CardGame.YUGIOH, lang, before=SEARCHED_AT, limit=1)
+
+                self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["lang"], lang)
+                self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["game"], "yugioh")
 
     def test_delete_stale_cards_when_the_delete_fails(self):
         """Rolls back and raises, so the language is not recorded"""
         self._cursor_mock.execute.side_effect = Exception("boom")
 
         with self.assertRaises(RepositoryException):
-            self.sut.delete_stale_cards(CardGame.MAGIC, "en", before=SEARCHED_AT)
+            self.sut.delete_stale_cards(CardGame.MAGIC, "en", before=SEARCHED_AT, limit=1)
 
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
@@ -477,7 +529,7 @@ class TestCardsRepository(RepositoryTestCase):
     def test_every_game_has_a_lock_key_of_its_own(self):
         """Two games may load together; one game may not load twice. Pokémon keeps the
         key it had when it was the only game"""
-        keys = {game: catalog_lock_key(game) for game in CardGame}
+        keys = {game: CATALOG_LOCK_KEYS[game] for game in CardGame}
 
         self.assertEqual(len(set(keys.values())), len(CardGame))
         self.assertEqual(
@@ -499,8 +551,8 @@ class TestCardsRepository(RepositoryTestCase):
     def test_the_lock_keys_do_not_depend_on_the_order_of_the_games(self):
         """The key of a game is written down: reordering the enum would not change it"""
         with patch("infrastructure.repositories.cards_repository.CardGame", list(reversed(list(CardGame)))):
-            self.assertEqual(catalog_lock_key(CardGame.POKEMON), 610001)
-            self.assertEqual(catalog_lock_key(CardGame.DIGIMON), 610007)
+            self.assertEqual(CATALOG_LOCK_KEYS[CardGame.POKEMON], 610001)
+            self.assertEqual(CATALOG_LOCK_KEYS[CardGame.DIGIMON], 610007)
 
     def test_the_lock_asked_is_the_one_of_the_game(self):
         """Magic's lock is not Pokémon's, on the way in and on the way out"""
@@ -509,9 +561,9 @@ class TestCardsRepository(RepositoryTestCase):
         self.sut.try_lock_catalog(CardGame.MAGIC)
         self.sut.unlock_catalog(CardGame.MAGIC)
 
-        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": catalog_lock_key(CardGame.MAGIC)}])
+        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEYS[CardGame.MAGIC]}])
         self.assertEqual(
-            self._executed(RELEASE_CATALOG_LOCK), [{"key": catalog_lock_key(CardGame.MAGIC)}]
+            self._executed(RELEASE_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEYS[CardGame.MAGIC]}]
         )
 
     def test_the_catalog_lock_when_the_query_fails(self):

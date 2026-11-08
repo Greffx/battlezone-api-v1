@@ -22,6 +22,7 @@ from infrastructure.db.queries.card_queries import (
     LIST_CARDS_BY_NAME_ONE_PER_NAME,
     LIST_CARDS_NAMED,
     RELEASE_CATALOG_LOCK,
+    SET_STATEMENT_TIMEOUT,
     TRY_CATALOG_LOCK,
     UPSERT_CARD,
     UPSERT_CARD_CATALOG,
@@ -48,17 +49,9 @@ CATALOG_LOCK_KEYS = {
 }
 # The cards written to a round trip when a catalog is stored.
 UPSERT_PAGE_SIZE = 1000
-
-
-def catalog_lock_key(game: CardGame) -> int:
-    """The advisory lock key of the catalog job of a game.
-
-    Args:
-        game (CardGame): game of the catalog
-    Returns:
-        int: key, different for every game
-    """
-    return CATALOG_LOCK_KEYS[game]
+# The most the delete of the cards a source dropped may run: 0.6 s was measured with 2,000 saved
+# decklists of 200 cards, and a lock someone holds on `card` must not hold the job past this.
+STALE_DELETE_TIMEOUT_MS = 120_000
 
 
 def _escape_like(term: str) -> str:
@@ -249,27 +242,34 @@ class CardsRepository:
             logger.exception(exc)
             raise RepositoryException(f"Error while listing cards named: {exc}") from exc
 
-    def delete_stale_cards(self, game: CardGame, lang: str, *, before: datetime) -> int:
+    def delete_stale_cards(
+        self, game: CardGame, lang: str, *, before: datetime, limit: int
+    ) -> int:
         """Delete the cards of a game and language that no load has stamped since `before`
-        and that no decklist uses
+        and that no decklist uses, the oldest first and at most `limit`
 
         The writes of a load stamp every card the source still has, so what is older is gone
         from the source. A card in a decklist or in a saved decklist stays, whatever its age:
-        the format check and the picture read it by `api_id`.
+        the format check and the picture read it by `api_id`. The delete runs for
+        `STALE_DELETE_TIMEOUT_MS` at most.
 
         Args:
             game (CardGame): game of the catalog
             lang (str): language that was just loaded to the end
             before (datetime): the oldest stamp that is kept
+            limit (int): the most cards to delete
         Returns:
             int: how many cards were deleted
         Raises:
-            RepositoryException: when the delete fails
+            RepositoryException: when the delete fails or takes more than the timeout; the
+                transaction is rolled back and nothing is deleted
         """
         try:
             with self._conn.cursor() as cur:
+                cur.execute(SET_STATEMENT_TIMEOUT, {"ms": str(STALE_DELETE_TIMEOUT_MS)})
                 cur.execute(
-                    DELETE_STALE_CARDS, {"game": game.value, "lang": lang, "before": before}
+                    DELETE_STALE_CARDS,
+                    {"game": game.value, "lang": lang, "before": before, "limit": limit},
                 )
                 deleted = cur.rowcount
             self._conn.commit()
@@ -435,7 +435,7 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(TRY_CATALOG_LOCK, {"key": catalog_lock_key(game)})
+                cur.execute(TRY_CATALOG_LOCK, {"key": CATALOG_LOCK_KEYS[game]})
                 locked = cur.fetchone()["locked"]
 
             self._conn.commit()
@@ -456,7 +456,7 @@ class CardsRepository:
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(RELEASE_CATALOG_LOCK, {"key": catalog_lock_key(game)})
+                cur.execute(RELEASE_CATALOG_LOCK, {"key": CATALOG_LOCK_KEYS[game]})
 
             self._conn.commit()
         except Exception as exc:

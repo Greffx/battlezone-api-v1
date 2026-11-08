@@ -9,8 +9,9 @@ database (see CardCatalogService). Run it by hand or from cron:
 It reads the same DB_* variables as the API. A game is only downloaded when the last
 complete synchronization of some language of it is 15 days old or more, or does not exist;
 `--force` ignores that, and `--game` (repeatable) limits the run to the games named. It
-exits 0 when every game synchronized, was recent or was held by another run, and 1 when
-some game failed (that game is tried again on the next run; the others are not affected).
+exits 0 when every game synchronized or was up to date, and 1 when some game failed or was
+held by another run (a run stuck holding the lock): that game is tried again on the next run,
+and the others are not affected.
 """
 
 import argparse
@@ -39,7 +40,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     Args:
         argv (Optional[list[str]]): the arguments, the command line when None
     Returns:
-        int: the exit code, 0 when no game failed and 1 when one did
+        int: the exit code, 0 when no game failed or was held by another run, 1 when one was
     """
     parser = argparse.ArgumentParser(description="Synchronize the card catalogs of the games.")
     parser.add_argument(
@@ -66,7 +67,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         done = ", ".join(f"{game.value} {outcome.value}" for game, outcome in outcomes.items())
         logger.info("Done: %s.", done)
 
-        return 1 if CatalogSyncOutcome.FAILED in outcomes.values() else 0
+        stopped = {CatalogSyncOutcome.FAILED, CatalogSyncOutcome.BUSY}
+
+        return 1 if stopped & set(outcomes.values()) else 0
     except Exception as exc:  # pylint: disable=broad-exception-caught
         # No connection to the database at all; the games log their own failures.
         logger.error("The card catalog synchronization failed: %s", exc)

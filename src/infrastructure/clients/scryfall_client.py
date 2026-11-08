@@ -170,9 +170,7 @@ class ScryfallClient:
             complete=not body.get("has_more"),
         )
 
-    def iter_catalog(
-        self, lang: str = "en"  # pylint: disable=unused-argument
-    ) -> Iterator[list[Card]]:
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
         """Every Magic card, one per name, a lot at a time
 
         Two requests: the bulk-data entry, then the file it points to, read as it
@@ -181,7 +179,7 @@ class ScryfallClient:
         emblems...) stay out, and a card with no picture stays in, with an empty address.
 
         Args:
-            lang (str): the language of the catalog, English, the only one of the file
+            unused_lang (str): the language of the catalog, English, the only one of the file
         Yields:
             list[Card]: a lot of cards, in the order of the file
         Raises:
