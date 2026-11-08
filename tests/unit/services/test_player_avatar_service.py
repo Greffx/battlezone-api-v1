@@ -14,6 +14,7 @@ from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.user import User
 from application.services.player_avatar_service import PlayerAvatarService
 from application.services.public_image_storage import BUSY_WAIT, MAX_BYTES
+from tests.unit.image_support import fresh_place_locks
 from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
@@ -34,6 +35,7 @@ class TestPlayerAvatarService(TestCase):
     """Photo on disk, extension in the row"""
 
     def setUp(self):
+        fresh_place_locks(self)
         self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._folder.cleanup)
         self.players = Path(self._folder.name) / "players"

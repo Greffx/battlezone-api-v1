@@ -24,6 +24,7 @@ from application.services.image_moderation_service import (
     UNSAFE_SCORE,
     ImageModerationService,
 )
+from tests.unit.image_support import fresh_moderation_places
 from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     UnprocessableException,
@@ -50,6 +51,9 @@ def detector_saying(*detections: tuple[str, float]) -> MagicMock:
 
 class TestImageModerationService(TestCase):
     """The decision on the detections, with the model replaced by a mock"""
+
+    def setUp(self):
+        fresh_moderation_places(self)
 
     def test_a_picture_with_nothing_found_passes(self):
         ImageModerationService(detector=detector_saying()).clean(picture(), "image/png")
@@ -299,7 +303,7 @@ class TestImageModerationService(TestCase):
             self.assertFalse(thread.is_alive())
 
         self.assertEqual(detector.detect.call_count, MAX_CONCURRENT * 3)
-        self.assertEqual(most[0], MAX_CONCURRENT)
+        self.assertEqual(most[0], 1)
 
     def test_the_size_is_refused_before_a_place_of_the_semaphore_is_taken(self):
         """A picture too big for its header does not wait behind the others to be refused"""
@@ -316,10 +320,10 @@ class TestImageModerationService(TestCase):
         slots.acquire.assert_not_called()
         admission.acquire.assert_not_called()
 
-    def test_two_pictures_are_worked_on_together_and_the_third_waits(self):
-        """The limit is two, not one and not three, and no clock decides it: the second arrives
-        while the first is still inside, and then no place is left to take, so the third waits"""
-        self.assertEqual(MAX_CONCURRENT, 2)
+    def test_one_picture_is_worked_on_and_the_second_waits(self):
+        """The limit is one, not two, and no clock decides it: the first is still inside when the
+        second arrives, and then no place is left to take, so the second waits"""
+        self.assertEqual(MAX_CONCURRENT, 1)
         inside = threading.Semaphore(0)
         release = threading.Event()
 
@@ -337,19 +341,19 @@ class TestImageModerationService(TestCase):
                 daemon=True,
                 target=ImageModerationService(detector=detector).clean, args=(content, "image/png")
             )
-            for _ in range(MAX_CONCURRENT + 1)
+            for _ in range(2)
         ]
 
         try:
             for thread in threads:
                 thread.start()
 
-            for _ in range(MAX_CONCURRENT):
-                self.assertTrue(inside.acquire(timeout=10))  # pylint: disable=consider-using-with
+            self.assertTrue(inside.acquire(timeout=10))  # pylint: disable=consider-using-with
 
-            # three are inside; the fourth is waiting for a place, so none is free
+            # one is inside; the other is waiting for a place, so none is free
             # pylint: disable-next=consider-using-with
             self.assertFalse(ImageModerationService._slots.acquire(blocking=False))
+            self.assertEqual(detector.detect.call_count, 1)
         finally:
             release.set()
 
@@ -357,58 +361,17 @@ class TestImageModerationService(TestCase):
                 thread.join(timeout=20)
                 self.assertFalse(thread.is_alive())
 
-        self.assertEqual(detector.detect.call_count, MAX_CONCURRENT + 1)
+        self.assertEqual(detector.detect.call_count, 2)
 
-    def test_two_pictures_are_never_decoded_at_the_same_time(self):
-        """The decoder holds a second copy of the picture while it works: one at a time"""
-        decoding = []
-        most = []
-        guard = threading.Lock()
-        real_decode = ImageModerationService._decode
-
-        def watched(content):
-            with guard:
-                decoding.append(1)
-                most.append(len(decoding))
-
-            try:
-                threading.Event().wait(0.05)
-
-                return real_decode(content)
-            finally:
-                with guard:
-                    decoding.pop()
-
-        content = picture()
-        threads = [
-            threading.Thread(
-                daemon=True,
-                target=ImageModerationService(detector=detector_saying()).clean,
-                args=(content, "image/png"),
-            )
-            for _ in range(MAX_CONCURRENT * 2)
-        ]
-
-        with patch.object(ImageModerationService, "_decode", staticmethod(watched)):
-            for thread in threads:
-                thread.start()
-
-            for thread in threads:
-                thread.join(timeout=20)
-                self.assertFalse(thread.is_alive())
-
-        self.assertEqual(len(most), MAX_CONCURRENT * 2)
-        self.assertEqual(max(most), 1)
-
-    def test_a_picture_that_fails_to_decode_gives_the_decoding_place_back(self):
+    def test_a_picture_that_fails_to_decode_gives_the_place_back(self):
         service = ImageModerationService(detector=detector_saying())
 
         with self.assertRaises(UnsupportedMediaTypeException):
             service.clean(b"\x89PNG" + b"0" * 40, "image/png")
 
         # pylint: disable-next=consider-using-with
-        self.assertTrue(ImageModerationService._decoding.acquire(blocking=False))
-        ImageModerationService._decoding.release()
+        self.assertTrue(ImageModerationService._slots.acquire(blocking=False))
+        ImageModerationService._slots.release()
 
     def test_the_shrinking_of_the_picture_averages_the_pixels(self):
         with patch("cv2.resize", wraps=cv2.resize) as resize:

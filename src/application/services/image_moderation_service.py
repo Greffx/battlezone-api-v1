@@ -4,7 +4,7 @@
 
 import logging
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any, Iterator, Optional, TypedDict
 
 from utils.exceptions.common_exceptions import (
@@ -49,12 +49,10 @@ UNSAFE_SCORE = 0.5
 MAX_SIDE = 8192
 MAX_PIXELS = 25_000_000
 # A png of 16 bits a channel is decoded into a copy that is turned into 8 bits next to the
-# original: the same memory as a picture of 8 bits with twice the pixels. A webp costs about 20
-# bytes a pixel in the encoder (measured: 23 megapixels took 529 MB for one upload). Both have less
-# than half the pixels: with 12.5 megapixels a webp next to a png of 25 megapixels reached 468 to
-# 533 MB, with 10 megapixels 475 MB every time, under the 480 MB the server may use. The screen
-# only sends 512 px or 1500 px.
-MAX_PIXELS_HEAVY = 10_000_000
+# original, and a webp costs about 24.5 bytes a pixel in the encoder: 8 megapixels are 196 MB, the
+# same as a png of 25 megapixels with transparency (200 MB); with 10 megapixels it would be 245 MB.
+# The screen only sends 512 px or 1500 px.
+MAX_PIXELS_HEAVY = 8_000_000
 
 # The model works on 320 px, so a bigger picture is shrunk to this longest side before the
 # detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
@@ -62,15 +60,14 @@ MAX_PIXELS_HEAVY = 10_000_000
 # result.
 DETECTION_SIDE = 1024
 
-# Pictures decoded and detected at the same time in the whole process. A picture of 25 megapixels
-# costs 120 to 130 MB while it is worked on (the pixels, the copy for the model and the file being
-# written, with its transparency); measured with a new server, 3 at once reach 467 MB and 4 reach
-# 512 MB, 2 stay near 400 MB, under the 480 MB the server may use. The web server runs 40 requests
-# in parallel: the others wait for their place.
-# The decoder needs a second copy of the picture while it works (a png of 25 megapixels with
-# transparency: 96 MB for the pixels and 96 MB more, for a moment), so one picture is decoded at a
-# time: two of them at once reached 510 MB, one after the other 434 MB.
-MAX_CONCURRENT = 2
+# Pictures decoded, detected and encoded at the same time in the whole process: ONE. The memory of
+# the server is then closed by its structure and not by the files that were tried: base 146 MB
+# (the process with the model) + 91 MB of inputs (45 uploads of 2 MiB read before the queue: the 40
+# threads of the web server and 5 more) + one picture at most 200 MB (25 megapixels x 8 bytes for a
+# png with transparency, 8 megapixels x 24.5 bytes for a webp or a png of 16 bits) = 437 MB, under
+# the 480 MB the server may use. Raising this number opens the peak again: each picture more adds up
+# to 200 MB. The others wait for their place.
+MAX_CONCURRENT = 1
 # How many more may wait for a place, and for how long. Past that the answer is 503 at once: a
 # burst of uploads would otherwise hold every thread of the server (40) for half a minute, with
 # the pages that have nothing to do with pictures waiting behind them.
@@ -87,12 +84,12 @@ FLATTEN_BAND = 256
 # best to the strongest, and the first that fits is the file; if none does, the picture is too
 # heavy. The first attempt is tried, then the last (if not even that fits the picture is too heavy,
 # at once), then the ones between, from the first: the file is the first that fits in that order, or
-# the last one. A png has one attempt, the strongest compression: the default one makes 85 MB of a
-# picture that is 127 KB in the end.
+# the last one. A png has one attempt, the compression 6 (the default of zlib): the 9 took 46 s on
+# a png of 1 bit noise of 2 MB, the 6 takes 2.6 s.
 MAX_STORED_BYTES = 4 * 1024 * 1024
 JPEG_QUALITIES = (95, 85, 75, 60)
 WEBP_QUALITIES = (90, 75, 60, 40)
-PNG_COMPRESSIONS = (9,)
+PNG_COMPRESSIONS = (6,)
 ENCODERS = {
     "image/jpeg": (".jpg", "IMWRITE_JPEG_QUALITY", JPEG_QUALITIES),
     "image/png": (".png", "IMWRITE_PNG_COMPRESSION", PNG_COMPRESSIONS),
@@ -121,9 +118,6 @@ class ImageModerationService:
     _load_lock = threading.Lock()
     _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
     _admission = threading.BoundedSemaphore(MAX_CONCURRENT + MAX_WAITING)
-    _decoding = threading.Lock()
-    # The encoder of a webp is the biggest user of memory (20 bytes a pixel): one at a time.
-    _webp_encoding = threading.Lock()
 
     def __init__(self, detector: Optional[Any] = None):
         self._detector = detector
@@ -191,8 +185,7 @@ class ImageModerationService:
         # in memory only while it holds one.
         with self._place():
             try:
-                with ImageModerationService._decoding:
-                    picture = self._decode(content)
+                picture = self._decode(content)
             except TooManyPixels as exc:
                 raise self._too_many_pixels() from exc
             except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -327,7 +320,7 @@ class ImageModerationService:
 
         A picture with transparency keeps it in a png and in a webp (a jpeg is read with three
         channels). The attempts of the format go in the order of `MAX_STORED_BYTES`'s comment: the
-        first, the last, then the ones between. A webp is encoded by one picture at a time.
+        first, the last, then the ones between.
 
         Args:
             picture (numpy.ndarray): the picture, BGR or BGRA
@@ -353,44 +346,39 @@ class ImageModerationService:
 
             return encoded.tobytes() if encoded.nbytes <= MAX_STORED_BYTES else None
 
-        with (
-            ImageModerationService._webp_encoding
-            if content_type == "image/webp"
-            else nullcontext()
-        ):
-            first = attempt(values[0])
+        first = attempt(values[0])
 
-            if first is not None:
-                return first
+        if first is not None:
+            return first
 
-            kept = attempt(values[-1]) if len(values) > 1 else None
+        kept = attempt(values[-1]) if len(values) > 1 else None
 
-            if kept is None:
-                raise PayloadTooLargeException(
-                    "The image is too heavy once cleaned.", reason=TOO_HEAVY_REASON
-                )
+        if kept is None:
+            raise PayloadTooLargeException(
+                "The image is too heavy once cleaned.", reason=TOO_HEAVY_REASON
+            )
 
-            for value in values[1:-1]:
-                between = attempt(value)
+        for value in values[1:-1]:
+            between = attempt(value)
 
-                if between is not None:
-                    return between
+            if between is not None:
+                return between
 
-            return kept
+        return kept
 
     @staticmethod
     def _too_many_pixels() -> UnsupportedMediaTypeException:
         """The refusal of a picture with more pixels than the limits."""
         return UnsupportedMediaTypeException(
             "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
-            "(10 megapixels in a png of 16 bits a channel or a webp).",
+            "(8 megapixels in a png of 16 bits a channel or a webp).",
             reason=TOO_MANY_PIXELS_REASON,
         )
 
     @staticmethod
     def _pixel_limit(content: bytes) -> int:
         """How many pixels the file may have: `MAX_PIXELS_HEAVY` for a webp and a png of 16 bits."""
-        if content[8:12] == b"WEBP" or read_bit_depth(content) == 16:
+        if (content[:4] == b"RIFF" and content[8:12] == b"WEBP") or read_bit_depth(content) == 16:
             return MAX_PIXELS_HEAVY
 
         return MAX_PIXELS

@@ -493,7 +493,7 @@ class TestUnsafeImageE2E(E2ETestCase):
         self.assertEqual(len(list((self.media / "companies").iterdir())), 1)
 
     def test_a_png_of_equal_rows_is_stored_in_a_few_kilobytes_and_no_file_passes_the_ceiling(self):
-        """The quick encoder makes 27 MB of it, the strong one 42 KB: the small one is written"""
+        """The quickest encoder makes 27 MB of it, the compression 6 makes 42 KB: that is kept"""
         row = numpy.random.default_rng(3).integers(0, 255, (1, 3000, 3), dtype=numpy.uint8)
         picture = numpy.repeat(row, 3000, axis=0).copy()
         content = cv2.imencode(".png", picture, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes()

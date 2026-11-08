@@ -116,7 +116,7 @@ AMBIGUOUS_CHARACTERS = {"i": "i1!|", "l": "l1!|"}
 # Real words that read as a term only when a digit or a mark stands for a letter: the whole match
 # has to be one of them, alone in its word ("Sieg He11" is still found by the two-word term).
 # Each is a decision of the owner of the list, easy to take back: delete the word here.
-ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
+ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1", "hei11"})
 TOKEN_CHAR = re.compile(r"[a-z0-9!|]")
 
 

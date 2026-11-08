@@ -73,7 +73,7 @@ def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> b
     Returns:
         bytes: the encoded file
     """
-    parameters = [cv2.IMWRITE_PNG_COMPRESSION, 9] if extension == ".png" else []
+    parameters = [cv2.IMWRITE_PNG_COMPRESSION, 6] if extension == ".png" else []
     grey = numpy.full((height, width, 3), 128, numpy.uint8)
     _, encoded = cv2.imencode(extension, grey, parameters)
 

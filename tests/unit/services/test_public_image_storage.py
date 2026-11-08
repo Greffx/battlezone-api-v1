@@ -31,6 +31,7 @@ from application.services.public_image_storage import (
     store_public_image,
     when_busy,
 )
+from tests.unit.image_support import fresh_place_locks
 from utils.exceptions.common_exceptions import (
     ExternalServiceException,
     PayloadTooLargeException,
@@ -95,6 +96,7 @@ class TestSavePublicImage(TestCase):
     """The way the three uploads write a picture"""
 
     def setUp(self):
+        fresh_place_locks(self)
         self._temp = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._temp.cleanup)
         self.folder = Path(self._temp.name) / "pictures"
@@ -231,13 +233,14 @@ class TestSavePublicImage(TestCase):
 
 def lock_is_held():
     """Whether this thread holds one of the locks of the places"""
-    return any(lock._is_owned() for lock in PLACE_LOCKS)  # pylint: disable=protected-access
+    return any(lock._is_owned() for lock in public_image_storage.PLACE_LOCKS)  # pylint: disable=W0212
 
 
 class TestAtomicWrite(TestCase):
     """The new picture arrives in one step, and the old one is never missing in between"""
 
     def setUp(self):
+        fresh_place_locks(self)
         self._temp = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._temp.cleanup)
         self.folder = Path(self._temp.name) / "pictures"
@@ -688,6 +691,9 @@ class TestWhenBusy(TestCase):
 class TestThePlaceLock(TestCase):
     """The lock of a place is the one of the folder and the id together"""
 
+    def setUp(self):
+        fresh_place_locks(self)
+
     def _used_lock(self, locks, folder, stem):
         for lock in locks:
             lock.reset_mock()
@@ -728,7 +734,7 @@ class TestThePlaceLock(TestCase):
         taken = []
 
         def take_twice():
-            lock = PLACE_LOCKS[0]
+            lock = public_image_storage.PLACE_LOCKS[0]
 
             for _ in range(2):
                 taken.append(lock.acquire(timeout=1))
@@ -770,11 +776,12 @@ class TestThePlaceLock(TestCase):
         holder.start()
         self.assertTrue(holding.wait(timeout=20))
 
-        locks = {id(PLACE_LOCKS[hash((str(folder), "7")) % len(PLACE_LOCKS)])}
+        locks_now = public_image_storage.PLACE_LOCKS
+        locks = {id(locks_now[hash((str(folder), "7")) % len(locks_now)])}
         other_id = next(
             stem
             for stem in map(str, range(8, 500))
-            if id(PLACE_LOCKS[hash((str(folder), stem)) % len(PLACE_LOCKS)]) not in locks
+            if id(locks_now[hash((str(folder), stem)) % len(locks_now)]) not in locks
         )
         same = threading.Thread(daemon=True, target=take, args=("same", (folder, "7")))
         other = threading.Thread(daemon=True, target=take, args=("other", (folder, other_id)))
@@ -847,11 +854,11 @@ class TestWhatIsWritten(TestCase):
                     worse = cv2.imencode(extension, decoded, [flag, other])[1].tobytes()
                     self.assertNotEqual(cleaned, worse)
 
-    def test_the_png_is_written_with_the_strongest_compression(self):
+    def test_the_png_is_written_with_the_compression_6(self):
         content, _ = self._noise(".png")
         decoded = cv2.imdecode(numpy.frombuffer(content, numpy.uint8), cv2.IMREAD_UNCHANGED)
 
         self.assertEqual(
             self.moderation.clean(content, "image/png"),
-            cv2.imencode(".png", decoded, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes(),
+            cv2.imencode(".png", decoded, [cv2.IMWRITE_PNG_COMPRESSION, 6])[1].tobytes(),
         )

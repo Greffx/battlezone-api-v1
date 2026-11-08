@@ -7,6 +7,7 @@ an orientation, and the table of what each of the eight orientations must do to 
 
 import struct
 import zlib
+from unittest.mock import patch
 
 import cv2
 import numpy
@@ -112,3 +113,41 @@ def upright(picture, orientation: int):
             result[y, x] = picture[source]
 
     return result
+
+
+def fresh_place_locks(test) -> None:
+    """Give the test locks of its own, of the same type as the ones of the image storage.
+
+    A test that starts a thread and breaks the lock (a plain lock where a reentrant one is
+    needed) leaves a thread stuck with a lock that every player shares: it would hang the tests
+    that come next. With locks of its own that thread dies with the test, and the type is still
+    the real one, so a change of the type is seen by the test.
+    """
+    from application.services import (  # pylint: disable=import-outside-toplevel
+        public_image_storage,
+    )
+
+    test.enterContext(
+        patch.object(
+            public_image_storage,
+            "PLACE_LOCKS",
+            [type(lock)() for lock in public_image_storage.PLACE_LOCKS],
+        )
+    )
+
+
+def fresh_moderation_places(test) -> None:
+    """The same for the places of the moderation: `_slots` and `_admission` of the test are new,
+    of the same type and the same size as the real ones."""
+    from application.services.image_moderation_service import (  # pylint: disable=C0415
+        MAX_CONCURRENT,
+        MAX_WAITING,
+        ImageModerationService,
+    )
+
+    for name, size in (("_slots", MAX_CONCURRENT), ("_admission", MAX_CONCURRENT + MAX_WAITING)):
+        test.enterContext(
+            patch.object(
+                ImageModerationService, name, type(getattr(ImageModerationService, name))(size)
+            )
+        )

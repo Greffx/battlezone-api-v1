@@ -257,8 +257,9 @@ DISGUISED = {
     "pak in leet": ("p@k!", "xenophobia"),
     "allowed word stuck to a mark before": ("Wow!hei!", "nazism"),
     "allowed word with a digit after": ("fodder1", "profanity"),
-    "allowed word with two ones": ("Hei11", "nazism"),
     "allowed word with digits": ("Hei123", "nazism"),
+    "allowed word with a one and a letter": ("Hei1l", "nazism"),
+    "allowed word with three ones": ("Hei111", "nazism"),
     "a sign that spells letters, trade mark": ("Puta\u2122", "profanity"),
     "a sign that spells letters, service mark": ("Puta\u2120", "profanity"),
     "a sign that spells letters, numero": ("Puta\u2116", "profanity"),
@@ -432,6 +433,8 @@ COMMON = (
     "He||",
     "Hei!",
     "Hei1",
+    "Hei11",
+    "Hei11 Kim",
     "\U0001d4dc\U0001d4ea\U0001d4fb\U0001d4f2\U0001d4ea",
     "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
     "\u0421\u0430\u0440\u0430",
@@ -677,7 +680,7 @@ class TestOffensiveNames(TestCase):
             self.assertNotIn("!1|!1|!1|", text)
 
     def test_the_words_that_pass_by_decision_pass_alone_and_one_by_one(self):
-        self.assertEqual(ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
+        self.assertEqual(ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1", "hei11"})
 
         for word in ALLOWED_WORDS:
             with self.subTest(word):

@@ -3,6 +3,8 @@
 Padrões de código e camadas: [CLAUDE.md](CLAUDE.md). Rodar a API, o lint e os testes:
 `pipenv run local-start`, `pipenv run lint`, `pipenv run test-unit` e `pipenv run test-e2e`
 (o e2e precisa do `.env` carregado e de um Postgres migrado; sem isso ele pula em silêncio).
+Um teste que passa de 120 s (`faulthandler_timeout` no `pytest.ini`) derruba a execução inteira com a pilha de todas as
+threads e o nome do teste; o resumo dos testes anteriores se perde, então leia a saída, não o resumo.
 
 ## Catálogo de cartas de Pokémon (job)
 
