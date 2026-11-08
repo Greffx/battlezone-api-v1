@@ -6,6 +6,7 @@ an orientation, and the table of what each of the eight orientations must do to 
 """
 
 import struct
+import threading
 import zlib
 from unittest.mock import patch
 
@@ -115,13 +116,62 @@ def upright(picture, orientation: int):
     return result
 
 
+class GuardedLock:
+    """A lock of the same type as the one it wraps that refuses, at once, to be taken twice by the
+    thread that holds it, if the wrapped lock is not a reentrant one.
+
+    A plain lock where a reentrant one is needed would make the test wait forever on its own thread,
+    and no `join(timeout=...)` can undo that. Here it becomes an `AssertionError` in the same line.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._owner = None
+        self._depth = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        """Take the lock; a second take by its owner on a plain lock fails the test."""
+        mine = self._owner == threading.get_ident()
+
+        if mine and not self._inner.acquire(blocking=False):
+            raise AssertionError("a thread took a lock it already holds: it would wait forever")
+
+        if not mine and not self._inner.acquire(blocking, timeout):
+            return False
+
+        self._owner = threading.get_ident()
+        self._depth += 1
+
+        return True
+
+    def release(self) -> None:
+        """Give the lock back."""
+        self._depth -= 1
+
+        if self._depth == 0:
+            self._owner = None
+
+        self._inner.release()
+
+    def _is_owned(self) -> bool:
+        return self._owner == threading.get_ident()
+
+    def __enter__(self):
+        self.acquire()
+
+        return self
+
+    def __exit__(self, *unused):
+        self.release()
+
+
 def fresh_place_locks(test) -> None:
     """Give the test locks of its own, of the same type as the ones of the image storage.
 
     A test that starts a thread and breaks the lock (a plain lock where a reentrant one is
     needed) leaves a thread stuck with a lock that every player shares: it would hang the tests
     that come next. With locks of its own that thread dies with the test, and the type is still
-    the real one, so a change of the type is seen by the test.
+    the real one, so a change of the type is seen by the test (see `GuardedLock`).
     """
     from application.services import (  # pylint: disable=import-outside-toplevel
         public_image_storage,
@@ -131,7 +181,7 @@ def fresh_place_locks(test) -> None:
         patch.object(
             public_image_storage,
             "PLACE_LOCKS",
-            [type(lock)() for lock in public_image_storage.PLACE_LOCKS],
+            [GuardedLock(type(lock)()) for lock in public_image_storage.PLACE_LOCKS],
         )
     )
 

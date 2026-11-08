@@ -413,7 +413,10 @@ class TestTheQueueToGetIn(TestCase):
                     second = threading.Thread(daemon=True, target=run, args=("second", service()))
                     second.start()
 
+                    deadline = time.monotonic() + 20
+
                     while free_places(admission) != 0:
+                        self.assertLess(time.monotonic(), deadline, "the second never waited")
                         threading.Event().wait(0.01)
 
                     third = threading.Thread(daemon=True, target=run, args=("third", service()))
