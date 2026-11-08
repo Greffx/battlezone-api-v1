@@ -170,9 +170,10 @@ class TestSharedConnection(TestCase):
         with patch(OPEN, side_effect=_fresh_connection):
             with DbUtils.shared():
                 mine = DbUtils.connect()
-                outside = threading.Thread(target=ask, args=("outside",))
+                outside = threading.Thread(daemon=True, target=ask, args=("outside",))
                 outside.start()
-                outside.join()
+                outside.join(timeout=20)
+                self.assertFalse(outside.is_alive())
 
         self.assertIsNot(seen["outside"], mine)
 

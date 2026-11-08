@@ -4,7 +4,7 @@
 
 import logging
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Iterator, Optional, TypedDict
 
 from utils.exceptions.common_exceptions import (
@@ -49,8 +49,12 @@ UNSAFE_SCORE = 0.5
 MAX_SIDE = 8192
 MAX_PIXELS = 25_000_000
 # A png of 16 bits a channel is decoded into a copy that is turned into 8 bits next to the
-# original: the same memory as a picture of 8 bits with twice the pixels, so it has half of them.
-MAX_PIXELS_16_BIT = MAX_PIXELS // 2
+# original: the same memory as a picture of 8 bits with twice the pixels. A webp costs about 20
+# bytes a pixel in the encoder (measured: 23 megapixels took 529 MB for one upload). Both have less
+# than half the pixels: with 12.5 megapixels a webp next to a png of 25 megapixels reached 468 to
+# 533 MB, with 10 megapixels 475 MB every time, under the 480 MB the server may use. The screen
+# only sends 512 px or 1500 px.
+MAX_PIXELS_HEAVY = 10_000_000
 
 # The model works on 320 px, so a bigger picture is shrunk to this longest side before the
 # detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
@@ -81,11 +85,14 @@ FLATTEN_BAND = 256
 # megapixels is 100 KB as a png, but 75 MB when the encoder is quick, and the file written
 # is the one that every visitor reads. Each format has its attempts, from the quickest or the
 # best to the strongest, and the first that fits is the file; if none does, the picture is too
-# heavy (a png is tried with the default compression and then with the highest one).
+# heavy. The first attempt is tried, then the last (if not even that fits the picture is too heavy,
+# at once), then the ones between, from the first: the file is the first that fits in that order, or
+# the last one. A png has one attempt, the strongest compression: the default one makes 85 MB of a
+# picture that is 127 KB in the end.
 MAX_STORED_BYTES = 4 * 1024 * 1024
 JPEG_QUALITIES = (95, 85, 75, 60)
 WEBP_QUALITIES = (90, 75, 60, 40)
-PNG_COMPRESSIONS = (None, 9)
+PNG_COMPRESSIONS = (9,)
 ENCODERS = {
     "image/jpeg": (".jpg", "IMWRITE_JPEG_QUALITY", JPEG_QUALITIES),
     "image/png": (".png", "IMWRITE_PNG_COMPRESSION", PNG_COMPRESSIONS),
@@ -115,6 +122,8 @@ class ImageModerationService:
     _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
     _admission = threading.BoundedSemaphore(MAX_CONCURRENT + MAX_WAITING)
     _decoding = threading.Lock()
+    # The encoder of a webp is the biggest user of memory (20 bytes a pixel): one at a time.
+    _webp_encoding = threading.Lock()
 
     def __init__(self, detector: Optional[Any] = None):
         self._detector = detector
@@ -316,9 +325,9 @@ class ImageModerationService:
     def _encode(picture, content_type: str) -> bytes:
         """The picture written in the format it came in, from its pixels.
 
-        A picture with transparency keeps it in a png and in a webp; a jpeg has none, so it is
-        laid over white first. The file is the first attempt of the format that is no more than
-        `MAX_STORED_BYTES`.
+        A picture with transparency keeps it in a png and in a webp (a jpeg is read with three
+        channels). The attempts of the format go in the order of `MAX_STORED_BYTES`'s comment: the
+        first, the last, then the ones between. A webp is encoded by one picture at a time.
 
         Args:
             picture (numpy.ndarray): the picture, BGR or BGRA
@@ -331,35 +340,60 @@ class ImageModerationService:
         """
         import cv2  # pylint: disable=import-outside-toplevel
 
-        if content_type == "image/jpeg":
-            picture = ImageModerationService._over_white(picture)
+        extension, flag, values = ENCODERS[content_type]
 
-        extension, flag, attempts = ENCODERS[content_type]
-
-        for attempt in attempts:
-            parameters = [] if attempt is None else [getattr(cv2, flag), attempt]
-            done, encoded = cv2.imencode(extension, picture, parameters)
+        def attempt(value) -> Optional[bytes]:
+            """The file of one attempt, None when it is past `MAX_STORED_BYTES`."""
+            done, encoded = cv2.imencode(extension, picture, [getattr(cv2, flag), value])
 
             if not done:
                 raise UnsupportedMediaTypeException(
                     "The image could not be written.", reason=INVALID_FORMAT_REASON
                 )
 
-            if encoded.nbytes <= MAX_STORED_BYTES:
-                return encoded.tobytes()
+            return encoded.tobytes() if encoded.nbytes <= MAX_STORED_BYTES else None
 
-        raise PayloadTooLargeException(
-            "The image is too heavy once cleaned.", reason=TOO_HEAVY_REASON
-        )
+        with (
+            ImageModerationService._webp_encoding
+            if content_type == "image/webp"
+            else nullcontext()
+        ):
+            first = attempt(values[0])
+
+            if first is not None:
+                return first
+
+            kept = attempt(values[-1]) if len(values) > 1 else None
+
+            if kept is None:
+                raise PayloadTooLargeException(
+                    "The image is too heavy once cleaned.", reason=TOO_HEAVY_REASON
+                )
+
+            for value in values[1:-1]:
+                between = attempt(value)
+
+                if between is not None:
+                    return between
+
+            return kept
 
     @staticmethod
     def _too_many_pixels() -> UnsupportedMediaTypeException:
         """The refusal of a picture with more pixels than the limits."""
         return UnsupportedMediaTypeException(
             "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
-            "(12.5 megapixels in a png of 16 bits a channel).",
+            "(10 megapixels in a png of 16 bits a channel or a webp).",
             reason=TOO_MANY_PIXELS_REASON,
         )
+
+    @staticmethod
+    def _pixel_limit(content: bytes) -> int:
+        """How many pixels the file may have: `MAX_PIXELS_HEAVY` for a webp and a png of 16 bits."""
+        if content[8:12] == b"WEBP" or read_bit_depth(content) == 16:
+            return MAX_PIXELS_HEAVY
+
+        return MAX_PIXELS
 
     @staticmethod
     def _check_dimensions(content: bytes) -> None:
@@ -368,9 +402,9 @@ class ImageModerationService:
         Args:
             content (bytes): image file
         Raises:
-            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS` (`MAX_PIXELS_16_BIT`
-                for a png of 16 bits) (`too_many_pixels`), or a header that is not a jpeg, png or
-                webp one (`invalid_format`)
+            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS` (`MAX_PIXELS_HEAVY`
+                for a png of 16 bits or a webp) (`too_many_pixels`), or a header that is not a
+                jpeg, png or webp one (`invalid_format`)
         """
         size = read_dimensions(content)
 
@@ -380,9 +414,7 @@ class ImageModerationService:
                 "The image could not be read.", reason=INVALID_FORMAT_REASON
             )
 
-        limit = MAX_PIXELS_16_BIT if read_bit_depth(content) == 16 else MAX_PIXELS
-
-        if max(size) > MAX_SIDE or size[0] * size[1] > limit:
+        if max(size) > MAX_SIDE or size[0] * size[1] > ImageModerationService._pixel_limit(content):
             logger.info("Image refused, the size is %s.", size)
             raise ImageModerationService._too_many_pixels()
 
@@ -400,7 +432,7 @@ class ImageModerationService:
             numpy.ndarray: the picture, BGR, or BGRA when it has transparency
         Raises:
             TooManyPixels: what the decoder made is past `MAX_SIDE` or `MAX_PIXELS` (half of it in
-                16 bits a channel; the header read before the decoding said less)
+                16 bits a channel or in a webp; the header read before the decoding said less)
             ValueError: the decoder gave nothing back. It is checked here, and not left to the
                 `AttributeError` of the next line, so that the refusal does not depend on it.
         """
@@ -417,7 +449,11 @@ class ImageModerationService:
             raise ValueError("not an image")
 
         height, width = picture.shape[:2]
-        limit = MAX_PIXELS_16_BIT if picture.dtype == numpy.uint16 else MAX_PIXELS
+        limit = (
+            MAX_PIXELS_HEAVY
+            if picture.dtype == numpy.uint16
+            else ImageModerationService._pixel_limit(content)
+        )
 
         # The header said the picture was fine; what the decoder made is the last word.
         if max(height, width) > MAX_SIDE or height * width > limit:

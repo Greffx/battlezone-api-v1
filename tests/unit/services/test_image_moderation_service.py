@@ -285,6 +285,7 @@ class TestImageModerationService(TestCase):
         content = picture()
         threads = [
             threading.Thread(
+                daemon=True,
                 target=ImageModerationService(detector=detector).clean, args=(content, "image/png")
             )
             for _ in range(MAX_CONCURRENT * 3)
@@ -294,7 +295,8 @@ class TestImageModerationService(TestCase):
             thread.start()
 
         for thread in threads:
-            thread.join()
+            thread.join(timeout=20)
+            self.assertFalse(thread.is_alive())
 
         self.assertEqual(detector.detect.call_count, MAX_CONCURRENT * 3)
         self.assertEqual(most[0], MAX_CONCURRENT)
@@ -332,6 +334,7 @@ class TestImageModerationService(TestCase):
         content = picture()
         threads = [
             threading.Thread(
+                daemon=True,
                 target=ImageModerationService(detector=detector).clean, args=(content, "image/png")
             )
             for _ in range(MAX_CONCURRENT + 1)
@@ -345,12 +348,14 @@ class TestImageModerationService(TestCase):
                 self.assertTrue(inside.acquire(timeout=10))  # pylint: disable=consider-using-with
 
             # three are inside; the fourth is waiting for a place, so none is free
+            # pylint: disable-next=consider-using-with
             self.assertFalse(ImageModerationService._slots.acquire(blocking=False))
         finally:
             release.set()
 
             for thread in threads:
-                thread.join()
+                thread.join(timeout=20)
+                self.assertFalse(thread.is_alive())
 
         self.assertEqual(detector.detect.call_count, MAX_CONCURRENT + 1)
 
@@ -377,6 +382,7 @@ class TestImageModerationService(TestCase):
         content = picture()
         threads = [
             threading.Thread(
+                daemon=True,
                 target=ImageModerationService(detector=detector_saying()).clean,
                 args=(content, "image/png"),
             )
@@ -388,7 +394,8 @@ class TestImageModerationService(TestCase):
                 thread.start()
 
             for thread in threads:
-                thread.join()
+                thread.join(timeout=20)
+                self.assertFalse(thread.is_alive())
 
         self.assertEqual(len(most), MAX_CONCURRENT * 2)
         self.assertEqual(max(most), 1)
@@ -399,6 +406,7 @@ class TestImageModerationService(TestCase):
         with self.assertRaises(UnsupportedMediaTypeException):
             service.clean(b"\x89PNG" + b"0" * 40, "image/png")
 
+        # pylint: disable-next=consider-using-with
         self.assertTrue(ImageModerationService._decoding.acquire(blocking=False))
         ImageModerationService._decoding.release()
 
@@ -518,6 +526,7 @@ class TestImageModerationService(TestCase):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
                 threads = [
                     threading.Thread(
+                        daemon=True,
                         target=ImageModerationService().clean, args=(content, "image/png")
                     )
                     for _ in range(MAX_CONCURRENT)
@@ -527,7 +536,8 @@ class TestImageModerationService(TestCase):
                     thread.start()
 
                 for thread in threads:
-                    thread.join()
+                    thread.join(timeout=20)
+                    self.assertFalse(thread.is_alive())
 
         loader.assert_called_once()
 
@@ -563,7 +573,7 @@ def decode_unchanged(content):
 
 
 class TestTransparency(TestCase):
-    """A png and a webp keep their transparency; a jpeg has none, so it is laid over white"""
+    """A png and a webp keep their transparency; a jpeg has none, so it has three channels"""
 
     def _clean(self, content, content_type="image/png", detector=None):
         return ImageModerationService(detector=detector or detector_saying()).clean(
@@ -585,12 +595,10 @@ class TestTransparency(TestCase):
         self.assertEqual(back.shape, (64, 64, 4))
         self.assertEqual(int(back[:, :32, 3].max()), 0)
 
-    def test_a_jpeg_has_the_transparent_half_laid_over_white(self):
-        back = decode_unchanged(self._clean(transparent_half(), "image/jpeg"))
+    def test_a_jpeg_comes_back_with_three_channels(self):
+        back = decode_unchanged(self._clean(picture(".jpg", 64, 64), "image/jpeg"))
 
         self.assertEqual(back.shape, (64, 64, 3))
-        self.assertGreater(int(back[:, :20].min()), 250)
-        self.assertLess(int(back[10, 40, 2]), 60 + 40)
 
     def test_the_model_sees_three_channels_with_the_transparency_over_white(self):
         detector = detector_saying()

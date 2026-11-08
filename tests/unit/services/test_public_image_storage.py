@@ -174,13 +174,16 @@ class TestSavePublicImage(TestCase):
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 failures.append(exc)
 
-        threads = [threading.Thread(target=upload, args=(index,)) for index in range(12)]
+        threads = [
+            threading.Thread(daemon=True, target=upload, args=(index,)) for index in range(12)
+        ]
 
         for thread in threads:
             thread.start()
 
         for thread in threads:
-            thread.join()
+            thread.join(timeout=20)
+            self.assertFalse(thread.is_alive())
 
         self.assertEqual(failures, [])
         remaining = sorted(path.name for path in self.folder.iterdir())
@@ -403,13 +406,17 @@ class TestAtomicWrite(TestCase):
 
         with patch.object(public_image_storage.os, "replace", replace):
             with patch.object(public_image_storage, "remove_public_images", remove):
-                threads = [threading.Thread(target=upload, args=(index,)) for index in range(12)]
+                threads = [
+                    threading.Thread(daemon=True, target=upload, args=(index,))
+                    for index in range(12)
+                ]
 
                 for thread in threads:
                     thread.start()
 
                 for thread in threads:
-                    thread.join()
+                    thread.join(timeout=20)
+                    self.assertFalse(thread.is_alive())
 
         self.assertEqual(len(held), 24)
         self.assertTrue(all(held))
@@ -462,6 +469,23 @@ class TestOpenPublicImage(TestCase):
 
         self.assertIsNone(locate_public_image(self.folder, "7"))
         self.assertIsNone(open_public_image(self.folder, "7"))
+
+    def test_a_name_that_is_a_folder_to_the_system_is_skipped_and_the_next_format_is_opened(self):
+        """Linux answers `IsADirectoryError` to the opening of a folder: not a picture, not an
+        error. Patched, so that it holds on any system"""
+        (self.folder / "7.png").write_bytes(b"PNG")
+        real_open = open
+
+        def refuse_the_jpg(path, mode="r"):
+            if Path(path).name == "7.jpg":
+                raise IsADirectoryError(path)
+
+            return real_open(path, mode)
+
+        with patch.object(public_image_storage, "open", refuse_the_jpg, create=True):
+            handle, media_type = self._open()
+
+        self.assertEqual((handle.read(), media_type), (b"PNG", "image/png"))
 
     def test_the_formats_are_tried_in_the_order_jpg_png_webp(self):
         for extension in ("webp", "png", "jpg"):
@@ -554,6 +578,23 @@ class TestOpenPublicImage(TestCase):
                 with self.assertRaises(PermissionError):
                     open_public_image(self.folder, "7")
 
+    def test_a_denied_opening_on_linux_is_the_error_at_the_first_try_and_there_is_no_wait(self):
+        (self.folder / "7.png").write_bytes(b"PNG")
+        attempts = []
+
+        def denied(path, unused_mode="r"):
+            attempts.append(1)
+            raise PermissionError(path)
+
+        with patch.object(public_image_storage, "IS_WINDOWS", False):
+            with patch.object(public_image_storage.time, "sleep") as sleep:
+                with patch.object(public_image_storage, "open", denied, create=True):
+                    with self.assertRaises(PermissionError):
+                        open_public_image(self.folder, "7")
+
+        self.assertEqual(len(attempts), 1)
+        sleep.assert_not_called()
+
     def test_a_handle_is_a_file_that_the_caller_closes(self):
         (self.folder / "7.png").write_bytes(b"PNG")
         handle, _ = open_public_image(self.folder, "7")
@@ -569,6 +610,10 @@ class TestWhenBusy(TestCase):
     def test_the_wait_between_the_tries_and_their_number(self):
         self.assertEqual(BUSY_WAIT, 0.02)
         self.assertEqual(BUSY_ATTEMPTS, 100)
+
+    def test_the_system_is_told_from_its_name(self):
+        """True on Windows only: on Linux a file in use is never waited for"""
+        self.assertEqual(public_image_storage.IS_WINDOWS, os.name == "nt")
 
     def test_four_refusals_and_then_the_answer_on_windows(self):
         refusals = []
@@ -677,6 +722,27 @@ class TestThePlaceLock(TestCase):
             self.assertNotEqual(self._used_lock(locks, folder, other_id), first)
             self.assertNotEqual(self._used_lock(locks, other_folder, "1"), first)
 
+    def test_the_lock_of_a_place_may_be_taken_again_by_whoever_holds_it(self):
+        """The photo of a player holds it from the file to the row and the store takes it again
+        inside. A plain lock would be a deadlock, so it is tried in a thread that is given up on"""
+        taken = []
+
+        def take_twice():
+            lock = PLACE_LOCKS[0]
+
+            for _ in range(2):
+                taken.append(lock.acquire(timeout=1))
+
+            for _ in taken:
+                lock.release()
+
+        thread = threading.Thread(daemon=True, target=take_twice)
+        thread.start()
+        thread.join(timeout=10)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(taken, [True, True])
+
     def test_the_same_folder_and_the_same_id_are_the_same_lock(self):
         locks = [MagicMock() for _ in PLACE_LOCKS]
 
@@ -700,7 +766,7 @@ class TestThePlaceLock(TestCase):
             with place_lock(*place):
                 done[name] = True
 
-        holder = threading.Thread(target=hold)
+        holder = threading.Thread(daemon=True, target=hold)
         holder.start()
         self.assertTrue(holding.wait(timeout=20))
 
@@ -710,8 +776,8 @@ class TestThePlaceLock(TestCase):
             for stem in map(str, range(8, 500))
             if id(PLACE_LOCKS[hash((str(folder), stem)) % len(PLACE_LOCKS)]) not in locks
         )
-        same = threading.Thread(target=take, args=("same", (folder, "7")))
-        other = threading.Thread(target=take, args=("other", (folder, other_id)))
+        same = threading.Thread(daemon=True, target=take, args=("same", (folder, "7")))
+        other = threading.Thread(daemon=True, target=take, args=("other", (folder, other_id)))
         same.start()
         other.start()
         other.join(timeout=20)
@@ -721,8 +787,10 @@ class TestThePlaceLock(TestCase):
         self.assertEqual(done, {"other": True})
 
         release.set()
-        same.join()
-        holder.join()
+        same.join(timeout=20)
+        self.assertFalse(same.is_alive())
+        holder.join(timeout=20)
+        self.assertFalse(holder.is_alive())
 
         self.assertEqual(done, {"other": True, "same": True})
 
@@ -779,10 +847,11 @@ class TestWhatIsWritten(TestCase):
                     worse = cv2.imencode(extension, decoded, [flag, other])[1].tobytes()
                     self.assertNotEqual(cleaned, worse)
 
-    def test_the_png_is_written_with_no_parameter_of_its_own(self):
+    def test_the_png_is_written_with_the_strongest_compression(self):
         content, _ = self._noise(".png")
         decoded = cv2.imdecode(numpy.frombuffer(content, numpy.uint8), cv2.IMREAD_UNCHANGED)
 
         self.assertEqual(
-            self.moderation.clean(content, "image/png"), cv2.imencode(".png", decoded)[1].tobytes()
+            self.moderation.clean(content, "image/png"),
+            cv2.imencode(".png", decoded, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes(),
         )

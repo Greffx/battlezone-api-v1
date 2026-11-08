@@ -12,11 +12,11 @@ from application.services.organizers_service import OrganizersService
 from application.services.public_image_storage import (
     MEDIA_TYPES,
     READ_ATTEMPTS,
+    open_busy,
     place_lock,
     prepare_public_image,
     remove_public_images,
     store_public_image,
-    when_busy,
 )
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
@@ -145,9 +145,7 @@ class PlayerAvatarService:
             try:
                 path = self._folder / f"{player_id}.{customization.avatar_ext}"
 
-                handle = when_busy(
-                    lambda path=path: open(path, "rb")  # pylint: disable=consider-using-with
-                )
+                handle = open_busy(path)
 
                 return handle, MEDIA_TYPES[customization.avatar_ext]
             except FileNotFoundError:

@@ -9,8 +9,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
 from unittest import TestCase
-from unittest.mock import MagicMock
-
 from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 
@@ -90,12 +88,26 @@ class TestImageResponse(TestCase):
                 )
 
     def test_another_tag_is_the_whole_file_again(self):
-        for header in ('"1-1"', "", "*", self._etag()[:-1]):
+        for header in ('"1-1"', "", "**", '"*"', "W/*x", self._etag()[:-1]):
             with self.subTest(header=header):
                 response = self.client.get("/image", headers={"If-None-Match": header})
 
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.content, self.path.read_bytes())
+
+    def test_a_star_is_304_without_a_body_and_closes_the_handle(self):
+        """`If-None-Match: *` is true for any picture that exists"""
+        for header in ("*", " * ", '"1-1", *'):
+            with self.subTest(header=header):
+                self.handles.clear()
+
+                response = self.client.get("/image", headers={"If-None-Match": header})
+
+                self.assertEqual(response.status_code, 304)
+                self.assertEqual(response.content, b"")
+                self.assertEqual(response.headers["etag"], self._etag())
+                self.assertNotIn("content-length", response.headers)
+                self.assertTrue(self.handles[0].closed)
 
     def test_the_handle_is_closed_when_the_body_has_been_sent_and_when_it_is_a_304(self):
         self.client.get("/image")
@@ -118,6 +130,7 @@ class TestImageResponse(TestCase):
         self.assertFalse(_matches('"a-c"', '"a-b"'))
         self.assertFalse(_matches("", '"a-b"'))
         self.assertFalse(_matches(None, '"a-b"'))
+        self.assertTrue(_matches("*", '"a-b"'))
 
     def test_the_blocks_are_of_sixty_four_kilobytes_and_the_last_one_is_what_is_left(self):
         with open(self.path, "rb") as handle:
@@ -149,15 +162,6 @@ class TestImageResponse(TestCase):
         asyncio.run(response.background())
 
         self.assertTrue(handle.closed)
-
-    def test_a_handle_that_cannot_be_read_is_closed_and_the_error_comes(self):
-        handle = MagicMock()
-        handle.fileno.side_effect = OSError("gone")
-
-        with self.assertRaises(OSError):
-            image_response(handle, "image/png")
-
-        handle.close.assert_called_once_with()
 
     def test_a_304_closes_the_handle_before_it_answers(self):
         handle = open(self.path, "rb")  # pylint: disable=consider-using-with

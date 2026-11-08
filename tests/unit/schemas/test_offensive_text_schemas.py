@@ -207,6 +207,7 @@ class TestOffensiveTextSchemas(TestCase):
         def sixteen():
             threads = [
                 threading.Thread(
+                    daemon=True,
                     target=_tournament,
                     kwargs={"description": ("h!1|n g" * 286)[:MAX_DESCRIPTION_LENGTH]},
                 )
@@ -217,7 +218,8 @@ class TestOffensiveTextSchemas(TestCase):
                 thread.start()
 
             for thread in threads:
-                thread.join()
+                thread.join(timeout=20)
+                self.assertFalse(thread.is_alive())
 
         self.assertLess(min(timeit.repeat(sixteen, number=1, repeat=3)), 1.0)
 

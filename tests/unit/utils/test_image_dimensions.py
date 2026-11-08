@@ -203,6 +203,14 @@ class TestReadBitDepth(TestCase):
     def test_a_png_signature_without_the_header_chunk_is_eight(self):
         self.assertEqual(read_bit_depth(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40), 8)
 
+    def test_a_jpeg_and_a_webp_are_eight_even_with_the_png_header_text_where_a_png_has_it(self):
+        """`IHDR` at byte 12 and a 16 at byte 24 mean a png of 16 bits only after the signature"""
+        tail = b"IHDR" + b"\x00" * 8 + bytes([16])
+
+        self.assertEqual(read_bit_depth(b"\xff\xd8\xff" + b"\x00" * 9 + tail), 8)
+        self.assertEqual(read_bit_depth(b"RIFF\x00\x00\x00\x00WEBP" + tail), 8)
+        self.assertEqual(read_bit_depth(b"\x89PNG\r\n\x1a\n" + b"\x00" * 4 + tail), 16)
+
 
 class TestReadOrientation(TestCase):
     """The orientation of the EXIF of a png and of a webp, found by walking the chunks"""
@@ -280,6 +288,25 @@ class TestReadOrientation(TestCase):
         self.assertEqual(read_orientation(b"\x89PNG\r\n\x1a\n"), 1)
         self.assertEqual(read_orientation(b"RIFF\x04\x00\x00\x00WEBP"), 1)
         self.assertEqual(read_orientation(b"hello world" * 10), 1)
+
+    def test_a_webp_chunk_of_odd_size_has_a_byte_of_padding_before_the_next_one(self):
+        """RIFF pads a chunk of odd size to even: the EXIF after an `ICCP` of 3 bytes is found"""
+
+        def webp(chunks):
+            body = b"WEBP"
+
+            for kind, data in chunks:
+                body += kind + struct.pack("<I", len(data)) + data + b"\x00" * (len(data) & 1)
+
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+
+        extended = (b"VP8X", b"\x08\x00\x00\x00" + b"\x00" * 6)
+
+        for kind, size in ((b"ICCP", 3), (b"ICCP", 4), (b"VP8 ", 11), (b"VP8 ", 12)):
+            with self.subTest(kind=kind, size=size):
+                content = webp([extended, (kind, b"\x00" * size), (b"EXIF", tiff_block(6))])
+
+                self.assertEqual(read_orientation(content), 6)
 
     def test_a_png_whose_chunks_are_cut_ends_the_walk(self):
         png = png_with_exif(pattern(), tiff_block(6))

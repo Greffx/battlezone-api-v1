@@ -63,7 +63,8 @@ NO_ACTIVE_COMPANY = "the seeded organizer has no active company"
 def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> bytes:
     """A plain grey picture that decodes, for the uploads: the moderation reads the bytes.
 
-    Made here, so no real photo is kept in the repository.
+    Made here, so no real photo is kept in the repository. A png is written with the compression
+    the moderation writes it with (9), so what an upload serves back is byte for byte what was sent.
 
     Args:
         extension (str): `.png`, `.jpg` or `.webp`
@@ -72,7 +73,9 @@ def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> b
     Returns:
         bytes: the encoded file
     """
-    _, encoded = cv2.imencode(extension, numpy.full((height, width, 3), 128, numpy.uint8))
+    parameters = [cv2.IMWRITE_PNG_COMPRESSION, 9] if extension == ".png" else []
+    grey = numpy.full((height, width, 3), 128, numpy.uint8)
+    _, encoded = cv2.imencode(extension, grey, parameters)
 
     return encoded.tobytes()
 

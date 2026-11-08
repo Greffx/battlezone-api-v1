@@ -333,6 +333,24 @@ class TestTheSizeComesBeforeTheFilter(TestCase):
         self.assertEqual(error["ctx"], {"max_length": 160})
         self.assertEqual(error["msg"], "A bio passa de 160 caracteres.")
 
+    def test_a_bio_with_a_swear_word_and_past_the_limit_is_too_long_and_not_offensive(self):
+        text = "puta " + "x" * 156
+
+        self.assertEqual(len(text), 161)
+
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": text})
+
+        (error,) = caught.exception.errors()
+        self.assertEqual((error["type"], error["loc"]), ("string_too_long", ("bio",)))
+
+    def test_a_bio_with_a_swear_word_and_a_hidden_character_is_offensive_first(self):
+        with self.assertRaises(ValidationError) as caught:
+            CustomizationUpdateRequest.model_validate({"bio": "puta\x00 de verdade"})
+
+        (error,) = caught.exception.errors()
+        self.assertEqual((error["type"], error["loc"]), ("offensive_name", ("bio",)))
+
     def test_a_name_or_a_bio_of_millions_of_characters_is_refused_before_anything_reads_it(self):
         """No clock: the replacement of the line breaks and the filters are never called"""
         for field in ("name", "bio"):

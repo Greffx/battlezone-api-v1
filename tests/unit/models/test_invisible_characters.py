@@ -261,6 +261,7 @@ class TestHiddenCharacterOfAText(TestCase):
                 BLACK_FLAG + "\U000e007e" + CANCEL,
             ),
             ("the first tag", "a\U000e0001"),
+            ("the tag that is the base of the block", "a\U000e0000"),
             ("the cancel alone", "a" + CANCEL),
             ("a flag with four tags", BLACK_FLAG + tags("gben") + CANCEL),
             ("a flag with six tags", BLACK_FLAG + tags("gbengg") + CANCEL),

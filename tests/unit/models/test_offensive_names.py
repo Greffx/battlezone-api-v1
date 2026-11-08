@@ -604,13 +604,17 @@ class TestOffensiveNames(TestCase):
         """Sums the time of sixteen names; it does not claim to measure parallel work"""
 
         def sixteen():
-            threads = [threading.Thread(target=find_offense, args=("!1|" * 83,)) for _ in range(16)]
+            threads = [
+                threading.Thread(daemon=True, target=find_offense, args=("!1|" * 83,))
+                for _ in range(16)
+            ]
 
             for thread in threads:
                 thread.start()
 
             for thread in threads:
-                thread.join()
+                thread.join(timeout=20)
+                self.assertFalse(thread.is_alive())
 
         self.assertLess(min(timeit.repeat(sixteen, number=1, repeat=3)), 1.0)
 
@@ -812,7 +816,20 @@ class TestRealNamesAStricterReadingWouldRefuse(TestCase):
                 self.assertIsNotNone(find_offense(name))
 
     def test_a_tab_between_two_letters_of_a_name_is_a_space_not_a_removed_character(self):
+        self.assertIsNone(find_offense("adolfh\titler"))
         self.assertIsNotNone(find_offense("adolfhitl\x08er"))
+
+    def test_a_name_with_a_spacing_mark_of_another_script_is_not_read_through_the_mark(self):
+        """A mark like the visarga (Mc) prints as a sign: it does not hide a term as U+034F does"""
+        for name in ("adolfh\u0903itler", "arrom\u0903bado", "arro\u0903mbado"):
+            with self.subTest(ascii(name)):
+                self.assertIsNone(find_offense(name))
+
+    def test_pieces_that_only_spell_a_term_with_letters_that_are_digits_are_not_glued(self):
+        """A piece is made of letters (`isalpha`): a digit that stands for a letter is not one"""
+        for name in ("v1a dinho", "Time s1e gheil", "ca ra1ho", "p1r oca", "Time ba1 tola"):
+            with self.subTest(name):
+                self.assertIsNone(find_offense(name))
 
     def test_a_loose_letter_needs_a_word_around_it_to_count_as_loose(self):
         for name in ("kill 1!1!all gays", "foda s1!1!1!e", "Oi! h e i |!", "preta!1|!1|! imunda"):
@@ -1062,6 +1079,21 @@ class TestLocateOffense(TestCase):
             locate_offense(text),
             {"excerpt": "palavra de teste palavra de teste palavra puta", "end": 46},
         )
+
+    def test_a_cut_falls_on_a_line_break_or_a_tab_as_it_falls_on_a_space(self):
+        """Words separated by line breaks (or tabs): the piece ends at one of them, never in the
+        middle of a word"""
+        for separator in ("\n", "\t"):
+            filler = ("palavra" + separator + "de" + separator + "teste" + separator) * 80
+            text = (filler[:400] + separator + "puta" + separator + filler)[:801]
+
+            with self.subTest(ascii(separator)):
+                found = locate_offense(text)
+
+                self.assertEqual(found["end"], 413)
+                self.assertEqual(text[found["end"]], separator)
+                self.assertIn("puta", found["excerpt"])
+                self.assertIsNotNone(find_offense_in_text(found["excerpt"]))
 
     def test_the_term_in_any_place_of_a_text_of_a_thousand_characters(self):
         for position in range(0, 900, 53):

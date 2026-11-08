@@ -10,6 +10,7 @@ the queue to get in, the orientation of the picture and the bits of a png.
 
 import struct
 import threading
+import time
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -18,14 +19,12 @@ import numpy
 
 from application.services import image_moderation_service
 from application.services.image_moderation_service import (
-    ENCODERS,
     JPEG_QUALITIES,
     MAX_CONCURRENT,
     MAX_PIXELS,
-    MAX_PIXELS_16_BIT,
+    MAX_PIXELS_HEAVY,
     MAX_STORED_BYTES,
     MAX_WAITING,
-    PNG_COMPRESSIONS,
     SLOT_WAIT,
     WEBP_QUALITIES,
     ImageModerationService,
@@ -45,6 +44,7 @@ from utils.exceptions.common_exceptions import (
     UnprocessableException,
     UnsupportedMediaTypeException,
 )
+from utils.image_dimensions import read_bit_depth
 
 
 def detector_saying_nothing() -> MagicMock:
@@ -113,19 +113,16 @@ def attempt_bytes(array, extension: str, flag, value) -> bytes:
 class TestTheFileThatIsWrittenHasACeiling(TestCase):
     """A file of a few kilobytes can be written back as 100 MB: what is written is at most 4 MiB"""
 
-    def test_the_ceiling_and_the_attempts_of_each_format(self):
+    def test_a_file_past_four_mebibytes_is_too_heavy_whatever_the_quality(self):
+        """Noise of 16 megapixels is 6.5 MiB as a jpeg in the lowest quality tried"""
+        content = cv2.imencode(".jpg", noise(4000, 4000), [cv2.IMWRITE_JPEG_QUALITY, 95])[1]
+
         self.assertEqual(MAX_STORED_BYTES, 4 * 1024 * 1024)
-        self.assertEqual(JPEG_QUALITIES, (95, 85, 75, 60))
-        self.assertEqual(WEBP_QUALITIES, (90, 75, 60, 40))
-        self.assertEqual(PNG_COMPRESSIONS, (None, 9))
-        self.assertEqual(
-            ENCODERS,
-            {
-                "image/jpeg": (".jpg", "IMWRITE_JPEG_QUALITY", JPEG_QUALITIES),
-                "image/png": (".png", "IMWRITE_PNG_COMPRESSION", PNG_COMPRESSIONS),
-                "image/webp": (".webp", "IMWRITE_WEBP_QUALITY", WEBP_QUALITIES),
-            },
-        )
+
+        with self.assertRaises(PayloadTooLargeException) as caught:
+            service().clean(content.tobytes(), "image/jpeg")
+
+        self.assertEqual(caught.exception.reason, "too_heavy")
 
     def test_a_png_that_the_quick_encoder_makes_larger_than_the_ceiling_is_written_small(self):
         picture = equal_rows()
@@ -182,9 +179,9 @@ class TestTheFileThatIsWrittenHasACeiling(TestCase):
             noise(), ".webp", "image/webp", cv2.IMWRITE_WEBP_QUALITY, WEBP_QUALITIES
         )
 
-    def test_a_png_falls_to_the_strong_compression_and_then_is_too_heavy(self):
+    def test_a_png_is_written_with_the_strongest_compression_and_is_too_heavy_if_that_is_big(self):
         self._check_the_attempts(
-            equal_rows(800), ".png", "image/png", cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSIONS
+            equal_rows(800), ".png", "image/png", cv2.IMWRITE_PNG_COMPRESSION, (9,)
         )
 
     def test_the_quality_that_fits_the_first_time_is_the_only_one_tried(self):
@@ -196,31 +193,99 @@ class TestTheFileThatIsWrittenHasACeiling(TestCase):
         self.assertEqual(encode.call_count, 1)
         self.assertEqual(encode.call_args.args[2], [cv2.IMWRITE_JPEG_QUALITY, 95])
 
-    def test_the_last_quality_is_the_one_asked_when_all_the_others_were_too_big(self):
+    def test_a_png_is_encoded_once_with_the_strongest_compression_whatever_the_ceiling(self):
+        """The default compression made 85 MB of a picture of 127 KB: it is not tried"""
         content = as_png(noise(100, 100))
 
-        with patch.object(image_moderation_service, "MAX_STORED_BYTES", 0):
-            with patch("cv2.imencode", wraps=cv2.imencode) as encode:
-                with self.assertRaises(PayloadTooLargeException):
-                    service().clean(content, "image/webp")
+        for ceiling in (MAX_STORED_BYTES, 0):
+            with self.subTest(ceiling=ceiling):
+                with patch.object(image_moderation_service, "MAX_STORED_BYTES", ceiling):
+                    with patch("cv2.imencode", wraps=cv2.imencode) as encode:
+                        try:
+                            service().clean(content, "image/png")
+                        except PayloadTooLargeException:
+                            self.assertEqual(ceiling, 0)
 
-        self.assertEqual(
-            [call.args[2] for call in encode.call_args_list],
-            [[cv2.IMWRITE_WEBP_QUALITY, value] for value in WEBP_QUALITIES],
-        )
+                self.assertEqual(
+                    [call.args[2] for call in encode.call_args_list],
+                    [[cv2.IMWRITE_PNG_COMPRESSION, 9]],
+                )
 
-    def test_a_png_is_tried_with_the_default_and_then_with_the_strongest_compression(self):
+    def test_when_not_even_the_last_attempt_fits_only_the_first_and_the_last_are_tried(self):
         content = as_png(noise(100, 100))
 
-        with patch.object(image_moderation_service, "MAX_STORED_BYTES", 0):
-            with patch("cv2.imencode", wraps=cv2.imencode) as encode:
-                with self.assertRaises(PayloadTooLargeException):
-                    service().clean(content, "image/png")
+        for content_type, flag, values in (
+            ("image/jpeg", cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITIES),
+            ("image/webp", cv2.IMWRITE_WEBP_QUALITY, WEBP_QUALITIES),
+        ):
+            with self.subTest(content_type):
+                with patch.object(image_moderation_service, "MAX_STORED_BYTES", 0):
+                    with patch("cv2.imencode", wraps=cv2.imencode) as encode:
+                        with self.assertRaises(PayloadTooLargeException) as caught:
+                            service().clean(content, content_type)
 
-        self.assertEqual(
-            [call.args[2] for call in encode.call_args_list],
-            [[], [cv2.IMWRITE_PNG_COMPRESSION, 9]],
-        )
+                self.assertEqual(caught.exception.reason, "too_heavy")
+                self.assertEqual(
+                    [call.args[2] for call in encode.call_args_list],
+                    [[flag, values[0]], [flag, values[-1]]],
+                )
+
+    def test_when_the_first_attempt_fits_it_is_the_only_one(self):
+        content = as_png(noise(100, 100))
+
+        for content_type, flag, value in (
+            ("image/jpeg", cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITIES[0]),
+            ("image/webp", cv2.IMWRITE_WEBP_QUALITY, WEBP_QUALITIES[0]),
+        ):
+            with self.subTest(content_type):
+                with patch("cv2.imencode", wraps=cv2.imencode) as encode:
+                    service().clean(content, content_type)
+
+                self.assertEqual([call.args[2] for call in encode.call_args_list], [[flag, value]])
+
+    def test_the_highest_quality_that_fits_is_the_one_written_not_the_last_that_does(self):
+        """The first and the last are tried, then the ones between from the first: with only the
+        third one and the last fitting, the third is the file"""
+        content = as_png(noise(300, 300))
+        decoded = cv2.imdecode(numpy.frombuffer(content, numpy.uint8), cv2.IMREAD_UNCHANGED)
+
+        for content_type, extension, flag, values in (
+            ("image/jpeg", ".jpg", cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITIES),
+            ("image/webp", ".webp", cv2.IMWRITE_WEBP_QUALITY, WEBP_QUALITIES),
+        ):
+            files = [attempt_bytes(decoded, extension, flag, value) for value in values]
+
+            with self.subTest(content_type):
+                with patch.object(image_moderation_service, "MAX_STORED_BYTES", len(files[2])):
+                    with patch("cv2.imencode", wraps=cv2.imencode) as encode:
+                        cleaned = service().clean(content, content_type)
+
+                self.assertEqual(cleaned, files[2])
+                self.assertEqual(
+                    [call.args[2] for call in encode.call_args_list],
+                    [[flag, values[index]] for index in (0, 3, 1, 2)],
+                )
+
+    def test_when_only_the_last_attempt_fits_it_is_the_file_and_it_is_not_encoded_again(self):
+        content = as_png(noise(300, 300))
+        decoded = cv2.imdecode(numpy.frombuffer(content, numpy.uint8), cv2.IMREAD_UNCHANGED)
+
+        for content_type, extension, flag, values in (
+            ("image/jpeg", ".jpg", cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITIES),
+            ("image/webp", ".webp", cv2.IMWRITE_WEBP_QUALITY, WEBP_QUALITIES),
+        ):
+            files = [attempt_bytes(decoded, extension, flag, value) for value in values]
+
+            with self.subTest(content_type):
+                with patch.object(image_moderation_service, "MAX_STORED_BYTES", len(files[3])):
+                    with patch("cv2.imencode", wraps=cv2.imencode) as encode:
+                        cleaned = service().clean(content, content_type)
+
+                self.assertEqual(cleaned, files[3])
+                self.assertEqual(
+                    [call.args[2] for call in encode.call_args_list],
+                    [[flag, values[index]] for index in (0, 3, 1, 2)],
+                )
 
     def test_an_encoder_that_gives_nothing_is_a_picture_that_cannot_be_written(self):
         content = as_png(noise(100, 100))
@@ -334,18 +399,19 @@ class TestTheQueueToGetIn(TestCase):
             with patch.object(ImageModerationService, "_slots", slots):
                 with patch.object(image_moderation_service, "SLOT_WAIT", 20):
                     first = threading.Thread(
+                        daemon=True,
                         target=run, args=("first", ImageModerationService(detector=holder))
                     )
                     first.start()
                     self.assertTrue(inside.wait(timeout=20))
 
-                    second = threading.Thread(target=run, args=("second", service()))
+                    second = threading.Thread(daemon=True, target=run, args=("second", service()))
                     second.start()
 
                     while free_places(admission) != 0:
                         threading.Event().wait(0.01)
 
-                    third = threading.Thread(target=run, args=("third", service()))
+                    third = threading.Thread(daemon=True, target=run, args=("third", service()))
                     third.start()
                     third.join(timeout=20)
 
@@ -355,8 +421,10 @@ class TestTheQueueToGetIn(TestCase):
                     self.assertEqual(outcomes, {"third": "moderation_unavailable"})
 
                     release.set()
-                    first.join()
-                    second.join()
+                    first.join(timeout=20)
+                    self.assertFalse(first.is_alive())
+                    second.join(timeout=20)
+                    self.assertFalse(second.is_alive())
 
         self.assertEqual(
             outcomes, {"first": "ok", "second": "ok", "third": "moderation_unavailable"}
@@ -364,18 +432,33 @@ class TestTheQueueToGetIn(TestCase):
         self.assertEqual((free_places(admission), free_places(slots)), (2, 1))
 
     def test_a_picture_that_waits_for_a_place_that_never_comes_free_is_turned_away(self):
+        """Run in a thread: a wait with no limit would be a test that never ends, not a failure"""
         admission, slots = threading.BoundedSemaphore(2), threading.BoundedSemaphore(1)
         slots.acquire()  # pylint: disable=consider-using-with
+        outcome = []
 
-        with patch.object(ImageModerationService, "_admission", admission):
-            with patch.object(ImageModerationService, "_slots", slots):
-                with patch.object(image_moderation_service, "SLOT_WAIT", 0.05):
-                    with self.assertRaises(ExternalServiceException) as caught:
-                        service().clean(as_png(noise(50, 50)), "image/png")
+        def work():
+            try:
+                service().clean(as_png(noise(50, 50)), "image/png")
+            except ExternalServiceException as error:
+                outcome.append(error)
 
-        self.assertEqual(caught.exception.reason, "moderation_unavailable")
+        thread = threading.Thread(daemon=True, target=work)
+
+        try:
+            with patch.object(ImageModerationService, "_admission", admission):
+                with patch.object(ImageModerationService, "_slots", slots):
+                    with patch.object(image_moderation_service, "SLOT_WAIT", 0.05):
+                        thread.start()
+                        thread.join(timeout=10)
+
+                        self.assertFalse(thread.is_alive(), "the wait for a place has no limit")
+        finally:
+            slots.release()
+            thread.join(timeout=20)
+
+        self.assertEqual(outcome[0].reason, "moderation_unavailable")
         self.assertEqual(free_places(admission), 2)
-        slots.release()
 
     def test_the_size_is_refused_before_a_place_in_the_queue_is_taken(self):
         admission, slots = MagicMock(), MagicMock()
@@ -505,14 +588,14 @@ class TestAPictureIsTurnedUpright(TestCase):
 
 
 class TestAPngOfSixteenBits(TestCase):
-    """A png of 16 bits needs twice the memory of one of 8: it has half the pixels"""
+    """A png of 16 bits needs twice the memory of one of 8: it has less than half the pixels"""
 
-    def test_the_limit_is_half_of_the_pixels(self):
-        self.assertEqual(MAX_PIXELS_16_BIT, MAX_PIXELS // 2)
-        self.assertEqual(MAX_PIXELS_16_BIT, 12_500_000)
+    def test_the_limit_is_ten_megapixels(self):
+        self.assertEqual(MAX_PIXELS_HEAVY, 10_000_000)
+        self.assertLess(MAX_PIXELS_HEAVY, MAX_PIXELS // 2)
 
-    def test_a_png_of_sixteen_bits_past_half_the_pixels_is_refused_before_it_is_decoded(self):
-        for width, height in ((5000, 5000), (4000, 3250), (5001, 2500)):
+    def test_a_png_of_sixteen_bits_past_ten_megapixels_is_refused_before_it_is_decoded(self):
+        for width, height in ((5000, 5000), (4000, 3250), (5001, 2500), (4000, 2501), (3163, 3163)):
             with self.subTest(size=(width, height)):
                 with patch.object(ImageModerationService, "_decode") as decode:
                     with self.assertRaises(UnsupportedMediaTypeException) as caught:
@@ -522,8 +605,8 @@ class TestAPngOfSixteenBits(TestCase):
                 self.assertEqual(caught.exception.status_code, 415)
                 decode.assert_not_called()
 
-    def test_twelve_megapixels_and_the_half_of_the_limit_in_sixteen_bits_pass_the_header(self):
-        for width, height in ((4000, 3000), (5000, 2500)):
+    def test_up_to_ten_megapixels_in_sixteen_bits_pass_the_header(self):
+        for width, height in ((4000, 2500), (3162, 3162), (2500, 4000), (8192, 1220)):
             with self.subTest(size=(width, height)):
                 ImageModerationService._check_dimensions(png_header(width, height, 16))
 
@@ -536,16 +619,17 @@ class TestAPngOfSixteenBits(TestCase):
             ImageModerationService._check_dimensions(png_header(5001, 5000, 8))
 
     def test_a_jpeg_and_a_webp_have_always_eight_bits(self):
-        for extension in (".jpg", ".webp"):
-            content = cv2.imencode(extension, numpy.full((4000, 5000, 3), 128, numpy.uint8))[1]
+        for extension, size in ((".jpg", (4000, 5000)), (".webp", (3162, 3162))):
+            content = cv2.imencode(extension, numpy.full((*size, 3), 128, numpy.uint8))[1]
 
             with self.subTest(extension):
+                self.assertEqual(read_bit_depth(content.tobytes()), 8)
                 ImageModerationService._check_dimensions(content.tobytes())
 
     def test_what_the_decoder_made_is_held_to_the_same_limit(self):
-        """The header said little; the decoder made 13 megapixels of 16 bits (or 12 of them)"""
-        too_big = numpy.zeros((3250, 4000), numpy.uint16)
-        fits = numpy.zeros((3000, 4000), numpy.uint16)
+        """The header said little; the decoder made 10 megapixels and a row of 16 bits (or 10)"""
+        too_big = numpy.zeros((2501, 4000), numpy.uint16)
+        fits = numpy.zeros((2500, 4000), numpy.uint16)
 
         with patch("cv2.imdecode", return_value=too_big):
             with self.assertRaises(TooManyPixels):
@@ -555,7 +639,7 @@ class TestAPngOfSixteenBits(TestCase):
             decoded = ImageModerationService._decode(b"\x89PNG0000")
 
         self.assertEqual(decoded.dtype, numpy.uint8)
-        self.assertEqual(decoded.shape, (3000, 4000, 3))
+        self.assertEqual(decoded.shape, (2500, 4000, 3))
 
     def test_thirteen_megapixels_of_eight_bits_are_not_too_many(self):
         with patch("cv2.imdecode", return_value=numpy.zeros((3250, 4000), numpy.uint8)):
@@ -573,6 +657,148 @@ class TestAPngOfSixteenBits(TestCase):
 
         self.assertEqual(written.dtype, numpy.uint8)
         self.assertEqual(written.shape, (8, 8, 4))
+
+
+def plain_webp(width: int, height: int) -> bytes:
+    """A webp of one grey, a few kilobytes whatever its size."""
+    flat = numpy.full((height, width, 3), 128, numpy.uint8)
+
+    return cv2.imencode(".webp", flat, [cv2.IMWRITE_WEBP_QUALITY, 50])[1].tobytes()
+
+
+class TestAWebpHasHalfTheLimitOfPixels(TestCase):
+    """The encoder of a webp takes about 20 bytes a pixel: past 10 megapixels a webp next to a png
+    of 25 would take more than the 480 MB of the server"""
+
+    def test_a_webp_past_ten_megapixels_is_refused_before_it_is_decoded(self):
+        for width, height in ((3163, 3163), (3536, 3536), (4800, 4800), (5000, 5000), (4000, 2501)):
+            with self.subTest(size=(width, height)):
+                with patch.object(ImageModerationService, "_decode") as decode:
+                    with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                        service().clean(plain_webp(width, height), "image/webp")
+
+                self.assertEqual(caught.exception.reason, "too_many_pixels")
+                self.assertEqual(caught.exception.status_code, 415)
+                decode.assert_not_called()
+
+    def test_a_webp_up_to_ten_megapixels_passes_the_header(self):
+        for width, height in ((3162, 3162), (4000, 2500), (8192, 1220)):
+            with self.subTest(size=(width, height)):
+                ImageModerationService._check_dimensions(plain_webp(width, height))
+
+    def test_a_jpeg_of_20_megapixels_and_a_png_of_25_keep_the_whole_limit(self):
+        ImageModerationService._check_dimensions(
+            cv2.imencode(".jpg", numpy.full((4000, 5000, 3), 128, numpy.uint8))[1].tobytes()
+        )
+        ImageModerationService._check_dimensions(png_header(5000, 5000, 8))
+
+    def test_the_message_names_the_webp(self):
+        with self.assertRaises(UnsupportedMediaTypeException) as caught:
+            service().clean(plain_webp(4800, 4800), "image/webp")
+
+        self.assertEqual(
+            caught.exception.error_message,
+            "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
+            "(10 megapixels in a png of 16 bits a channel or a webp).",
+        )
+
+    def test_what_the_decoder_made_of_a_webp_is_held_to_the_same_limit(self):
+        """The header of the file said little; the decoder made 10 megapixels and a row"""
+        content = plain_webp(16, 16)
+
+        with patch("cv2.imdecode", return_value=numpy.zeros((3163, 3163), numpy.uint8)):
+            with self.assertRaises(TooManyPixels):
+                ImageModerationService._decode(content)
+
+        with patch("cv2.imdecode", return_value=numpy.zeros((3162, 3162), numpy.uint8)):
+            self.assertEqual(ImageModerationService._decode(content).shape, (3162, 3162, 3))
+
+    def test_what_the_decoder_made_of_a_jpeg_and_a_png_of_8_bits_keeps_the_whole_limit(self):
+        for content in (b"\xff\xd8\xff0000", b"\x89PNG0000"):
+            with patch("cv2.imdecode", return_value=numpy.zeros((3536, 3536), numpy.uint8)):
+                self.assertEqual(ImageModerationService._decode(content).shape, (3536, 3536, 3))
+
+
+class TestOnlyOneWebpIsEncodedAtATime(TestCase):
+    """The encoder of a webp is the biggest user of memory: one at a time. The others go on
+    together"""
+
+    def _encode_twice(self, content_type: str, fake):
+        """Two pictures encoded at the same time, with `cv2.imencode` replaced by `fake`"""
+        picture = numpy.zeros((4, 4, 3), numpy.uint8)
+        errors = []
+
+        def work():
+            try:
+                ImageModerationService._encode(picture, content_type)
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                errors.append(error)
+
+        threads = [threading.Thread(daemon=True, target=work) for _ in range(2)]
+
+        with patch("cv2.imencode", side_effect=fake):
+            for thread in threads:
+                thread.start()
+
+            for thread in threads:
+                thread.join(timeout=20)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+
+        return errors
+
+    def test_two_webps_are_never_in_the_encoder_together(self):
+        inside, most, lock = [0], [0], threading.Lock()
+
+        def fake(*_):
+            with lock:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+
+            time.sleep(0.15)
+
+            with lock:
+                inside[0] -= 1
+
+            return True, numpy.zeros(4, numpy.uint8)
+
+        self.assertEqual(self._encode_twice("image/webp", fake), [])
+        self.assertEqual(most[0], 1)
+
+    def test_two_jpegs_and_two_pngs_are_in_the_encoder_together(self):
+        for content_type in ("image/jpeg", "image/png"):
+            both_inside = threading.Barrier(2, timeout=10)
+
+            def fake(*_, barrier=both_inside):
+                barrier.wait()
+
+                return True, numpy.zeros(4, numpy.uint8)
+
+            with self.subTest(content_type):
+                self.assertEqual(self._encode_twice(content_type, fake), [])
+                self.assertFalse(both_inside.broken)
+
+    def test_the_place_of_the_webp_is_free_again_after_each_kind_of_end(self):
+        picture = numpy.zeros((4, 4, 3), numpy.uint8)
+
+        with patch.object(image_moderation_service, "MAX_STORED_BYTES", 0):
+            with self.assertRaises(PayloadTooLargeException):
+                ImageModerationService._encode(picture, "image/webp")
+
+        self.assertFalse(ImageModerationService._webp_encoding.locked())
+
+        with patch("cv2.imencode", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                ImageModerationService._encode(picture, "image/webp")
+
+        self.assertFalse(ImageModerationService._webp_encoding.locked())
+
+        with patch("cv2.imencode", return_value=(False, None)):
+            with self.assertRaises(UnsupportedMediaTypeException):
+                ImageModerationService._encode(picture, "image/webp")
+
+        self.assertFalse(ImageModerationService._webp_encoding.locked())
+        self.assertTrue(ImageModerationService._encode(picture, "image/webp").startswith(b"RIFF"))
 
 
 class TestTheTransparencyIsLaidOverWhiteTheWayItIsMeant(TestCase):

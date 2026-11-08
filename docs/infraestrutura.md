@@ -175,6 +175,9 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
 
+    # A API aceita 2 MB de imagem + formulário: MAX_REQUEST_BYTES em main.py (o padrão do nginx é 1 MB).
+    client_max_body_size 3m;
+
     location ^~ /auth/ {
         # Falhas de upstream no error_log padrão podem repetir a URL bruta com code/state.
         # Suprima só estas rotas, ou use um coletor que redija a query antes de persistir.

@@ -12,7 +12,6 @@ from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.user import User
-from application.services import player_avatar_service
 from application.services.player_avatar_service import PlayerAvatarService
 from application.services.public_image_storage import BUSY_WAIT, MAX_BYTES
 from utils.exceptions.common_exceptions import (
@@ -240,6 +239,24 @@ class TestPlayerAvatarService(TestCase):
                 with self.assertRaises(NotFoundException):
                     self.sut.read(40)
 
+    def test_read_does_not_open_a_file_for_an_extension_that_is_not_a_picture_format(self):
+        """The row is trusted only as far as the three formats: a stray value opens nothing"""
+        self.players.mkdir(parents=True)
+        (self.players / "40.gif").write_bytes(b"GIF")
+
+        for extension in ("gif", "../x", ""):
+            self.repo.get_customization.side_effect = None
+            self.repo.get_customization.return_value = PlayerCustomization(
+                player_id=40, avatar_ext=extension
+            )
+
+            with self.subTest(extension):
+                with patch("application.services.public_image_storage.open", create=True) as opened:
+                    with self.assertRaises(NotFoundException):
+                        self.sut.read(40)
+
+                opened.assert_not_called()
+
     def test_read_asks_the_row_again_when_the_file_was_swapped_under_it(self):
         """The row says png, an upload swaps it for a jpg between the row and the file"""
         self.sut.save(USER, PNG, "image/png")
@@ -266,7 +283,7 @@ class TestPlayerAvatarService(TestCase):
 
             return real_open(path, mode)
 
-        with patch.object(player_avatar_service, "open", busy_four_times, create=True):
+        with patch("application.services.public_image_storage.open", busy_four_times, create=True):
             with patch("application.services.public_image_storage.IS_WINDOWS", True):
                 with patch("application.services.public_image_storage.time.sleep") as sleep:
                     self.assertEqual(self._read(), (PNG, "image/png"))
@@ -331,8 +348,10 @@ class TestPlayerAvatarService(TestCase):
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 errors.append(exc)
 
-        first = threading.Thread(target=upload, args=(JPEG, "image/jpeg"))
-        second = threading.Thread(target=upload, args=(PNG, "image/png", second_started))
+        first = threading.Thread(daemon=True, target=upload, args=(JPEG, "image/jpeg"))
+        second = threading.Thread(
+            daemon=True, target=upload, args=(PNG, "image/png", second_started)
+        )
         first.start()
         self.assertTrue(in_commit.wait(timeout=10))
         second.start()
@@ -342,8 +361,10 @@ class TestPlayerAvatarService(TestCase):
         threading.Event().wait(0.2)
         self.assertEqual(sorted(path.name for path in self.players.iterdir()), ["40.jpg"])
         let_go.set()
-        first.join()
-        second.join()
+        first.join(timeout=20)
+        self.assertFalse(first.is_alive())
+        second.join(timeout=20)
+        self.assertFalse(second.is_alive())
 
         self.assertEqual(errors, [])
         self.assertEqual(self.row["ext"], "png")

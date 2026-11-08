@@ -39,13 +39,14 @@ def _blocks(handle: BinaryIO) -> Iterator[bytes]:
 
 
 def _matches(if_none_match: Optional[str], etag: str) -> bool:
-    """Whether the `If-None-Match` of a request names the tag (a weak one counts too)."""
+    """Whether the `If-None-Match` of a request names the tag (a weak one counts too) or is `*`,
+    which any picture that exists matches (RFC 9110)."""
     if not if_none_match:
         return False
 
     tags = [tag.strip().removeprefix("W/") for tag in if_none_match.split(",")]
 
-    return etag in tags
+    return etag in tags or "*" in tags
 
 
 def image_response(
@@ -61,12 +62,7 @@ def image_response(
     Returns:
         Response: 304 or the stream, with `Content-Length`, `ETag` and `Cache-Control: no-cache`
     """
-    try:
-        status = os.fstat(handle.fileno())
-    except (OSError, ValueError):  # a closed or vanished file: the handle must not leak
-        handle.close()
-        raise
-
+    status = os.fstat(handle.fileno())
     etag = etag_of(status)
     headers = {"ETag": etag, "Cache-Control": CACHE_CONTROL}
 

@@ -155,6 +155,20 @@ def when_busy(action: Callable[[], T]) -> T:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def open_busy(path: Path) -> BinaryIO:
+    """Open a file for reading, again a few times if Windows says it is in use (`when_busy`).
+
+    Args:
+        path (Path): the file
+    Returns:
+        BinaryIO: the open file, which the caller must close
+    Raises:
+        FileNotFoundError: there is no such file
+        PermissionError: the file stayed in use through the attempts (never on Linux)
+    """
+    return when_busy(lambda: open(path, "rb"))  # pylint: disable=consider-using-with
+
+
 def store_public_image(
     folder: Path, stem: str, extension: str, content: bytes, *, remove_others: bool = True
 ) -> None:
@@ -255,9 +269,7 @@ def open_public_image(folder: Path, stem: str) -> Optional[tuple[BinaryIO, str]]
             path = folder / f"{stem}.{extension}"
 
             try:
-                handle = when_busy(
-                    lambda path=path: open(path, "rb")  # pylint: disable=consider-using-with
-                )
+                handle = open_busy(path)
             except (FileNotFoundError, IsADirectoryError):
                 continue
             except PermissionError:
