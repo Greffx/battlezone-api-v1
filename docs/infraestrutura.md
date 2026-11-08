@@ -177,6 +177,7 @@ server {
 
     # A API aceita 2 MB de imagem + formulário: MAX_REQUEST_BYTES em main.py (o padrão do nginx é 1 MB).
     client_max_body_size 3m;
+    # `proxy_read_timeout` fica no padrão do nginx (60 s): o pior caso da API é de 30 s (README, imagens).
 
     location ^~ /auth/ {
         # Falhas de upstream no error_log padrão podem repetir a URL bruta com code/state.
