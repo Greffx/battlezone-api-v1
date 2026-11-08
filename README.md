@@ -185,10 +185,34 @@ Busca local medida no catálogo inteiro (mediana de 9 buscas, banco em Docker na
 Piece, Riftbound e Digimon respondem em 8 a 36 ms; Pokémon ("pik" 253 ms, "pikachu" 246 ms), Magic ("bol" 259
 ms, "lightning bolt" 232 ms) e Yu-Gi-Oh! ("dra" 207 ms, "dark magician" 158 ms) ficam em torno de 200 ms, porque a consulta varre as linhas
 do jogo aplicando `translate/lower` (o `EXPLAIN` do Magic: 187 ms, `Bitmap Heap Scan` em `idx_card_game_name` e filtro
-em 35 mil linhas). Um índice `pg_trgm` resolveria, mas está fora da BP-74 e só entra com o usuário.
+em 35 mil linhas). O índice de trigramas da seção seguinte resolve (Emenda 1).
 
 O import usa a mesma busca. `CardPrintingsService`, a validação de formato da BP-58 e a preferência de
 impressão do Pokémon não mudam.
+
+### Índice de trigramas na busca (`pg_trgm`)
+
+A busca local casa o nome sem acento e sem caixa (`lower(translate(name, ...)) LIKE '%termo%'`, e o mesmo para
+`name_en`) e, sem índice, lia todas as linhas do jogo (de 150 a 330 ms no Pokémon, no Magic e no Yu-Gi-Oh!). Os
+changeSets `067` e `068` (`037-card-trigram-search.xml`) criam a extensão `pg_trgm` e dois índices GIN
+(`idx_card_name_trgm` e `idx_card_name_en_trgm`) **sobre a mesma expressão da consulta**
+(`LIST_CARDS_BY_NAME`); a consulta não mudou, então o casamento, a ordem e os campos são os mesmos (um e2e compara
+a resposta com e sem índice).
+
+- **Produção não cai se o usuário não puder criar a extensão.** O `067` cria a extensão dentro de um bloco
+  `DO ... EXCEPTION WHEN OTHERS`: se faltar permissão ou a extensão não existir no servidor, ele só avisa no log
+  e o changeSet passa. O `068` tem a precondição "a extensão existe" com `onFail="CONTINUE"`: sem ela os
+  índices são pulados **sem marcar o changeSet como rodado**, a busca segue funcionando como antes (sem índice) e
+  o deploy seguinte tenta de novo. Para ligar depois, quem tiver permissão roda `CREATE EXTENSION pg_trgm;` no
+  banco (no RDS, o `rds_superuser`; a extensão é "trusted" no PostgreSQL 13+) e faz o deploy. O Liquibase roda na
+  EC2 com o `DB_USER` do `.env` da API (passo MIGRATION do workflow); não dá para provar daqui que ele pode criar
+  a extensão, por isso a precondição.
+- O índice é criado sem `CONCURRENTLY` (segura só escritas em `card` por alguns segundos; a API fica parada
+  durante as migrations, como o passo já faz).
+- Termo de 1 ou 2 letras não tem trigrama: o planner cai de propósito na leitura das linhas do jogo (como antes),
+  e a busca mínima do deck builder já é de 3 letras (`MIN_TERM_LENGTH`).
+- Rollback: `rollbackCount 2` apaga os índices e a extensão.
+- Medidas (mesmo banco, em 07/11/2026): mediana de 9 buscas completas (as duas línguas do jogo, com o banco em Docker na mesma máquina, enquanto a banca da BP-73 rodava; uma ida e volta ao banco custava 15 ms nessa hora, e a busca faz 3 ou 4) e o tempo do SQL de uma língua pelo `EXPLAIN ANALYZE`. **Sem índice → com índice**, termo de 3 letras: Pokémon "pik" 201 → 14,5 ms (SQL 66 → 3,3 ms); Magic "bol" 317 → 16,8 ms (SQL 166 → 4,1 ms); Yu-Gi-Oh! "dra" 421 → 68 ms (SQL 168 → 26 ms; "dra" casa 1.200 cartas e o que sobra é conferir e ordenar essas linhas). Termo longo: "pikachu" 222 → 15 ms, "lightning bolt" 275 → 18 ms, "dark magician" 293 → 21 ms. Termo de 1 ou 2 letras ("pi", "bo", "dr") não tem trigrama: o planner usa só o índice do jogo e lê as linhas, 123 a 263 ms, como antes. O índice custa 3,7 MB (`name`) e 0,8 MB (`name_en`) nas 35 mil cartas do Magic e do Pokémon (5,2 e 1,6 MB com Pokémon, Magic e Yu-Gi-Oh! juntos, 96 mil linhas) e leva 1,3 s para ser criado; inserir as 35 mil cartas fica no ruído (Magic 163 s com índice contra 150 s sem, Pokémon 120 s contra 119 s, medianas de 3 rodadas alternadas, na máquina carregada pela banca).
 
 ### Em produção
 

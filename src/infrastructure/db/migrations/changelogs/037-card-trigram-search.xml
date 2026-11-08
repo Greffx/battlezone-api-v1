@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- BP-74, Emenda 1: the local search matches a name that contains the term, with no accents
+       and no capitals, and did it by reading every row of the game (200 ms and more). A trigram
+       index on the very expression of the search (LIST_CARDS_BY_NAME in card_queries.py: the
+       fold of `name` and of `name_en`) lets the planner find the rows without reading them all.
+       The query is not changed, so the result (match, order, fields) cannot change.
+
+       The extension is created here, but a database user that cannot create it must not stop
+       the deploy: the creation catches its own failure and only says so in the log. -->
+  <changeSet id="067-card-trigram-extension" author="matheus">
+    <sql splitStatements="false">
+      DO $$
+      BEGIN
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'pg_trgm could not be created (%), the card search goes on with no index', SQLERRM;
+      END
+      $$;
+    </sql>
+
+    <rollback>
+      <sql>DROP EXTENSION IF EXISTS pg_trgm</sql>
+    </rollback>
+  </changeSet>
+
+  <!-- The two indexes, only where the extension exists. With `onFail="CONTINUE"` a database
+       without it skips this changeSet without marking it as run, and the next deploy tries
+       again once the extension is created by hand (`CREATE EXTENSION pg_trgm;` by a user who
+       may). Without the indexes the search is the same, only slower. -->
+  <changeSet id="068-card-name-trigram-index" author="matheus">
+    <preConditions onFail="CONTINUE" onError="CONTINUE">
+      <sqlCheck expectedResult="1">SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'</sqlCheck>
+    </preConditions>
+
+    <sql>
+      CREATE INDEX IF NOT EXISTS idx_card_name_trgm
+        ON card USING gin ((lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) gin_trgm_ops);
+    </sql>
+    <sql>
+      CREATE INDEX IF NOT EXISTS idx_card_name_en_trgm
+        ON card USING gin ((lower(translate(name_en, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) gin_trgm_ops);
+    </sql>
+
+    <rollback>
+      <sql>DROP INDEX IF EXISTS idx_card_name_trgm</sql>
+      <sql>DROP INDEX IF EXISTS idx_card_name_en_trgm</sql>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>
