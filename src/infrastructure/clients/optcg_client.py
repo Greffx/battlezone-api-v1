@@ -78,27 +78,27 @@ class OptcgClient:
 
         return CardList({card.api_id: card for card in cards}.values(), complete=True)
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+    def iter_catalog(
+        self, lang: str = "en"  # pylint: disable=unused-argument
+    ) -> Iterator[list[Card]]:
         """Every One Piece printing, in lots
 
         Three requests, one for each list of the API: the sets, the starter decks and the
         promos. A printing in more than one list is one card, the last list winning and the
         place of the first kept, as in the search (the 5451 rows of the lists are 5009
-        printings on 07/11/2026). A card with no picture stays in, with an empty address.
+        printings on 07/11/2026), except that one with no picture never replaces one with a
+        picture. A card with no picture stays in, with an empty address.
         The three lists are 3.5 MB, so they are held until the last one has come.
 
         Args:
-            lang (str): "en", the only language of the API
+            lang (str): the language of the catalog, English, the only one of the API
         Yields:
             list[Card]: the printings, a lot of a thousand at a time
         Raises:
             requests.RequestException: the API is unreachable or failed, a 404 included:
                 a list that is gone must not make a smaller catalog look complete
-            ValueError: the language is not English, or a list is not a JSON list
+            ValueError: a list is not a JSON list
         """
-        if lang != "en":
-            raise ValueError("The One Piece catalog has English only.")
-
         printings = {}
 
         for path in FULL_LISTS:
@@ -114,7 +114,12 @@ class OptcgClient:
                 raise ValueError(f"optcgapi answered {type(items).__name__}, not a list.")
 
             for card in to_cards(CardGame.ONE_PIECE, items, _translate, allow_no_image=True):
-                printings[card.api_id] = card
+                kept = printings.get(card.api_id)
+
+                # A promo with no picture never takes the place of the card that has one
+                # (the search dropped it); between two with a picture the last one wins.
+                if not (kept and kept.image_url and not card.image_url):
+                    printings[card.api_id] = card
 
         yield from in_lots(printings.values())
 

@@ -76,24 +76,22 @@ class LorcastClient:
             complete=True,
         )
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+    def iter_catalog(
+        self, lang: str = "en"  # pylint: disable=unused-argument
+    ) -> Iterator[list[Card]]:
         """Every Lorcana card, a set at a time
 
         One request for the list of sets and one per set, 28 in all. A card with no
         picture stays in, with an empty address.
 
         Args:
-            lang (str): "en", the only language of Lorcast
+            lang (str): the language of the catalog, English, the only one of Lorcast
         Yields:
             list[Card]: the cards of a set, in the order of the sets
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the language is not English, or the answer is not a list of sets
-                or of cards
+            ValueError: the answer is not a list of cards
         """
-        if lang != "en":
-            raise ValueError("The Lorcana catalog has English only.")
-
         sets = self._get(f"{API_URL}/sets")["results"]
 
         for card_set in sets:

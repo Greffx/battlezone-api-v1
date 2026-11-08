@@ -3,7 +3,6 @@
 """
 
 import gzip
-import io
 import json
 import re
 from http import HTTPStatus
@@ -15,6 +14,7 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from application.domain.models.card_legality import MagicCard
+from infrastructure.clients.safe_url import https_host
 from infrastructure.clients.card_results import (
     CATALOG_TIMEOUT_SECONDS,
     HEADERS,
@@ -29,6 +29,11 @@ from infrastructure.clients.card_results import (
 API_URL = "https://api.scryfall.com"
 # The file with one card per name (an "oracle card"), ~25 MB gzipped, one JSON object a line.
 BULK_URL = f"{API_URL}/bulk-data/oracle_cards"
+# The file is served from this domain (the entry of bulk-data names the address): an address
+# anywhere else is not followed, and neither is a redirect.
+BULK_DOMAIN = "scryfall.io"
+# A card of the file is a few KB; a line past this is a file that is not one.
+MAX_LINE_BYTES = 1024 * 1024
 # What Scryfall's own search leaves out unless asked for (`include_extras`): cards that are
 # not played in a deck. The bulk file has them all; they stay out of the catalog, so the
 # local search does not show Jace's art card or a Goblin token to a player building a deck.
@@ -89,6 +94,25 @@ def _translate(card: dict) -> dict:
     }
 
 
+def _json_lines(unzipped) -> Iterator[dict]:
+    """The cards of a JSON Lines file, one at a time, a line never read past `MAX_LINE_BYTES`.
+
+    Args:
+        unzipped: the file, opened for reading bytes
+    Yields:
+        dict: each card; a blank line is skipped
+    Raises:
+        ValueError: a line is longer than `MAX_LINE_BYTES` (a compressed file of a few KB can
+            hold hundreds of MB with no line break, which is the memory of a process)
+    """
+    while line := unzipped.readline(MAX_LINE_BYTES + 1):
+        if len(line) > MAX_LINE_BYTES:
+            raise ValueError(f"A line of the oracle file is longer than {MAX_LINE_BYTES} bytes.")
+
+        if line.strip():
+            yield json.loads(line)
+
+
 def _translate_printed(card: dict) -> dict:
     """A Portuguese printing: the printed name, the English one beside it, and
     the id of that printing."""
@@ -146,7 +170,9 @@ class ScryfallClient:
             complete=not body.get("has_more"),
         )
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+    def iter_catalog(
+        self, lang: str = "en"  # pylint: disable=unused-argument
+    ) -> Iterator[list[Card]]:
         """Every Magic card, one per name, a lot at a time
 
         Two requests: the bulk-data entry, then the file it points to, read as it
@@ -155,17 +181,15 @@ class ScryfallClient:
         emblems...) stay out, and a card with no picture stays in, with an empty address.
 
         Args:
-            lang (str): "en", the only language of the file
+            lang (str): the language of the catalog, English, the only one of the file
         Yields:
             list[Card]: a lot of cards, in the order of the file
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the language is not English or Scryfall names no JSON Lines file
+            ValueError: Scryfall names no JSON Lines file, or one outside its own domain, the
+                answer is a redirect, or a line of the file is longer than `MAX_LINE_BYTES`
             EOFError: the download ends before the file does
         """
-        if lang != "en":
-            raise ValueError("The Magic catalog has English only.")
-
         _PACE.wait()
         entry = requests.get(BULK_URL, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS)
 
@@ -175,17 +199,29 @@ class ScryfallClient:
         if not url:
             raise ValueError("Scryfall names no JSON Lines file for the oracle cards.")
 
+        host = https_host(url)
+
+        if not host or not (host == BULK_DOMAIN or host.endswith(f".{BULK_DOMAIN}")):
+            raise ValueError(f"Scryfall names a file outside {BULK_DOMAIN}: {url[:80]!r}.")
+
         with requests.get(
-            url, headers=HEADERS, stream=True, timeout=CATALOG_TIMEOUT_SECONDS
+            url,
+            headers=HEADERS,
+            stream=True,
+            allow_redirects=False,
+            timeout=CATALOG_TIMEOUT_SECONDS,
         ) as response:
             response.raise_for_status()
-            # The file is gzip on its own; the connection must not unzip it first.
-            response.raw.decode_content = False
+
+            if response.status_code != HTTPStatus.OK:
+                raise ValueError(f"The oracle file answered {response.status_code}, not 200.")
 
             with gzip.GzipFile(fileobj=response.raw) as unzipped:
-                lines = io.TextIOWrapper(unzipped, encoding="utf-8")
-                items = (json.loads(line) for line in lines if line.strip())
-                cards = (card for card in items if card.get("layout") not in EXTRA_LAYOUTS)
+                cards = (
+                    card
+                    for card in _json_lines(unzipped)
+                    if card.get("layout") not in EXTRA_LAYOUTS
+                )
 
                 for lot in in_lots(cards):
                     yield to_cards(CardGame.MAGIC, lot, _translate, allow_no_image=True)

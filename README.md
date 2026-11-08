@@ -16,7 +16,7 @@ completo, piso próprio, e a falha de um jogo não impede os outros.
 
 | Jogo | Fonte | Idiomas do catálogo | Cartas (07/11/2026) | Piso |
 |---|---|---|---|---|
-| Pokémon | TCGdex, GraphQL em páginas (`en`) e lista REST (`pt`) | `en`, `pt` | 21.256 e 13.907 | 10.000 e 5.000 |
+| Pokémon | TCGdex, GraphQL em páginas (`en`) e lista REST (`pt`) | `en`, `pt` | 21.432 e 14.189 | 10.000 e 5.000 |
 | Magic | Scryfall `bulk-data` → `oracle_cards` (JSON Lines gzip, ~25 MB, uma carta por nome) | `en` | 35.062 | 17.000 |
 | Yu-Gi-Oh! | YGOPRODeck `cardinfo.php` e `cardinfo.php?language=pt` (~21 MB e ~18 MB) | `en`, `pt` | 14.656 e 10.887 | 7.000 e 5.000 |
 | Lorcana | Lorcast `/v0/sets` e `/v0/sets/{código}/cards` | `en` | 3.519 | 1.700 |
@@ -25,10 +25,20 @@ completo, piso próprio, e a falha de um jogo não impede os outros.
 | Digimon | digimoncard.io `search?series=Digimon Card Game` (sem nome) | `en` | 4.586 | 2.300 |
 
 Os pisos são cerca de metade da contagem real; vale também `max(piso, metade da carga anterior)` por jogo e
-idioma (constante `CATALOG_MIN_SIZE`). O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos
-grandes (Scryfall, YGOPRODeck) são lidos em fluxo, em lotes, nunca inteiros na memória. Página vazia encerra
-a paginação e passar do teto de páginas (50) é erro; uma lista que sumiu (404) ou que não é uma lista é erro
-e não um catálogo menor.
+idioma (constante `CATALOG_MIN_SIZE`), e as cartas são contadas por `api_id` diferente (uma fonte que repete
+uma carta não chega ao piso com cópias). O teto é o maior entre 4 vezes o piso e 2 vezes a carga anterior
+(Magic: 68.000 contra 35.062): uma fonte sem fim para no teto, o jogo falha e nada é registrado. Cada jogo tem
+um prazo de 45 minutos (a carga mais lenta medida levou 375 s); estourado, o jogo falha e o lock é solto. O
+prazo usa `SIGALRM`, que só existe no Linux (onde o cron roda): no Windows ele não vale.
+
+O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos grandes (Scryfall, YGOPRODeck) são lidos
+em fluxo, em lotes de mil cartas, nunca inteiros na memória; uma linha do arquivo do Scryfall com mais de 1 MB
+é erro (um `.gz` de poucos KB pode esconder centenas de MB sem uma quebra de linha), e o endereço do arquivo
+tem de ser `https` em `scryfall.io` (um redirecionamento não é seguido). Página vazia encerra a paginação; o
+Riftbound passa do teto de 50 páginas de 100 (5.000 cartas, hoje são 1.451) com erro previsto, e uma lista que
+sumiu (404) ou que não é uma lista também é erro, e não um catálogo menor. Uma carta que o banco não guarda
+(um NUL ou um surrogate solto num campo, ou um `api_id` ou nome com mais de 500 caracteres, que estoura o
+btree) é descartada com um aviso no log, e o jogo segue.
 
 ### Rodar à mão
 
@@ -53,7 +63,7 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
   em 29/10/2026 ficaram sem marca 12.963 das 21.256 cartas em `en`. A recarga nunca troca uma marca boa por nula.
 - Uma carga completa faz 7 requisições ao TCGdex (as edições do Pocket, as datas das edições, 3 páginas de
   GraphQL em `en` mais a página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
-  banco. Deixa uns 35 mil cartas em `card` (21.256 em `en` e 13.907 em `pt` em 29/10/2026).
+  banco. Deixa uns 35 mil cartas em `card` (21.432 em `en` e 14.189 em `pt` em 07/11/2026).
 - Entram **todas** as cartas, inclusive as que o TCGdex não tem imagem (1.590 em `en` e 652 em `pt`): ficam com
   `image_url = ""`, e o front mostra o quadro com o nome da carta. No `pt`, a imagem do `en` vale quando
   existe. O download de imagens em segundo plano e o envio da decklist tratam o endereço vazio sem erro.
@@ -76,7 +86,17 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
   termina na página vazia (no máximo 50 páginas).
 - Se falhar no meio, o que já foi gravado fica, mas o idioma que não terminou não é registrado em
   `card_catalog`. Enquanto algum idioma faltar, a busca de Pokémon volta a usar a API, e a próxima execução
-  refaz tudo (é upsert, então rodar de novo não duplica nada).
+  refaz o que falta (é upsert, então rodar de novo não duplica nada).
+- Os 15 dias valem **por jogo e por idioma**: só o idioma que está devido (ausente ou com 15 dias ou mais) é
+  baixado, e `--force` baixa todos. A exceção é o `pt` do Pokémon, que é montado do `en` (`CATALOG_NEEDS`): `pt`
+  devido puxa o `en` junto. Se o `pt` do Yu-Gi-Oh! falha no piso, no dia seguinte os 21 MB do `en` não são
+  baixados de novo.
+- **O catálogo apaga o que sumiu da fonte.** Ao fim de um idioma completo, depois do piso e antes do registro,
+  o job apaga as linhas desse jogo e idioma que nenhuma carga carimbou nos últimos 30 dias (`fetched_at`: cada
+  carga carimba todas as que vieram, então uma carta tem de faltar em duas cargas seguidas) **e** cujo `api_id`
+  não está em nenhuma decklist nem em nenhuma lista salva (um `api_id` de decklist nunca é apagado). O `pt` do
+  Magic, que vem de buscas e não do catálogo, nunca entra. O log diz quantas apagou; o apagamento de 500 linhas
+  levou 27 ms, com os ids das decklists lidos uma vez só (`hashed SubPlan`) e não por linha.
 - Para ver quando foi a última carga:
   `SELECT * FROM card_catalog;` (o `synced_at` e quantas cartas cada idioma tem).
 
@@ -140,79 +160,108 @@ responder do banco com o catálogo completo, sem chamar a API, com a mesma regra
 junção de idiomas e de corte em 60 (e o `offset` do "Mostrar mais"). Antes da primeira carga, ou enquanto
 algum idioma do catálogo do jogo faltar, a busca vai à API como sempre. Um catálogo com mais de 30 dias
 continua valendo, com aviso no log. O resultado local é **igual ou mais largo** que o da API para os mesmos
-termos (conferido no catálogo real em 07/11/2026, tabela no fim desta seção); onde difere:
+termos; onde difere:
 
-1. **Magic: uma carta por nome.** O catálogo é o arquivo `oracle_cards` (uma linha por nome, em inglês); não
+1. **Magic e Lorcana: uma linha por nome.** A busca mostra cada nome uma vez, como a API fazia, e a linha que
+   fica é a **com imagem e, depois, a de menor `api_id`** (a mesma em todas as páginas). O corte em 60 vem
+   depois disso, na consulta (`DISTINCT ON`), então uma página de 60 são 60 nomes. No Magic a chave é o nome em
+   inglês (a mesma de `same_card`), porque a tabela `card` também guarda as impressões que buscas e imports
+   gravaram, além da carta do `oracle_cards`; no Lorcana a chave é o nome com a versão ("Elsa - Snow Queen").
+   O **import** escolhe entre todas as impressões do nome (`CardsRepository.list_named`, por nome exato), como
+   sempre escolheu, e não entre as linhas que a busca mostra.
+2. **Magic: uma carta por nome.** O catálogo é o arquivo `oracle_cards` (uma linha por nome, em inglês); não
    são todas as impressões. O `api_id` da carta é o da impressão que o Scryfall escolhe para ela, que pode ser
    outra que a busca pela API devolvia (a busca a une pelo nome em inglês, então o resultado é o mesmo).
    Ficam **fora** os layouts que a busca do Scryfall esconde por padrão e que não entram num deck (`art_series`,
-   `token`, `double_faced_token`, `emblem`, `planar`, `scheme`, `vanguard`, `front_card`: 4.225 das 39.287 do
-   arquivo).
-2. **Magic em português continua pela API.** O arquivo só tem inglês, então o `pt` do Magic segue o caminho
+   `token`, `double_faced_token`, `emblem`, `planar`, `scheme`, `vanguard` e `front_card`, que existe: 291
+   cartas de memorabilia; 4.225 das 39.287 do arquivo em 07/11/2026).
+3. **Magic em português continua pela API.** O arquivo só tem inglês, então o `pt` do Magic segue o caminho
    de antes (API + cache por termo de 30 dias + reaproveitamento do termo curto) e é unido ao `en` local, `pt`
-   primeiro. "Completo nos idiomas do catálogo daquele jogo" é a regra: o idioma de fora vai à API.
-3. **Carta sem imagem entra**, com `image_url = ""` (a regra do Pokémon desde a BP-61, Emenda 2A): o catálogo
-   guarda a carta, a tela mostra o quadro com o nome. A busca pela API as descartava (Lorcana, One Piece:
-   `card_image` nulo). Só o catálogo faz isso; o `to_cards` das buscas pela API não mudou.
-4. **Riftbound deixa de ser aproximado.** O Riftcodex achava por aproximação (`fuzzy`) e devolvia 10 cartas no
+   primeiro. "Completo nos idiomas do catálogo daquele jogo" é a regra: o idioma de fora vai à API. Se a API do
+   `pt` está fora, a busca responde só o inglês local (sem aviso) e dá 502 apenas quando nada casa; cada termo
+   novo com a API fora custa o tempo da tentativa (sem cache negativo, como já era).
+4. **Carta sem imagem entra**, com `image_url = ""` (a regra do Pokémon desde a BP-61, Emenda 2A): o catálogo
+   guarda a carta, a tela mostra o quadro com o nome. A busca pela API as descartava. Só o catálogo faz isso;
+   o `to_cards` das buscas pela API não mudou. No One Piece uma promo **sem** imagem nunca substitui a carta de
+   mesmo código que tem imagem em outra lista (`OP01-025`: 40 códigos estavam nesse caso); ficam sem imagem só os
+   98 códigos que não têm imagem em nenhuma lista.
+5. **Riftbound deixa de ser aproximado.** O Riftcodex achava por aproximação (`fuzzy`) e devolvia 10 cartas no
    máximo; o catálogo acha pelo nome que contém o termo (sem acento e sem diferenciar maiúsculas) e devolve
    todas, cortadas em 60, com "Mostrar mais". O que a API achava só por aproximação, sem o termo no nome, já
    era descartado pela regra de casamento do serviço, que vale para as duas fontes. Fixado por e2e
    (`tests/e2e/test_card_catalogs_all_games_e2e.py`).
-5. **Yu-Gi-Oh! acima de 60.** A API devolvia 60 por busca (`num=60`); o catálogo devolve todas as que casam,
-   em páginas de 60.
-6. **One Piece** carrega as três listas inteiras (`allSetCards/`, `allSTCards/`, `allPromos/`, 5.451 linhas,
+6. **Termos largos mostram mais cartas** ("dra" no Yu-Gi-Oh!, "bol" no Magic, "luffy" no One Piece): o catálogo
+   é mais completo que a API, que cortava a resposta (60 no Yu-Gi-Oh!, 175 por página no Scryfall, 10 no
+   Riftcodex) ou não tinha a carta; a regra de ordem é a mesma.
+7. **One Piece** carrega as três listas inteiras (`allSetCards/`, `allSTCards/`, `allPromos/`, 5.451 linhas,
    5.009 impressões: a de mais de uma lista vale uma vez, a última lista ganhando, como na busca). O import por
    código (`OP01-001`) acha a impressão pelo `api_id` no catálogo, sem chamar a API.
-7. **Digimon.** O `getAllCards` do digimoncard.io só devolve `name` e `cardnumber` (medido em 07/11/2026: 4.586
+8. **Digimon.** O `getAllCards` do digimoncard.io só devolve `name` e `cardnumber` (medido em 07/11/2026: 4.586
    cartas, dois campos), sem tipo nem coleção. O catálogo usa a própria busca sem nome
    (`search?series=Digimon Card Game`), que devolve as mesmas 4.586 cartas com todos os campos, numa
    requisição de 4,6 MB, e passa pelo mesmo `_translate` da busca.
-
-Conferência no catálogo real contra a API de verdade (07/11/2026, 32 termos): o catálogo teve **todas** as
-cartas que a API devolveu (nenhuma a menos) e as que a API não devolvia:
-
-| Jogo | Termos | API devolveu | Catálogo tem | Só no catálogo |
-|---|---|---|---|---|
-| Magic | bolt, goblin, angel, jace, ravnica, dragon, lightning bolt | 41, 173, 175, 33, 3, 174, 2 | 43, 267, 216, 33, 3, 303, 2 | a API corta na 1ª página de 175; e impressões "funny"/alquimia que o Scryfall esconde |
-| Yu-Gi-Oh! | dark magician, blue-eyes, dragon, exodia, mago negro | 15, 21, 59, 8, 0 | 15, 21, 929, 8, 7 | o corte em 60 da API; "mago negro" acha pelo nome em português |
-| Lorcana | mickey, elsa, stitch, maleficent, mouse | 33, 15, 17, 17, 67 | 64, 32, 35, 26, 108 | cartas sem imagem (a busca as descartava) |
-| One Piece | luffy, zoro, nami, shanks, ace | 241, 91, 84, 54, 91 | 252, 93, 86, 58, 94 | impressões sem imagem |
-| Riftbound | jinx, vi, ahri, fury, lee sin, yasuo | 10, 10, 10, 5, 10, 10 | 13, 63, 14, 6, 10, 11 | o corte em 10 da API aproximada |
-| Digimon | agumon, gabumon, omni, angemon, greymon | 75, 23, 25, 33, 150 | os mesmos | nada |
-
-Busca local medida no catálogo inteiro (mediana de 9 buscas, banco em Docker na mesma máquina): Lorcana, One
-Piece, Riftbound e Digimon respondem em 8 a 36 ms; Pokémon ("pik" 253 ms, "pikachu" 246 ms), Magic ("bol" 259
-ms, "lightning bolt" 232 ms) e Yu-Gi-Oh! ("dra" 207 ms, "dark magician" 158 ms) ficam em torno de 200 ms, porque a consulta varre as linhas
-do jogo aplicando `translate/lower` (o `EXPLAIN` do Magic: 187 ms, `Bitmap Heap Scan` em `idx_card_game_name` e filtro
-em 35 mil linhas). O índice de trigramas da seção seguinte resolve (Emenda 1).
+9. **Lorcana contra a API** (07/11/2026): "elsa" 14 nomes contra 15 cartas (a API devolvia duas impressões de
+   um nome, e a busca agora mostra o nome uma vez), "maleficent" 17 contra 17; "mickey" 34 contra 33, "stitch"
+   18 contra 17 e "mouse" 68 contra 67, porque o catálogo tem uma carta da coleção "Format Coconut"
+   (`Mickey Mouse - "Brave Little Tailor"`, `Stitch - "Rock Star"`) que a busca do Lorcast não devolve. Não é
+   carta sem imagem: tem imagem.
 
 O import usa a mesma busca. `CardPrintingsService`, a validação de formato da BP-58 e a preferência de
 impressão do Pokémon não mudam.
 
-### Índice de trigramas na busca (`pg_trgm`)
+Termo de 1 ou 2 letras não tem trigrama: a consulta lê as linhas do jogo (a rota de busca exige 3 letras; só o
+import e termos de pontuação chegam lá). Com as colunas geradas abaixo o custo caiu, mas continua lendo as
+linhas: "a" custa, antes e depois, 290 e 70 ms no Magic, 302 e 26 ms no Yu-Gi-Oh!, 203 e 28 ms no Pokémon, e "ab"
+no Magic 124 e 19 ms; o planner não usa o índice de trigramas nesses termos.
 
-A busca local casa o nome sem acento e sem caixa (`lower(translate(name, ...)) LIKE '%termo%'`, e o mesmo para
-`name_en`) e, sem índice, lia todas as linhas do jogo (de 150 a 330 ms no Pokémon, no Magic e no Yu-Gi-Oh!). Os
-changeSets `067` e `068` (`037-card-trigram-search.xml`) criam a extensão `pg_trgm` e dois índices GIN
-(`idx_card_name_trgm` e `idx_card_name_en_trgm`) **sobre a mesma expressão da consulta**
-(`LIST_CARDS_BY_NAME`); a consulta não mudou, então o casamento, a ordem e os campos são os mesmos (um e2e compara
-a resposta com e sem índice).
+### Colunas de dobra e índice de trigramas na busca (`pg_trgm`)
 
-- **Produção não cai se o usuário não puder criar a extensão.** O `067` cria a extensão dentro de um bloco
-  `DO ... EXCEPTION WHEN OTHERS`: se faltar permissão ou a extensão não existir no servidor, ele só avisa no log
-  e o changeSet passa. O `068` tem a precondição "a extensão existe" com `onFail="CONTINUE"`: sem ela os
-  índices são pulados **sem marcar o changeSet como rodado**, a busca segue funcionando como antes (sem índice) e
-  o deploy seguinte tenta de novo. Para ligar depois, quem tiver permissão roda `CREATE EXTENSION pg_trgm;` no
-  banco (no RDS, o `rds_superuser`; a extensão é "trusted" no PostgreSQL 13+) e faz o deploy. O Liquibase roda na
-  EC2 com o `DB_USER` do `.env` da API (passo MIGRATION do workflow); não dá para provar daqui que ele pode criar
-  a extensão, por isso a precondição.
-- O índice é criado sem `CONCURRENTLY` (segura só escritas em `card` por alguns segundos; a API fica parada
-  durante as migrations, como o passo já faz).
-- Termo de 1 ou 2 letras não tem trigrama: o planner cai de propósito na leitura das linhas do jogo (como antes),
-  e a busca mínima do deck builder já é de 3 letras (`MIN_TERM_LENGTH`).
-- Rollback: `rollbackCount 2` apaga os índices e a extensão.
-- Medidas (mesmo banco, em 07/11/2026): mediana de 9 buscas completas (as duas línguas do jogo, com o banco em Docker na mesma máquina, enquanto a banca da BP-73 rodava; uma ida e volta ao banco custava 15 ms nessa hora, e a busca faz 3 ou 4) e o tempo do SQL de uma língua pelo `EXPLAIN ANALYZE`. **Sem índice → com índice**, termo de 3 letras: Pokémon "pik" 201 → 14,5 ms (SQL 66 → 3,3 ms); Magic "bol" 317 → 16,8 ms (SQL 166 → 4,1 ms); Yu-Gi-Oh! "dra" 421 → 68 ms (SQL 168 → 26 ms; "dra" casa 1.200 cartas e o que sobra é conferir e ordenar essas linhas). Termo longo: "pikachu" 222 → 15 ms, "lightning bolt" 275 → 18 ms, "dark magician" 293 → 21 ms. Termo de 1 ou 2 letras ("pi", "bo", "dr") não tem trigrama: o planner usa só o índice do jogo e lê as linhas, 123 a 263 ms, como antes. O índice custa 3,7 MB (`name`) e 0,8 MB (`name_en`) nas 35 mil cartas do Magic e do Pokémon (5,2 e 1,6 MB com Pokémon, Magic e Yu-Gi-Oh! juntos, 96 mil linhas) e leva 1,3 s para ser criado; inserir as 35 mil cartas fica no ruído (Magic 163 s com índice contra 150 s sem, Pokémon 120 s contra 119 s, medianas de 3 rodadas alternadas, na máquina carregada pela banca).
+A busca casa o nome sem acento e sem caixa (`lower(translate(name, ...)) LIKE '%termo%'`, e o mesmo para
+`name_en`). Sem índice, lia todas as linhas do jogo, e com um índice sobre a expressão ainda recalculava o
+`translate` e o `lower` das linhas que casavam e da ordenação ("dra" no Yu-Gi-Oh!, 1.200 cartas). O
+`037-card-trigram-search.xml` tem quatro changeSets, todos com rollback (`run_migrations.py rollbackCount 4`;
+`DROP EXTENSION` sem `CASCADE` recusa se algo depender da extensão):
+
+- **067** cria a extensão `pg_trgm` dentro de um bloco `DO ... EXCEPTION WHEN OTHERS`: sem permissão, só avisa
+  no log e o changeSet passa.
+- **068** cria dois índices GIN sobre a expressão do nome e do `name_en`; **070** os substitui por dois índices
+  nas colunas (abaixo). As duas têm a precondição "a extensão existe **e** a classe de operador `gin_trgm_ops`
+  é visível ao usuário" (uma extensão em outro schema, fora do `search_path`, passaria na primeira e derrubaria o
+  `CREATE INDEX`), com `onFail="CONTINUE"` e `onError="CONTINUE"`: sem isso o changeSet é **pulado, sem ser
+  marcado como rodado**, o deploy sai 0 e a busca segue sem índice (só mais lenta); o deploy seguinte tenta de
+  novo. Para ligar depois, quem tiver permissão roda `CREATE EXTENSION pg_trgm;` no banco e faz o deploy.
+- **069** põe `fillfactor = 70` em `card` e acrescenta as colunas `name_fold` e `name_en_fold`
+  (`GENERATED ALWAYS AS (lower(translate(...))) STORED`, a mesma expressão do `fold` do `card.py`). Sem
+  precondição: a busca lê as colunas com ou sem extensão. A API fica parada durante as migrations (workflow),
+  então o `ALTER TABLE` não briga com as conexões dela. O `fillfactor` deixa folga na página para a regravação
+  de cada carga (`fetched_at`) ficar na mesma página (atualização HOT) sem reescrever os índices: com 3 cargas
+  completas do Magic (35.062 cartas) e um vacuum entre elas, 2% das atualizações são HOT com 100, 29% com 85,
+  **62% com 70** e 100% com 50; a tabela fica em 1,42 vez o tamanho de uma carga com 70 (1,71 sem folga).
+- Nenhuma query de escrita muda (a coluna gerada não entra no `INSERT`); a consulta de busca e a do import
+  (`LIST_CARDS_NAMED`, por nome exato, com o `LIKE` mantido para o GIN achar as linhas) leem as colunas.
+
+Sem a extensão, só o 067 avisa e o 068/070 são pulados. Com um usuário **sem** permissão para criar a extensão
+e com a extensão criada em outro schema, o `update` saiu 0 nos dois casos, sem índice, e a busca funcionou
+(testado com um papel sem privilégios, em bancos de teste).
+
+Medidas (mesma máquina, mesmo banco `card` de 110.791 linhas, dos sete jogos; `CardsService.search` inteiro,
+mediana de 9 buscas; antes = commit anterior com os índices da 068, depois = colunas e índices da 070):
+
+| Busca | antes | depois |
+|---|---|---|
+| Yu-Gi-Oh! `dra` | 51,5 ms | **12,3 ms** |
+| Pokémon `pik` | 10,5 ms | 7,3 ms |
+| Magic `bol` | 10,2 ms | 11,1 ms |
+| Lorcana `mic`, One Piece `luf`, Riftbound `jin`, Digimon `agu` | 7,1; 10,1; 3,2; 4,6 ms | 4,9; 4,7; 3,0; 4,1 ms |
+| `%%%` no Pokémon, Magic, Yu-Gi-Oh! | 104; 116; 139 ms | 15; 16; 15 ms |
+| `e e` | 57; 35; 60 ms | 15; 16; 14 ms |
+| `e_e` | 124; 126; 125 ms | 17; 19; 19 ms |
+| `---` | 108; 116; 138 ms | 14; 15; 16 ms |
+
+O banco ficou com `card` de 23 para 30 MB (as duas colunas e a folga do `fillfactor`) e 42 para 49 MB com os
+índices (GIN do nome 6,0 para 6,2 MB e do `name_en` 1,6 para 1,6 MB). A 069 levou 1,5 s e a 070 0,4 s nessas 110 mil
+linhas. A escrita de uma carga do Magic (35.062 cartas, em lotes de 1.000 com `execute_batch`) leva 4,6 s,
+contra 27 s uma instrução por carta, numa ida e volta de 1,5 ms; com `fillfactor` 70 a regravação leva 5,3 s.
 
 ### Em produção
 
@@ -227,6 +276,10 @@ só do Pokémon, mantida de propósito): é por ele que o deploy troca a linha a
 
 Para rodar na hora no servidor: `cd /home/ubuntu/projeto/battlezone-api && set -a && . ./.env && set +a &&
 venv/bin/python src/jobs/sync_card_catalogs.py --force` (ou `--game magic`, para um jogo só).
+
+As migrations rodam na EC2 com o `DB_USER` do `.env` da API. O `docs/infraestrutura.md` lista o master do RDS
+(`postgres_admin`, RDS PostgreSQL 18, papel `rds_superuser`) como esse usuário, o que indica que ele pode criar a
+`pg_trgm`, mas isso é evidência e não prova: por isso o desenho não derruba o deploy se não puder.
 
 ## Fila de espera (job)
 

@@ -1,49 +1,69 @@
 """
 @module e2e.test_card_trigram_e2e
 
-End-to-end of BP-74, Emenda 1, against the real database: the trigram indexes of the card
-search (changeSet 068) are used by the very query of the search, and the search answers the
-same with them and without them.
+End-to-end of BP-74, Emendas 1 and 2, against the real database: the generated columns of the fold
+(changeSet 069) and the trigram indexes on them (070) are used by the very query of the search and
+of the import, and the search answers the same as the query with the expression, that the indexes
+of 068 served, for Magic, Pokémon and Yu-Gi-Oh!, in English and in Portuguese.
 
-A table of a few rows never makes the planner choose an index, so the test writes 20,000
-cards of its own (every name starts with `bp74zz`, deleted by that literal prefix, listed
-before it goes) and takes the plan from there. Skips when the database has no `pg_trgm`
-indexes, which is what a deploy whose user could not create the extension leaves.
+A table of a few rows never makes the planner choose an index, so the test writes cards of its own
+(every name starts with `bp74zz`, deleted by that literal prefix, listed before it goes) and takes
+the plan from there.
+
+The test skips, with its reason, where there is no `pg_trgm` the user can use: what a deploy whose
+user could not create the extension leaves. Where the extension is there and an index or a column
+is not, it fails: it is the migration that did not run.
 """
 
+import time
 import unittest
 from unittest import TestCase
 
 from application.domain.enums.card_game import CardGame
-from infrastructure.db.queries.card_queries import LIST_CARDS_BY_NAME
+from infrastructure.db.queries.card_queries import (
+    LIST_CARDS_BY_NAME,
+    LIST_CARDS_NAMED,
+    _folded,
+)
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils.sql_db_utils import DbUtils
 
 from tests.e2e.e2e_support import table_exists
 
-INDEXES = ("idx_card_name_trgm", "idx_card_name_en_trgm")
-GAME = CardGame.MAGIC
+INDEXES = ("idx_card_name_fold_trgm", "idx_card_name_en_fold_trgm")
 ROWS = 20_000
+# (game, lang) of the rows the test writes, each with a family of names of its own.
+FAMILIES = (
+    (CardGame.MAGIC, "en"),
+    (CardGame.POKEMON, "en"),
+    (CardGame.POKEMON, "pt"),
+    (CardGame.YUGIOH, "en"),
+    (CardGame.YUGIOH, "pt"),
+)
 
-
-def _has_indexes() -> bool:
-    """Whether both trigram indexes are in the database this suite is pointed at."""
-    if not table_exists("card"):
-        return False
-
-    connection = DbUtils.connect()
-
-    try:
-        with connection.cursor() as cur:
-            cur.execute("SELECT count(*) AS total FROM pg_indexes WHERE indexname = ANY(%(n)s)",
-                        {"n": list(INDEXES)})
-
-            return cur.fetchone()["total"] == len(INDEXES)
-    finally:
-        connection.close()
-
-
-HAS_INDEXES = _has_indexes()
+# The query of the search as it was before the columns (changeSets 066 to 068): the fold computed
+# from the names, for every row the search reads.
+OLD_QUERY = f"""
+    SELECT id, game, api_id, name, image_url, type, set_name, lang, name_en, fetched_at,
+        released_on, regulation_mark
+    FROM card
+    WHERE game = %(game)s
+      AND lang = %(lang)s
+      AND (
+          {_folded("name")} LIKE '%%' || {_folded("%(term)s")} || '%%' ESCAPE '\\'
+          OR {_folded("name_en")} LIKE '%%' || {_folded("%(term)s")} || '%%' ESCAPE '\\'
+      )
+    ORDER BY
+        CASE
+            WHEN {_folded("name")} LIKE {_folded("%(term)s")} || '%%' ESCAPE '\\'
+              OR {_folded("name_en")} LIKE {_folded("%(term)s")} || '%%' ESCAPE '\\'
+            THEN 0
+            ELSE 1
+        END,
+        {_folded("COALESCE(name_en, name)")} COLLATE "C",
+        api_id COLLATE "C"
+    LIMIT %(limit)s
+"""
 
 
 def _run(sql: str, params: dict = None, *, fetch: bool = False):
@@ -61,6 +81,24 @@ def _run(sql: str, params: dict = None, *, fetch: bool = False):
         connection.close()
 
 
+def _extension_usable() -> bool:
+    """Whether pg_trgm is installed and its operator class is visible to this user."""
+    if not table_exists("card"):
+        return False
+
+    rows = _run(
+        "SELECT (SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm') AS extension, "
+        "(SELECT count(*) FROM pg_opclass WHERE opcname = 'gin_trgm_ops' "
+        "AND pg_opclass_is_visible(oid)) AS visible",
+        fetch=True,
+    )
+
+    return rows[0]["extension"] == 1 and rows[0]["visible"] == 1
+
+
+EXTENSION = _extension_usable()
+
+
 def _purge() -> None:
     """Delete what the test wrote, by the literal prefix of the name, listing it first."""
     rows = _run(
@@ -72,33 +110,65 @@ def _purge() -> None:
     _run("DELETE FROM card WHERE left(name, 6) = 'bp74zz'")
 
 
-@unittest.skipUnless(HAS_INDEXES, "needs a database with the pg_trgm indexes (changeSet 068)")
+@unittest.skipUnless(
+    EXTENSION,
+    "no pg_trgm usable by this user (the deploy skips the indexes; the search still works)",
+)
 class TestCardTrigramIndexE2E(TestCase):
-    """LIST_CARDS_BY_NAME on a card table big enough to want an index"""
+    """LIST_CARDS_BY_NAME and LIST_CARDS_NAMED on a card table big enough to want an index"""
 
     @classmethod
     def setUpClass(cls):
+        # With the extension there, the migration must have run: this is a failure, not a skip.
+        found = {
+            row["indexname"]
+            for row in _run(
+                "SELECT indexname FROM pg_indexes WHERE indexname = ANY(%(n)s)",
+                {"n": list(INDEXES)},
+                fetch=True,
+            )
+        }
+        columns = {
+            row["column_name"]
+            for row in _run(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'card' "
+                "AND column_name IN ('name_fold', 'name_en_fold')",
+                fetch=True,
+            )
+        }
+        if found != set(INDEXES) or columns != {"name_fold", "name_en_fold"}:
+            raise AssertionError(
+                f"pg_trgm is installed but the migration did not run: indexes {sorted(found)}, "
+                f"columns {sorted(columns)}"
+            )
+
         _purge()
-        # Names with accents, capitals, wildcards and a backslash, among 20,000 of hex.
-        _run(
-            "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, name_en, "
-            "fetched_at) SELECT %(game)s, 'bp74-' || i, 'bp74zz Card ' || md5(i::text), '', "
-            "'T', 'S', 'en', CASE WHEN i %% 5 = 0 THEN 'bp74zz English ' || md5((-i)::text) END, "
-            "now() FROM generate_series(1, %(rows)s) AS i",
-            {"game": GAME.value, "rows": ROWS},
-        )
+
+        for game, lang in FAMILIES:
+            _run(
+                "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, name_en, "
+                "fetched_at) SELECT %(game)s, 'bp74-' || %(lang)s || i, 'bp74zz ' || "
+                "CASE WHEN i %% 50 = 0 THEN 'Dragão ' ELSE 'Card ' END || "
+                "md5(i::text || %(lang)s), '', 'T', 'S', %(lang)s, CASE WHEN i %% 50 = 0 "
+                "THEN 'bp74zz Dragon ' || md5((-i)::text) END, now() "
+                "FROM generate_series(1, %(rows)s) AS i",
+                {"game": game.value, "lang": lang, "rows": ROWS},
+            )
         for api_id, name in (
             ("bp74-a1", "bp74zz Relâmpago Azul"),
             ("bp74-a2", "bp74zz RELAMPAGO verde"),
             ("bp74-a3", "bp74zz 100% Power_Up"),
             ("bp74-a4", "bp74zz Back\\slash"),
             ("bp74-a5", "bp74zz Ração de Dragão"),
+            ("bp74-a6", "bp74zz The"),
         ):
-            _run(
-                "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, "
-                "fetched_at) VALUES (%(game)s, %(id)s, %(name)s, '', 'T', 'S', 'en', now())",
-                {"game": GAME.value, "id": api_id, "name": name},
-            )
+            for game, lang in FAMILIES:
+                _run(
+                    "INSERT INTO card (game, api_id, name, image_url, type, set_name, lang, "
+                    "fetched_at) VALUES (%(game)s, %(id)s || %(lang)s, %(name)s, '', 'T', 'S', "
+                    "%(lang)s, now())",
+                    {"game": game.value, "id": api_id, "name": name, "lang": lang},
+                )
         # The statistics the planner reads: the autovacuum would take its time.
         _run("ANALYZE card")
 
@@ -106,72 +176,145 @@ class TestCardTrigramIndexE2E(TestCase):
     def tearDownClass(cls):
         _purge()
 
-    def _plan(self, term: str, column_lang: str = "en") -> str:
-        """EXPLAIN of the very query of the search, as the repository sends it."""
+    @staticmethod
+    def _plan(query: str, params: dict, *, indexes_only: bool = False) -> str:
+        """EXPLAIN of a query, as the repository sends it.
+
+        With `indexes_only` the planner is forbidden the sequential scan: the test is then whether
+        the query CAN use the indexes (its expression is the one they hold), which does not depend
+        on how big the table of the moment is. What the planner picks by itself on a real catalog
+        is in the measurements of the PR.
+        """
         connection = DbUtils.connect()
 
         try:
             with connection.cursor() as cur:
-                cur.execute(
-                    "EXPLAIN " + LIST_CARDS_BY_NAME,
-                    {"game": GAME.value, "term": term, "lang": column_lang, "limit": 60},
-                )
+                if indexes_only:
+                    cur.execute("SET enable_seqscan = off")
+
+                cur.execute("EXPLAIN " + query, params)
 
                 return "\n".join(list(row.values())[0] for row in cur.fetchall())
         finally:
             connection.close()
 
-    def _search(self, term: str, *, indexes: bool) -> list:
-        """The ids list_by_name answers, with the indexes or with the planner forbidden to
-        use them (a sequential scan, the search as it was)."""
-        repo = CardsRepository(DbUtils.connect())
-        self.addCleanup(repo._conn.close)  # pylint: disable=protected-access
+    @staticmethod
+    def _old(game: CardGame, lang: str, term: str) -> list:
+        """The ids the search answered before the columns (the expression, with the planner
+        forbidden to use an index: the search as it was, read row by row)."""
+        connection = DbUtils.connect()
 
-        with repo._conn.cursor() as cur:  # pylint: disable=protected-access
-            if not indexes:
+        try:
+            with connection.cursor() as cur:
                 cur.execute("SET enable_bitmapscan = off")
                 cur.execute("SET enable_indexscan = off")
+                cur.execute(
+                    OLD_QUERY, {"game": game.value, "lang": lang, "term": term, "limit": 100000}
+                )
 
-        return [(card.api_id, card.name, card.name_en) for card in
-                repo.list_by_name(GAME, term, "en", limit=None)]
+                return [row["api_id"] for row in cur.fetchall()]
+        finally:
+            connection.close()
+
+    def _new(self, game: CardGame, lang: str, term: str) -> list:
+        """The ids list_by_name answers now, with the indexes."""
+        connection = DbUtils.connect()
+
+        try:
+            cards = CardsRepository(connection).list_by_name(game, term, lang, limit=100000)
+
+            return [card.api_id for card in cards]
+        finally:
+            connection.close()
 
     def test_the_search_uses_both_indexes_and_no_sequential_scan(self):
-        """A term of three letters or more that few cards hold: the plan has the two
-        trigram indexes and reads no card sequentially"""
-        for term in ("bp74zz card c4ca4238", "bp74zz english 47c1b0", "c4ca4238a0"):
-            with self.subTest(term=term):
-                plan = self._plan(term)
+        """A term of three letters or more, for every game and language: the plan has the
+        trigram indexes on the columns and reads no card sequentially, "dra" included"""
+        for game, lang in FAMILIES:
+            for term in ("dra", "dragao", "relampago", "ração"):
+                with self.subTest(game=game, lang=lang, term=term):
+                    params = {"game": game.value, "lang": lang, "term": term, "limit": 60}
+                    plan = self._plan(LIST_CARDS_BY_NAME, params, indexes_only=True)
 
-                self.assertNotIn("Seq Scan on card", plan, plan)
-                self.assertIn("idx_card_name_trgm", plan)
-                self.assertIn("idx_card_name_en_trgm", plan)
+                    self.assertNotIn("Seq Scan on card", plan, plan)
+                    # A match in either name is found by the two indexes joined (BitmapOr); the
+                    # planner may drop one that it judges useless for a term, never both.
+                    self.assertRegex(plan, "idx_card_name(_en)?_fold_trgm")
 
-    def test_the_answer_is_the_same_with_the_indexes_and_without_them(self):
-        """Match, order and fields, for terms with accents, capitals, wildcards, a backslash,
-        one and two letters, and long ones"""
+    def test_the_answer_is_the_same_as_the_query_with_the_expression(self):
+        """Match, order and rows, against the old query written in this file, for Magic,
+        Pokémon and Yu-Gi-Oh!, in English and in Portuguese: three letters, accents, capitals,
+        wildcards, a backslash, short terms and a term nothing has"""
         terms = [
-            "relampago", "RELÂMPAGO", "Relâmpago azul", "100%", "_up", "power_up", "\\", "back\\s",
-            "racao", "dragao", "bp74zz english 47c1b0", "bp74zz card c4ca", "c4ca4238a0",
-            "zz", "z", "bp",
-            "bp74zz", "nothing at all like it",
+            "dra", "dragão", "dragao", "DRAGÃO", "relâmpago", "relampago", "RELÂMPAGO",
+            "100%", "_up", "power_up", "\\", "back\\s", "ração", "racao", "bp74zz dragon",
+            "bp74zz dragão 1", "zz", "z", "bp", "the", "nothing at all like it",
         ]
 
-        for term in terms:
-            with self.subTest(term=term):
-                with_index = self._search(term.strip().lower(), indexes=True)
-                without = self._search(term.strip().lower(), indexes=False)
-
-                self.assertEqual(with_index, without)
+        for game, lang in FAMILIES:
+            for term in terms:
+                with self.subTest(game=game, lang=lang, term=term):
+                    # The repository escapes the wildcards of the term; the old query is given
+                    # the same escaped term.
+                    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    self.assertEqual(
+                        self._new(game, lang, term.strip().lower()),
+                        self._old(game, lang, escaped.strip().lower()),
+                    )
 
         self.assertEqual(
-            [row[0] for row in self._search("relampago", indexes=True)], ["bp74-a1", "bp74-a2"]
+            [i for i in self._new(CardGame.MAGIC, "en", "relampago") if i.startswith("bp74-a")],
+            ["bp74-a1en", "bp74-a2en"],
         )
-        self.assertEqual([row[0] for row in self._search("100%", indexes=True)], ["bp74-a3"])
+
+    def test_the_import_reads_the_prints_of_a_name_by_the_index_in_a_few_milliseconds(self):
+        """list_named for "the" in Yu-Gi-Oh!: the LIKE finds the rows by the index, the equality
+        keeps the name, and nothing but the one card named "The" comes back (it used to read the
+        thousands of rows that contain "the")"""
+        for lang in ("en", "pt"):
+            with self.subTest(lang=lang):
+                params = {
+                    "game": "yugioh", "lang": lang, "term": "bp74zz The", "exact": "bp74zz The",
+                }
+                plan = self._plan(LIST_CARDS_NAMED, params, indexes_only=True)
+                started = time.monotonic()
+                connection = DbUtils.connect()
+
+                try:
+                    with connection.cursor() as cur:
+                        cur.execute(LIST_CARDS_NAMED, params)
+                        rows = cur.fetchall()
+                finally:
+                    connection.close()
+
+                self.assertEqual([row["api_id"] for row in rows], [f"bp74-a6{lang}"])
+                self.assertNotIn("Seq Scan on card", plan, plan)
+                self.assertIn("idx_card_name_fold_trgm", plan)
+                self.assertLess(time.monotonic() - started, 0.25)
 
     def test_a_term_of_one_or_two_letters_is_answered_too(self):
-        """A trigram needs three letters: the planner falls back to reading the rows, and
-        the answer is complete all the same (the cut is the caller's)"""
-        plan = self._plan("zz")
+        """A trigram needs three letters: the planner does not use the trigram indexes, it reads
+        the rows of the game, and the answer is complete all the same (the cut is the caller's)"""
+        params = {"game": "magic", "lang": "en", "term": "zz", "limit": 60}
+        plan = self._plan(LIST_CARDS_BY_NAME, params)
 
-        self.assertIn("Seq Scan on card", plan, plan)
-        self.assertGreaterEqual(len(self._search("zz", indexes=True)), ROWS + 5)
+        self.assertNotIn("trgm", plan, plan)
+        self.assertGreaterEqual(len(self._new(CardGame.MAGIC, "en", "zz")), ROWS + 6)
+
+    def test_the_generated_columns_are_the_fold_of_the_names(self):
+        """The columns hold the fold the Python rule gives, for every written row"""
+        # pylint: disable=import-outside-toplevel
+        from application.domain.models.card import fold
+
+        rows = _run(
+            "SELECT name, name_en, name_fold, name_en_fold FROM card "
+            "WHERE left(name, 6) = 'bp74zz' LIMIT 3000",
+            fetch=True,
+        )
+
+        self.assertGreater(len(rows), 1000)
+        for row in rows:
+            self.assertEqual(row["name_fold"], fold(row["name"]))
+            self.assertEqual(
+                row["name_en_fold"], None if row["name_en"] is None else fold(row["name_en"])
+            )

@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
+from application.services import card_catalog_service
 from application.services.card_catalog_service import CATALOG_MIN_SIZE, CardCatalogService
 from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
 from infrastructure.repositories.cards_repository import CardsRepository
@@ -36,9 +37,11 @@ from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
+from tests.e2e.catalog_support import put_aside, restore
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 PREFIX = "bp61-"
+BACKUP = "card_catalog_bak_e2e_pokemon"
 # A term that is to be stored as complete has only letters, digits and spaces, so the
 # searches of the reuse tests start with "bp61 " and not with the prefix of the ids.
 TERM_PREFIXES = ("bp61-", "bp61 ")
@@ -280,23 +283,15 @@ class _CatalogCase(TestCase):
         floors = patch.dict(CATALOG_MIN_SIZE[CardGame.POKEMON], {"en": 1, "pt": 1})
         floors.start()
         self.addCleanup(floors.stop)
+        ceiling = patch.object(card_catalog_service, "CATALOG_CEILING_FACTOR", 1000)
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
 
     def _put_the_catalog_aside(self) -> None:
-        """Take the catalog rows of Pokémon out, and give them back at the end."""
-        saved = _run("SELECT * FROM card_catalog WHERE game = 'pokemon'", fetch=True)
-        print("bp61 catalog put aside:", [(row["lang"], row["cards"]) for row in saved])
-        _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
-
-        def give_back():
-            _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
-            for row in saved:
-                _run(
-                    "INSERT INTO card_catalog (game, lang, synced_at, cards) "
-                    "VALUES (%(game)s, %(lang)s, %(synced_at)s, %(cards)s)",
-                    row,
-                )
-
-        self.addCleanup(give_back)
+        """Take the catalog rows of Pokémon out, to a table of the database (a run killed in the
+        middle gives them back at the start of the next), and give them back at the end."""
+        print("bp61 catalog put aside:", put_aside(BACKUP, "game = 'pokemon'"))
+        self.addCleanup(restore, BACKUP, "game = 'pokemon'")
 
     def _search(self, game: str, term: str):
         """GET /cards/search as the seeded player."""

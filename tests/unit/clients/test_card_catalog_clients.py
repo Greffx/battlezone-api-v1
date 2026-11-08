@@ -249,13 +249,6 @@ class TestScryfallCatalog(TestCase):
         with self.assertRaises(requests.HTTPError):
             list(ScryfallClient().iter_catalog())
 
-    def test_only_english_is_in_the_file(self, mock_get, _pace):
-        """The Portuguese of Magic stays with the API"""
-        with self.assertRaises(ValueError):
-            list(ScryfallClient().iter_catalog("pt"))
-
-        mock_get.assert_not_called()
-
 
 def _ygo_card(index: int, **fields) -> dict:
     """A card of cardinfo.php."""
@@ -431,13 +424,6 @@ class TestLorcastCatalog(TestCase):
 
         self.assertEqual(len(seen), 1)
 
-    def test_only_english_exists(self, mock_get, _pace):
-        """Lorcast has no other language"""
-        with self.assertRaises(ValueError):
-            list(LorcastClient().iter_catalog("pt"))
-
-        mock_get.assert_not_called()
-
 
 def _optcg_card(code: str, **fields) -> dict:
     """A printing of optcgapi."""
@@ -540,13 +526,6 @@ class TestOptcgCatalog(TestCase):
         with self.assertRaises(ValueError):
             list(OptcgClient().iter_catalog())
 
-    def test_only_english_exists(self, mock_get, _pace):
-        """optcgapi has no other language"""
-        with self.assertRaises(ValueError):
-            list(OptcgClient().iter_catalog("pt"))
-
-        mock_get.assert_not_called()
-
 
 def _rift_card(index: int, **fields) -> dict:
     """A card of Riftcodex."""
@@ -622,13 +601,6 @@ class TestRiftcodexCatalog(TestCase):
         with self.assertRaises(requests.HTTPError):
             list(RiftcodexClient().iter_catalog())
 
-    def test_only_english_exists(self, mock_get, _pace):
-        """Riftcodex has no other language"""
-        with self.assertRaises(ValueError):
-            list(RiftcodexClient().iter_catalog("pt"))
-
-        mock_get.assert_not_called()
-
 
 DIGIMON_CARD = {
     "name": "Agumon",
@@ -674,13 +646,6 @@ class TestDigimonCatalog(TestCase):
 
         with self.assertRaises(requests.HTTPError):
             list(DigimonClient().iter_catalog())
-
-    def test_only_english_exists(self, mock_get, _pace):
-        """digimoncard.io has no other language"""
-        with self.assertRaises(ValueError):
-            list(DigimonClient().iter_catalog("pt"))
-
-        mock_get.assert_not_called()
 
 
 class TestTcgdexCatalogByLanguage(TestCase):

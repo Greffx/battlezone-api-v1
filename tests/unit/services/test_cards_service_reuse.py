@@ -353,7 +353,7 @@ class TestPokemonFromTheCatalog(TestCase):
     def test_the_search_is_answered_by_the_database_alone(self, unused_now):
         """No API, no card_search read or written; the same rule as ever: pt first
         for the same card, those that start with the term first, cut at 60"""
-        self.repo.list_by_name.side_effect = lambda game, term, lang, limit: {
+        self.repo.list_by_name.side_effect = lambda game, term, lang, limit, one_per_name: {
             "pt": [self.pikachu_pt],
             "en": [self.raichu_en, self.pikachu_en],
         }[lang]
@@ -364,8 +364,8 @@ class TestPokemonFromTheCatalog(TestCase):
         self.assertEqual(
             self.repo.list_by_name.call_args_list,
             [
-                call(CardGame.POKEMON, "pika", "pt", limit=60),
-                call(CardGame.POKEMON, "pika", "en", limit=60),
+                call(CardGame.POKEMON, "pika", "pt", limit=60, one_per_name=False),
+                call(CardGame.POKEMON, "pika", "en", limit=60, one_per_name=False),
             ],
         )
         self.client.search.assert_not_called()
@@ -377,7 +377,7 @@ class TestPokemonFromTheCatalog(TestCase):
         """70 matches in English only: 60 come back"""
         cards = [_game_card(CardGame.POKEMON, f"x-{i:02}", f"Pikachu {i:02}") for i in range(70)]
         self.repo.list_by_name.side_effect = (
-            lambda game, term, lang, limit: [] if lang == "pt" else cards[:limit]
+            lambda game, term, lang, limit, one_per_name: [] if lang == "pt" else cards[:limit]
         )
 
         result = self.sut.search(CardGame.POKEMON, "pikachu")
@@ -474,7 +474,11 @@ class TestPokemonFromTheCatalog(TestCase):
 
     def test_the_import_of_pokemon_does_not_call_the_api_for_names(self, unused_now):
         """import_list goes through search(), so a name is found in the database"""
-        self.repo.list_by_name.side_effect = lambda game, term, lang, limit: {
+        self.repo.list_by_name.side_effect = lambda game, term, lang, limit, one_per_name: {
+            "pt": [self.pikachu_pt],
+            "en": [],
+        }[lang]
+        self.repo.list_named.side_effect = lambda game, name, lang: {
             "pt": [self.pikachu_pt],
             "en": [],
         }[lang]
@@ -705,9 +709,11 @@ class TestImportOfAnAmbiguousName(TestCase):
         self.assertEqual([line.name for line in result.not_found], ["Pikachu"])
 
 
-class TestImportOfANameWithMoreThanASearch(TestCase):
-    """A name with more than 60 prints (Pikachu): the search is full and orders by id, so
-    the newest prints are past its cut; an import reads them all from the database"""
+class TestImportOfANameReadsEveryPrint(TestCase):
+    """With the catalog complete, the import chooses among every print of the name that the
+    database has, however few the search showed: the search cuts at 60 (Pikachu), shows one line a
+    name in some games (Lorcana) and orders by id, so the newest print can be past the cut or hidden
+    behind a line"""
 
     @staticmethod
     def _card(api_id: str, mark=None, name: str = "Pikachu"):
@@ -717,18 +723,16 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         )
 
     def _imported(self, searched: list, stored: dict, catalog=True) -> str:
-        """The id taken, the search answering `searched` and the database `stored` by language
-        (it respects the limit it is asked for, as the query does). `catalog` is True for both
-        languages synced, False for none, or the card_catalog rows themselves."""
+        """The id taken, the search answering `searched` and the database `stored` by language.
+        `catalog` is True for both languages synced, False for none, or the card_catalog rows
+        themselves."""
         repo = MagicMock()
         repo.get_catalog.return_value = (
             catalog
             if isinstance(catalog, dict)
             else {"pt": datetime_utils.now(), "en": datetime_utils.now()} if catalog else {}
         )
-        repo.list_by_name.side_effect = lambda game, term, lang, limit=None: stored.get(lang, [])[
-            :limit
-        ]
+        repo.list_named.side_effect = lambda game, name, lang: stored.get(lang, [])
         sut = CardsService(repo=repo, clients={})
 
         with patch.object(sut, "search", return_value=searched):
@@ -738,7 +742,7 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
 
         return result.cards[0].api_id
 
-    def test_a_full_search_is_read_again_without_the_cut_and_the_newest_mark_wins(self):
+    def test_a_full_search_is_read_again_and_the_newest_mark_wins(self):
         """60 old prints in the search; the print with the newest mark is past the cut"""
         searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
         # A print of another name, newer than all, is not the card named.
@@ -748,9 +752,33 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
 
         self.assertEqual(taken, "z-new")
         self.assertEqual(
-            [c.args[1:] for c in self.repo.list_by_name.call_args_list],
-            [("pikachu", "pt"), ("pikachu", "en")],
+            [c.args[1:] for c in self.repo.list_named.call_args_list],
+            [("Pikachu", "pt"), ("Pikachu", "en")],
         )
+
+    def test_a_search_that_is_not_full_is_read_again_too(self):
+        """5 cards in the search is no proof that they are every print: a game that shows one line
+        a name (Lorcana) shows 5 for 20 prints. Whenever the catalog is complete the prints are
+        read; the condition of 60 results is gone"""
+        searched = [self._card(f"a-{i:02}", "E") for i in range(5)]
+
+        taken = self._imported(searched, {"en": [*searched, self._card("z-new", "J")]})
+
+        self.assertEqual(taken, "z-new")
+        self.repo.list_named.assert_called()
+
+    def test_the_search_still_runs_first(self):
+        """It is the search that stores the Portuguese of Magic that comes from the API, so the
+        import keeps asking"""
+        repo = MagicMock()
+        repo.get_catalog.return_value = {"pt": datetime_utils.now(), "en": datetime_utils.now()}
+        repo.list_named.return_value = []
+        sut = CardsService(repo=repo, clients={})
+
+        with patch.object(sut, "search", return_value=[]) as search:
+            sut.import_list(CardGame.POKEMON, "1 Pikachu")
+
+        search.assert_called_once_with(CardGame.POKEMON, "Pikachu")
 
     def test_the_portuguese_row_is_the_one_kept_for_a_card_in_both_languages(self):
         """Pt first, like the search: the same card in both languages is the Portuguese one"""
@@ -761,7 +789,7 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
 
         sut_repo = MagicMock()
         sut_repo.get_catalog.return_value = {"pt": datetime_utils.now(), "en": datetime_utils.now()}
-        sut_repo.list_by_name.side_effect = lambda game, term, lang, **_: (
+        sut_repo.list_named.side_effect = lambda game, name, lang: (
             [portuguese] if lang == "pt" else [self._card("z-new", "J")]
         )
         sut = CardsService(repo=sut_repo, clients={})
@@ -773,26 +801,23 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
             (result.cards[0].api_id, result.cards[0].name), ("z-new", "Pikachu BR")
         )
 
-    def test_the_reading_has_no_limit_so_a_print_past_the_sixtieth_is_found(self):
-        """75 prints and the best is the 71st: a read that cut at 60 would never see it"""
-        searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
-        everything = [self._card(f"b-{i:02}", "F") for i in range(70)] + [self._card("z", "J")]
+    def test_the_reading_is_by_exact_name_and_not_by_the_search_of_the_term(self):
+        """`list_named` and never `list_by_name` (which would read every row that contains the term
+        and, with `one_per_name`, would hide the prints)"""
+        searched = [self._card("a-00", "E")]
 
-        taken = self._imported(searched, {"en": everything})
+        self._imported(searched, {"en": [self._card("z", "J")]})
 
-        self.assertEqual(taken, "z")
-        self.assertTrue(
-            all(c.kwargs.get("limit") is None for c in self.repo.list_by_name.call_args_list)
-        )
+        self.repo.list_by_name.assert_not_called()
 
     def test_a_pokemon_without_the_catalog_makes_no_extra_query(self):
-        """Full search, but no card_catalog: only the catalog is read, never the cards"""
+        """No card_catalog: only the catalog is read, never the cards"""
         searched = [self._card(f"a-{i:02}", "E") for i in range(60)]
 
         taken = self._imported(searched, {"en": [self._card("z", "J")]}, catalog=False)
 
         self.assertEqual(taken, "a-00")
-        self.repo.list_by_name.assert_not_called()
+        self.repo.list_named.assert_not_called()
         self.repo.get_catalog.assert_called_once()
 
     def test_a_catalog_with_only_one_language_is_not_complete_so_nothing_is_read_again(self):
@@ -804,19 +829,12 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         )
 
         self.assertEqual(taken, "a-00")
-        self.repo.list_by_name.assert_not_called()
-
-    def test_a_search_that_is_not_full_is_not_read_again(self):
-        """59 cards hold every print: no second query"""
-        searched = [self._card(f"a-{i:02}", "E") for i in range(59)]
-
-        self._imported(searched, {"en": [self._card("z-new", "J")]})
-
-        self.repo.list_by_name.assert_not_called()
+        self.repo.list_named.assert_not_called()
 
     def test_a_game_with_no_catalog_is_not_read_again(self):
-        """Only the games in CATALOG_GAMES: Magic keeps what the search answered"""
+        """No card_catalog row for Magic: it keeps what the search answered"""
         repo = MagicMock()
+        repo.get_catalog.return_value = {}
         sut = CardsService(repo=repo, clients={})
         searched = [
             _game_card(CardGame.MAGIC, f"m-{i:02}", "Forest") for i in range(60)
@@ -825,7 +843,7 @@ class TestImportOfANameWithMoreThanASearch(TestCase):
         with patch.object(sut, "search", return_value=searched):
             sut.import_list(CardGame.MAGIC, "1 Forest")
 
-        repo.list_by_name.assert_not_called()
+        repo.list_named.assert_not_called()
 
 
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
@@ -854,7 +872,7 @@ class TestPagesOfTheSearch(TestCase):
         repo = MagicMock()
         repo.get_catalog.return_value = {"pt": NOW, "en": NOW}
         everything = {"pt": portuguese, "en": english}
-        repo.list_by_name.side_effect = lambda game, term, lang, limit=None: (
+        repo.list_by_name.side_effect = lambda game, term, lang, limit=None, one_per_name=False: (
             sorted(everything[lang], key=lambda card: card.rank("pika"))[:limit]
         )
         sut = CardsService(repo=repo, clients={})

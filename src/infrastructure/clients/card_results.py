@@ -1,13 +1,15 @@
 """
 @module: card results
 
-What the six card API clients share: the timeout and the rule that turns the
-items of an API into the cards the deck builder shows.
+What the seven card API clients share: the timeout, the pace, the reader of a big
+answer and the rule that turns the items of an API into the cards the deck builder
+shows (and the catalog stores).
 """
 
 import codecs
 import json
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -35,6 +37,12 @@ HEADERS = {"User-Agent": USER_AGENT}
 CATALOG_LOT_SIZE = 1000
 # A page or a file of a catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
+# What a row of `card` cannot hold: a NUL (PostgreSQL refuses it in text) or a lone surrogate (it
+# does not encode to UTF-8). Only these: a tab or a line break is a text like any other.
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+# The longest id or name kept. The btree indexes of `card` (game and name, game and id) refuse an
+# entry past 2,704 bytes, and 500 characters are at most 2,000 bytes.
+MAX_FIELD_LENGTH = 500
 # A catalog that goes on past this many pages is a server that ignores `page`.
 MAX_CATALOG_PAGES = 50
 
@@ -125,6 +133,22 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
     raise ValueError(f"The answer ended before the array {key!r} did.")
 
 
+def is_storable(card: Card) -> bool:
+    """Whether the database can hold the card: no NUL or lone surrogate in a field, and the
+    ids and names not longer than `MAX_FIELD_LENGTH`.
+
+    Args:
+        card (Card): the card an API sent
+    Returns:
+        bool: False for the card that would make a write fail, and with it the whole game
+    """
+    texts = (card.api_id, card.name, card.name_en or "", card.type, card.set_name)
+
+    return not any(_UNSTORABLE.search(text) for text in texts) and all(
+        len(text) <= MAX_FIELD_LENGTH for text in (card.api_id, card.name, card.name_en or "")
+    )
+
+
 def is_image_url(url: Any) -> bool:
     """Whether the address is one a decklist accepts: a safe https URL, by the
     same rule the download uses.
@@ -164,11 +188,11 @@ def to_cards(
 ) -> list[Card]:
     """Translate the items of an API one by one.
 
-    An item with a missing field, no image or an image address that is not
-    https is skipped, and the others go on: one bad card must not empty the
-    whole search. The catalog of a game keeps the card with no picture (an empty
-    address, which the screen shows as its name in a frame), but never one with
-    an address that is not https.
+    An item with a missing field, no image, an image address that is not
+    https, or a field the database cannot hold (see `is_storable`) is skipped, and
+    the others go on: one bad card must not empty the whole search, nor stop a catalog.
+    The catalog of a game keeps the card with no picture (an empty address, which the
+    screen shows as its name in a frame), but never one with an address that is not https.
 
     Args:
         game (CardGame): game the API serves
@@ -186,6 +210,10 @@ def to_cards(
             card = Card(game=game, lang=lang, **translate(item))
         except (LookupError, TypeError, AttributeError, ValueError) as exc:
             logger.info("Skipped a %s card the API sent incomplete: %s", game, exc)
+            continue
+
+        if not is_storable(card):
+            logger.info("Skipped a %s card the database cannot hold: %r", game, card.api_id[:60])
             continue
 
         if is_image_url(card.image_url) or (allow_no_image and card.image_url == ""):

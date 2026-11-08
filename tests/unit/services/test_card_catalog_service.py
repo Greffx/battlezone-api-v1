@@ -5,8 +5,13 @@ The catalog of each game (BP-61 for Pokémon, BP-74 for the seven): what is stor
 recorded, the floor, the lock and the independence of the games.
 """
 
+import signal
+import threading
+import time
 from datetime import datetime, timedelta
-from unittest import TestCase
+from itertools import count
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, call, patch
 
 import requests
@@ -14,13 +19,18 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
+from application.services import card_catalog_service
 from application.services.card_catalog_service import (
+    CATALOG_CEILING_FACTOR,
+    CATALOG_GAME_DEADLINE_SECONDS,
     CATALOG_LANGUAGES,
     CATALOG_MAX_AGE,
     CATALOG_MIN_SIZE,
-    LOT_SIZE,
+    CATALOG_NEEDS,
+    CATALOG_STALE_AFTER,
     CardCatalogService,
     CatalogTooSmallError,
+    _deadline,
 )
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -46,8 +56,10 @@ class _FakeClient:
     """The client of a game with a few cards: the pages of each language, and a record of
     what was asked, in order (`(lang, page)`, the way every client yields a catalog)."""
 
-    def __init__(self, game: CardGame = POKEMON, pages=None, fail_on=None):
+    def __init__(self, game: CardGame = POKEMON, pages=None, fail_on=None, sleep: float = 0):
         self.game = game
+        # Seconds each page takes to come, for the deadline.
+        self.sleep = sleep
         self.pages = pages or {
             lang: [[_card(f"{lang}-a", lang, game), _card(f"{lang}-b", lang, game)]]
             for lang in CATALOG_LANGUAGES[game]
@@ -60,6 +72,7 @@ class _FakeClient:
         """The pages of a language, one request each."""
         for index, page in enumerate(self.pages[lang], start=1):
             self.asked.append((lang, index))
+            time.sleep(self.sleep)
 
             if self.fail_on == (lang, index):
                 raise requests.ConnectionError("down")
@@ -100,6 +113,7 @@ def _repository() -> MagicMock:
     repo.try_lock_catalog.return_value = True
     repo.get_catalog.return_value = {}
     repo.get_catalog_sizes.return_value = {}
+    repo.delete_stale_cards.return_value = 0
 
     return repo
 
@@ -128,12 +142,18 @@ class TestCardCatalogService(TestCase):
         self.assertEqual(outcome, CatalogSyncOutcome.SYNCED)
         self.assertEqual(self.client.asked, [("en", 1), ("en", 2), ("pt", 1)])
         self.assertEqual(
-            [m for m in self.repo.method_calls if m[0] in ("save_cards", "mark_catalog_synced")],
+            [
+                m
+                for m in self.repo.method_calls
+                if m[0] in ("save_cards", "delete_stale_cards", "mark_catalog_synced")
+            ],
             [
                 call.save_cards(POKEMON, [_card("a"), _card("b")], fetched_at=NOW),
                 call.save_cards(POKEMON, [_card("c")], fetched_at=NOW),
+                call.delete_stale_cards(POKEMON, "en", before=NOW - CATALOG_STALE_AFTER),
                 call.mark_catalog_synced(POKEMON, "en", 3, synced_at=NOW),
                 call.save_cards(POKEMON, [_card("a", "pt"), _card("b", "pt")], fetched_at=NOW),
+                call.delete_stale_cards(POKEMON, "pt", before=NOW - CATALOG_STALE_AFTER),
                 call.mark_catalog_synced(POKEMON, "pt", 2, synced_at=NOW),
             ],
         )
@@ -167,17 +187,18 @@ class TestCardCatalogService(TestCase):
             call(POKEMON, "en", 2, synced_at=NOW),
         )
 
-    def test_a_page_is_stored_in_lots_of_1000(self, unused_now):
-        """Each lot is a commit of its own, so a failure loses at most one lot"""
-        self.client.pages["en"] = [[_card(f"c{index}") for index in range(2 * LOT_SIZE + 1)]]
+    def test_each_lot_of_the_client_is_a_commit_as_it_comes(self, unused_now):
+        """The clients cut their answers into lots of a thousand; the service stores each one in a
+        commit of its own and does not cut it again"""
+        self.client.pages["en"] = [[_card(f"a{i}") for i in range(3)], [_card("b")], [_card("c")]]
 
-        self._sync()
+        with patch.dict(CATALOG_MIN_SIZE[POKEMON], {"en": 2}):
+            self._sync()
 
         sizes = [len(c.args[1]) for c in self.repo.save_cards.call_args_list]
-        self.assertEqual(sizes, [LOT_SIZE, LOT_SIZE, 1, 2])
+        self.assertEqual(sizes, [3, 1, 1, 2])
         self.assertEqual(
-            self.repo.mark_catalog_synced.call_args_list[0],
-            call(POKEMON, "en", 2 * LOT_SIZE + 1, synced_at=NOW),
+            self.repo.mark_catalog_synced.call_args_list[0], call(POKEMON, "en", 5, synced_at=NOW)
         )
 
     def test_a_second_run_that_finds_the_lock_taken_does_nothing(self, unused_now):
@@ -205,10 +226,11 @@ class TestCardCatalogService(TestCase):
         self.repo.unlock_catalog.assert_called_once()
 
     def test_fifteen_days_or_more_in_any_language_is_due(self, unused_now):
-        """Exactly 15 days is due, in either language"""
+        """Exactly 15 days is due, in either language; 15 days less a second is not"""
         self.assertEqual(CATALOG_MAX_AGE, timedelta(days=15))
         recent = NOW - timedelta(days=1)
         old = NOW - CATALOG_MAX_AGE
+        almost = NOW - CATALOG_MAX_AGE + timedelta(seconds=1)
         for synced in ({"en": old, "pt": recent}, {"en": recent, "pt": old}):
             with self.subTest(synced=synced):
                 self.repo.get_catalog.return_value = synced
@@ -216,6 +238,9 @@ class TestCardCatalogService(TestCase):
 
                 self.assertEqual(self._sync(), CatalogSyncOutcome.SYNCED)
                 self.assertTrue(self.client.asked)
+
+        self.repo.get_catalog.return_value = {"en": almost, "pt": almost}
+        self.assertEqual(self._sync(), CatalogSyncOutcome.UP_TO_DATE)
 
     def test_a_language_never_synchronized_is_due(self, unused_now):
         """One language recorded and the other missing: a failed run is done again"""
@@ -351,11 +376,6 @@ class TestCardCatalogService(TestCase):
 
         self.repo.get_catalog.assert_called_with(POKEMON)
         self.repo.get_catalog_sizes.assert_called_with(POKEMON)
-
-    def test_a_lot_is_a_thousand_cards(self, unused_now):
-        """A commit holds a thousand cards, so a failure loses little and no
-        transaction grows with the catalog"""
-        self.assertEqual(LOT_SIZE, 1000)
 
     def test_the_busy_run_is_logged(self, unused_now):
         """It says why it left, and of which game"""
@@ -526,6 +546,9 @@ class TestSevenGames(TestCase):
             {CardGame.POKEMON, CardGame.YUGIOH, CardGame.LORCANA},
         )
         self.assertEqual(self.clients[CardGame.MAGIC].asked, [])
+        # Only the language that is due: the English of Yu-Gi-Oh! is in date.
+        self.assertEqual(self.clients[CardGame.YUGIOH].asked, [("pt", 1)])
+        self.assertEqual(self.clients[CardGame.POKEMON].asked, [("en", 1), ("pt", 1)])
         self.assertEqual(
             {game for game, outcome in outcomes.items() if outcome == CatalogSyncOutcome.UP_TO_DATE},
             {CardGame.MAGIC, CardGame.ONE_PIECE, CardGame.RIFTBOUND, CardGame.DIGIMON},
@@ -557,6 +580,383 @@ class TestSevenGames(TestCase):
         for game in CardGame:
             self.assertIn(f"{game.value} catalog synchronization started", text)
             self.assertIn(f"{game.value} catalog synchronization finished", text)
+
+
+def _lots(game, prefix, counts, lang="en"):
+    """Cards of a game in lots of these sizes, every api_id different."""
+    ids = count()
+
+    return [[_card(f"{prefix}{next(ids)}", lang, game) for _ in range(size)] for size in counts]
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestFloorCountsDifferentCards(TestCase):
+    """Item 9: the floor, the half of the last load and the record count api_ids, not items."""
+
+    def setUp(self):
+        self.repo = _repository()
+
+    def _sync(self, pages, floor=300, before=0):
+        """A Magic load whose English comes in these lots, with this floor."""
+        self.repo.get_catalog_sizes.return_value = {"en": before} if before else {}
+        client = _FakeClient(CardGame.MAGIC, {"en": pages})
+
+        with patch.dict(CATALOG_MIN_SIZE[CardGame.MAGIC], {"en": floor}):
+            return CardCatalogService(repo=self.repo, clients={CardGame.MAGIC: client}).sync_game(
+                CardGame.MAGIC
+            )
+
+    def test_301_equal_cards_do_not_reach_a_floor_of_300(self, unused_now):
+        """A source that repeats one card is no catalog: nothing is recorded or deleted"""
+        pages = [[_card("same", game=CardGame.MAGIC)] * 301]
+
+        with self.assertRaises(CatalogTooSmallError):
+            self._sync(pages)
+
+        self.repo.mark_catalog_synced.assert_not_called()
+        self.repo.delete_stale_cards.assert_not_called()
+
+    def test_600_items_of_300_different_cards_pass_and_the_record_says_300(self, unused_now):
+        """The copies are written (the upsert takes them) but counted once"""
+        cards = [_card(f"m{i}", game=CardGame.MAGIC) for i in range(300)]
+
+        self.assertEqual(self._sync([cards, cards]), CatalogSyncOutcome.SYNCED)
+
+        self.repo.mark_catalog_synced.assert_called_once_with(
+            CardGame.MAGIC, "en", 300, synced_at=NOW
+        )
+
+    def test_half_of_the_last_load_is_counted_in_different_cards_too(self, unused_now):
+        """300 items of 100 cards against 400 stored before is under half of it"""
+        cards = [_card(f"m{i % 100}", game=CardGame.MAGIC) for i in range(300)]
+
+        with self.assertRaises(CatalogTooSmallError):
+            self._sync([cards], floor=10, before=400)
+
+    def test_the_log_counts_different_cards(self, unused_now):
+        """"N cards stored" is the number of api_ids so far."""
+        cards = [_card(f"m{i % 5}", game=CardGame.MAGIC) for i in range(20)]
+
+        with self.assertLogs(SERVICE, "INFO") as logs:
+            self._sync([cards], floor=5)
+
+        self.assertIn("(en): 5 cards stored", "\n".join(logs.output))
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestCeiling(TestCase):
+    """Item 11: a source that goes on without end is stopped, and is no catalog."""
+
+    def setUp(self):
+        self.repo = _repository()
+
+    def _run(self, counts, floor=10, before=0):
+        """A Magic load of lots of these sizes."""
+        self.repo.get_catalog_sizes.return_value = {"en": before} if before else {}
+        client = _FakeClient(CardGame.MAGIC, {"en": _lots(CardGame.MAGIC, "m", counts)})
+
+        with patch.dict(CATALOG_MIN_SIZE[CardGame.MAGIC], {"en": floor}):
+            return CardCatalogService(repo=self.repo, clients={CardGame.MAGIC: client}).sync_game(
+                CardGame.MAGIC
+            )
+
+    def test_the_factor_is_four(self, unused_now):
+        """Twice the real catalog of every game."""
+        self.assertEqual(CATALOG_CEILING_FACTOR, 4)
+
+    def test_exactly_the_ceiling_passes_and_one_more_does_not(self, unused_now):
+        """Four times a floor of 10 is 40 items: 40 are recorded, 41 are an error"""
+        self.assertEqual(self._run([20, 20]), CatalogSyncOutcome.SYNCED)
+        self.repo.mark_catalog_synced.assert_called_once()
+        self.repo.reset_mock()
+        self.repo.try_lock_catalog.return_value = True
+        self.repo.get_catalog_sizes.return_value = {}
+
+        with self.assertRaisesRegex(ValueError, "more than 40 cards"):
+            self._run([20, 21])
+
+        self.repo.mark_catalog_synced.assert_not_called()
+        self.repo.unlock_catalog.assert_called_once()
+
+    def test_the_ceiling_is_twice_the_last_load_when_that_is_more(self, unused_now):
+        """A floor of 10 and 100 stored before: 200 items pass, 201 do not"""
+        self.assertEqual(self._run([100, 100], before=100), CatalogSyncOutcome.SYNCED)
+
+        with self.assertRaisesRegex(ValueError, "more than 200 cards"):
+            self._run([100, 101], before=100)
+
+    def test_the_ceiling_is_a_factor_of_the_floor_and_not_the_floor(self, unused_now):
+        """11 items against a floor of 10 are fine: a ceiling of the floor itself would stop them"""
+        self.assertEqual(self._run([11]), CatalogSyncOutcome.SYNCED)
+
+    def test_a_source_with_no_end_stops_at_the_ceiling(self, unused_now):
+        """An endless stream of different cards: the load stops at the lot that passes 40, which
+        is not stored"""
+        stored = []
+        self.repo.save_cards.side_effect = lambda game, lot, fetched_at: stored.append(len(lot))
+
+        class Endless:
+            """A client whose catalog never ends."""
+
+            @staticmethod
+            def iter_catalog(lang):
+                ids = count()
+
+                while True:
+                    yield [_card(f"m{next(ids)}", lang, CardGame.MAGIC) for _ in range(15)]
+
+        with patch.dict(CATALOG_MIN_SIZE[CardGame.MAGIC], {"en": 10}):
+            with self.assertRaises(ValueError):
+                CardCatalogService(
+                    repo=self.repo, clients={CardGame.MAGIC: Endless()}
+                ).sync_game(CardGame.MAGIC)
+
+        self.assertEqual(stored, [15, 15])
+        self.repo.mark_catalog_synced.assert_not_called()
+        self.repo.delete_stale_cards.assert_not_called()
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestStaleCardsAreDeleted(TestCase):
+    """Item 4: what two loads in a row did not bring is deleted, after the floor and before the
+    record."""
+
+    def setUp(self):
+        self.repo = _repository()
+        self.client = _FakeClient(POKEMON)
+        self.sut = CardCatalogService(repo=self.repo, clients={POKEMON: self.client})
+        for patcher in _floors():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_window_is_two_loads_that_is_thirty_days(self, unused_now):
+        """A card must miss two loads of 15 days to go."""
+        self.assertEqual(CATALOG_STALE_AFTER, timedelta(days=30))
+        self.assertEqual(CATALOG_STALE_AFTER, 2 * CATALOG_MAX_AGE)
+
+    def test_it_deletes_each_language_after_its_floor_and_before_its_record(self, unused_now):
+        """The order of the calls of one language: stores, delete, record. The language is the one
+        that just finished, and the moment is the start of the run minus the window"""
+        self.repo.delete_stale_cards.return_value = 7
+
+        with self.assertLogs(SERVICE, "INFO") as logs:
+            self.sut.sync_game(POKEMON)
+
+        names = [m[0] for m in self.repo.method_calls]
+        english = names.index("delete_stale_cards")
+        self.assertEqual(
+            names[english - 1 : english + 2], ["save_cards", "delete_stale_cards", "mark_catalog_synced"]
+        )
+        self.assertEqual(
+            self.repo.delete_stale_cards.call_args_list,
+            [
+                call(POKEMON, "en", before=NOW - timedelta(days=30)),
+                call(POKEMON, "pt", before=NOW - timedelta(days=30)),
+            ],
+        )
+        self.assertIn("(en): 7 cards no longer in the source deleted", "\n".join(logs.output))
+
+    def test_a_language_under_the_floor_deletes_nothing(self, unused_now):
+        """A source that came short is the one that must not take cards away"""
+        with patch.dict(CATALOG_MIN_SIZE[POKEMON], {"en": 5}):
+            with self.assertRaises(CatalogTooSmallError):
+                self.sut.sync_game(POKEMON)
+
+        self.repo.delete_stale_cards.assert_not_called()
+        self.repo.mark_catalog_synced.assert_not_called()
+
+    def test_a_failure_of_the_source_halfway_deletes_nothing(self, unused_now):
+        """Nor does a load that did not finish"""
+        self.client.fail_on = ("en", 1)
+
+        with self.assertRaises(requests.ConnectionError):
+            self.sut.sync_game(POKEMON)
+
+        self.repo.delete_stale_cards.assert_not_called()
+
+    def test_a_delete_that_fails_leaves_the_language_unrecorded(self, unused_now):
+        """So the next day does it all again"""
+        self.repo.delete_stale_cards.side_effect = RepositoryException("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.sync_game(POKEMON)
+
+        self.repo.mark_catalog_synced.assert_not_called()
+        self.repo.unlock_catalog.assert_called_once()
+
+    def test_only_the_languages_of_the_catalog_are_ever_deleted(self, unused_now):
+        """Magic loads English; the Portuguese rows it holds come from searches and are not
+        its catalog's"""
+        magic = _FakeClient(CardGame.MAGIC)
+        sut = CardCatalogService(repo=self.repo, clients={CardGame.MAGIC: magic})
+
+        sut.sync_game(CardGame.MAGIC)
+
+        self.assertEqual(
+            self.repo.delete_stale_cards.call_args_list,
+            [call(CardGame.MAGIC, "en", before=NOW - CATALOG_STALE_AFTER)],
+        )
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestOnlyTheLanguagesDue(TestCase):
+    """Item 12: each language has its own 15 days, and a failed one does not redo the other."""
+
+    def setUp(self):
+        self.repo = _repository()
+        for patcher in _floors():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _asked(self, game, synced, force=False):
+        """The (language, page) the client was asked for."""
+        client = _FakeClient(game)
+        self.repo.get_catalog.return_value = synced
+
+        CardCatalogService(repo=self.repo, clients={game: client}).sync_game(game, force=force)
+
+        return client.asked
+
+    def test_yugioh_english_in_date_and_portuguese_missing_asks_only_for_portuguese(self, unused_now):
+        """The 21 MB of English is not downloaded again because Portuguese failed"""
+        asked = self._asked(CardGame.YUGIOH, {"en": NOW - timedelta(days=1)})
+
+        self.assertEqual(asked, [("pt", 1)])
+
+    def test_yugioh_portuguese_in_date_and_english_old_asks_only_for_english(self, unused_now):
+        """And the other way round"""
+        asked = self._asked(
+            CardGame.YUGIOH, {"en": NOW - CATALOG_MAX_AGE, "pt": NOW - timedelta(days=1)}
+        )
+
+        self.assertEqual(asked, [("en", 1)])
+
+    def test_pokemon_portuguese_due_takes_english_with_it(self, unused_now):
+        """The Portuguese cards are made from the English ones (CATALOG_NEEDS)"""
+        asked = self._asked(
+            POKEMON, {"en": NOW - timedelta(days=1), "pt": NOW - CATALOG_MAX_AGE}
+        )
+
+        self.assertEqual(asked, [("en", 1), ("pt", 1)])
+
+    def test_pokemon_english_due_and_portuguese_in_date_asks_only_for_english(self, unused_now):
+        """English does not need Portuguese"""
+        asked = self._asked(
+            POKEMON, {"en": NOW - CATALOG_MAX_AGE, "pt": NOW - timedelta(days=1)}
+        )
+
+        self.assertEqual(asked, [("en", 1)])
+
+    def test_force_asks_for_every_language(self, unused_now):
+        """--force ignores the 15 days of all of them"""
+        recent = NOW - timedelta(days=1)
+
+        self.assertEqual(
+            self._asked(CardGame.YUGIOH, {"en": recent, "pt": recent}, force=True),
+            [("en", 1), ("pt", 1)],
+        )
+
+    def test_the_only_dependency_is_the_one_of_pokemon(self, unused_now):
+        """A table written down, not a rule for everyone"""
+        self.assertEqual(CATALOG_NEEDS, {(POKEMON, "pt"): "en"})
+
+    def test_a_failed_portuguese_leaves_the_next_run_with_portuguese_only(self, unused_now):
+        """Yu-Gi-Oh!: English recorded, Portuguese under its floor: the day after, the
+        English is in date and no request is made for it"""
+        client = _FakeClient(CardGame.YUGIOH)
+        client.pages["pt"] = []
+        sut = CardCatalogService(repo=self.repo, clients={CardGame.YUGIOH: client})
+
+        with self.assertRaises(CatalogTooSmallError):
+            sut.sync_game(CardGame.YUGIOH)
+
+        self.repo.mark_catalog_synced.assert_called_once_with(CardGame.YUGIOH, "en", 2, synced_at=NOW)
+        client.asked.clear()
+        client.pages["pt"] = [[_card("p1", "pt", CardGame.YUGIOH)]]
+        self.repo.get_catalog.return_value = {"en": NOW}
+
+        sut.sync_game(CardGame.YUGIOH)
+
+        self.assertEqual(client.asked, [("pt", 1)])
+
+
+class TestDeadline(TestCase):
+    """Item 11: a game that takes too long fails, the others go on, and the lock is let go."""
+
+    def test_the_deadline_is_45_minutes(self):
+        """The slowest load measured was 375 s."""
+        self.assertEqual(CATALOG_GAME_DEADLINE_SECONDS, 45 * 60)
+
+    def test_with_no_setitimer_there_is_no_deadline(self):
+        """Windows: the block runs, and no handler is installed"""
+        with patch.object(card_catalog_service, "signal", SimpleNamespace()):
+            with _deadline(0.01):
+                time.sleep(0.05)
+
+    def test_outside_the_main_thread_there_is_no_deadline(self):
+        """SIGALRM goes to the main thread only; a thread must not touch the handler"""
+        seen = []
+
+        def run():
+            with patch.object(card_catalog_service.signal, "signal") as handler:
+                with _deadline(0.01):
+                    time.sleep(0.05)
+
+                seen.append(handler.called)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join()
+
+        self.assertEqual(seen, [False])
+
+    @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
+    def test_a_block_that_takes_too_long_gets_a_timeout_and_the_alarm_is_cleared(self):
+        """The alarm goes off inside the block, and afterwards there is none and the old handler
+        is back"""
+        before = signal.getsignal(signal.SIGALRM)
+
+        with self.assertRaises(TimeoutError):
+            with _deadline(0.2):
+                time.sleep(5)
+
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertIs(signal.getsignal(signal.SIGALRM), before)
+
+    @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
+    def test_a_block_in_time_leaves_no_alarm(self):
+        """Nothing fires later in the process."""
+        with _deadline(30):
+            pass
+
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
+    @skipUnless(hasattr(signal, "setitimer"), "needs SIGALRM (Linux)")
+    def test_a_slow_game_fails_in_time_releases_its_lock_and_the_others_go_on(self):
+        """A source that gives a page every 5 s, a deadline of 0.2 s: Magic is FAILED in under 2
+        s with its lock released, and Digimon still loads"""
+        repo = _repository()
+        clients = {
+            CardGame.MAGIC: _FakeClient(CardGame.MAGIC, sleep=5),
+            CardGame.DIGIMON: _FakeClient(CardGame.DIGIMON),
+        }
+        sut = CardCatalogService(repo=repo, clients=clients)
+        started = time.monotonic()
+
+        with patch.object(card_catalog_service, "CATALOG_GAME_DEADLINE_SECONDS", 0.2):
+            for patcher in _floors():
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+            with self.assertLogs(SERVICE, "ERROR"):
+                outcomes = sut.sync(games=[CardGame.MAGIC, CardGame.DIGIMON])
+
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(outcomes[CardGame.MAGIC], CatalogSyncOutcome.FAILED)
+        self.assertEqual(outcomes[CardGame.DIGIMON], CatalogSyncOutcome.SYNCED)
+        self.assertIn(call(CardGame.MAGIC), repo.unlock_catalog.call_args_list)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        repo.mark_catalog_synced.assert_called_once()
 
 
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)

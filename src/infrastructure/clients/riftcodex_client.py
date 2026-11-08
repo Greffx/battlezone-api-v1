@@ -89,7 +89,9 @@ class RiftcodexClient:
 
         return to_cards(CardGame.RIFTBOUND, response.json()["items"], _translate)
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+    def iter_catalog(
+        self, lang: str = "en"  # pylint: disable=unused-argument
+    ) -> Iterator[list[Card]]:
         """Every Riftbound card, a page of 100 at a time
 
         `/cards` is paged and answers an empty page past the last one, which is where the
@@ -104,9 +106,6 @@ class RiftcodexClient:
             ValueError: the language is not English, or the pages do not end within
                 `MAX_CATALOG_PAGES` (a server that ignores `page`)
         """
-        if lang != "en":
-            raise ValueError("The Riftbound catalog has English only.")
-
         for page in range(1, MAX_CATALOG_PAGES + 1):
             _PACE.wait()
             response = requests.get(

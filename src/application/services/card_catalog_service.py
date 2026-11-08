@@ -3,21 +3,17 @@
 """
 
 import logging
+import signal
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
-from infrastructure.clients.card_results import CATALOG_LOT_SIZE, chunks
-from infrastructure.clients.digimon_client import DigimonClient
-from infrastructure.clients.lorcast_client import LorcastClient
-from infrastructure.clients.optcg_client import OptcgClient
-from infrastructure.clients.riftcodex_client import RiftcodexClient
-from infrastructure.clients.scryfall_client import ScryfallClient
-from infrastructure.clients.tcgdex_client import TcgdexClient
-from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
+from infrastructure.clients.card_clients import default_clients
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils import datetime_utils
 
@@ -26,6 +22,9 @@ logger = logging.getLogger(__name__)
 # A synchronization that finished is good for this long; the job runs every day
 # and only works once a language of a game is this old (or missing).
 CATALOG_MAX_AGE = timedelta(days=15)
+# A card that two loads in a row did not bring is gone from the source, and is deleted when
+# the second one finishes (unless a decklist has it): its stamp is older than two loads.
+CATALOG_STALE_AFTER = 2 * CATALOG_MAX_AGE
 # The languages each game has a whole catalog in, in the order they are downloaded. Pokémon
 # English comes first: its Portuguese list has no type and no set, which come from it. Magic's
 # file has English only and Lorcana, One Piece, Riftbound and Digimon have no other language;
@@ -39,13 +38,15 @@ CATALOG_LANGUAGES = {
     CardGame.RIFTBOUND: ("en",),
     CardGame.DIGIMON: ("en",),
 }
-# The cards in one commit.
-LOT_SIZE = CATALOG_LOT_SIZE
+# A language that is made from another one: the Portuguese cards of Pokémon are completed from
+# the English ones (see TcgdexClient.iter_catalog), so Portuguese due brings English with it.
+# The other way round, and every other pair of languages, load on their own.
+CATALOG_NEEDS = {(CardGame.POKEMON, "pt"): "en"}
 # The fewest cards a language of a game may come with, whatever was stored before: the first
 # load has nothing to be compared with, and an API answering 50 cards is not a catalog. About
 # half of what each API had on 07/11/2026 (in parentheses): the sizes only grow, slowly.
 CATALOG_MIN_SIZE = {
-    CardGame.POKEMON: {"en": 10_000, "pt": 5_000},  # 21256 and 13907 (29/10)
+    CardGame.POKEMON: {"en": 10_000, "pt": 5_000},  # 21432 and 14189
     CardGame.MAGIC: {"en": 17_000},  # 35062 oracle cards, the extras left out
     CardGame.YUGIOH: {"en": 7_000, "pt": 5_000},  # 14656 and 10887
     CardGame.LORCANA: {"en": 1_700},  # 3519
@@ -53,11 +54,53 @@ CATALOG_MIN_SIZE = {
     CardGame.RIFTBOUND: {"en": 700},  # 1451
     CardGame.DIGIMON: {"en": 2_300},  # 4586
 }
+# The most a language may come with: four times its floor (twice the real catalog of every
+# game) or twice what it had last time. A source that goes on without end is stopped here and
+# is no catalog, the same as one that comes short.
+CATALOG_CEILING_FACTOR = 4
+# The longest a game may take: the slowest load measured was 375 s.
+CATALOG_GAME_DEADLINE_SECONDS = 45 * 60
 
 
 class CatalogTooSmallError(Exception):
     """A language came back under its floor, or with less than half of what was stored last
     time: an API that answered 200 and little else is no catalog, and it is not recorded."""
+
+
+@contextmanager
+def _deadline(seconds: float) -> Iterator[None]:
+    """Stop the code inside after `seconds`, with a TimeoutError.
+
+    The timeout of `requests` is for each wait on the socket, and a server that gives one byte
+    every few seconds never trips it; only an interruption of the process does.
+
+    shortcut: SIGALRM exists on Linux only, where cron runs the job, and only the main thread
+    can take it: elsewhere (Windows, a test in a thread) there is no deadline; move the
+    download to a thread with a join timeout if the job ever runs somewhere else.
+
+    Args:
+        seconds (float): the time allowed
+    Yields:
+        None: the guarded block
+    Raises:
+        TimeoutError: from inside the block, when the time is over
+    """
+    if not (hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()):
+        yield
+
+        return
+
+    def expire(signum, frame):
+        raise TimeoutError(f"The synchronization took more than {seconds:.0f} s.")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 class CardCatalogService:
@@ -76,15 +119,7 @@ class CardCatalogService:
         clients: Optional[dict] = None,
     ):
         self._repo = repo or CardsRepository()
-        self._clients = clients or {
-            CardGame.POKEMON: TcgdexClient(),
-            CardGame.MAGIC: ScryfallClient(),
-            CardGame.YUGIOH: YgoprodeckClient(),
-            CardGame.LORCANA: LorcastClient(),
-            CardGame.ONE_PIECE: OptcgClient(),
-            CardGame.RIFTBOUND: RiftcodexClient(),
-            CardGame.DIGIMON: DigimonClient(),
-        }
+        self._clients = clients or default_clients()
 
     def sync(
         self, *, force: bool = False, games: Optional[Iterable[CardGame]] = None
@@ -114,16 +149,17 @@ class CardCatalogService:
         return outcomes
 
     def sync_game(self, game: CardGame, *, force: bool = False) -> CatalogSyncOutcome:
-        """Download the whole catalog of a game and store it, if it is time
+        """Download the catalog of a game and store it, if it is time
 
         One run of a game at a time: a run that finds the lock of its game taken leaves at
         once. A language is only recorded as synchronized in `card_catalog` after all its
         cards are stored, so a failure halfway leaves the cards written and the catalog
-        incomplete, and the next run does everything again (the writes are upserts).
+        incomplete, and the next run does everything again (the writes are upserts). Only
+        the languages that are due are downloaded, each with its own 15 days.
 
         Args:
             game (CardGame): game of the catalog
-            force (bool): sync even if the last synchronization is recent
+            force (bool): sync every language even if the last synchronization is recent
         Returns:
             CatalogSyncOutcome: `BUSY` when another run of the game holds the lock,
                 `UP_TO_DATE` when no language is 15 days old or missing,
@@ -131,7 +167,9 @@ class CardCatalogService:
         Raises:
             RepositoryException: when the database failed
             requests.RequestException: when the API was unreachable or failed
-            ValueError: when the API answered in a shape it should not
+            ValueError: when the API answered in a shape it should not, or with more than
+                the ceiling
+            TimeoutError: when the game took more than `CATALOG_GAME_DEADLINE_SECONDS`
             CatalogTooSmallError: when a language came with too few cards
         """
         if not self._repo.try_lock_catalog(game):
@@ -141,39 +179,57 @@ class CardCatalogService:
 
         try:
             moment = datetime_utils.now()
+            languages = self._languages_to_load(game, moment, force)
 
-            if not force and not self._is_due(game, moment):
+            if not languages:
                 logger.info("The %s catalog is up to date; nothing to do.", game.value)
 
                 return CatalogSyncOutcome.UP_TO_DATE
 
-            self._download(game, moment)
+            with _deadline(CATALOG_GAME_DEADLINE_SECONDS):
+                self._download(game, languages, moment)
 
             return CatalogSyncOutcome.SYNCED
         finally:
             self._repo.unlock_catalog(game)
 
-    def _is_due(self, game: CardGame, moment: datetime) -> bool:
-        """Whether some language of the game has no synchronization, or one 15 days old or more.
+    def _languages_to_load(self, game: CardGame, moment: datetime, force: bool) -> list[str]:
+        """The languages of the game to download: the missing ones, those synchronized 15
+        days ago or more, and the ones they are made from (`CATALOG_NEEDS`); all with `force`.
 
         Args:
             game (CardGame): game of the catalog
             moment (datetime): now
+            force (bool): load every language
         Returns:
-            bool: True when the catalog has to be downloaded again
+            list[str]: the languages, in the order of `CATALOG_LANGUAGES`; none when the
+                catalog is up to date
         """
+        languages = CATALOG_LANGUAGES[game]
+
+        if force:
+            return list(languages)
+
         synced = self._repo.get_catalog(game)
+        due = {
+            lang
+            for lang in languages
+            if lang not in synced or moment - synced[lang] >= CATALOG_MAX_AGE
+        }
+        due |= {
+            need
+            for (needing, lang), need in CATALOG_NEEDS.items()
+            if needing == game and lang in due
+        }
 
-        return any(
-            lang not in synced or moment - synced[lang] >= CATALOG_MAX_AGE
-            for lang in CATALOG_LANGUAGES[game]
-        )
+        return [lang for lang in languages if lang in due]
 
-    def _download(self, game: CardGame, moment: datetime) -> None:
-        """Fetch every language of the game and store them, logging the run.
+    def _download(self, game: CardGame, languages: list[str], moment: datetime) -> None:
+        """Fetch these languages of the game and store them, logging the run.
 
         Args:
             game (CardGame): game of the catalog
+            languages (list[str]): the languages to load, in order
             moment (datetime): start of the run, the moment every row is stamped with
         """
         started = time.monotonic()
@@ -183,7 +239,7 @@ class CardCatalogService:
         client = self._clients[game]
 
         try:
-            for lang in CATALOG_LANGUAGES[game]:
+            for lang in languages:
                 totals[lang] = self._store(
                     game, lang, client.iter_catalog(lang), moment, before.get(lang, 0)
                 )
@@ -214,29 +270,44 @@ class CardCatalogService:
     ) -> int:
         """Store the cards of one language lot by lot, then record it as done.
 
+        The cards are counted by `api_id`: a source that repeats itself does not reach the
+        floor with copies. After the floor and before the record, the cards the source no
+        longer has are deleted (see `CardsRepository.delete_stale_cards`).
+
         Args:
             game (CardGame): game of the catalog
             lang (str): language of the cards
-            pages (Iterable[list[Card]]): the cards as the client yields them;
+            pages (Iterable[list[Card]]): the cards as the client yields them, in lots;
                 the API is called while this is iterated
             moment (datetime): the moment of the run
             before (int): the cards the last complete synchronization stored, 0 if none
         Returns:
-            int: how many cards were stored
+            int: how many different cards were stored
         Raises:
             CatalogTooSmallError: fewer than the floor of the language
                 (`CATALOG_MIN_SIZE`) or than half of `before`; what was stored stays, the
                 language is not recorded and the old record stands
+            ValueError: more items than the ceiling; same
         """
-        total = 0
+        ids = set()
+        items = 0
         floor = CATALOG_MIN_SIZE[game][lang]
+        ceiling = max(CATALOG_CEILING_FACTOR * floor, 2 * before)
 
-        for page in pages:
-            for lot in chunks(page, LOT_SIZE):
-                self._repo.save_cards(game, lot, fetched_at=moment)
-                total += len(lot)
+        for lot in pages:
+            items += len(lot)
 
-            logger.info("%s catalog (%s): %d cards stored.", game.value, lang, total)
+            if items > ceiling:
+                raise ValueError(
+                    f"The {game.value} {lang} catalog came with more than {ceiling} cards: "
+                    "more than expected."
+                )
+
+            self._repo.save_cards(game, lot, fetched_at=moment)
+            ids.update(card.api_id for card in lot)
+            logger.info("%s catalog (%s): %d cards stored.", game.value, lang, len(ids))
+
+        total = len(ids)
 
         if total < max(floor, before / 2):
             raise CatalogTooSmallError(
@@ -244,6 +315,10 @@ class CardCatalogService:
                 f"before and a floor of {floor}."
             )
 
+        deleted = self._repo.delete_stale_cards(game, lang, before=moment - CATALOG_STALE_AFTER)
+        logger.info(
+            "%s catalog (%s): %d cards no longer in the source deleted.", game.value, lang, deleted
+        )
         self._repo.mark_catalog_synced(game, lang, total, synced_at=moment)
 
         return total

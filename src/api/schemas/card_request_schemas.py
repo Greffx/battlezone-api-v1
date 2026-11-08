@@ -4,9 +4,10 @@
 
 from typing import Annotated
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, field_validator
 
 from api.schemas.common_schemas import ApiModel
+from api.schemas.decklist_request_schemas import refuse_control
 from application.domain.enums.card_game import CardGame
 
 
@@ -21,6 +22,13 @@ class CardSearchRequest(ApiModel):
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=60)]
     # How many cards of the answer to skip: a page is 60, so "show more" asks for 60, 120...
     offset: int = Field(default=0, ge=0, le=600)
+
+    @field_validator("q", mode="before")
+    @classmethod
+    def no_control_character(cls, value):
+        """Refuse a term with a control character (a NUL, a tab) or a lone surrogate, before it is
+        trimmed: PostgreSQL cannot hold them, so the search was a 500."""
+        return refuse_control(value) if isinstance(value, str) else value
 
 
 class CardImportRequest(ApiModel):

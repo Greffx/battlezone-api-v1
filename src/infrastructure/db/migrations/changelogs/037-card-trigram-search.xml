@@ -36,6 +36,7 @@
   <changeSet id="068-card-name-trigram-index" author="matheus">
     <preConditions onFail="CONTINUE" onError="CONTINUE">
       <sqlCheck expectedResult="1">SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'</sqlCheck>
+      <sqlCheck expectedResult="1">SELECT count(*) FROM pg_opclass WHERE opcname = 'gin_trgm_ops' AND pg_opclass_is_visible(oid)</sqlCheck>
     </preConditions>
 
     <sql>
@@ -50,6 +51,73 @@
     <rollback>
       <sql>DROP INDEX IF EXISTS idx_card_name_trgm</sql>
       <sql>DROP INDEX IF EXISTS idx_card_name_en_trgm</sql>
+    </rollback>
+  </changeSet>
+
+
+  <!-- The fold of the search, kept in the table. Computing it for every row a search reads
+       (six calls of translate and lower for each) was the cost that remained after the
+       trigram indexes: "dra" in Yu-Gi-Oh! reads 1,200 cards. The columns are generated from
+       `name` and `name_en` by the very expression of `fold` (card.py), so they cannot drift
+       from the names, and no INSERT or UPSERT writes them. They are worth having with no
+       extension at all (the search reads them in place of the expression), so there is no
+       precondition here.
+
+       `fillfactor` first, because ADD COLUMN ... STORED rewrites the table and writes it with
+       the room already left: the load stamps every card again on each run (`fetched_at`), and
+       with room in the page the new version stays in it (a HOT update) and the indexes are not
+       written again. 70 and not 85: measured on the 35,062 cards of Magic, three full updates with
+       a vacuum between them, 2% of the updates are HOT with no room, 29% with 85, 62% with 70 and
+       100% with 50; the table is 1.42 times a load after three updates with 70 (1.71 with none). The API is stopped while the migrations run (workflow), so the rewrite
+       does not fight with its connections. -->
+  <changeSet id="069-card-fold-columns" author="matheus">
+    <sql>ALTER TABLE card SET (fillfactor = 70)</sql>
+    <sql>
+      ALTER TABLE card
+        ADD COLUMN name_fold text GENERATED ALWAYS AS (lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) STORED,
+        ADD COLUMN name_en_fold text GENERATED ALWAYS AS (lower(translate(name_en, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) STORED
+    </sql>
+
+    <rollback>
+      <sql>ALTER TABLE card DROP COLUMN IF EXISTS name_en_fold, DROP COLUMN IF EXISTS name_fold</sql>
+      <sql>ALTER TABLE card RESET (fillfactor)</sql>
+    </rollback>
+  </changeSet>
+
+  <!-- The trigram indexes move from the expressions of 068 to the columns of 069: the same
+       rows are found, with nothing to compute at the recheck. Where the extension is not
+       there (or its operator class is not visible to the user, which is what an extension
+       created in another schema looks like) the changeSet is skipped, not marked as run, and
+       the 068 indexes, if they exist, stay. The new indexes are made before the old ones are
+       dropped, so the search is never without one. -->
+  <changeSet id="070-card-fold-trigram-index" author="matheus">
+    <preConditions onFail="CONTINUE" onError="CONTINUE">
+      <sqlCheck expectedResult="1">SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'</sqlCheck>
+      <sqlCheck expectedResult="1">SELECT count(*) FROM pg_opclass WHERE opcname = 'gin_trgm_ops' AND pg_opclass_is_visible(oid)</sqlCheck>
+    </preConditions>
+
+    <sql>
+      CREATE INDEX IF NOT EXISTS idx_card_name_fold_trgm
+        ON card USING gin (name_fold gin_trgm_ops);
+    </sql>
+    <sql>
+      CREATE INDEX IF NOT EXISTS idx_card_name_en_fold_trgm
+        ON card USING gin (name_en_fold gin_trgm_ops);
+    </sql>
+    <sql>DROP INDEX IF EXISTS idx_card_name_trgm</sql>
+    <sql>DROP INDEX IF EXISTS idx_card_name_en_trgm</sql>
+
+    <rollback>
+      <sql>
+        CREATE INDEX IF NOT EXISTS idx_card_name_trgm
+          ON card USING gin ((lower(translate(name, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) gin_trgm_ops);
+      </sql>
+      <sql>
+        CREATE INDEX IF NOT EXISTS idx_card_name_en_trgm
+          ON card USING gin ((lower(translate(name_en, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))) gin_trgm_ops);
+      </sql>
+      <sql>DROP INDEX IF EXISTS idx_card_name_fold_trgm</sql>
+      <sql>DROP INDEX IF EXISTS idx_card_name_en_fold_trgm</sql>
     </rollback>
   </changeSet>
 

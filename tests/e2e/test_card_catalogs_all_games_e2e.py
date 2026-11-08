@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
+from application.services import card_catalog_service
 from application.services.card_catalog_service import (
     CATALOG_LANGUAGES,
     CATALOG_MIN_SIZE,
@@ -40,9 +41,11 @@ from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
+from tests.e2e.catalog_support import put_aside, restore
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 NAME = "bp74zz"
+BACKUP = "card_catalog_bak_e2e"
 HAS_CATALOG = table_exists("card") and table_exists("card_catalog")
 DAY = timedelta(days=1)
 
@@ -400,25 +403,20 @@ class _Case(TestCase):
         self.player = auth_header(PLAYER_EMAIL)
         _purge()
         self.addCleanup(_purge)
-        saved = _run("SELECT * FROM card_catalog", fetch=True)
-        print("bp74 catalogs put aside:", [(r["game"], r["lang"], r["cards"]) for r in saved])
-        _run("DELETE FROM card_catalog")
-
-        def give_back():
-            _run("DELETE FROM card_catalog")
-            for row in saved:
-                _run(
-                    "INSERT INTO card_catalog (game, lang, synced_at, cards) "
-                    "VALUES (%(game)s, %(lang)s, %(synced_at)s, %(cards)s)",
-                    row,
-                )
-
-        self.addCleanup(give_back)
+        # In a table of the database, so a run that is killed does not lose the rows.
+        print("bp74 catalogs put aside:", put_aside(BACKUP))
+        self.addCleanup(restore, BACKUP, "TRUE")
 
         for floors in CATALOG_MIN_SIZE.values():
             patcher = patch.dict(floors, {lang: 1 for lang in floors})
             patcher.start()
             self.addCleanup(patcher.stop)
+
+        # A catalog of a few cards stands for the real one, so its ceiling (four times a floor
+        # of 1) is lifted; the tests of the ceiling put it back.
+        ceiling = patch.object(card_catalog_service, "CATALOG_CEILING_FACTOR", 1000)
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
 
     def _fakes(self, *games):
         """Fakes for these games, installed behind their clients until the test ends."""

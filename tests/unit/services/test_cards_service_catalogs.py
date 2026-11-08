@@ -16,8 +16,8 @@ from application.domain.enums.card_game import CardGame
 from application.domain.models.card import fold
 from application.services.card_catalog_service import CATALOG_LANGUAGES
 from application.services.cards_service import (
-    CATALOG_GAMES,
     LANGUAGES,
+    ONE_PER_NAME,
     SEARCH_LIMIT,
     CardsService,
 )
@@ -44,15 +44,18 @@ class _Memory(samples._MemoryCards):  # pylint: disable=protected-access
         super().__init__()
         self.catalog = catalog or {}
         self.limits = []
+        self.one_per_name = []
 
     def get_catalog(self, game):
         """The languages of the game that were synchronized, and when."""
         return self.catalog.get(game, {})
 
-    def list_by_name(self, game, term, lang, *, limit=None):
-        """The match of the language, remembering the limit it was asked."""
+    def list_by_name(self, game, term, lang, *, limit=None, one_per_name=False):
+        """The match of the language, remembering the limit it was asked, and with one card for
+        each name before the cut when asked (the one with a picture, then the lowest id)."""
         self.limits.append((lang, limit))
-        found = super().list_by_name(game, term, lang)
+        self.one_per_name.append((lang, one_per_name))
+        found = super().list_by_name(game, term, lang, one_per_name=one_per_name)
 
         # The query orders by the rank of the card before it cuts.
         return sorted(found, key=lambda card: card.rank(fold(term)))[:limit]
@@ -72,9 +75,9 @@ def _full_catalog(game: CardGame, age: timedelta = timedelta(days=1)) -> dict:
 class TestEveryGameFromTheCatalog(TestCase):
     """item 4: with the catalog complete the search is local, in the seven games"""
 
-    def test_all_the_games_have_a_catalog(self, unused_now):
-        """CATALOG_GAMES is the enum"""
-        self.assertEqual(CATALOG_GAMES, set(CardGame))
+    def test_one_line_a_name_is_for_magic_and_lorcana_only(self, unused_now):
+        """The table of the games whose search shows one card for each name"""
+        self.assertEqual(ONE_PER_NAME, {CardGame.MAGIC, CardGame.LORCANA})
 
     def test_each_game_is_answered_by_the_database_alone(self, unused_now):
         """No API, no card_search read or written, no search by a shorter term: the cards
@@ -207,20 +210,35 @@ class TestEveryGameFromTheCatalog(TestCase):
                 self.assertEqual([(c.api_id, c.qty) for c in result.cards], [("9", 3)])
                 client.search.assert_not_called()
 
-    def test_a_name_with_more_than_60_prints_is_read_again_without_the_cut(self, unused_now):
-        """The import of a game with a catalog sees every print of a name, not the 60 of
-        the search"""
+    def test_the_search_shows_one_line_a_name_and_the_import_still_sees_every_print(
+        self, unused_now
+    ):
+        """Lorcana: "Elsa - Snow Queen" is four prints (three with a picture, one without, in
+        other sets). The search shows the name once, as the API did; the import reads the four and
+        takes the one it always took: the oldest id among those with a picture"""
         game = CardGame.LORCANA
         memory = _Memory(_full_catalog(game))
-        memory.put(*(_card(game, f"{i:03}", "Elsa") for i in range(70)))
-        memory.put(_card(game, "999", "Elsa", image_url=""))
+        prints = [
+            _card(game, "crd_c", "Elsa - Snow Queen", set_name="Second"),
+            _card(game, "crd_a", "Elsa - Snow Queen", image_url=""),
+            _card(game, "crd_b", "Elsa - Snow Queen", set_name="First"),
+            _card(game, "crd_d", "Elsa - Snow Queen", set_name="Third"),
+        ]
+        memory.put(*prints, _card(game, "crd_x", "Elsa - Concerned Sister"))
         sut = CardsService(repo=memory, clients={game: MagicMock()})
 
-        sut.import_list(game, "1 Elsa")
+        found = sut.search(game, "elsa")
+        imported = sut.import_list(game, "2 Elsa - Snow Queen")
 
-        # The search asked for 60 and the second reading asked for none.
-        self.assertIn(("en", 60), memory.limits)
-        self.assertIn(("en", None), memory.limits)
+        names = [card.name for card in found]
+        self.assertEqual(sorted(names), ["Elsa - Concerned Sister", "Elsa - Snow Queen"])
+        self.assertEqual(len(names), len(set(names)))
+        # The line kept is the one with a picture and the lowest id.
+        self.assertEqual(
+            [card.api_id for card in found if card.name == "Elsa - Snow Queen"], ["crd_b"]
+        )
+        self.assertEqual([(card.api_id, card.qty) for card in imported.cards], [("crd_b", 2)])
+        self.assertTrue(all(one for lang, one in memory.one_per_name if lang == "en"))
 
 
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
@@ -320,3 +338,88 @@ class TestMagicInPortuguese(TestCase):
 
         self.assertEqual([(c.name, c.qty) for c in result.cards], [("Raio Relâmpago", 4)])
         self.assertEqual(self.client.search.call_args_list, [call("lightning bolt", lang="pt")])
+
+
+@patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
+class TestOnePerNameInEveryReadOfTheSearch(TestCase):
+    """Item 1: Magic and Lorcana show one line a name, in the three places the search reads the
+    database (the catalog, the next page of a game by API, and the old answer when the API fails);
+    the other five games do not, and the import never does"""
+
+    def _repo(self, catalog: dict) -> MagicMock:
+        """A repository whose reads answer nothing and whose terms were searched lately."""
+        repo = MagicMock()
+        repo.get_catalog.side_effect = lambda game: catalog.get(game, {})
+        repo.get_searched_at.return_value = NOW
+        repo.list_by_name.return_value = []
+        repo.list_named.return_value = []
+
+        return repo
+
+    def _one_per_name(self, repo) -> list:
+        """The `one_per_name` of each read of the cards by name."""
+        return [c.kwargs["one_per_name"] for c in repo.list_by_name.call_args_list]
+
+    def test_the_read_of_the_catalog(self, unused_now):
+        """The seven games, with the catalog complete"""
+        for game in CardGame:
+            with self.subTest(game=game):
+                repo = self._repo(_full_catalog(game))
+                CardsService(repo=repo, clients={game: MagicMock()}).search(game, "elsa")
+
+                self.assertTrue(repo.list_by_name.called)
+                self.assertEqual(
+                    set(self._one_per_name(repo)), {game in (CardGame.MAGIC, CardGame.LORCANA)}
+                )
+
+    def test_the_read_of_the_next_page_of_a_game_with_no_catalog(self, unused_now):
+        """offset > 0 and no catalog: the first page stored what the API answered"""
+        for game in CardGame:
+            with self.subTest(game=game):
+                repo = self._repo({})
+                CardsService(repo=repo, clients={game: MagicMock()}).search(game, "elsa", 60)
+
+                self.assertEqual(
+                    set(self._one_per_name(repo)), {game in (CardGame.MAGIC, CardGame.LORCANA)}
+                )
+
+    def test_the_old_answer_read_when_the_api_fails(self, unused_now):
+        """The term was searched 40 days ago; the API is down: the stored answer is read"""
+        for game in CardGame:
+            with self.subTest(game=game):
+                repo = self._repo({})
+                repo.get_searched_at.return_value = NOW - timedelta(days=40)
+                repo.has_complete_search_contained.return_value = False
+                client = MagicMock()
+                client.search.side_effect = requests.ConnectionError("down")
+
+                with self.assertLogs(SERVICE, "ERROR"):
+                    CardsService(repo=repo, clients={game: client}).search(game, "elsa")
+
+                self.assertEqual(
+                    set(self._one_per_name(repo)), {game in (CardGame.MAGIC, CardGame.LORCANA)}
+                )
+
+    def test_the_import_never_asks_for_one_per_name(self, unused_now):
+        """It chooses among every print: its reads are `list_named`, and the search before it
+        is the only read by name"""
+        for game in (CardGame.MAGIC, CardGame.LORCANA):
+            with self.subTest(game=game):
+                repo = self._repo(_full_catalog(game))
+                CardsService(repo=repo, clients={game: MagicMock()}).import_list(game, "1 Elsa")
+
+                repo.list_named.assert_called()
+                self.assertEqual(
+                    {c.kwargs.get("one_per_name") for c in repo.list_named.call_args_list}, {None}
+                )
+
+    def test_magic_keeps_the_limit_of_the_page_on_the_catalog_language(self, unused_now):
+        """one_per_name does not replace the cut at offset + 60 of the English list"""
+        repo = self._repo(_full_catalog(CardGame.MAGIC))
+
+        CardsService(repo=repo, clients={CardGame.MAGIC: MagicMock()}).search(
+            CardGame.MAGIC, "elsa", 120
+        )
+
+        by_lang = {c.args[2]: c.kwargs["limit"] for c in repo.list_by_name.call_args_list}
+        self.assertEqual(by_lang, {"en": 180, "pt": None})

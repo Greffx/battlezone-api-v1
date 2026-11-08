@@ -15,6 +15,7 @@ from infrastructure.clients.card_results import (
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    in_lots,
     to_cards,
 )
 
@@ -73,7 +74,9 @@ class DigimonClient:
             to_cards(CardGame.DIGIMON, self._get({"n": query}), _translate), complete=True
         )
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+    def iter_catalog(
+        self, lang: str = "en"  # pylint: disable=unused-argument
+    ) -> Iterator[list[Card]]:
         """Every Digimon card, in one request
 
         `getAllCards` lists only the name and the number of each card (measured on 07/11/2026:
@@ -81,23 +84,19 @@ class DigimonClient:
         same 4586 cards with every field, 4.6 MB, and it takes the same series filter.
 
         Args:
-            lang (str): "en", the only language of the API
+            lang (str): the language of the catalog, English, the only one of the API
         Yields:
-            list[Card]: all the cards, in the order of the API; a card has a picture address
-                whatever the answer, since it is built from the number
+            list[Card]: all the cards in lots, in the order of the API; a card has a picture
+                address whatever the answer, since it is built from the number
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the language is not English, or the answer is not a list
+            ValueError: the answer is not a list
         """
-        if lang != "en":
-            raise ValueError("The Digimon catalog has English only.")
-
-        yield to_cards(
-            CardGame.DIGIMON,
-            self._get({}, timeout=CATALOG_TIMEOUT_SECONDS),
-            _translate,
-            allow_no_image=True,
+        cards = to_cards(
+            CardGame.DIGIMON, self._get({}, timeout=CATALOG_TIMEOUT_SECONDS), _translate
         )
+
+        yield from in_lots(cards)
 
     def get_cards(self, codes: list[str]) -> list[Card]:
         """Cards by their number (`BT1-010`, `ST1-02`, `P-009`)

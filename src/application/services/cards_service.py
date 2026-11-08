@@ -25,13 +25,7 @@ from application.domain.models.decklist_import import (
 from application.services.card_catalog_service import CATALOG_LANGUAGES
 from application.services.card_printings_service import CardPrintingsService
 from infrastructure.clients.card_results import API_ERRORS
-from infrastructure.clients.digimon_client import DigimonClient
-from infrastructure.clients.lorcast_client import LorcastClient
-from infrastructure.clients.optcg_client import OptcgClient
-from infrastructure.clients.riftcodex_client import RiftcodexClient
-from infrastructure.clients.scryfall_client import ScryfallClient
-from infrastructure.clients.tcgdex_client import TcgdexClient
-from infrastructure.clients.ygoprodeck_client import YgoprodeckClient
+from infrastructure.clients.card_clients import default_clients
 from infrastructure.repositories.cards_repository import CardsRepository
 from utils import datetime_utils
 from utils.exceptions.common_exceptions import BadGatewayException, UnprocessableException
@@ -81,10 +75,11 @@ CONTAINS_SEARCH = {
     CardGame.DIGIMON,
 }
 
-# The games with a whole catalog in the database (see CardCatalogService): all of them, in the
-# languages of `CATALOG_LANGUAGES`. A language of a game outside it (Magic in Portuguese) is
-# still searched on the API, with the cache of the term.
-CATALOG_GAMES = set(CardGame)
+# The games whose search shows one line for each name, the card kept being the one with a picture
+# and then the lowest id: Magic, whose catalog is one card for each name but whose table also
+# holds the prints that searches and imports stored, and Lorcana, whose API answered one card for
+# each name and version. The import does not use it: it chooses among every print.
+ONE_PER_NAME = {CardGame.MAGIC, CardGame.LORCANA}
 # A catalog this old is still the last truth we have, but is worth a warning.
 CATALOG_WARN_AFTER = timedelta(days=30)
 
@@ -207,15 +202,7 @@ class CardsService:
     ):
         self._repo = repo or CardsRepository()
         self._printings = printings
-        self._clients = clients or {
-            CardGame.MAGIC: ScryfallClient(),
-            CardGame.YUGIOH: YgoprodeckClient(),
-            CardGame.POKEMON: TcgdexClient(),
-            CardGame.LORCANA: LorcastClient(),
-            CardGame.ONE_PIECE: OptcgClient(),
-            CardGame.RIFTBOUND: RiftcodexClient(),
-            CardGame.DIGIMON: DigimonClient(),
-        }
+        self._clients = clients or default_clients()
 
     def search(self, game: CardGame, query: str, offset: int = 0) -> list[Card]:
         """Search the cards of a game by name
@@ -262,9 +249,11 @@ class CardsService:
         # On the catalog the first offset + 60 of each of its languages are all that can reach
         # the page asked for (the rows of a card in two languages share its rank in the
         # list they come from). The languages from the API are not cut before the join:
-        # Magic joins by English name, so one card is many rows.
+        # Magic joins by English name, so one card is many rows. Where the game shows one
+        # line a name, the query keeps one row for each name before it cuts.
         catalog = self._catalog_langs(game, langs, moment)
         limit = offset + SEARCH_LIMIT if catalog else None
+        one_per_name = game in ONE_PER_NAME
         searched, stored = {}, set(catalog)
 
         if offset:
@@ -295,7 +284,11 @@ class CardsService:
                 if lang in stored:
                     answers.append(
                         self._repo.list_by_name(
-                            game, term, lang, limit=limit if lang in catalog else None
+                            game,
+                            term,
+                            lang,
+                            limit=limit if lang in catalog else None,
+                            one_per_name=one_per_name,
                         )
                     )
                 else:
@@ -307,6 +300,7 @@ class CardsService:
                             asked=asked[lang],
                             searched_at=searched[lang],
                             moment=moment,
+                            one_per_name=one_per_name,
                         )
                     )
             except BadGatewayException as exc:
@@ -352,9 +346,6 @@ class CardsService:
             set[str]: the languages answered from the database, none without a complete
                 catalog
         """
-        if game not in CATALOG_GAMES:
-            return set()
-
         synced = self._repo.get_catalog(game)
         wanted = CATALOG_LANGUAGES[game]
 
@@ -421,6 +412,7 @@ class CardsService:
         asked: Future,
         searched_at: Optional[datetime],
         moment: datetime,
+        one_per_name: bool = False,
     ) -> list[Card]:
         """The answer of one language from its API call: stored when it came,
         the old stored answer when the API failed
@@ -433,6 +425,8 @@ class CardsService:
             searched_at (Optional[datetime]): when the term was last searched
                 in this language, None if never
             moment (datetime): now, the time the answer is stored with
+            one_per_name (bool): whether the stored answer, read when the API failed, keeps
+                one card for each name
         Returns:
             list[Card]: every card of that language, cut only after the join
         Raises:
@@ -447,7 +441,7 @@ class CardsService:
             # An old answer beats no answer: the term was searched before, so
             # what is stored is what the API said then.
             if searched_at:
-                return self._repo.list_by_name(game, key, lang)
+                return self._repo.list_by_name(game, key, lang, one_per_name=one_per_name)
 
             raise BadGatewayException(
                 "The card search of this game is unavailable. Try again later.",
@@ -709,9 +703,11 @@ class CardsService:
             cards = self.search(game, name)
             named = [card for card in cards if card.is_named(name)]
 
-            if len(cards) >= SEARCH_LIMIT and self._catalog_langs(
-                game, LANGUAGES.get(game, ENGLISH_ONLY), datetime_utils.now()
-            ):
+            # The search runs first, and always: it is what stores the Portuguese of Magic
+            # that comes from the API. With the catalog, the prints are then read from the
+            # database, every one of the name: the search shows one line for some games
+            # and cuts at 60 for all.
+            if self._catalog_langs(game, LANGUAGES.get(game, ENGLISH_ONLY), datetime_utils.now()):
                 named = self._all_named(game, name)
 
             found[key] = min(named, key=_import_preference, default=None)
@@ -728,11 +724,10 @@ class CardsService:
         Returns:
             list[Card]: the cards, in the order of the query of each language
         """
-        term = normalize_term(name)
         joined = {}
 
         for lang in LANGUAGES.get(game, ENGLISH_ONLY):
-            for card in self._repo.list_by_name(game, term, lang):
+            for card in self._repo.list_named(game, name, lang):
                 joined.setdefault(same_card(game, card), card)
 
         return [card for card in joined.values() if card.is_named(name)]

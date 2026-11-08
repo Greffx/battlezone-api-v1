@@ -21,6 +21,7 @@ from infrastructure.clients.card_results import (
     CardList,
     Pace,
     chunks,
+    in_lots,
     to_cards,
 )
 
@@ -186,7 +187,7 @@ class TcgdexClient:
         Args:
             lang (str): "en" or "pt"
         Yields:
-            list[Card]: the cards, a page at a time in English and all at once in Portuguese
+            list[Card]: the cards in lots of a thousand
         Raises:
             requests.RequestException: the API is unreachable or failed
             ValueError: the language is neither, the Portuguese comes before the English,
@@ -194,9 +195,11 @@ class TcgdexClient:
         """
         if lang == "en":
             self._catalog_english = {}
-            yield from self.iter_catalog_en(self._catalog_english)
+
+            for page in self.iter_catalog_en(self._catalog_english):
+                yield from in_lots(page)
         elif lang == "pt" and self._catalog_english:
-            yield self.get_catalog_pt(self._catalog_english)
+            yield from in_lots(self.get_catalog_pt(self._catalog_english))
         else:
             raise ValueError(f"No Pokémon catalog in {lang!r}, or the English one was not read.")
 

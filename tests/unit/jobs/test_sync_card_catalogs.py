@@ -146,3 +146,17 @@ class TestSyncCardCatalogsJob(TestCase):
 
         mock_service.assert_not_called()
         mock_connect.return_value.close.assert_not_called()
+
+    def test_a_game_held_by_another_run_is_in_the_log_as_busy(
+        self, unused_connect, mock_service, unused_repository, unused_log
+    ):
+        """The text cron keeps: "Done: magic busy" (and the exit code is 0)"""
+        outcomes = _outcomes(CatalogSyncOutcome.SYNCED)
+        outcomes[CardGame.MAGIC] = CatalogSyncOutcome.BUSY
+        mock_service.return_value.sync.return_value = outcomes
+
+        with self.assertLogs(JOB, "INFO") as logs:
+            self.assertEqual(sync_card_catalogs.main([]), 0)
+
+        self.assertIn("magic busy", logs.output[0])
+        self.assertIn("pokemon synced", logs.output[0])

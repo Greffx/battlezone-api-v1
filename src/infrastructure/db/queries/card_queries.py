@@ -53,22 +53,18 @@ GET_CARDS_BY_API_IDS = """
 """
 
 # The fold of Card.matches and Card.rank, in SQL: translate the accents, then
-# lower, exactly as `fold` does.
+# lower, exactly as `fold` does. The columns `name_fold` and `name_en_fold` (changeSet
+# 069) hold it already, generated from `name` and `name_en`, so a search computes it
+# for the term only; the trigram indexes (changeSet 070) are on those columns.
 def _folded(column: str) -> str:
     """SQL of a column or parameter with no accents and no capitals."""
     return f"lower(translate({column}, '{ACCENTED}', '{PLAIN}'))"
 
 
 _FOLDED_TERM = _folded("%(term)s")
+_FOLDED_EXACT = _folded("%(exact)s")
 
-# `term` arrives with LIKE wildcards already escaped, so a "%" typed by the
-# player is a percent sign and not "anything". The name matches however it is
-# capitalized or accented, and a card stored in Portuguese matches by its
-# English name too, as the API that brought it did. The order is the key of
-# Card.rank: name starting with the term first, then the English name, then
-# the id, compared byte by byte (COLLATE "C") as Python compares strings.
-LIST_CARDS_BY_NAME = f"""
-    SELECT
+_CARD_COLUMNS = """
         id,
         game,
         api_id,
@@ -80,25 +76,68 @@ LIST_CARDS_BY_NAME = f"""
         name_en,
         fetched_at,
         released_on,
-        regulation_mark
-    FROM card
-    WHERE game = %(game)s
-      AND lang = %(lang)s
+        regulation_mark"""
+
+# `term` arrives with LIKE wildcards already escaped, so a "%" typed by the
+# player is a percent sign and not "anything". The name matches however it is
+# capitalized or accented, and a card stored in Portuguese matches by its
+# English name too, as the API that brought it did.
+_CONTAINS = f"""
       AND (
-          {_folded("name")} LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
-          OR {_folded("name_en")} LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
-      )
+          name_fold LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
+          OR name_en_fold LIKE '%%' || {_FOLDED_TERM} || '%%' ESCAPE '\\'
+      )"""
+
+# The order is the key of Card.rank: name starting with the term first, then the
+# English name, then the id, compared byte by byte (COLLATE "C") as Python compares
+# strings. COALESCE of the folds is the fold of COALESCE (the fold of NULL is NULL).
+_RANKED = f"""
     ORDER BY
         CASE
-            WHEN {_folded("name")} LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
-              OR {_folded("name_en")} LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
+            WHEN name_fold LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
+              OR name_en_fold LIKE {_FOLDED_TERM} || '%%' ESCAPE '\\'
             THEN 0
             ELSE 1
         END,
-        {_folded("COALESCE(name_en, name)")} COLLATE "C",
+        COALESCE(name_en_fold, name_fold) COLLATE "C",
         api_id COLLATE "C"
-    LIMIT %(limit)s
 """
+
+LIST_CARDS_BY_NAME = f"""
+    SELECT{_CARD_COLUMNS}
+    FROM card
+    WHERE game = %(game)s
+      AND lang = %(lang)s{_CONTAINS}{_RANKED}    LIMIT %(limit)s
+"""
+
+# The same, one card for each name before the cut: the key is the one of `same_card`
+# (the English name, else the name), and the card kept is the one with a picture and then
+# the lowest id, the same in every page. A name with many rows ("Lightning Bolt" printed
+# by a search and again by the catalog) would otherwise use up the 60 of a page and be
+# joined into one card only afterwards.
+LIST_CARDS_BY_NAME_ONE_PER_NAME = f"""
+    SELECT{_CARD_COLUMNS}, name_fold, name_en_fold
+    FROM (
+        SELECT DISTINCT ON (lower(COALESCE(NULLIF(name_en, ''), name)))
+            {_CARD_COLUMNS.strip()}, name_fold, name_en_fold
+        FROM card
+        WHERE game = %(game)s
+          AND lang = %(lang)s{_CONTAINS}
+        ORDER BY
+            lower(COALESCE(NULLIF(name_en, ''), name)),
+            (image_url = ''),
+            api_id COLLATE "C"
+    ) one_per_name{_RANKED}    LIMIT %(limit)s
+"""
+
+# The cards of this exact name (folded), every print of it. The LIKE stays so the
+# trigram indexes find the rows; the equality keeps only the name asked for.
+LIST_CARDS_NAMED = f"""
+    SELECT{_CARD_COLUMNS}
+    FROM card
+    WHERE game = %(game)s
+      AND lang = %(lang)s{_CONTAINS}
+      AND (name_fold = {_FOLDED_EXACT} OR name_en_fold = {_FOLDED_EXACT}){_RANKED}"""
 
 UPSERT_CARD = """
     INSERT INTO card (
@@ -136,6 +175,24 @@ UPSERT_CARD = """
         fetched_at = EXCLUDED.fetched_at,
         released_on = COALESCE(EXCLUDED.released_on, card.released_on),
         regulation_mark = COALESCE(EXCLUDED.regulation_mark, card.regulation_mark)
+"""
+
+# The cards a load no longer brought (not stamped since `before`) and that no decklist has: the
+# `api_id` of a card in a decklist or in a saved decklist is read once, in the CTE, and not
+# once for each row of `card`.
+DELETE_STALE_CARDS = """
+    WITH in_decklists AS (
+        SELECT c->>'apiId' AS api_id
+        FROM decklist d, jsonb_array_elements(d.cards) c
+        UNION
+        SELECT c->>'apiId'
+        FROM saved_decklist s, jsonb_array_elements(s.cards) c
+    )
+    DELETE FROM card
+    WHERE game = %(game)s
+      AND lang = %(lang)s
+      AND fetched_at < %(before)s
+      AND api_id NOT IN (SELECT api_id FROM in_decklists WHERE api_id IS NOT NULL)
 """
 
 UPSERT_CARD_SEARCH = """
