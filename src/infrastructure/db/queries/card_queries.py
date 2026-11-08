@@ -218,6 +218,7 @@ DELETE_STALE_CARDS = """
         WHERE game = %(game)s
           AND lang = %(lang)s
           AND id > %(after_id)s
+          AND fetched_at >= %(since)s
           AND fetched_at < %(before)s
           AND NOT EXISTS (SELECT 1 FROM in_decklists u WHERE u.api_id = card.api_id)
         ORDER BY fetched_at, id

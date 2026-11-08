@@ -47,7 +47,6 @@ class TestCapped(TestCase):
     def test_the_limit_is_20_mib(self):
         """4.5 times the biggest answer of the catalogs (Digimon, 4.4 MB)"""
         self.assertEqual(MAX_BODY_BYTES, 20 * 1024 * 1024)
-        self.assertEqual(MAX_BODY_BYTES, 20_971_520)
 
     def test_a_content_length_over_the_limit_is_refused_before_a_byte_is_read(self):
         """21 MiB declared: nothing is asked of `iter_content`, and the connection is closed"""

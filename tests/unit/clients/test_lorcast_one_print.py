@@ -8,6 +8,7 @@ and in a set the lower collector number (the base card before its Enchanted).
 
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote
 
 from application.domain.enums.card_game import CardGame
 from application.services.card_catalog_service import CardCatalogService
@@ -332,6 +333,24 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
 
         self.assertEqual(card.name, "Flotsam - Ursula's \"Baby\"")
 
+    def test_the_straight_and_the_curly_apostrophe_are_two_names(self, mock_get, _pace):
+        """(f) The apostrophe stays in the key: the real catalog has three pairs that differ only
+        in it (Ursula's Lair - Eye of the Storm, We Don't Talk About Bruno, I Find 'Em), and
+        both cards of each pair enter"""
+        sets = [_set("1")]
+        cards = {
+            "1": [
+                _spelled("1", "1", "Ursula's Lair - Eye of the Storm"),
+                _spelled("1", "2", "Ursula\u2019s Lair - Eye of the Storm"),
+            ]
+        }
+
+        names = [card.name for card in self._cards(mock_get, sets, cards)]
+
+        self.assertEqual(
+            names, ["Ursula's Lair - Eye of the Storm", "Ursula\u2019s Lair - Eye of the Storm"]
+        )
+
     def test_the_catalog_of_the_real_size_is_2720_names(self, mock_get, _pace):
         """The nine pairs of case and the 24 of quotes of the real catalog: 2,753 prints, 2,720
         names. A small copy of each kind"""
@@ -495,6 +514,34 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
         flat = [card for lot in self.load(mock_get, sets, cards) for card in lot]
 
         self.assertEqual([card.name for card in flat], ["F", "D", "E", "C", "B", "A"])
+
+    def test_a_superscript_or_circled_digit_is_not_a_number_and_does_not_stop_the_load(
+        self, mock_get, _pace
+    ):
+        """`int("\u00b2")` raises, and `str.isdigit` is true for it: the order is by `isdecimal`.
+        The load ends and the cards with such a number come after the numeric ones"""
+        sets = [_set("1")]
+        cards = {
+            "1": [
+                _spelled("1", "\u00b2", "A"),
+                _spelled("1", "\u2460", "B"),
+                _spelled("1", "5", "C"),
+            ]
+        }
+
+        flat = [card for lot in self.load(mock_get, sets, cards) for card in lot]
+
+        self.assertEqual([card.name for card in flat], ["C", "A", "B"])
+
+    def test_a_set_code_with_a_superscript_digit_is_not_numbered(self, mock_get, _pace):
+        """The numbered group is what `isdecimal` says: the set `\u00b2` goes with the promos,
+        after set 1, though Lorcast listed it first (with `isdigit` it would come first)"""
+        sets = [_set("\u00b2"), _set("1"), _set("P1")]
+        cards = {quote(code, safe=""): [] for code in ("\u00b2", "1", "P1")}
+
+        self.load(mock_get, sets, cards)
+
+        self.assertEqual(_order_of_requests(mock_get), ["1", quote("\u00b2", safe=""), "P1"])
 
     def test_a_release_date_of_any_type_only_orders(self, mock_get, _pace):
         """A number, a list and a text in different sets: the load runs, in the order of the

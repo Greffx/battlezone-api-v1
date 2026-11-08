@@ -29,7 +29,6 @@ from infrastructure.db.queries.card_queries import (
 )
 from infrastructure.repositories.cards_repository import (
     CATALOG_LOCK_KEYS,
-    CATALOG_STATEMENT_TIMEOUT_MS,
     UPSERT_PAGE_SIZE,
     CardsRepository,
 )
@@ -285,6 +284,7 @@ class TestCardsRepository(RepositoryTestCase):
                     "before": SEARCHED_AT,
                     "limit": 3500,
                     "after_id": 0,
+                    "since": datetime.min,
                 }
             ],
         )
@@ -292,6 +292,7 @@ class TestCardsRepository(RepositoryTestCase):
         sql = DELETE_STALE_CARDS
         self.assertIn("WHERE game = %(game)s", sql)
         self.assertIn("AND lang = %(lang)s", sql)
+        self.assertIn("AND fetched_at >= %(since)s", sql)
         self.assertIn("AND fetched_at < %(before)s", sql)
         self.assertIn("AND id > %(after_id)s", sql)
         # Both kinds of decklist, read once in a CTE and compared by the apiId of the JSON.
@@ -327,7 +328,6 @@ class TestCardsRepository(RepositoryTestCase):
 
         self.assertEqual(queries, [SET_STATEMENT_TIMEOUT, DELETE_STALE_CARDS])
         self.assertEqual(self._executed(SET_STATEMENT_TIMEOUT), [{"ms": "120000"}])
-        self.assertEqual(CATALOG_STATEMENT_TIMEOUT_MS, 120_000)
         self.assertIn("set_config('statement_timeout', %(ms)s, true)", SET_STATEMENT_TIMEOUT)
         self.assertIn("set_config('enable_nestloop', 'off', true)", SET_STATEMENT_TIMEOUT)
 
@@ -340,12 +340,21 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["after_id"], 4321)
         self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["limit"], 7)
 
+    def test_the_delete_of_a_refused_load_takes_its_own_moment_as_the_floor(self):
+        """`since` goes to the query as it came: a card stamped before the load is not its own"""
+        self.sut.delete_stale_cards(
+            CardGame.MAGIC, "en", before=SEARCHED_AT, limit=7, after_id=1, since=SEARCHED_AT
+        )
+
+        self.assertEqual(self._executed(DELETE_STALE_CARDS)[0]["since"], SEARCHED_AT)
+
     def test_the_last_card_id_is_the_highest_and_ends_the_transaction(self):
         """0 for an empty table, so every id of a load is above it"""
         self._cursor_mock.fetchone.return_value = {"id": 99}
 
         self.assertEqual(self.sut.last_card_id(), 99)
         self.assertEqual(GET_LAST_CARD_ID, "SELECT COALESCE(MAX(id), 0) AS id FROM card")
+        self._cursor_mock.execute.assert_called_once_with(GET_LAST_CARD_ID)
         self._conn_mock.commit.assert_called_once()
 
     def test_the_last_card_id_when_the_query_fails(self):

@@ -16,7 +16,7 @@ from infrastructure.clients.card_results import (
     CardList,
     Pace,
     capped,
-    in_lots,
+    lots_with_skipped,
     to_cards,
 )
 
@@ -161,23 +161,11 @@ class LorcastClient:
             # fills a lot, and `waiting` would grow without end.
             fresh.skipped = parsed.skipped + held
 
-            yield from self._lots(fresh)
+            yield from lots_with_skipped(fresh)
 
-        yield from self._lots(
+        yield from lots_with_skipped(
             CardList(card for key, card in waiting.items() if key not in seen)
         )
-
-    @staticmethod
-    def _lots(cards: CardList) -> Iterator[CardList]:
-        """The cards in lots of the size of a commit; the discarded items are counted in the
-        first lot, and a set of only discarded ones still yields that one."""
-        lots = [CardList(lot) for lot in in_lots(cards)]
-
-        if cards.skipped:
-            lots = lots or [CardList()]
-            lots[0].skipped = cards.skipped
-
-        yield from lots
 
     @staticmethod
     def _get(url: str, params: dict = None):

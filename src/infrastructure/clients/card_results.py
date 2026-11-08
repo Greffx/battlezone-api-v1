@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional
 
 import requests
 
@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 REQUEST_TIMEOUT_SECONDS = 10
 # A body of the wrong shape is a failed answer as much as a 500 is: what a
 # caller of a card API catches to treat the API as down.
-API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError)
+# (a JSON nested deeper than the interpreter allows is `RecursionError`, which `.json()` lets out)
+API_ERRORS = (requests.RequestException, ValueError, LookupError, TypeError, RecursionError)
 
 # Sent on every call: Scryfall answers 400 `generic_user_agent` to the default
 # User-Agent of requests, and an API that names its callers is told who we are.
@@ -35,6 +36,12 @@ HEADERS = {"User-Agent": USER_AGENT}
 # The cards of a catalog that go to the database in one commit: the clients hand them over
 # in lots of this size, so a file of tens of megabytes is never in memory whole.
 CATALOG_LOT_SIZE = 1000
+# ... or this many bytes of raw text, whichever comes first: a JSON object takes up to 24 times
+# its text in memory, so a lot of 1,000 big items is not the memory of a lot of 1,000 real ones
+# (0.7 MB for Magic, 1.5 MB for Yu-Gi-Oh!). A lot is cut at this size, never refused.
+CATALOG_LOT_BYTES = 8 * 1024 * 1024
+# The longest item of a streamed list (a Yu-Gi-Oh! card, a Magic line): a real one is under 2 KB.
+MAX_ITEM_BYTES = 1024 * 1024
 # A page or a file of a catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
 # What a row of `card` cannot hold: a NUL (PostgreSQL refuses it in text) or a lone surrogate (it
@@ -68,10 +75,10 @@ def chunks(items: list, size: int) -> list[list]:
 def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests.Response:
     """The answer of a call made with `stream=True`, its body read up to `limit` bytes.
 
-    A body longer than that is refused by its `Content-Length` before any byte is read, or,
-    with no such header, as soon as it passes the limit (the bytes counted are the decoded ones,
-    so a compressed bomb is stopped too). What is returned has its body in place, so `.json()`
-    and `.text` work as on any answer.
+    A body longer than that is refused by its `Content-Length` before any byte is read (a header
+    that is not a number is ignored) and, always, as soon as the bytes already decoded pass the
+    limit, so a small gzip that swells is stopped too. What is returned has its body in place,
+    so `.json()` and `.text` work as on any answer.
 
     Args:
         response (requests.Response): the answer, with its body still unread
@@ -81,9 +88,12 @@ def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests
     Raises:
         ValueError: the body is longer than `limit`; the connection is closed
     """
-    declared = response.headers.get("Content-Length")
     pieces, size = [], 0
-    refused = bool(declared) and int(declared) > limit
+
+    try:
+        refused = int(response.headers.get("Content-Length", "")) > limit
+    except ValueError:
+        refused = False
 
     if not refused:
         for piece in response.iter_content(_BODY_PIECE_BYTES):
@@ -105,29 +115,61 @@ def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests
     return response
 
 
-def in_lots(items: Iterable, size: int = CATALOG_LOT_SIZE) -> Iterator[list]:
-    """The items cut into lots of at most `size` as they come, none kept after it is yielded.
+class Weighed(NamedTuple):
+    """An item of a stream and the bytes of raw text it came from."""
+
+    item: Any
+    weight: int
+
+
+def in_lots(
+    items: Iterable, size: int = CATALOG_LOT_SIZE, *, weighed: bool = False
+) -> Iterator[list]:
+    """The items cut into lots as they come, none kept after it is yielded.
+
+    A lot closes at `size` items or, with `weighed`, at `CATALOG_LOT_BYTES` of raw text (the
+    item that reaches it is the last of its lot): the lots are cut, never refused.
 
     Args:
-        items (Iterable): what to cut, possibly a stream
+        items (Iterable): what to cut, possibly a stream; `Weighed` ones when `weighed`
         size (int): most items of a lot
+        weighed (bool): the items are `Weighed`, and the lots hold their `item`
     Yields:
         list: a lot, in order; nothing for no items
     """
-    lot = []
+    lot, weight = [], 0
 
-    for item in items:
-        lot.append(item)
+    for entry in items:
+        lot.append(entry.item if weighed else entry)
+        weight += entry.weight if weighed else 0
 
-        if len(lot) == size:
+        if len(lot) == size or weight >= CATALOG_LOT_BYTES:
             yield lot
-            lot = []
+            lot, weight = [], 0
 
     if lot:
         yield lot
 
 
-def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
+def lots_with_skipped(cards: "CardList") -> Iterator["CardList"]:
+    """The cards in lots of the size of a commit; the discarded items are counted in the first
+    lot, and a page of only discarded ones still yields that one, empty.
+
+    Args:
+        cards (CardList): the cards of a page or a set, with how many items were left out
+    Yields:
+        CardList: a lot; the first one carries `cards.skipped`
+    """
+    lots = [CardList(lot) for lot in in_lots(cards)]
+
+    if cards.skipped:
+        lots = lots or [CardList()]
+        lots[0].skipped = cards.skipped
+
+    yield from lots
+
+
+def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
     """The items of the array under `key` of a JSON object, one at a time.
 
     Reads the body as it arrives, so a 20 MB answer is never parsed whole. The
@@ -137,16 +179,20 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
         pieces (Iterable[bytes]): the body in pieces of any size
         key (str): name of the array (`data`)
     Yields:
-        Any: each item of the array, already parsed
+        Weighed: each item of the array, already parsed, and the characters of body it took
+            (with the separators before it)
     Raises:
         ValueError: the body ends before the array does, which is an answer cut short and
-            never a short catalog
+            never a short catalog; or an item, or a run of blanks and commas with no item,
+            is longer than `MAX_ITEM_BYTES`
     """
     marker = f'"{key}"'
     utf8 = codecs.getincrementaldecoder("utf-8")()
     decoder = json.JSONDecoder()
     buffer = ""
     opened = False
+    weight = 0
+    too_long = ValueError(f"An item of {key!r} is longer than {MAX_ITEM_BYTES} bytes.")
 
     for piece in pieces:
         buffer += utf8.decode(piece)
@@ -163,7 +209,13 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
             buffer, opened = buffer[bracket + 1 :], True
 
         while True:
-            buffer = buffer.lstrip(" \t\r\n,")
+            bare = buffer.lstrip(" \t\r\n,")
+            weight += len(buffer) - len(bare)
+            buffer = bare
+
+            # Blanks and commas with no item are bytes read all the same.
+            if weight > MAX_ITEM_BYTES:
+                raise too_long
 
             if buffer.startswith("]"):
                 return
@@ -171,10 +223,17 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Any]:
             try:
                 item, end = decoder.raw_decode(buffer)
             except json.JSONDecodeError:
+                end = None
+
+            # What is held for the next item is never more than the longest one allowed.
+            if weight + (end or len(buffer)) > MAX_ITEM_BYTES:
+                raise too_long
+
+            if end is None:
                 break
 
-            yield item
-            buffer = buffer[end:]
+            yield Weighed(item, weight + end)
+            buffer, weight = buffer[end:], 0
 
     raise ValueError(f"The answer ended before the array {key!r} did.")
 

@@ -52,6 +52,8 @@ class DecklistCardRequest(ApiModel):
     # shortcut: 99 is only a sanity ceiling at the border, not a game rule; the
     # real copy limit per game and per card belongs to the format validation.
     qty: int = Field(ge=1, le=99)
+    # What joins the printings of one card (Magic); the screen sends back what it was given.
+    oracle_name: Optional[PlainText] = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def https_or_our_own(self) -> "DecklistCardRequest":

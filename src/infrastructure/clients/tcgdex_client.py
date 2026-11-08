@@ -23,6 +23,7 @@ from infrastructure.clients.card_results import (
     capped,
     chunks,
     in_lots,
+    lots_with_skipped,
     to_cards,
 )
 
@@ -200,7 +201,7 @@ class TcgdexClient:
             self._catalog_english = {}
 
             for page in self.iter_catalog_en(self._catalog_english):
-                yield from in_lots(page)
+                yield from lots_with_skipped(page)
         elif lang == "pt" and self._catalog_english:
             yield from in_lots(self.get_catalog_pt(self._catalog_english))
         else:
@@ -345,7 +346,8 @@ class TcgdexClient:
                 Pocket carry `"pocket": True`, and each carries the day its edition
                 came out as `"released_on"` (a date, or None)
         Yields:
-            list[Card]: the cards of a page, in the order of the id
+            CardList: the cards of a page, in the order of the id; `skipped` is how many cards
+                of the page are not among them (Pocket and invalid ones)
         Raises:
             requests.RequestException: the API is unreachable or failed
             ValueError: the answer carries no data (a GraphQL error), or the
@@ -374,7 +376,7 @@ class TcgdexClient:
                     english[card["id"]] = {**card, "released_on": day}
                     kept.append(english[card["id"]])
 
-            yield to_cards(
+            parsed = to_cards(
                 CardGame.POKEMON,
                 kept,
                 lambda card: {
@@ -384,6 +386,12 @@ class TcgdexClient:
                 },
                 allow_no_image=True,
             )
+            # Every card of the page that did not become a row counts toward the ceiling of
+            # the service: the Pocket ones and the invalid ones too, or a source of only
+            # those would pile up in `english` with no limit.
+            parsed.skipped = len(cards) - len(parsed)
+
+            yield parsed
 
         raise ValueError(f"TCGdex catalog goes on after {MAX_CATALOG_PAGES} pages.")
 

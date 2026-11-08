@@ -23,6 +23,7 @@ from infrastructure.clients.card_results import (
     Pace,
     capped,
     chunks,
+    Weighed,
     in_lots,
     to_cards,
 )
@@ -95,13 +96,14 @@ def _translate(card: dict) -> dict:
     }
 
 
-def _json_lines(unzipped) -> Iterator[dict]:
+def _json_lines(unzipped) -> Iterator[Weighed]:
     """The cards of a JSON Lines file, one at a time, a line never read past `MAX_LINE_BYTES`.
 
     Args:
         unzipped: the file, opened for reading bytes
     Yields:
-        dict: each card; a blank line is skipped
+        Weighed: each card and the bytes of its line; a blank line is a `None` card, which the
+            lot counts as discarded (a file of blank lines reaches the ceiling, not the deadline)
     Raises:
         ValueError: a line is longer than `MAX_LINE_BYTES` (a compressed file of a few KB can
             hold hundreds of MB with no line break, which is the memory of a process)
@@ -110,8 +112,7 @@ def _json_lines(unzipped) -> Iterator[dict]:
         if len(line) > MAX_LINE_BYTES:
             raise ValueError(f"A line of the oracle file is longer than {MAX_LINE_BYTES} bytes.")
 
-        if line.strip():
-            yield json.loads(line)
+        yield Weighed(json.loads(line) if line.strip() else None, len(line))
 
 
 def _translate_printed(card: dict) -> dict:
@@ -221,8 +222,12 @@ class ScryfallClient:
             with gzip.GzipFile(fileobj=response.raw) as unzipped:
                 # The lots are cut before the extras go, and the extras count as discarded: a
                 # file of nothing else reaches the ceiling of the service instead of going on.
-                for lot in in_lots(_json_lines(unzipped)):
-                    kept = [card for card in lot if card.get("layout") not in EXTRA_LAYOUTS]
+                for lot in in_lots(_json_lines(unzipped), weighed=True):
+                    kept = [
+                        card
+                        for card in lot
+                        if card is not None and card.get("layout") not in EXTRA_LAYOUTS
+                    ]
                     parsed = to_cards(CardGame.MAGIC, kept, _translate, allow_no_image=True)
                     parsed.skipped += len(lot) - len(kept)
 

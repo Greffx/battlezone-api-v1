@@ -78,6 +78,25 @@ class Card(BaseModel):
     # the Pokémon catalog; None for the cards with none, the APIs' answers and other games.
     regulation_mark: Optional[str] = None
 
+    def oracle_key(self) -> str:
+        """What makes two printings of a card, in any language, the same card: the English name
+        in lower case (the one a Portuguese printing carries beside its own).
+
+        Returns:
+            str: the English name, else the name, case-folded
+        """
+        return (self.name_en or self.name).casefold()
+
+    @property
+    def oracle_name(self) -> Optional[str]:
+        """The name a screen joins the printings of one card by: only Magic has one, where each
+        printing has an id of its own; the other games keep the id across languages.
+
+        Returns:
+            Optional[str]: `oracle_key()` for a Magic card, None for any other game
+        """
+        return self.oracle_key() if self.game == CardGame.MAGIC else None
+
     def _names(self) -> tuple[str, str]:
         """Both names, folded."""
         return fold(self.name), fold(self.name_en)

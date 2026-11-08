@@ -128,6 +128,7 @@ class TestCardImportE2E(TestCase):
             "apiId": API_ID,
             "name": NAME_PT,
             "imageUrl": f"https://images.ygoprodeck.com/images/cards_small/{API_ID}.jpg",
+            "oracleName": None,
         }
         self.assertEqual(
             response.json(),

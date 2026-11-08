@@ -53,6 +53,7 @@ CARD_BODY = {
     "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
     "section": "main",
     "qty": 3,
+    "oracleName": None,
 }
 CARD = DecklistCard(
     api_id="89631139",
@@ -503,6 +504,44 @@ class TestRegistrationController(ApiTestCase):
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["resultData"]["reason"], reason)
                 self.assertEqual(response.json()["resultData"].get("details"), details)
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_put_and_get_carry_the_oracle_name_and_a_put_without_it_is_200(self, mock_service_cls):
+        """`oracleName` goes to the service and comes back in the GET; the body of an older
+        screen, with no such key, is a card with `oracle_name` None"""
+        named = CARD.model_copy(update={"oracle_name": "tavern swindler"})
+        mock_service = service_mock(
+            mock_service_cls,
+            save_my_decklist=_decklist(cards=[named]),
+            get_my_decklist=_decklist(cards=[named]),
+        )
+        old_body = {k: v for k, v in CARD_BODY.items() if k != "oracleName"}
+
+        sent = self.client.put(
+            DECKLIST_URL, json={"cards": [{**CARD_BODY, "oracleName": "tavern swindler"}]}
+        )
+        old = self.client.put(DECKLIST_URL, json={"cards": [old_body]})
+        read = self.client.get(DECKLIST_URL)
+
+        self.assertEqual((sent.status_code, old.status_code), (200, 200))
+        self.assertEqual(
+            [call.kwargs["cards"] for call in mock_service.save_my_decklist.call_args_list],
+            [[named], [CARD]],
+        )
+        self.assertEqual(read.json()["cards"][0]["oracleName"], "tavern swindler")
+
+    @patch("api.controllers.registration_controller.RegistrationsService")
+    def test_an_oracle_name_with_a_control_character_or_over_200_is_422(self, mock_service_cls):
+        """The same plain text as the name"""
+        service_mock(mock_service_cls, save_my_decklist=_decklist())
+
+        for value in ("tavern\u0000swindler", "x" * 201):
+            with self.subTest(length=len(value)):
+                response = self.client.put(
+                    DECKLIST_URL, json={"cards": [{**CARD_BODY, "oracleName": value}]}
+                )
+
+                self.assertEqual(response.status_code, 422)
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_put_my_decklist_success(self, mock_service_cls):

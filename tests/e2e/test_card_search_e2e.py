@@ -173,7 +173,7 @@ class TestCardSearchE2E(TestCase):
             sorted(card["apiId"] for card in response.json()), API_IDS[:2]
         )
         self.assertEqual(
-            set(response.json()[0]), {"apiId", "name", "imageUrl", "type", "set"}
+            set(response.json()[0]), {"apiId", "name", "imageUrl", "type", "set", "oracleName"}
         )
         mock_get.assert_not_called()
 

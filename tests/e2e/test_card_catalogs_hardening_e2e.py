@@ -16,7 +16,7 @@ import signal
 import threading
 import time
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest import mock
 
 from application.domain.enums.card_game import CardGame
@@ -355,7 +355,7 @@ class TestStaleCardsE2E(_Case):
             with connection.cursor() as cur:
                 params = {
                     "game": "lorcana", "lang": "en", "before": datetime_utils.now(), "limit": 1000,
-                    "after_id": 0,
+                    "after_id": 0, "since": datetime.min,
                 }
                 cur.execute("EXPLAIN " + DELETE_STALE_CARDS, params)
                 plan = "\n".join(list(row.values())[0] for row in cur.fetchall())
@@ -427,9 +427,9 @@ class TestWhatOneLoadMayDeleteE2E(_Case):
     def test_60000_ids_in_2000_decklists_and_20000_candidates_are_read_in_seconds(self):
         """The ids of the decklists are compared with an anti-join: 20,000 old rows, half of them
         in a decklist, are 10,000 deleted in under 5 seconds with a timeout of 20 s (a `NOT IN`
-        over the same ids would run for minutes and be cut by it). No `ANALYZE` on purpose: with
-        the statistics of a table that just grew the planner chose a nested loop that took 57 s,
-        and this is the test of that plan; the delete forbids it (`enable_nestloop = off`)"""
+        over the same ids would run for minutes and be cut by it). It measures the time of the
+        DELETE with 60,000 ids; the bad plan (a nested loop that took 57 s on a table that just
+        grew) does not reproduce here, and the unit test fixes `enable_nestloop = off`"""
         self._plant(CardGame.LORCANA, "en", 20_000, "bp74-z")
         player = _run("SELECT id FROM player ORDER BY id LIMIT 1", fetch=True)[0]["id"]
         _run(

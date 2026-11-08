@@ -65,6 +65,7 @@ class TestCardController(ApiTestCase):
                     "imageUrl": "https://cards.scryfall.io/normal/s1.jpg",
                     "type": "Instant",
                     "set": "Alpha",
+                    "oracleName": "shock",
                 }
             ],
         )
@@ -286,6 +287,7 @@ class TestCardImportRoute(ApiTestCase):
                         "imageUrl": "https://cards.scryfall.io/normal/s1.jpg",
                         "section": "side",
                         "qty": 4,
+                        "oracleName": None,
                     }
                 ],
                 "notFound": [{"line": 2, "name": "Shok"}],

@@ -327,6 +327,7 @@ class CardCatalogService:
                 before=moment + timedelta(microseconds=1),
                 limit=ceiling,
                 after_id=first_id,
+                since=moment,
             )
         except RepositoryException:
             logger.error(

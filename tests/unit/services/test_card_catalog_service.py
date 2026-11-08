@@ -821,6 +821,7 @@ class TestACeilingCleansWhatTheLoadCreated(TestCase):
             before=NOW + timedelta(microseconds=1),
             limit=CATALOG_CEILING_FACTOR * 10,
             after_id=FIRST_ID,
+            since=NOW,
         )
         self.repo.mark_catalog_synced.assert_not_called()
         self.repo.unlock_catalog.assert_called_once()
@@ -904,6 +905,7 @@ class TestACeilingCleansWhatTheLoadCreated(TestCase):
                 before=NOW + timedelta(microseconds=1),
                 limit=CATALOG_CEILING_FACTOR * 10,
                 after_id=FIRST_ID,
+                since=NOW,
             ),
         )
 

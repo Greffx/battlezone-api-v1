@@ -123,7 +123,7 @@ def same_card(game: CardGame, card: Card) -> str:
         str: key equal for the same card in both languages
     """
     if game == CardGame.MAGIC:
-        return (card.name_en or card.name).casefold()
+        return card.oracle_key()
 
     return card.api_id
 
@@ -559,7 +559,7 @@ class CardsService:
             if game == CardGame.ONE_PIECE and card.type == LEADER_TYPE:
                 leaders.add(card.api_id)
 
-            self._add(result.cards, positions, card, line)
+            self._add(game, result.cards, positions, card, line)
 
         self._require_within_limits(game, result.cards, leaders)
 
@@ -720,8 +720,12 @@ class CardsService:
 
             # A language outside the catalog (all of them without one) comes from the API.
             if not named and not set(langs) <= catalog:
-                searched = [card for card in self.search(game, name) if card.is_named(name)]
-                named = self._all_named(game, name) if catalog else searched
+                results = self.search(game, name)
+                named = (
+                    self._all_named(game, name)
+                    if catalog
+                    else [card for card in results if card.is_named(name)]
+                )
 
             found[key] = min(named, key=_import_preference, default=None)
 
@@ -747,11 +751,18 @@ class CardsService:
 
     @staticmethod
     def _add(
-        cards: list[DecklistCard], positions: dict[tuple, int], card: Card, line: ImportLine
+        game: CardGame,
+        cards: list[DecklistCard],
+        positions: dict[tuple, int],
+        card: Card,
+        line: ImportLine,
     ) -> None:
-        """Put a found line in the deck, adding to the same card of the same section.
+        """Put a found line in the deck, adding to the same card of the same section: for
+        Magic the same card is the same English name, so a line in English and one in Portuguese
+        for a card are one line of the deck, with the id, name and picture of the first.
 
         Args:
+            game (CardGame): game of the deck
             cards (list[DecklistCard]): deck being built, in the order of the list
             positions (dict[tuple, int]): where each (card, section) already is
             card (Card): card the line found
@@ -760,7 +771,7 @@ class CardsService:
             UnprocessableException: the copies added pass 99 (reason
                 `import_bad_quantity`, details `line`)
         """
-        key = (card.api_id, line.section)
+        key = (same_card(game, card), line.section)
 
         if key not in positions:
             positions[key] = len(cards)
@@ -771,6 +782,7 @@ class CardsService:
                     image_url=card.image_url,
                     section=line.section,
                     qty=line.qty,
+                    oracle_name=card.oracle_name,
                 )
             )
             return

@@ -246,7 +246,14 @@ class CardsRepository:
             raise RepositoryException(f"Error while listing cards named: {exc}") from exc
 
     def delete_stale_cards(
-        self, game: CardGame, lang: str, *, before: datetime, limit: int, after_id: int = 0
+        self,
+        game: CardGame,
+        lang: str,
+        *,
+        before: datetime,
+        limit: int,
+        after_id: int = 0,
+        since: datetime = datetime.min,
     ) -> int:
         """Delete the cards of a game and language that no load has stamped since `before`
         and that no decklist uses, the oldest first and at most `limit`
@@ -263,6 +270,8 @@ class CardsRepository:
             limit (int): the most cards to delete
             after_id (int): only the cards with an id higher than this one, those a load created
                 after `last_card_id` read it; 0 for all
+            since (datetime): the oldest stamp deleted; the default is all of them. A refused load
+                gives its own moment: a search that stamped a card before it is not the load's
         Returns:
             int: how many cards were deleted
         Raises:
@@ -280,6 +289,7 @@ class CardsRepository:
                         "before": before,
                         "limit": limit,
                         "after_id": after_id,
+                        "since": since,
                     },
                 )
                 deleted = cur.rowcount

@@ -24,6 +24,7 @@ from infrastructure.clients.card_clients import default_clients
 from infrastructure.clients.card_results import (
     MAX_FIELD_LENGTH,
     MAX_IMAGE_URL_LENGTH,
+    CardList,
     is_storable,
     to_cards,
 )
@@ -495,7 +496,7 @@ class TestEveryClientHandsOverLotsOfAThousand(TestCase):
 
         def english(store):
             store["x"] = {}
-            yield cards
+            yield CardList(cards)
 
         with patch.object(TcgdexClient, "iter_catalog_en", side_effect=english):
             with patch.object(TcgdexClient, "get_catalog_pt", return_value=cards[:1500]):

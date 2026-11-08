@@ -27,14 +27,17 @@ completo, piso próprio, e a falha de um jogo não impede os outros.
 Os pisos são cerca de metade da contagem real; vale também `max(piso, metade da carga anterior)` por jogo e
 idioma (constante `CATALOG_MIN_SIZE`), e as cartas são contadas por `api_id` diferente (uma fonte que repete
 uma carta não chega ao piso com cópias). O teto é **absoluto**, 4 vezes o piso (Magic: 68.000 contra 35.062; todo
-jogo está entre 48% e 55% do teto): uma fonte sem fim para no teto, o jogo falha e nada é registrado. As cartas
+jogo está entre 48% e 60% do teto; o Pokémon `en` é o mais perto, com as 2.480 cartas de Pocket e nenhuma
+inválida contadas: 23.912 de 40.000): uma fonte sem fim para no teto, o jogo falha e nada é registrado. As cartas
 que o cliente descartou (campo faltando, endereço que não é `https`, campo que o banco não guarda, os layouts
-extras do Magic) e as impressões do Lorcana sem imagem que esperam na memória contam para o teto, então uma
+extras do Magic, as linhas em branco do arquivo do Scryfall, as cartas de Pocket e as inválidas de uma página do
+TCGdex) e as impressões do Lorcana sem imagem que esperam na memória contam para o teto, então uma
 fonte só de cartas ruins também para; passou de 75% do teto, o log avisa ("close to the ceiling") e é hora de
 subir o piso e o teto juntos. **Uma carga recusada pelo teto apaga o que ela mesma criou**: as linhas do idioma
 com `id` maior que o maior `id` de antes da carga e carimbo da própria carga (as que ela só atualizou ficam, e
-um `api_id` de decklist nunca sai), no máximo o teto; erro de rede, prazo e idioma abaixo do piso não apagam
-nada, porque as cartas gravadas são válidas. Cada jogo tem um prazo de **45 minutos mais a maior chamada ao
+um `api_id` de decklist nunca sai), no máximo o teto. Ela **não desfaz** as linhas já existentes que atualizou
+(nomes e `fetched_at` novos, até a próxima carga boa); erro de rede, prazo e idioma abaixo do piso também não
+apagam nada, porque as cartas gravadas são válidas. Cada jogo tem um prazo de **45 minutos mais a maior chamada ao
 banco em curso**: toda chamada do job ao banco é limitada a **120 s** (`statement_timeout` da sessão, posto
 logo depois de pegar o lock do jogo; o do PostgreSQL conta também a espera por lock), então o prazo de um jogo é
 de 45 min mais 120 s. A carga mais lenta medida levou 375 s; estourado, o jogo falha, o log diz "stopped by the
@@ -43,10 +46,15 @@ vale. O erro chega como `TimeoutError`, ou como o erro de leitura do `requests` 
 download.
 
 O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos grandes (Scryfall, YGOPRODeck) são lidos
-em fluxo, em lotes de mil cartas, nunca inteiros na memória. Uma resposta que é lida inteira (Pokémon, Lorcana,
+em fluxo, em lotes de mil cartas **ou 8 MiB de texto cru, o que vier primeiro** (o lote é cortado, nunca
+recusado: um JSON ocupa até 24 vezes o seu texto na memória, e o lote real do Magic tem 0,7 MB e o do
+Yu-Gi-Oh! 1,5 MB), nunca inteiros na memória. Cada item do Yu-Gi-Oh! e cada linha do Magic tem no máximo 1 MiB,
+e mais de 1 MiB de espaços e vírgulas sem item também é erro. Uma resposta que é lida inteira (Pokémon, Lorcana,
 One Piece, Riftbound, Digimon e a entrada do `bulk-data` do Scryfall) tem **teto de 20 MiB**, pelo
-`Content-Length` ou, sem ele, contando os bytes já decodificados; passou disso, o jogo falha com `ValueError`
-(a maior resposta real é a do Digimon, 4,4 MB; 20 MiB parseados custam uns 84 MiB de memória); uma linha do arquivo do Scryfall com mais de 1 MB
+`Content-Length` (um cabeçalho que não é número é ignorado) e, sempre, contando os bytes já decodificados (um
+gzip pequeno que incha não passa); passou disso, o jogo falha com `ValueError`. **O Yu-Gi-Oh! é a exceção ao
+teto por resposta**: a lista `en` real tem 20,45 MiB (97% dos 20 MiB), é lida em fluxo e limitada por lote e por
+item, e o `capped` ali recusaria a carga real (a maior resposta real é a do Digimon, 4,4 MB; 20 MiB parseados custam uns 84 MiB de memória); uma linha do arquivo do Scryfall com mais de 1 MB
 é erro (um `.gz` de poucos KB pode esconder centenas de MB sem uma quebra de linha), e o endereço do arquivo
 tem de ser `https` em `scryfall.io` (um redirecionamento não é seguido). Página vazia encerra a paginação; o
 Riftbound passa do teto de 50 páginas de 100 (5.000 cartas, hoje são 1.451) com erro previsto, e uma lista que
@@ -145,7 +153,13 @@ catálogo tem não vai à Scryfall (uma ida por nome, de 0,35 a 1,4 s), e só um
 português, novo ou errado) roda a busca, que guarda o `pt` da API, e o banco é lido de novo. **O que muda:** um
 import frio de nome em inglês devolve a linha `en`, mesmo que a Scryfall tenha a impressão em português; depois
 que alguém buscou o nome o banco tem a `pt`, que vem na frente, e o import devolve a `pt`. As duas são cartas
-válidas do mesmo nome. Import de 60 nomes em inglês do catálogo: 0 chamadas à Scryfall e menos de 1 s. Sem
+válidas do mesmo nome. Import de 60 nomes em inglês do catálogo: 3 idas ao banco por nome e 0 chamadas à
+Scryfall: cerca de 0,3 s para 60 nomes com a ida ao banco a 1 ms, 4 a 6 s com a ida ao banco a 25 ms (a regra de
+aceitação é `tempo(N nomes) <= 3 x N x (ida + 5 ms) + 0,5 s`). Na primeira vez, o nome em inglês devolve a linha
+em inglês. **A mesma carta em duas linhas:** no Magic cada impressão tem `apiId` próprio, então a busca (que
+mostra a `pt`) e o import (que pode devolver a `en`) trazem `oracleName`, o nome em inglês em minúsculas, que
+junta as impressões da mesma carta no deck e no import (`3 Tavern Swindler` e `1 Vigarista da Taverna` são uma
+linha de 4); nos outros jogos vai `null` e vale o `apiId`. Sem
 catálogo, só a busca roda. Limite
 conhecido: a impressão que o jogador queria (uma reimpressão legal no formato do torneio, por exemplo) não é
 pesada, só a marca mais nova. Em 29/10/2026 o import escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074`

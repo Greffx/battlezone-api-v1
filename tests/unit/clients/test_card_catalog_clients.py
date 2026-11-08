@@ -25,7 +25,12 @@ from infrastructure.clients import (
     ygoprodeck_client,
 )
 from infrastructure.clients.card_image_client import USER_AGENT
-from infrastructure.clients.card_results import CATALOG_LOT_SIZE, in_lots, iter_json_array
+from infrastructure.clients.card_results import (
+    CATALOG_LOT_SIZE,
+    CardList,
+    in_lots,
+    iter_json_array,
+)
 from infrastructure.clients.digimon_client import DigimonClient
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
@@ -74,13 +79,13 @@ class TestIterJsonArray(TestCase):
             with self.subTest(size=size):
                 pieces = [self.BODY[start : start + size] for start in range(0, len(self.BODY), size)]
 
-                self.assertEqual(list(iter_json_array(pieces, "data")), expected)
+                self.assertEqual([w.item for w in iter_json_array(pieces, "data")], expected)
 
     def test_other_keys_before_the_array_are_skipped(self):
         """The array is found by its name"""
         body = b'{"meta": {"total": 3}, "data": [1, 2]}'
 
-        self.assertEqual(list(iter_json_array([body], "data")), [1, 2])
+        self.assertEqual([w.item for w in iter_json_array([body], "data")], [1, 2])
 
     def test_an_empty_array_is_no_items_and_not_an_error(self):
         """A catalog with no card is the floor's to refuse, not the reader's"""
@@ -93,7 +98,7 @@ class TestIterJsonArray(TestCase):
 
         with self.assertRaisesRegex(ValueError, "ended before the array 'data'"):
             for item in iter_json_array([body[:20], body[20:]], "data"):
-                seen.append(item)
+                seen.append(item.item)
 
         self.assertEqual(seen, [{"id": 1}, {"id": 2}])
 
@@ -658,7 +663,7 @@ class TestTcgdexCatalogByLanguage(TestCase):
 
         def english(cards):
             cards["sv-1"] = {"id": "sv-1"}
-            yield ["en page"]
+            yield CardList(["en page"])
 
         with patch.object(TcgdexClient, "iter_catalog_en", side_effect=english):
             with patch.object(TcgdexClient, "get_catalog_pt", return_value=["pt list"]) as pt:
@@ -681,7 +686,7 @@ class TestTcgdexCatalogByLanguage(TestCase):
 
         def english(cards):
             cards[f"new-{len(cards)}"] = {}
-            yield []
+            yield CardList()
 
         with patch.object(TcgdexClient, "iter_catalog_en", side_effect=english):
             list(client.iter_catalog("en"))

@@ -158,7 +158,11 @@ class YgoprodeckClient:
         ) as response:
             response.raise_for_status()
 
-            for lot in in_lots(iter_json_array(response.iter_content(CHUNK_BYTES), "data")):
+            # The `en` list is 20.45 MiB (97% of the 20 MiB of `capped`): it is read as a stream,
+            # bounded by lot and by item, and `capped` here would refuse the real load.
+            for lot in in_lots(
+                iter_json_array(response.iter_content(CHUNK_BYTES), "data"), weighed=True
+            ):
                 yield to_cards(CardGame.YUGIOH, lot, _translate, lang=lang, allow_no_image=True)
 
     def get_banlist(self, ids: list[str]) -> dict[str, YugiohCard]:
