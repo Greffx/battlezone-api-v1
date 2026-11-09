@@ -474,6 +474,8 @@ class TestImageModerationService(TestCase):
         loader.assert_called_once()
 
     def test_the_model_is_loaded_once_when_the_first_uploads_arrive_together(self):
+        """The loading has a lock of its own: the single place of the moderation would hide the
+        race, and the day a second place is given the lock is what keeps the model loaded once"""
         detector = MagicMock()
         detector.detect.return_value = []
 
@@ -483,16 +485,16 @@ class TestImageModerationService(TestCase):
             return detector
 
         loader = MagicMock(side_effect=slow_load)
-        content = picture()
+        got = []
 
         with patch.object(ImageModerationService, "_shared_detector", None):
             with patch.dict("sys.modules", {"nudenet": MagicMock(NudeDetector=loader)}):
                 threads = [
                     threading.Thread(
                         daemon=True,
-                        target=ImageModerationService().clean, args=(content, "image/png")
+                        target=lambda: got.append(ImageModerationService()._get_detector()),
                     )
-                    for _ in range(MAX_CONCURRENT)
+                    for _ in range(4)
                 ]
 
                 for thread in threads:
@@ -503,6 +505,7 @@ class TestImageModerationService(TestCase):
                     self.assertFalse(thread.is_alive())
 
         loader.assert_called_once()
+        self.assertEqual(got, [detector] * 4)
 
 
 @skipUnless(importlib.util.find_spec("nudenet"), "nudenet is not installed")
