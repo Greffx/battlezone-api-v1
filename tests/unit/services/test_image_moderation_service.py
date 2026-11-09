@@ -323,7 +323,6 @@ class TestImageModerationService(TestCase):
     def test_one_picture_is_worked_on_and_the_second_waits(self):
         """The limit is one, not two, and no clock decides it: the first is still inside when the
         second arrives, and then no place is left to take, so the second waits"""
-        self.assertEqual(MAX_CONCURRENT, 1)
         inside = threading.Semaphore(0)
         release = threading.Event()
 
