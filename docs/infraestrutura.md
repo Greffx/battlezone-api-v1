@@ -165,6 +165,9 @@ log_format battlezone_safe '$remote_addr [$time_local] '
                           '"$request_method $uri $server_protocol" '
                           '$status $body_bytes_sent';
 
+# Envios de imagem em andamento por IP (zona usada no `location` das rotas de imagem, abaixo).
+limit_conn_zone $binary_remote_addr zone=upload:10m;
+
 server {
     listen 80;
     server_name battlezone.net.br www.battlezone.net.br;
@@ -178,6 +181,13 @@ server {
     # A API aceita 2 MB de imagem + formulário: MAX_REQUEST_BYTES em main.py (o padrão do nginx é 1 MB).
     client_max_body_size 3m;
     # `proxy_read_timeout` fica no padrão do nginx (60 s): o pior caso da API é de 30 s (README, imagens).
+    # Até 4 envios de imagem ao mesmo tempo por IP: a conta de memória da API cobre 45 envios
+    # simultâneos (README, "A conta da memória"); acima disso o que limita é este `limit_conn`.
+    location ~ ^/(organizers/me/(companies|tournaments)/[0-9]+/image|players/me/avatar)$ {
+        limit_conn upload 4;
+        limit_conn_status 503;
+        proxy_pass http://127.0.0.1:8000;
+    }
 
     location ^~ /auth/ {
         # Falhas de upstream no error_log padrão podem repetir a URL bruta com code/state.

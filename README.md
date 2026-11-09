@@ -291,37 +291,82 @@ para o nome limpo e para o hostil: o que muda o tempo é o tamanho, que os esque
 Nudez recusa com 422 `unsafe_image`; se o modelo falhar, 503 `moderation_unavailable` e nada é gravado. As classes e
 o limiar ficam em `image_moderation_service.py`; a parte comum dos três uploads, em `public_image_storage.py`.
 
-O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado ou de 25
-megapixels é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). Um PNG de 16 bits e um WebP têm
-o teto de 8 megapixels (`MAX_PIXELS_HEAVY`): o `convertScaleAbs` mantém o original de 16 bits vivo ao lado da cópia de 8,
-e o codificador de WebP custa cerca de 24,5 bytes por pixel, então 8 megapixels (2828x2828) são 196 MB, o mesmo de um PNG
-RGBA de 25 megapixels (200 MB); com 10 Mpx seriam 245 MB. Acima disso é 415 `too_many_pixels` pelo cabeçalho, sem
-decodificar (WebP de 2829x2829 e de 3163x3163, e PNG de 16 bits de 5000x5000: 415 em menos de 0,01 s, +0 MB). A imagem
-é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do maior lado, e uma
-faixa de 32000x2000 chegava a 3,4 GB). A tela só envia 512 px e 1500 px; só a API alcança esses tetos.
+O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado, ou do
+teto de pixels da **classe** do arquivo, é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). Um
+pedido custa *pixels x bytes por pixel da classe*, e a classe muda o custo (o decodificador e o codificador guardam coisas
+diferentes), então cada classe tem o teto que a mantém em 200 MB ou menos num pedido só:
+
+| classe | teto | bytes por pixel | medida do dev, Windows / Linux (um pedido sozinho) | medida da banca (10ª rodada) |
+|---|---|---|---|---|
+| PNG de 8 bits (RGBA, entrelaçado, paleta com `tRNS`) | 25 MP (`MAX_PIXELS`) | 8,0 | +200 / +191 MB | +200 / +191 MB |
+| JPEG de linha de base (qualquer número de componentes, EXIF, intervalos de reinício) | 25 MP | 6,0 a 6,9 | +150 / +143 MB (24 MP: +144 / +138) | +150 / +143 MB (pior: 173 MB no Linux) |
+| JPEG progressivo (`SOF2` e `SOF10`, qualquer número de componentes) | **16 MP** (`MAX_PIXELS_PROGRESSIVE`) | 9 a 12 | 4:4:4 +144 / +138 MB; CMYK e YCCK +176 / +168 MB | 4:4:4 +144 / +138; CMYK +176 / +168 MB (a 25 MP, no Windows: +225 e +275 MB) |
+| WebP sem transparência | 8 MP (`MAX_PIXELS_HEAVY`) | 24,5 | +48 a +56 / +46 a +54 MB (o que só cabe na qualidade 40: +53 / +51) | +196 MB (o padrão que só cabe na qualidade 40) |
+| WebP com transparência (também lossless e animado) | **5 MP** (`MAX_PIXELS_WEBP_ALPHA`) | 36 a 40 | +190 / +184 MB | +190 / +184 MB (a 8 MP: +300 / +289) |
+| PNG de 16 bits por cor | 8 MP (`MAX_PIXELS_HEAVY`) | 16,0 | +128 / +122 MB (RGB: +96 / +92) | +128 / +122 MB |
+
+O que mudou na 11ª rodada: o WebP com transparência custa 36 a 40 bytes por pixel (o alfa é gravado sem perda) e o JPEG
+progressivo 9 a 12 (guarda os coeficientes da imagem inteira), por isso os tetos de 5 e de 16 megapixels; 24,5 bytes por
+pixel é o custo de um WebP *sem* alfa. **Qualquer formato novo ou variante nova entra nesta tabela antes de entrar no
+aceite**: pixels x bytes por pixel, no máximo 200 MB. O JPEG progressivo se conhece pelo marcador do primeiro quadro
+(`is_progressive_jpeg`, que anda pelos segmentos: os bytes `FF C2` dentro de um comentário não valem). O WebP com
+transparência só se conhece depois da decodificação (`_decode`: vale o que o decodificador produziu, com quatro canais e
+algum pixel não opaco; o flag de alfa do cabeçalho é só uma dica, e um alfa todo 255 não conta como alfa): o 415 sai depois
+de decodificar e antes do modelo e do codificador, e a decodificação sozinha é barata (um WebP com alfa de 2237x2237
+respondeu 415 em 0,34 s no servidor real, com pico +39 MB acima da base; o de 2828x2828, 0,53 s e +65 MB; o de 3162x3162,
+415 pelo cabeçalho, 0,17 s e +0). Um JPEG progressivo de 4001x4000 e um PNG de 16 bits de 3163x3163 respondem 415 pelo
+cabeçalho (+1 e +0 MB, 0,1 s). Ficam aceitos: a foto de celular de 12 MP (4000x3000) em linha de base e em progressivo, o
+JPEG de linha de base de 24 MP, o PNG RGBA de 5000x5000, o WebP sem alfa de 2828x2828 e o WebP com alfa de 1500x1500 e de
+2236x2236: os sete responderam 204 juntos no servidor real. Fica recusado, por conta: JPEG progressivo acima de 16 MP e WebP
+com alfa acima de 5 MP; não existe um teto menor que não recuse a foto de celular, e nenhum dos dois é foto de celular nem
+arte de torneio. A imagem é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do
+maior lado, e uma faixa de 32000x2000 chegava a 3,4 GB). A tela só envia 512 px e 1500 px; só a API alcança esses tetos.
 
 **A conta da memória** fecha pela estrutura, não por exemplos de arquivo: há **uma vaga só** (`MAX_CONCURRENT = 1`), então só
 uma imagem é decodificada, examinada e codificada por vez no processo inteiro, e o pico é *base + entradas + um pedido*:
-**146 MB** de base (o processo com o modelo carregado, medido num servidor novo na 9ª rodada) + **91 MB** de entradas (até
-45 envios de 2 MiB lidos antes da fila: as 40 threads do servidor e 5 de folga; medido no servidor real) + **200 MB** do
-maior pedido (25 megapixels x 8 bytes de um PNG RGBA, ou 8 megapixels x 24,5 bytes de um WebP ou PNG de 16 bits) =
-**437 MB**, com folga de 43 MB sob os 480 MB que o servidor pode usar. Subir `MAX_CONCURRENT` reabre o pico: cada vaga a
-mais soma até 200 MB. Na fila cabem 10 esperando (`MAX_WAITING`): o 12º envio recebe na hora 503 `moderation_unavailable`,
-e quem espera mais de 15 s (`SLOT_WAIT`) também. Medido na 10ª rodada de dev, no processo (Windows, detector falso, a
-máquina com 66 a 93% de CPU de fundo; pico acima dos 44 MB do processo, o que dá o pico real ao somar os 102 MB que o
-servidor tem a mais com o modelo): um pedido sozinho, PNG RGBA de 25 megapixels +200 MB em 1,3 s (com EXIF de orientação 6,
-+200 MB em 1,6 s); WebP de 2828x2828 que só cabe na qualidade 40, +196 MB em 6,2 s (10,2 s com os 8 núcleos em 100%); PNG de
-16 bits de 2828x2828, +128 MB em 0,6 s; JPEG de 25 megapixels de 1,87 MB, +150 MB em 0,4 s. No container Linux
-(`python:3.13`, `VmHWM`), acima da base: PNG RGBA 191 MB (com EXIF, 190), WebP 188, PNG de 16 bits 122, JPEG 144.
-Em rajada de 45 envios ao mesmo tempo, de 43 PNG de gradiente de 1,83 MB e 2 WebP de 2828x2828, o pico foi +234 MB (10
-gravados, 35 recusados com 503, o mais lento 15,2 s); 45 gradientes de 1,83 MB, +234 MB; 45 de 0,65 MB, +235 MB; 45 de linhas
-iguais, +234 MB; 2 WebP e 2 PNG RGBA de 25 megapixels, +209 MB; 1 WebP e 2 PNG RGB de 25 megapixels, +203 MB; 12 WebP e 33
-PNG, +204 MB. O maior foi +236 MB (100 envios de 2 MB, 11 gravados e 89 recusados com 503): 146 + 236 = 382 MB. **O que a
-conta não cobre:** mais de 45 envios ao mesmo tempo (cada requisição enfileirada a mais guarda até 1 MiB no arquivo
-temporário em memória do Starlette; isso é do servidor e vale para toda rota de upload) e a máquina de produção (uma
-t3.micro com 1 GB, que **não foi medida**: o tempo lá pode ser até o dobro do daqui). O teto é **por processo**, então com N
-workers do uvicorn ele sobe para N vezes; dividir o limite entre processos pede memória compartilhada ou um serviço
-externo, que é infra.
+**146 MB** de base (o processo com o modelo carregado: 146 a 147 MB em cada servidor novo desta rodada) + **91 MB** de
+entradas (até 45 envios de 2 MiB lidos antes da fila: as 40 threads do servidor e 5 de folga) + um pedido de **até
+200 MB, por classe** (a tabela acima) = **437 MB**, com folga de 43 MB sob os 480 MB que o servidor pode usar. Subir
+`MAX_CONCURRENT` reabre o pico: cada vaga a mais soma até 200 MB. Na fila cabem 10 esperando (`MAX_WAITING`): o 12º envio
+recebe na hora 503 `moderation_unavailable`, e quem espera mais de 15 s (`SLOT_WAIT`) também.
+
+Medido na 11ª rodada de dev, **no servidor real** (uvicorn com o NudeNet carregado, base 146 a 147 MB; pico = *working
+set* máximo do processo, um servidor novo por linha, tudo por HTTP, a máquina com a CPU em 100% por outros processos):
+
+| 45 envios ao mesmo tempo (salvo onde dito) | pico | 204 / 503 | resposta mais lenta |
+|---|---|---|---|
+| 45 PNG de gradiente de 1,83 MB | 420 MB | 7 / 38 | 18,7 s |
+| 45 PNG de gradiente de 0,65 MB | 384 MB | 5 / 40 | 16,4 s |
+| 45 PNG RGBA de linhas iguais (0,13 MB) | 357 MB | 6 / 39 | 20,5 s |
+| 45 PNG de 1,83 MB com EXIF de orientação 6 | 410 MB | 4 / 41 | 18,8 s |
+| 2 WebP (o que só cabe na qualidade 40) + 43 PNG de 1,83 MB | 425 MB | 6 / 39 | 18,8 s |
+| 12 WebP (idem) + 33 PNG de 1,83 MB | 259 MB | 8 / 37 | 20,1 s |
+| 8 WebP com alfa de 2236x2236 + 37 PNG de 1,83 MB | 405 MB | 6 / 39 | 17,0 s |
+| 45 WebP com alfa de 2236x2236 | 341 MB | 5 / 40 | 20,2 s |
+| 45 WebP animados com alfa de 2236x2236 | 383 MB | 3 / 42 | 20,2 s |
+| 45 JPEG progressivos CMYK de 4000x4000 | 368 MB | 12 / 33 | 13,4 s |
+| 45 JPEG progressivos 4:4:4 de 4000x4000 | 356 MB | 11 / 34 | 9,7 s |
+| 45 JPEG de linha de base de 25 MP | 361 MB | 12 / 33 | 6,6 s |
+| 45 PNG de 16 bits de 2828x2828 | 317 MB | 9 / 36 | 16,4 s |
+| um pedido do pior de cada classe da tabela + 39 PNG de 1,83 MB | 418 MB | 8 / 37 | 16,7 s |
+| **100** PNG de 1,83 MB | **494 MB** | 10 / 90 | 17,4 s |
+
+Nenhum 504, nenhuma pasta com arquivo acima de 4 MiB, e o `GET /tournaments` de uma página sem imagem respondeu em no
+máximo 1,5 s durante as rajadas. O maior pico das rajadas de 45 foi 425 MB, abaixo do alvo de 450 e dos 480. **O que a conta
+não cobre:** mais de 45 envios ao mesmo tempo. **100 envios de 2 MB chegaram a 494 MB (10 aceitos, 90 recusados com 503):
+a conta cobre até 45, e acima disso o que limita é o nginx** (cada requisição enfileirada a mais guarda até 1 MiB no
+arquivo temporário em memória do Starlette, que lê o corpo antes de qualquer dependência; um teto de requisições em
+andamento na aplicação seria um middleware ASGI novo, mais código e risco que uma linha de `limit_conn`). O passo é do
+dono, ao lado do `client_max_body_size`: um `limit_conn` por IP nas rotas de imagem (`docs/infraestrutura.md`, seção 6).
+Também fora da conta: a máquina de produção (uma t3.micro com 1 GB, que **não foi medida**: o tempo lá pode ser até o
+dobro do daqui). O teto é **por processo**, então com N workers do uvicorn ele sobe para N vezes; dividir o limite entre
+processos pede memória compartilhada ou um serviço externo, que é infra.
+
+Um pedido sozinho, em processo (detector falso, pico acima do processo), por classe e no teto: PNG RGBA de 25 MP, 1,6 s;
+PNG entrelaçado RGBA de 25 MP, 2,0 s; JPEG de linha de base de 25 MP, 0,2 s; JPEG progressivo 4:4:4 de 4000x4000, 0,3 s;
+JPEG progressivo CMYK de 4000x4000, 0,45 s; WebP sem alfa de 2828x2828, 0,6 s (0,8 s na qualidade 40); WebP com alfa de
+2236x2236, 1,3 s (animado, 1,4 s); PNG de 16 bits de 2828x2828, 0,6 s. Todos abaixo de 205 MB no Windows e de 215 MB por
+`VmHWM` no Linux (`python:3.13`). Um JPEG de 12 bits de precisão não é lido pelo decodificador (415 `invalid_format`).
 
 O arquivo gravado é a imagem codificada de novo a partir dos pixels (sem EXIF, sem comentário, sem nada depois do fim da
 imagem; a transparência de um PNG e de um WebP fica; o JPEG é lido com três canais). Antes disso a orientação do EXIF
@@ -330,14 +375,14 @@ imagem; a transparência de um PNG e de um WebP fica; o JPEG é lido com três c
 ruído de 1 bit de 2 MB e a 6 leva de 2,6 a 4,9 s); o JPEG (qualidade 95, 85, 75 e 60) e o WebP (90, 75, 60 e 40) tentam a
 primeira, depois a última (se nem ela cabe, 413 `too_heavy` na hora) e depois as do meio, em ordem, e o arquivo é a
 primeira que cabe nessa ordem, ou a última. Efeito do nível 6: um PNG de ruído de 1 bit a partir de uns 15 megapixels,
-cuja saída passa de 4 MiB, responde 413 `too_heavy` (o nível 9 o gravava, depois de 46 s). Medido (PNG de 2 MB, de ruído ou
+cuja saída passa de 4 MiB, responde 413 `too_heavy` (o nível 9 o gravava, depois de 46 s). Medido na 10ª rodada de dev (PNG de 2 MB, de ruído ou
 quase, um envio sozinho, com a CPU de fundo em 75 a 90% e, entre parênteses, com os 8 núcleos em 100%): ruído de 1 bit
 4000x3900, 2,8 s (4,9 s, 413); 8000x2000, 2,6 s (4,7 s, 413); 2 bits 2800x2800, 1,6 s (2,0 s); 4 bits 2000x2000, 0,9 s
 (1,1 s); esparso a 3% 5000x5000, 0,8 s (0,9 s); linhas repetidas 4000x6000, 1,7 s (2,7 s). Dois PNG de ruído de 1 bit ao
-mesmo tempo terminam em 8,5 s, e um PNG legítimo enviado junto recebe 204 (6,3 s). O pior serviço medido é
+mesmo tempo terminam em 8,5 s, e um PNG legítimo enviado junto recebe 204 (6,3 s). O pior serviço medido na 10ª rodada de dev é
 o WebP de 2828x2828 que só cabe na qualidade 40 (quatro codificações): 6,2 s, ou 10,2 s com a CPU em 100%; um WebP de 2829
 de lado ou mais responde 415 na hora. O pior caso de uma resposta é a espera pela vaga (`SLOT_WAIT`, 15 s) mais esse
-serviço: cerca de 25 s sob carga total, **abaixo do alvo de 30 s**, que é metade dos 60 s do nginx (o `proxy_read_timeout`
+serviço: cerca de 25 s sob carga total (nas rajadas de 45 no servidor real a mais lenta foi 20,5 s), **abaixo do alvo de 30 s**, que é metade dos 60 s do nginx (o `proxy_read_timeout`
 fica no padrão) e deixa folga para uma máquina mais lenta. Um PNG
 RGBA 5000x5000 de linhas iguais (0,12 MB enviado) é gravado com 0,13 MB. A gravação usa um arquivo
 temporário e `os.replace`; as imagens de outros formatos do mesmo id saem depois, sob a trava do id (a foto do jogador a
@@ -356,8 +401,8 @@ fechado antes. `If-None-Match: *` também é 304. Medido: 20 `GET` paralelos de 
 100 clientes que leem 1 KB e param deixam a contagem de handles do processo parada (162, 186 e 186 depois de dois lotes) e
 o arquivo pode ser renomeado logo depois; 90 envios em 6 threads, alternando JPG, PNG e WebP, com 4 leitores em laço,
 3 rodadas na loja, no torneio e na foto: 0 respostas 500 e 0 respostas 404 em mais de 20 mil leituras. Um corpo maior que
-3 MB é recusado (413 `too_large`) no middleware, antes do login e sem ser lido. O script de listagem herda os mesmos
-limites.
+3 MB é recusado (413 `too_large`) no middleware, antes do login e sem ser lido. O script de listagem (abaixo) usa os mesmos
+limites de tamanho, por processo.
 
 ### Listar o que já está gravado (só leitura)
 
@@ -369,4 +414,6 @@ python src/jobs/list_flagged_content.py --names    # só os nomes, sem carregar 
 
 Uma linha por item, separada por tab: tipo, id, nome (entre aspas) ou caminho, e o motivo (a categoria do termo, ou a
 classe e o score da imagem). Não grava, não apaga e não avisa ninguém; sai com 0 quando terminou e com 1 quando o banco
-ou o modelo falhou. As imagens são lidas da pasta `MEDIA_DIR`, então rode onde ela está (no servidor).
+ou o modelo falhou. As imagens são lidas da pasta `MEDIA_DIR`, então rode onde ela está (no servidor). É um processo à
+parte, com o próprio modelo (~150 MB) e o próprio limite de uma vaga (`MAX_CONCURRENT = 1` por processo): o que ele gasta
+soma à memória do servidor. Rode-o com o servidor parado ou fora do pico.
