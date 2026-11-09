@@ -456,6 +456,7 @@ COMMON = (
     "Hei2024",
     "Hei1024",
     "Hei1000",
+    "Hei1280",
     "HEI123",
     "Time Hei123 Cup",
     "Hei123 Hei123",
