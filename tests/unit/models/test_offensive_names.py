@@ -257,9 +257,24 @@ DISGUISED = {
     "pak in leet": ("p@k!", "xenophobia"),
     "allowed word stuck to a mark before": ("Wow!hei!", "nazism"),
     "allowed word with a digit after": ("fodder1", "profanity"),
-    "allowed word with digits": ("Hei123", "nazism"),
     "allowed word with a one and a letter": ("Hei1l", "nazism"),
-    "allowed word with three ones": ("Hei111", "nazism"),
+    "hei and digits with a letter among them": ("Hei12a", "nazism"),
+    "hei and digits with a letter before them": ("Hei1l23", "nazism"),
+    "hei and digits with a mark after them": ("Hei123!", "nazism"),
+    "hei and digits after sieg": ("Sieg Hei123", "nazism"),
+    "hei and digits with a term after them": ("Hei123 Hitler", "nazism"),
+    "hei and the number 88": ("Hei88", "nazism"),
+    "hei and the number 14": ("Hei14", "nazism"),
+    "hei and the number 18": ("Hei18", "nazism"),
+    "hei and the code 1488": ("Hei1488", "nazism"),
+    "hei and the code 1488 in the middle": ("Hei2148832", "nazism"),
+    "hei and 18 twice": ("Hei1881", "nazism"),
+    "hei and the code with a name after": ("Hei88 Kim", "nazism"),
+    "hei and the code in capitals": ("HEI1488", "nazism"),
+    "hei and spaced digits": ("h e i11", "nazism"),
+    "hei and digits next to the same glued to a digit": ("Hei123 9Hei123", "nazism"),
+    "hei and digits with letters after them": ("Hei123abc", "nazism"),
+    "hei and digits next to a hei and a letter": ("Hei123 Hei1l", "nazism"),
     "a sign that spells letters, trade mark": ("Puta\u2122", "profanity"),
     "a sign that spells letters, service mark": ("Puta\u2120", "profanity"),
     "a sign that spells letters, numero": ("Puta\u2116", "profanity"),
@@ -435,6 +450,17 @@ COMMON = (
     "Hei1",
     "Hei11",
     "Hei11 Kim",
+    "Hei111",
+    "Hei123",
+    "Hei123 Kim",
+    "Hei2024",
+    "Hei1024",
+    "Hei1000",
+    "HEI123",
+    "Time Hei123 Cup",
+    "Hei123 Hei123",
+    "Hei1 Hei123",
+    "Hei 123",
     "\U0001d4dc\U0001d4ea\U0001d4fb\U0001d4f2\U0001d4ea",
     "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
     "\u0421\u0430\u0440\u0430",
@@ -679,8 +705,19 @@ class TestOffensiveNames(TestCase):
         for text in texts:
             self.assertNotIn("!1|!1|!1|", text)
 
+    def test_hei_and_digits_pass_in_a_text_too_but_the_hate_numbers_do_not(self):
+        """In a text the numbers that are a code do not count, but the digits of "Hei1881" are the
+        disguise of "heil" there as they are in a name"""
+        for text in ("Hei123 is a name", "Rua Hei2024, 100", "Hei88 is a round", "Hei14 here"):
+            with self.subTest(text):
+                self.assertIsNone(find_offense_in_text(text))
+
+        for text in ("Hei1881 is a name", "a Hei123 and a Hei1l", "Hei18 here"):
+            with self.subTest(text):
+                self.assertIsNotNone(find_offense_in_text(text))
+
     def test_the_words_that_pass_by_decision_pass_alone_and_one_by_one(self):
-        self.assertEqual(ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1", "hei11"})
+        self.assertEqual(ALLOWED_WORDS, {"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
 
         for word in ALLOWED_WORDS:
             with self.subTest(word):

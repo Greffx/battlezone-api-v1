@@ -116,8 +116,17 @@ AMBIGUOUS_CHARACTERS = {"i": "i1!|", "l": "l1!|"}
 # Real words that read as a term only when a digit or a mark stands for a letter: the whole match
 # has to be one of them, alone in its word ("Sieg He11" is still found by the two-word term).
 # Each is a decision of the owner of the list, easy to take back: delete the word here.
-ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1", "hei11"})
+ALLOWED_WORDS = frozenset({"fodder", "he11", "he!!", "he||", "hei!", "hei1"})
 TOKEN_CHAR = re.compile(r"[a-z0-9!|]")
+TOKEN = re.compile(r"[a-z0-9!|]+")
+
+# "hei" and then only digits, two or more ("Hei11", "Hei123", "Hei2024"), is a name and not the
+# disguise of "heil" (a decision of the owner, easy to take back: delete the pattern). Not when the
+# digits have a number of the hate codes in them ("Hei88", "Hei1488"): that one is refused even
+# where the digits alone would not be (see `_find`). "Hei1" and a letter among the digits stay as
+# they were.
+HEI_AND_DIGITS = re.compile(r"hei[0-9]{2,}")
+HATE_NUMBERS = re.compile(r"14|18|88")
 
 
 def _loose_letters(letters: str) -> re.Pattern:
@@ -156,15 +165,30 @@ class Offense:
     term: str
 
 
-def _is_allowed(text: str, found: re.Match) -> bool:
-    """Whether a match is one of `ALLOWED_WORDS` standing alone, not part of a longer word."""
-    if found.group() not in ALLOWED_WORDS:
+def _is_allowed(text: str, found: re.Match, hei_and_digits: set) -> bool:
+    """Whether a match is a word that is allowed, standing alone and not part of a longer word:
+    one of `ALLOWED_WORDS`, or one of the `hei_and_digits` of the name.
+
+    Args:
+        text (str): the text that was searched
+        found (re.Match): the match of a term
+        hei_and_digits (set): the words "hei" and digits of the name, as they read in a text
+    Returns:
+        bool: True when the match is not an offense
+    """
+    before = text[max(found.start() - 1, 0) : found.start()]
+
+    if TOKEN_CHAR.match(before):
         return False
 
-    before = text[max(found.start() - 1, 0) : found.start()]
     after = text[found.end() : found.end() + 1]
 
-    return not (TOKEN_CHAR.match(before) or TOKEN_CHAR.match(after))
+    if found.group() in ALLOWED_WORDS and not TOKEN_CHAR.match(after):
+        return True
+
+    word = TOKEN.match(text, found.start())
+
+    return word is not None and word.group() in hei_and_digits
 
 
 def _join(not_a_letter: re.Pattern, strays: list, found: re.Match) -> str:
@@ -497,8 +521,13 @@ def _find(name: str, spaced: bool, numbers: bool) -> Optional[Offense]:
         if term in clean:
             return Offense(category, term)
 
+    tokens = NOT_ALPHANUMERIC.split(folded)
+    hei_and_digits = {token for token in tokens if HEI_AND_DIGITS.fullmatch(token)}
+
     if numbers:
-        tokens = NOT_ALPHANUMERIC.split(folded)
+        for token in hei_and_digits:
+            if HATE_NUMBERS.search(token):
+                return Offense("nazism", token)
 
         for code in tokens:
             if code in NUMERIC_CODES:
@@ -509,6 +538,13 @@ def _find(name: str, spaced: bool, numbers: bool) -> Optional[Offense]:
         for phrase, category in NUMERIC_PHRASES.items():
             if f" {phrase} " in spoken:
                 return Offense(category, phrase)
+
+    # The text is read with the digits turned into letters: so are these words.
+    translated_digits = {
+        token.translate(LOOK_ALIKES)
+        for token in hei_and_digits
+        if not HATE_NUMBERS.search(token)
+    }
 
     for text in _texts(folded):
         # Speed, not meaning: `present`, `required` and `pairs` only skip the patterns that cannot
@@ -523,7 +559,7 @@ def _find(name: str, spaced: bool, numbers: bool) -> Optional[Offense]:
                 # cannot be in it: most of the patterns are left without being run.
                 if required <= present and all(not pair.isdisjoint(neighbours) for pair in pairs):
                     for found in pattern.finditer(text):
-                        if not _is_allowed(text, found):
+                        if not _is_allowed(text, found, translated_digits):
                             return Offense(category, term)
 
     return None
