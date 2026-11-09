@@ -33,6 +33,10 @@ CATALOGS = ("sets", "decks", "promos")
 # The whole of each list in one request (checked on 07/11/2026: 3743 + 626 + 1082 printings,
 # a superset of the three name searches): sets, starter decks and promos, as above.
 FULL_LISTS = ("allSetCards/", "allSTCards/", "allPromos/")
+# The most different printings the lists may hold: the ceiling of the catalog service for the
+# language (CATALOG_CEILING_FACTOR * CATALOG_MIN_SIZE of One Piece, 4 * 2,500), twice the 5,016 of
+# 07/11/2026. A source that goes on is stopped here, before the printings fill the memory.
+MAX_PRINTINGS = 10_000
 
 
 def _translate(card: dict) -> dict:
@@ -79,7 +83,36 @@ class OptcgClient:
 
         return CardList({card.api_id: card for card in cards}.values(), complete=True)
 
-    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
+    def _read_list(self, path: str) -> list:
+        """One of the full lists of the API, read whole.
+
+        Args:
+            path (str): path of the list after the base address (see `FULL_LISTS`)
+        Returns:
+            list: the items as the API sent them
+        Raises:
+            requests.RequestException: the API is unreachable or failed, a 404 included
+            ValueError: the answer is longer than `MAX_BODY_BYTES`, or is not a JSON list
+        """
+        _PACE.wait()
+        response = capped(
+            requests.get(
+                f"{self._base_url}/{path}",
+                headers=HEADERS,
+                timeout=CATALOG_TIMEOUT_SECONDS,
+                stream=True,
+            )
+        )
+
+        response.raise_for_status()
+        items = response.json()
+
+        if not isinstance(items, list):
+            raise ValueError(f"optcgapi answered {type(items).__name__}, not a list.")
+
+        return items
+
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[CardList]:
         """Every One Piece printing, in lots
 
         Three requests, one for each list of the API: the sets, the starter decks and the
@@ -87,43 +120,39 @@ class OptcgClient:
         place of the first kept, as in the search (the 5451 rows of the lists are 5009
         printings on 07/11/2026), except that one with no picture never replaces one with a
         picture. A card with no picture stays in, with an empty address.
-        The three lists are 3.5 MB, so they are held until the last one has come.
+        The printings are held until the last list has come (the lists themselves are not: each
+        one is let go before the next is asked for), and they are never more than `MAX_PRINTINGS`.
 
         Args:
             unused_lang (str): the language of the catalog, English, the only one of the API
         Yields:
-            list[Card]: the printings, a lot of a thousand at a time
+            CardList: the printings, a lot of a thousand at a time
         Raises:
             requests.RequestException: the API is unreachable or failed, a 404 included:
                 a list that is gone must not make a smaller catalog look complete
-            ValueError: a list is not a JSON list
+            ValueError: a list is not a JSON list, or the lists hold more than `MAX_PRINTINGS`
+                different printings
         """
         printings = {}
 
         for path in FULL_LISTS:
-            _PACE.wait()
-            response = capped(
-                requests.get(
-                    f"{self._base_url}/{path}",
-                    headers=HEADERS,
-                    timeout=CATALOG_TIMEOUT_SECONDS,
-                    stream=True,
-                )
-            )
-
-            response.raise_for_status()
-            items = response.json()
-
-            if not isinstance(items, list):
-                raise ValueError(f"optcgapi answered {type(items).__name__}, not a list.")
-
-            for card in to_cards(CardGame.ONE_PIECE, items, _translate, allow_no_image=True):
+            # The list is read by a call of its own, so it is gone (with its answer) before the
+            # next one is asked for: three lists of 19 MiB are never in memory together.
+            for card in to_cards(
+                CardGame.ONE_PIECE, self._read_list(path), _translate, allow_no_image=True
+            ):
                 kept = printings.get(card.api_id)
 
                 # A promo with no picture never takes the place of the card that has one
                 # (the search dropped it); between two with a picture the last one wins.
                 if not (kept and kept.image_url and not card.image_url):
                     printings[card.api_id] = card
+
+            if len(printings) > MAX_PRINTINGS:
+                raise ValueError(
+                    f"optcgapi has {len(printings)} printings after {path!r}: "
+                    f"more than {MAX_PRINTINGS}."
+                )
 
         yield from in_lots(printings.values())
 

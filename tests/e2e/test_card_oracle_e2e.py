@@ -38,6 +38,8 @@ PORTUGUESE = "bp74zz Vigarista da Taverna"
 EN_ID = "bp74zz-oracle-en"
 PT_ID = "bp74zz-oracle-pt"
 ORACLE = "bp74zz tavern swindler"
+SHARP_ID = "bp74zz-oracle-sharp"
+LONG_ID = "bp74zz-oracle-200"
 LORCANA_PURGE = "DELETE FROM card WHERE game = 'lorcana' AND left(api_id, 6) = 'bp74zz'"
 SCRYFALL_GET = "infrastructure.clients.scryfall_client.requests.get"
 
@@ -87,7 +89,10 @@ def _scryfall(url, params=None, **_):
 
 def _purge_planted() -> None:
     """Delete the cards and the searches the tests wrote, by equality and by their prefix."""
-    _run("DELETE FROM card WHERE game = 'magic' AND api_id = ANY(%(ids)s)", {"ids": [EN_ID, PT_ID]})
+    _run(
+        "DELETE FROM card WHERE game = 'magic' AND api_id = ANY(%(ids)s)",
+        {"ids": [EN_ID, PT_ID, SHARP_ID, LONG_ID]},
+    )
     _run("DELETE FROM card_search WHERE game = 'magic' AND left(term, 6) = 'bp74zz'")
 
 
@@ -166,6 +171,61 @@ class TestOracleNameE2E(TestCase):
             fetch=True,
         )
         self.assertEqual(len(stored), 1)
+
+    def test_a_card_whose_oracle_name_the_deck_would_refuse_is_never_answered(self):
+        """B3: the source sends a name of 150 `ss`-sharp letters (a key of 300) and one of exactly
+        200 letters. The first is not stored nor answered; the second is, and a deck takes back
+        what the search gave it"""
+        sharp_name = "ß" * 150
+        long_name = "bp74zz" + "a" * 194
+
+        def source(url, params=None, **_):
+            response = _scryfall(url, params)
+
+            if str((params or {}).get("q", "")).startswith("lang:pt"):
+                response.json.return_value["data"] = [
+                    {**response.json.return_value["data"][0], "id": api_id, "name": name,
+                     "printed_name": f"bp74zz {api_id}"}
+                    for api_id, name in ((SHARP_ID, sharp_name), (LONG_ID, long_name))
+                ]
+
+            return response
+
+        self.api.side_effect = source
+        searched = self.client.get(
+            "/cards/search", params={"game": "magic", "q": "bp74zz"}, headers=self.player
+        )
+
+        self.assertEqual(searched.status_code, 200, searched.text)
+        found = {card["apiId"]: card for card in searched.json()}
+        self.assertIn(LONG_ID, found)
+        self.assertNotIn(SHARP_ID, found)
+        self.assertEqual(len(found[LONG_ID]["oracleName"]), 200)
+        stored = _run(
+            "SELECT api_id FROM card WHERE game = 'magic' AND api_id = ANY(%(ids)s)",
+            {"ids": [SHARP_ID, LONG_ID]},
+            fetch=True,
+        )
+        self.assertEqual([row["api_id"] for row in stored], [LONG_ID])
+        self._put_back(found[LONG_ID])
+
+    def _put_back(self, card: dict) -> None:
+        """A saved list of Magic takes the card as the search answered it (`oracleName` and all)."""
+        created = self.client.post(
+            "/players/me/decklists",
+            json={"name": "E2E BP74 oracle 200", "game": "magic"},
+            headers=self.player,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        path = f"/players/me/decklists/{created.json()["id"]}"
+        self.addCleanup(self.client.delete, path, headers=self.player)
+        body = {
+            "apiId": card["apiId"], "name": card["name"], "imageUrl": card["imageUrl"],
+            "section": "main", "qty": 1, "oracleName": card["oracleName"],
+        }
+        saved = self.client.put(path, json={"cards": [body], "savedAt": 5000}, headers=self.player)
+
+        self.assertEqual(saved.status_code, 200, saved.text[:200])
 
     def test_the_other_games_answer_null(self):
         """A Yu-Gi-Oh! card has no oracle name: the screen joins it by `apiId`"""

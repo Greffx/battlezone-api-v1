@@ -55,9 +55,11 @@ CATALOG_MIN_SIZE = {
     CardGame.RIFTBOUND: {"en": 700},  # 1451
     CardGame.DIGIMON: {"en": 2_300},  # 4586
 }
-# The most a language may come with: four times its floor, twice the real catalog of every game.
-# A source that goes on without end is stopped here and is no catalog, the same as one that
-# comes short. Past 75% of it a warning says the ceiling and the floor are due to be raised.
+# The most a language may come with: four times its floor, at least 1.6 times the real catalog of
+# every game (Pokémon en 23,912 items of 40,000 is 1.67; Magic 39,287 of 68,000 is 1.73). A source
+# that goes on without end is stopped here and is no catalog, the same as one that comes short.
+# Past 75% of it, counting the items the source brought (the discarded ones too, as the ceiling
+# does), a warning says the ceiling and the floor are due to be raised.
 # shortcut: absolute, and not relative to the last load, so a source cannot grow its own ceiling
 # by growing; raise the floor and the ceiling together when a game passes 75% of it.
 CATALOG_CEILING_FACTOR = 4
@@ -412,13 +414,13 @@ class CardCatalogService:
                 f"before and a floor of {floor}."
             )
 
-        if total > CATALOG_CEILING_WARN_SHARE * ceiling:
+        if items > CATALOG_CEILING_WARN_SHARE * ceiling:
             logger.warning(
-                "The %s %s catalog is close to the ceiling: %d cards of %d; raise the floor and "
+                "The %s %s catalog is close to the ceiling: %d items of %d; raise the floor and "
                 "the ceiling.",
                 game.value,
                 lang,
-                total,
+                items,
                 ceiling,
             )
 

@@ -106,9 +106,9 @@ class TestImportJoinsTheLanguagesOfAMagicCard(TestCase):
                 {"en": [english], "pt": [portuguese]},
             )
 
-    def test_the_other_games_have_no_oracle_name_and_two_ids_are_two_lines(self):
-        """Pokémon, Yu-Gi-Oh!, Lorcana, Digimon, One Piece and Riftbound join by `api_id`: two
-        printings of a name stay apart, and the line carries `None`"""
+    def test_the_other_games_have_no_oracle_name_and_the_import_takes_one_printing(self):
+        """Pokémon, Yu-Gi-Oh!, Lorcana, Digimon, One Piece and Riftbound: a name that two
+        printings answer to is one line, of the first printing, and the line carries `None`"""
         for game in (
             CardGame.POKEMON,
             CardGame.YUGIOH,
@@ -127,6 +127,28 @@ class TestImportJoinsTheLanguagesOfAMagicCard(TestCase):
 
                 self.assertEqual([card.oracle_name for card in cards], [None])
                 self.assertEqual([card.api_id for card in cards], ["a-1"])
+
+
+class TestTheOtherGamesKeepTwoPrintingsApart(TestCase):
+    """B8 of Emenda 6: the key of a line is `same_card`, which is the `api_id` outside Magic"""
+
+    def test_two_lines_of_one_name_that_find_two_printings_are_two_lines(self):
+        """`1 Pikachu SVI 63` and `1 Pikachu SVI 64`: two ids with the same name, 2 lines of 1,
+        each with no `oracleName`; a key by the name would join them into one line of 2"""
+        printings = MagicMock()
+        printings.find.side_effect = lambda game, printing: _card(
+            game, f"sv1-{printing.number}", "Pikachu"
+        )
+        repo = MagicMock()
+        repo.get_catalog.return_value = {"en": datetime_utils.now()}
+        sut = CardsService(repo=repo, clients={}, printings=printings)
+
+        cards = sut.import_list(CardGame.POKEMON, "1 Pikachu SVI 63\n1 Pikachu SVI 64").cards
+
+        self.assertEqual(
+            [(card.api_id, card.name, card.qty, card.oracle_name) for card in cards],
+            [("sv1-63", "Pikachu", 1, None), ("sv1-64", "Pikachu", 1, None)],
+        )
 
 
 class TestTheSearchOfAnImportIsNotFilteredWhenTheDatabaseAnswers(TestCase):

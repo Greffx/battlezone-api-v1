@@ -32,8 +32,8 @@ inválida contadas: 23.912 de 40.000): uma fonte sem fim para no teto, o jogo fa
 que o cliente descartou (campo faltando, endereço que não é `https`, campo que o banco não guarda, os layouts
 extras do Magic, as linhas em branco do arquivo do Scryfall, as cartas de Pocket e as inválidas de uma página do
 TCGdex) e as impressões do Lorcana sem imagem que esperam na memória contam para o teto, então uma
-fonte só de cartas ruins também para; passou de 75% do teto, o log avisa ("close to the ceiling") e é hora de
-subir o piso e o teto juntos. **Uma carga recusada pelo teto apaga o que ela mesma criou**: as linhas do idioma
+fonte só de cartas ruins também para; passou de 75% do teto, contados os itens (as cartas guardadas e as
+descartadas, como no teto), o log avisa ("close to the ceiling") e é hora de subir o piso e o teto juntos. **Uma carga recusada pelo teto apaga o que ela mesma criou**: as linhas do idioma
 com `id` maior que o maior `id` de antes da carga e carimbo da própria carga (as que ela só atualizou ficam, e
 um `api_id` de decklist nunca sai), no máximo o teto. Ela **não desfaz** as linhas já existentes que atualizou
 (nomes e `fetched_at` novos, até a próxima carga boa); erro de rede, prazo e idioma abaixo do piso também não
@@ -47,14 +47,16 @@ download.
 
 O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos grandes (Scryfall, YGOPRODeck) são lidos
 em fluxo, em lotes de mil cartas **ou 8 MiB de texto cru, o que vier primeiro** (o lote é cortado, nunca
-recusado: um JSON ocupa até 24 vezes o seu texto na memória, e o lote real do Magic tem 0,7 MB e o do
+recusado: um JSON ocupa até 24 vezes o seu texto na memória, e o lote real do Magic tem 5,3 MB (o maior, 5,2 MiB: até os 8 MiB a folga é de 1,5 vez) e o do
 Yu-Gi-Oh! 1,5 MB), nunca inteiros na memória. Cada item do Yu-Gi-Oh! e cada linha do Magic tem no máximo 1 MiB,
-e mais de 1 MiB de espaços e vírgulas sem item também é erro. Uma resposta que é lida inteira (Pokémon, Lorcana,
+e mais de 1 MiB de espaços e vírgulas sem item também é erro, o trecho do Yu-Gi-Oh! entre o `"data"` e o `[` incluído (o
+Yu-Gi-Oh! pesa em caracteres, o Magic em bytes). Uma resposta que é lida inteira (Pokémon, Lorcana,
 One Piece, Riftbound, Digimon e a entrada do `bulk-data` do Scryfall) tem **teto de 20 MiB**, pelo
 `Content-Length` (um cabeçalho que não é número é ignorado) e, sempre, contando os bytes já decodificados (um
 gzip pequeno que incha não passa); passou disso, o jogo falha com `ValueError`. **O Yu-Gi-Oh! é a exceção ao
 teto por resposta**: a lista `en` real tem 20,45 MiB (97% dos 20 MiB), é lida em fluxo e limitada por lote e por
-item, e o `capped` ali recusaria a carga real (a maior resposta real é a do Digimon, 4,4 MB; 20 MiB parseados custam uns 84 MiB de memória); uma linha do arquivo do Scryfall com mais de 1 MB
+item, e o `capped` ali recusaria a carga real. À parte, a maior resposta lida inteira é a do Digimon, 4,4 MB; 20 MiB de
+JSON custam uns 84 MiB para ler. Uma linha do arquivo do Scryfall com mais de 1 MiB
 é erro (um `.gz` de poucos KB pode esconder centenas de MB sem uma quebra de linha), e o endereço do arquivo
 tem de ser `https` em `scryfall.io` (um redirecionamento não é seguido). Página vazia encerra a paginação; o
 Riftbound passa do teto de 50 páginas de 100 (5.000 cartas, hoje são 1.451) com erro previsto, e uma lista que
@@ -93,6 +95,9 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
   As cartas do Pokémon TCG Pocket (um jogo de celular) ficam de fora, pela imagem ou, quando não têm
   imagem, pela edição (série `tcgp` do TCGdex). Só o catálogo guarda carta sem imagem: a busca pela API,
   que vale enquanto não há catálogo, e a dos outros jogos continuam descartando.
+- Da carta em inglês a carga guarda na memória, para completar o `pt`, só o que o `pt` lê (id, nome, imagem, tipo, marca,
+  edição com id e nome, o dia da edição e se é de Pocket), cada texto cortado em 501 caracteres (a imagem em 2.001) e
+  o que não é texto como `null`; o resto da carta é jogado fora, então poucas cartas de 1 MiB não enchem a memória.
 - O código de saída é `0` quando todo jogo sincronizou ou estava em dia, e `1` quando algum falhou **ou estava
   preso por outra execução**; esse jogo tenta de novo no dia seguinte e os outros não são afetados.
 - Uma execução por vez **por jogo**: o job pega um `pg_try_advisory_lock` do jogo; se não conseguir, avisa no
@@ -159,7 +164,14 @@ aceitação é `tempo(N nomes) <= 3 x N x (ida + 5 ms) + 0,5 s`). Na primeira ve
 em inglês. **A mesma carta em duas linhas:** no Magic cada impressão tem `apiId` próprio, então a busca (que
 mostra a `pt`) e o import (que pode devolver a `en`) trazem `oracleName`, o nome em inglês em minúsculas, que
 junta as impressões da mesma carta no deck e no import (`3 Tavern Swindler` e `1 Vigarista da Taverna` são uma
-linha de 4); nos outros jogos vai `null` e vale o `apiId`. Sem
+linha de 4); nos outros jogos vai `null` e vale o `apiId`. A carta do Magic cujo nome em inglês, em minúsculas, passa de
+200 caracteres (um `ß` vira `ss`) não entra no catálogo nem na busca: é o que o `oracleName` do deck aceita. **O que o
+servidor faz e não faz com o `oracleName`:** (1) guarda o do deck como a tela mandou, como já guarda o `name` e o
+`apiId`, e nada no servidor o lê; quem o altera só junta linhas do próprio deck. (2) No Magic, 16 nomes têm de 2 a 6
+impressões em inglês diferentes (`Sly Spy`, `Everythingamajig`, `Pick Your Poison`, `Fast // Furious`...); o import e a
+tela as juntam em uma linha, que é a regra do Magic (o limite é por nome em inglês). (3) A carta que sai da fonte no
+mesmo instante em que um deck a cita pode ficar fora do cache; é o estado que a checagem de formato e a imagem já
+tratam (uma carta que o cache não tem), e os decks salvos antes desta tarefa não são migrados (iguais à main). Sem
 catálogo, só a busca roda. Limite
 conhecido: a impressão que o jogador queria (uma reimpressão legal no formato do torneio, por exemplo) não é
 pesada, só a marca mais nova. Em 29/10/2026 o import escolhe `me02.5-055` (J) para "Pikachu", `sv08.5-074`
@@ -251,7 +263,9 @@ termos; onde difere:
    Riftcodex) ou não tinha a carta; a regra de ordem é a mesma.
 7. **One Piece** carrega as três listas inteiras (`allSetCards/`, `allSTCards/`, `allPromos/`, 5.451 linhas,
    5.009 impressões: a de mais de uma lista vale uma vez, a última lista ganhando, como na busca). O import por
-   código (`OP01-001`) acha a impressão pelo `api_id` no catálogo, sem chamar a API.
+   código (`OP01-001`) acha a impressão pelo `api_id` no catálogo, sem chamar a API. Cada lista é lida e solta antes
+   de a seguinte ser pedida, e as impressões somadas têm teto de 10.000 (4 vezes o piso do jogo, o mesmo teto do serviço):
+   passou disso depois de uma lista, o jogo falha com `ValueError`.
 8. **Digimon.** O `getAllCards` do digimoncard.io só devolve `name` e `cardnumber` (medido em 07/11/2026: 4.586
    cartas, dois campos), sem tipo nem coleção. O catálogo usa a própria busca sem nome
    (`search?series=Digimon Card Game`), que devolve as mesmas 4.586 cartas com todos os campos, numa

@@ -87,13 +87,16 @@ class TestToCardsKeepsOnlyWhatTheDatabaseHolds(TestCase):
 
     def test_501_characters_in_the_id_or_a_name_are_discarded_and_500_are_kept(self):
         """The btree of the game and name, and of the game and id, refuse an entry past 2,704
-        bytes: 500 characters of 4 bytes are 2,000"""
+        bytes: 500 characters of 4 bytes are 2,000. The 500 are kept in Pokémon: a Magic card
+        has a shorter limit on its English name (see test_oracle_name_limit)"""
         self.assertEqual(MAX_FIELD_LENGTH, 500)
 
         for field in ("api_id", "name", "name_en"):
             with self.subTest(field=field):
                 self.assertEqual(_cards([_item(**{field: "x" * 501})]), [])
-                self.assertEqual(len(_cards([_item(**{field: "x" * 500})])), 1)
+                self.assertEqual(
+                    len(to_cards(CardGame.POKEMON, [_item(**{field: "x" * 500})], dict)), 1
+                )
 
     def test_the_type_and_the_set_are_limited_to_500_characters_and_the_picture_to_2000(self):
         """The three have no index, but a field a thousand times longer than any real one is

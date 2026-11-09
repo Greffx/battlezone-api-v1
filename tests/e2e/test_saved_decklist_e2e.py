@@ -210,6 +210,22 @@ class TestSavedDecklistE2E(E2ETestCase):
         self.assertEqual(old.status_code, 200, old.text)
         self.assertIsNone(old.json()["cards"][0]["oracleName"])
 
+    def test_an_oracle_name_of_exactly_200_is_stored_and_one_of_201_is_refused(self):
+        """BP-74 Emenda 6, B4: the limit of the request is the one the search stays under"""
+        created = self._create("Oracle 200", game="magic")
+        path = f"{URL}/{created["id"]}"
+
+        for length, status in ((200, 200), (201, 422)):
+            with self.subTest(length=length):
+                card = {**_card("bp74-oracle-3"), "oracleName": "a" * length}
+                saved = self.client.put(
+                    path, json={"cards": [card], "savedAt": 4000 + length}, headers=self.player
+                )
+                self.assertEqual(saved.status_code, status, saved.text[:200])
+
+        read = self.client.get(path, headers=self.player)
+        self.assertEqual(read.json()["cards"][0]["oracleName"], "a" * 200)
+
     def test_a_rename_keeps_the_stamp_of_the_last_save(self):
         """Cards at savedAt 2000, a rename with no savedAt, then cards at 1999:
         the last one is refused and the cards of 2000 stay"""

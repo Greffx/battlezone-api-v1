@@ -731,7 +731,38 @@ class TestCeiling(TestCase):
             self._run([31])
 
         self.assertIn("close to the ceiling", "\n".join(logs.output))
-        self.assertIn("31 cards of 40", "\n".join(logs.output))
+        self.assertIn("31 items of 40", "\n".join(logs.output))
+
+    def _run_with_skipped(self, stored: int, skipped: int, game=CardGame.POKEMON):
+        """A one-lot load of `stored` cards that the client says it left `skipped` items out of."""
+        lot = CardList(_lots(game, "p", [stored])[0])
+        lot.skipped = skipped
+        self.repo.get_catalog_sizes.return_value = {}
+        # The Portuguese catalog of Pokémon is due with the English one: its floor, no more.
+        portuguese = _lots(game, "q", [CATALOG_MIN_SIZE[game]["pt"]], "pt")
+        client = _FakeClient(game, {"en": [lot], "pt": portuguese})
+
+        return CardCatalogService(repo=self.repo, clients={game: client}).sync_game(game)
+
+    def test_the_warning_counts_the_items_and_not_only_the_cards_stored(self, unused_now):
+        """Pokémon en, floor 10,000 and ceiling 40,000: 10,001 stored and 29,000 left out are
+        39,001 items and warn; the same 10,001 with none left out are 25% and do not"""
+        with self.assertLogs(SERVICE, "WARNING") as logs:
+            self.assertEqual(self._run_with_skipped(10_001, 29_000), CatalogSyncOutcome.SYNCED)
+
+        self.assertIn("39001 items of 40000", "\n".join(logs.output))
+
+        with self.assertNoLogs(SERVICE, "WARNING"):
+            self.assertEqual(self._run_with_skipped(10_001, 0), CatalogSyncOutcome.SYNCED)
+
+    def test_exactly_three_quarters_of_the_items_is_quiet_and_one_more_warns(self, unused_now):
+        """Of a ceiling of 40,000: 30,000 items (10,000 stored, 20,000 left out) do not warn,
+        30,001 do"""
+        with self.assertNoLogs(SERVICE, "WARNING"):
+            self._run_with_skipped(10_000, 20_000)
+
+        with self.assertLogs(SERVICE, "WARNING"):
+            self._run_with_skipped(10_000, 20_001)
 
     def test_the_items_a_client_discarded_count_toward_the_ceiling(self, unused_now):
         """A source of only bad cards yields empty lots with `skipped`: it reaches the ceiling

@@ -7,6 +7,7 @@ longer than that is an error before it fills the memory of the process.
 
 import gzip
 import threading
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from unittest import TestCase
@@ -89,6 +90,26 @@ class TestCapped(TestCase):
         self.assertEqual(sum(read), MAX_BODY_BYTES + PIECE)
         response.iter_content.assert_called_once_with(PIECE)
         response.close.assert_called_once_with()
+
+    def test_a_body_of_tiny_pieces_costs_its_size_and_not_a_python_object_for_each(self):
+        """A MiB in pieces of 3 bytes (350,000 of them, 40 bytes of object each in a list): the
+        buffer holds the body and not the pieces, under 6 MiB at the peak, and the body is whole"""
+        response = MagicMock()
+        response.headers = {}
+        # A new object each, as the sockets give them (a literal repeated would be one object).
+        response.iter_content.side_effect = lambda size: (
+            bytes(bytearray(b"abc")) for _ in range(350_000)
+        )
+
+        tracemalloc.start()
+        try:
+            capped(response)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(response._content, b"abc" * 350_000)  # pylint: disable=protected-access
+        self.assertLess(peak, 6 * MIB)
 
     def test_exactly_the_limit_in_pieces_passes_and_is_not_closed(self):
         """20 MiB read: the answer is returned whole, and an answer that was read to the end

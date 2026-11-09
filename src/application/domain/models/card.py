@@ -19,6 +19,9 @@ _FOLD = str.maketrans(ACCENTED, PLAIN)
 
 
 _REGULATION_MARK = re.compile(r"[A-Za-z]")
+# The longest `oracle_name` a card may have: what the deck request accepts back from the screen,
+# and what a catalog keeps (a Magic card whose name in lower case is longer is not stored).
+MAX_ORACLE_NAME_LENGTH = 200
 
 
 def normalize_regulation_mark(value: Any) -> Optional[str]:

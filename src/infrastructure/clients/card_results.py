@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional
 import requests
 
 from application.domain.enums.card_game import CardGame
-from application.domain.models.card import Card
+from application.domain.models.card import MAX_ORACLE_NAME_LENGTH, Card
 from infrastructure.clients.card_image_client import USER_AGENT
 from infrastructure.clients.safe_url import https_host
 
@@ -38,9 +38,11 @@ HEADERS = {"User-Agent": USER_AGENT}
 CATALOG_LOT_SIZE = 1000
 # ... or this many bytes of raw text, whichever comes first: a JSON object takes up to 24 times
 # its text in memory, so a lot of 1,000 big items is not the memory of a lot of 1,000 real ones
-# (0.7 MB for Magic, 1.5 MB for Yu-Gi-Oh!). A lot is cut at this size, never refused.
+# (5.3 MB for Magic, the biggest 5.2 MiB; 1.5 MB for Yu-Gi-Oh!). A lot is cut at this size, never
+# refused. Yu-Gi-Oh! weighs its items in characters of text and Magic in bytes of line.
 CATALOG_LOT_BYTES = 8 * 1024 * 1024
-# The longest item of a streamed list (a Yu-Gi-Oh! card, a Magic line): a real one is under 2 KB.
+# The longest item of a streamed list, in characters (a Yu-Gi-Oh! card; the Magic line has its own
+# limit, in bytes, in the Scryfall client): a real one is under 14,000.
 MAX_ITEM_BYTES = 1024 * 1024
 # A page or a file of a catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
@@ -88,7 +90,7 @@ def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests
     Raises:
         ValueError: the body is longer than `limit`; the connection is closed
     """
-    pieces, size = [], 0
+    body = bytearray()
 
     try:
         refused = int(response.headers.get("Content-Length", "")) > limit
@@ -97,26 +99,27 @@ def capped(response: requests.Response, limit: int = MAX_BODY_BYTES) -> requests
 
     if not refused:
         for piece in response.iter_content(_BODY_PIECE_BYTES):
-            size += len(piece)
-
-            if size > limit:
+            if len(body) + len(piece) > limit:
                 refused = True
                 break
 
-            pieces.append(piece)
+            # One buffer, not a list of the pieces: a server that sends 3 bytes at a time
+            # would cost 40 bytes of `bytes` object for each of them.
+            body += piece
 
     if refused:
         response.close()
 
         raise ValueError(f"The answer is longer than {limit} bytes.")
 
-    response._content = b"".join(pieces)  # pylint: disable=protected-access
+    response._content = bytes(body)  # pylint: disable=protected-access
 
     return response
 
 
 class Weighed(NamedTuple):
-    """An item of a stream and the bytes of raw text it came from."""
+    """An item of a stream and the size of the raw text it came from: characters for Yu-Gi-Oh!
+    (`iter_json_array`), bytes for Magic (the line of the file)."""
 
     item: Any
     weight: int
@@ -180,11 +183,11 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
         key (str): name of the array (`data`)
     Yields:
         Weighed: each item of the array, already parsed, and the characters of body it took
-            (with the separators before it)
+            (with the separators before it; characters, not bytes: the body is decoded first)
     Raises:
         ValueError: the body ends before the array does, which is an answer cut short and
-            never a short catalog; or an item, or a run of blanks and commas with no item,
-            is longer than `MAX_ITEM_BYTES`
+            never a short catalog; or an item, a run of blanks and commas with no item, or the
+            stretch from the marker `"key"` to the `[` is longer than `MAX_ITEM_BYTES` characters
     """
     marker = f'"{key}"'
     utf8 = codecs.getincrementaldecoder("utf-8")()
@@ -192,7 +195,7 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
     buffer = ""
     opened = False
     weight = 0
-    too_long = ValueError(f"An item of {key!r} is longer than {MAX_ITEM_BYTES} bytes.")
+    too_long = ValueError(f"An item of {key!r} is longer than {MAX_ITEM_BYTES} characters.")
 
     for piece in pieces:
         buffer += utf8.decode(piece)
@@ -202,8 +205,13 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
             bracket = -1 if start < 0 else buffer.find("[", start + len(marker))
 
             if bracket < 0:
-                # Keep the tail: the marker may be cut between two pieces.
-                buffer = buffer[-len(marker) :] if start < 0 else buffer
+                # Keep the tail: the marker may be cut between two pieces. Once it is found, keep
+                # what follows it, up to the longest an item may be, and no more.
+                buffer = buffer[-len(marker) :] if start < 0 else buffer[start:]
+
+                if len(buffer) > MAX_ITEM_BYTES:
+                    raise too_long
+
                 continue
 
             buffer, opened = buffer[bracket + 1 :], True
@@ -213,7 +221,7 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
             weight += len(buffer) - len(bare)
             buffer = bare
 
-            # Blanks and commas with no item are bytes read all the same.
+            # Blanks and commas with no item are characters read all the same.
             if weight > MAX_ITEM_BYTES:
                 raise too_long
 
@@ -240,8 +248,10 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
 
 def is_storable(card: Card) -> bool:
     """Whether the database can hold the card: no NUL or lone surrogate in a field, the
-    ids, names, type and set not longer than `MAX_FIELD_LENGTH` and the picture address not
-    longer than `MAX_IMAGE_URL_LENGTH`.
+    ids, names, type and set not longer than `MAX_FIELD_LENGTH`, the picture address not
+    longer than `MAX_IMAGE_URL_LENGTH` and, for Magic, the name the printings are joined by (its
+    English name in lower case, which may be longer than the name) not longer than
+    `MAX_ORACLE_NAME_LENGTH`.
 
     Args:
         card (Card): the card an API sent
@@ -254,6 +264,7 @@ def is_storable(card: Card) -> bool:
         not any(_UNSTORABLE.search(text) for text in texts)
         and all(len(text) <= MAX_FIELD_LENGTH for text in texts)
         and len(card.image_url) <= MAX_IMAGE_URL_LENGTH
+        and len(card.oracle_name or "") <= MAX_ORACLE_NAME_LENGTH
     )
 
 

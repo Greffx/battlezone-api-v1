@@ -4,11 +4,15 @@
 The address of the picture of a card sent in a decklist.
 """
 
+import importlib
 from unittest import TestCase
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from api.schemas import decklist_request_schemas
 from api.schemas.decklist_request_schemas import DecklistCardRequest
+from application.domain.models.card import MAX_ORACLE_NAME_LENGTH
 
 
 def _card(image_url: str, api_id: str = "89631139") -> dict:
@@ -75,3 +79,38 @@ class TestImageAddress(TestCase):
 
         with self.assertRaises(ValidationError):
             DecklistCardRequest(**body)
+
+
+class TestOracleNameLength(TestCase):
+    """DecklistCardRequest.oracle_name: BP-74 Emenda 6, B3 and B4"""
+
+    def test_the_limit_is_200_and_a_name_of_exactly_that_is_accepted(self):
+        """200 letters are taken, 201 are refused (not 199: the edge is the constant)"""
+        self.assertEqual(MAX_ORACLE_NAME_LENGTH, 200)
+
+        card = DecklistCardRequest(**{**_card(""), "oracleName": "a" * 200})
+
+        self.assertEqual(len(card.oracle_name), 200)
+
+        with self.assertRaises(ValidationError):
+            DecklistCardRequest(**{**_card(""), "oracleName": "a" * 201})
+
+    def test_the_limit_is_counted_in_characters_not_in_bytes(self):
+        """200 characters of 3 and 4 bytes fit"""
+        for letter in ("€", "😀"):
+            with self.subTest(letter=letter):
+                card = DecklistCardRequest(**{**_card(""), "oracleName": letter * 200})
+
+                self.assertEqual(len(card.oracle_name), 200)
+
+    def test_the_schema_takes_its_limit_from_the_constant_the_catalog_uses(self):
+        """With the constant at 7 the schema, read again, takes 7 and refuses 8"""
+        try:
+            with patch("application.domain.models.card.MAX_ORACLE_NAME_LENGTH", 7):
+                module = importlib.reload(decklist_request_schemas)
+                module.DecklistCardRequest(**{**_card(""), "oracleName": "a" * 7})
+
+                with self.assertRaises(ValidationError):
+                    module.DecklistCardRequest(**{**_card(""), "oracleName": "a" * 8})
+        finally:
+            importlib.reload(decklist_request_schemas)

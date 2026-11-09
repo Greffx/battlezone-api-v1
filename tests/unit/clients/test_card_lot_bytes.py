@@ -9,6 +9,7 @@ too deep is a failed answer and a `Content-Length` that is no number is no reaso
 import gzip
 import io
 import json
+import tracemalloc
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -52,7 +53,8 @@ class TestInLotsByBytes(TestCase):
         self.assertEqual(lots, [list(range(8)), [8, 9]])
 
     def test_a_thousand_items_of_700_bytes_are_one_lot(self):
-        """The real lots (0.7 MB) are cut by the count, as before the weight existed"""
+        """The real lots (5.3 MB for Magic, the biggest 5.2 MiB) are cut by the count, as before
+        the weight existed"""
         lots = list(in_lots((Weighed(n, 700) for n in range(1001)), weighed=True))
 
         self.assertEqual([len(lot) for lot in lots], [1000, 1])
@@ -191,7 +193,7 @@ class TestJsonArrayBounds(TestCase):
                 [item] = list(iter_json_array(_pieces(ok, size), "data"))
                 self.assertEqual(item.weight, MAX_ITEM_BYTES)
 
-                with self.assertRaisesRegex(ValueError, f"longer than {MAX_ITEM_BYTES} bytes"):
+                with self.assertRaisesRegex(ValueError, f"longer than {MAX_ITEM_BYTES} characters"):
                     list(iter_json_array(_pieces(big, size), "data"))
 
     def test_an_item_that_never_ends_is_refused_while_it_grows(self):
@@ -233,6 +235,70 @@ class TestJsonArrayBounds(TestCase):
 
         with self.assertRaisesRegex(ValueError, "longer than"):
             list(iter_json_array([self.HEAD + filler + b"12]}"], "data"))
+
+
+class TestTheStretchBeforeTheBracket(TestCase):
+    """B2 of Emenda 6: what is held between the marker `"data"` and the `[` has a ceiling too"""
+
+    MARKER = b'{"data"'
+
+    def test_blanks_with_no_bracket_are_refused_while_they_come_and_hold_little(self):
+        """A MiB and a byte of blanks in pieces of 64 KiB: ValueError about the length, raised
+        after about 17 pieces of the 64 sent and holding less than 3 MiB"""
+        delivered = []
+
+        def pieces():
+            for piece in [self.MARKER] + [b" " * 65536] * 64:
+                delivered.append(piece)
+                yield piece
+
+        tracemalloc.start()
+        try:
+            with self.assertRaisesRegex(ValueError, "longer than"):
+                list(iter_json_array(pieces(), "data"))
+
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertLessEqual(len(delivered), 18)
+        self.assertLess(peak, 3 * MIB)
+
+    def test_a_mib_from_the_marker_passes_and_a_byte_more_is_refused(self):
+        """The marker counts: its 6 characters and 1 MiB less 6 of blanks are 1 MiB, the limit"""
+        blanks = MAX_ITEM_BYTES - len(b'"data"')
+
+        self.assertEqual(
+            [w.item for w in iter_json_array([self.MARKER + b" " * blanks, b"[1]}"], "data")], [1]
+        )
+
+        with self.assertRaisesRegex(ValueError, "longer than"):
+            list(iter_json_array([self.MARKER + b" " * (blanks + 1), b"[1]}"], "data"))
+
+    def test_900_kb_of_blanks_then_the_array_gives_its_items(self):
+        """Under the limit the array is read as before, in pieces of 64 KiB"""
+        body = self.MARKER + b" " * 900_000 + b'[{"a": 1}, {"b": 2}]}'
+
+        self.assertEqual(
+            [w.item for w in iter_json_array(_pieces(body, 65536), "data")], [{"a": 1}, {"b": 2}]
+        )
+
+    def test_the_marker_cut_between_two_pieces_is_still_found(self):
+        """In pieces of 1 byte, the marker, the blanks and the bracket all come apart"""
+        body = b'{"x": 1, "data" \n [1, 2]}'
+
+        self.assertEqual([w.item for w in iter_json_array(_pieces(body, 1), "data")], [1, 2])
+
+    def test_the_real_shape_of_the_body_is_the_same_as_before(self):
+        """`{"data":[...]}`, whole and in small pieces"""
+        body = b'{"data":[{"id": 1},{"id": 2}]}'
+
+        for size in (1, 7, len(body)):
+            with self.subTest(pieces=size):
+                self.assertEqual(
+                    [w.item for w in iter_json_array(_pieces(body, size), "data")],
+                    [{"id": 1}, {"id": 2}],
+                )
 
 
 class TestAFailedAnswerIsNotAnErrorOfTheProgram(TestCase):
