@@ -251,7 +251,10 @@ dois jeitos, apagados e como espaço ("Hi" + ligadura + "tler" e "Maria" + separ
 caracteres que nenhum padrão lê vira um espaço, então um nome de 255 caracteres é um texto de 255 no máximo.
 `1488` e "14 88" só valem como números inteiros do nome ("Torneio 88" passa). `ALLOWED_WORDS` (fodder, he11, he!!, he||,
 hei!, hei1) são palavras reais que o leet pegaria: passam sozinhas, e é uma decisão fácil de desfazer (apague a
-palavra); "Naz!" e "Pak!" não estão nela, por decisão do dono da lista (nazismo e xenofobia não mudam). A frase
+palavra); "Naz!" e "Pak!" não estão nela, por decisão do dono da lista (nazismo e xenofobia não mudam).
+"hei" seguido só de dígitos, dois ou mais ("Hei11", "Hei123", "Hei2024"), é um nome (`HEI_AND_DIGITS`), a não ser que os
+dígitos tragam 14, 18 ou 88 ("Hei88", "Hei1488", "Hei2018": `HATE_NUMBERS`, só em nome; em texto longo os números-código
+não contam); "Hei1l" e qualquer letra entre os dígitos seguem recusados. A frase
 real de duas palavras curtas "via do" (`UNJOINED_PHRASES`) não é colada pela cola de peças; a mesma frase sem espaço
 ("Viado") ou soletrada ("Via d o") continua caindo. Um dígito ou símbolo que fica sozinho ("5 hit", "Shi 7") não é peça.
 O texto lido tem no máximo 2000 caracteres (`MAX_SEARCHED`): acima disso o filtro levanta `ValueError`, e os esquemas
