@@ -637,6 +637,31 @@ class TestWhatTheDatabaseCannotHoldE2E(_Case):
         self.assertEqual(sum("Skipped 3 yugioh cards" in line for line in logs.output), 1)
         self.assertEqual(self._catalog(CardGame.YUGIOH), {"en": 197, "pt": 1})
 
+    def test_the_magical_mallet_in_portuguese_is_skipped_and_the_english_one_enters(self):
+        """Emenda 7, B1: the Portuguese name of id 85852291 has a line break and two braces. The
+        deck request refuses it, so the card stays out of the `pt` catalog (counted as skipped),
+        the same id enters in `en`, and the search in Portuguese for the word does not give it"""
+        fake = self._fakes(CardGame.YUGIOH)[CardGame.YUGIOH]
+        fake.ENGLISH = [_ygo_item(7490, f"{NAME} Magical Mallet"), _ygo_item(7491, f"{NAME} Mago")]
+        fake.PORTUGUESE = [
+            _ygo_item(7490, f"{NAME} Marreta Mágica\n}}}}", name_en=f"{NAME} Magical Mallet"),
+            _ygo_item(7491, f"{NAME} Mago", name_en=f"{NAME} Mago"),
+        ]
+
+        with self.assertLogs("infrastructure.clients.card_results", "INFO") as logs:
+            outcomes = self._sync(CardGame.YUGIOH)
+
+        self.assertEqual(outcomes, {CardGame.YUGIOH: CatalogSyncOutcome.SYNCED})
+
+        self.assertEqual(self._stored(CardGame.YUGIOH, "en"), ["7490", "7491"])
+        self.assertEqual(self._stored(CardGame.YUGIOH, "pt"), ["7491"])
+        self.assertEqual(sum("Skipped 1 yugioh cards" in line for line in logs.output), 1)
+        self.assertEqual([c["apiId"] for c in self._search(CardGame.YUGIOH, f"{NAME} Marreta")], [])
+        self.assertEqual(
+            [(c["apiId"], c["name"]) for c in self._search(CardGame.YUGIOH, f"{NAME} Magical")],
+            [("7490", f"{NAME} Magical Mallet")],
+        )
+
     def test_a_source_that_repeats_one_card_is_no_catalog(self):
         """A floor of 10 and 30 copies of one card (under the ceiling of 40): the game fails
         because it came with one card, and nothing is recorded"""

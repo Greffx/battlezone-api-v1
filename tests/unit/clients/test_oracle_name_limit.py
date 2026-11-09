@@ -66,3 +66,32 @@ class TestMagicOracleNameInStorable(TestCase):
         with patch.object(card_results, "MAX_ORACLE_NAME_LENGTH", 10):
             self.assertTrue(is_storable(card))
             self.assertFalse(is_storable(card.model_copy(update={"name": "a" * 11})))
+
+
+class TestTheEnglishNameHasItsOwnLimitOutsideMagic(TestCase):
+    """Emenda 7, B5: where there is no `oracle_name`, `name_en` is only checked against the 500 of
+    `MAX_FIELD_LENGTH`, and it is the one field of the five that nothing else checks for it"""
+
+    def test_an_english_name_of_500_enters_and_one_of_501_is_skipped(self):
+        """Pokémon and Yu-Gi-Oh! in Portuguese, with a short name beside it"""
+        for game, lang in ((CardGame.POKEMON, "pt"), (CardGame.YUGIOH, "pt"), (CardGame.YUGIOH, "en")):
+            with self.subTest(game=game, lang=lang):
+                fits = to_cards(game, [_item(name="curto", name_en="e" * MAX_FIELD_LENGTH)], dict, lang=lang)
+                too_long = to_cards(
+                    game, [_item(name="curto", name_en="e" * (MAX_FIELD_LENGTH + 1))], dict, lang=lang
+                )
+
+                self.assertEqual((len(fits), fits.skipped), (1, 0))
+                self.assertEqual((len(too_long), too_long.skipped), (0, 1))
+
+    def test_is_storable_checks_the_english_name_by_itself(self):
+        """With no `oracle_name` (any game but Magic) the 501 letters of the English name alone
+        make the card unstorable"""
+        card = Card(
+            game=CardGame.POKEMON, api_id="1", name="curto", image_url="", type="T", set_name="S",
+            name_en="e" * MAX_FIELD_LENGTH,
+        )
+
+        self.assertIsNone(card.oracle_name)
+        self.assertTrue(is_storable(card))
+        self.assertFalse(is_storable(card.model_copy(update={"name_en": "e" * (MAX_FIELD_LENGTH + 1)})))

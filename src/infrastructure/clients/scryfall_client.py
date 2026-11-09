@@ -115,6 +115,16 @@ def _json_lines(unzipped) -> Iterator[Weighed]:
         yield Weighed(json.loads(line) if line.strip() else None, len(line))
 
 
+def _is_extra(card: dict) -> bool:
+    """Whether the card is of a layout that is not a card of the game (a token, an art card...).
+
+    A layout that is not a text is none of them: the card goes on to `to_cards`, which takes
+    it or leaves it out."""
+    layout = card.get("layout")
+
+    return isinstance(layout, str) and layout in EXTRA_LAYOUTS
+
+
 def _translate_printed(card: dict) -> dict:
     """A Portuguese printing: the printed name, the English one beside it, and
     the id of that printing."""
@@ -223,11 +233,7 @@ class ScryfallClient:
                 # The lots are cut before the extras go, and the extras count as discarded: a
                 # file of nothing else reaches the ceiling of the service instead of going on.
                 for lot in in_lots(_json_lines(unzipped), weighed=True):
-                    kept = [
-                        card
-                        for card in lot
-                        if card is not None and card.get("layout") not in EXTRA_LAYOUTS
-                    ]
+                    kept = [card for card in lot if isinstance(card, dict) and not _is_extra(card)]
                     parsed = to_cards(CardGame.MAGIC, kept, _translate, allow_no_image=True)
                     parsed.skipped += len(lot) - len(kept)
 

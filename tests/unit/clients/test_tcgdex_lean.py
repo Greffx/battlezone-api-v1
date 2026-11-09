@@ -1,7 +1,7 @@
 """
 @module: test_tcgdex_lean
 
-BP-74, Emenda 6, item B1: the English card TCGdex gave is kept (for the Portuguese catalog) as only
+BP-74, Emenda 6, item B1 (and Emenda 7, B2 to B4): the English card TCGdex gave is kept (for the Portuguese catalog) as only
 what the Portuguese catalog reads, the texts cut at one past what a card may have, so a page of a
 few fat cards does not pile up in memory until the end of the load.
 """
@@ -12,7 +12,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from infrastructure.clients.card_results import MAX_FIELD_LENGTH, MAX_IMAGE_URL_LENGTH
-from infrastructure.clients.tcgdex_client import TcgdexClient
+from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
 
 from tests.unit.clients.test_tcgdex_catalog import DAYS, SEND, SERIE, _en, _response
 
@@ -21,6 +21,8 @@ ONE_MIB = 1024 * 1024
 
 class _Page(list):
     """A list that can be weakly referenced, as the `cards` of a page."""
+
+
 LEAN_KEYS = {"id", "name", "image", "category", "regulationMark", "set", "released_on"}
 
 
@@ -155,3 +157,83 @@ class TestTheEnglishCardIsKeptLean(TestCase):
 
         self.assertEqual([len(lot) for lot in lots], [3, 3])
         self.assertEqual(seen, [[], [True], [True, True]])
+
+    def test_an_item_that_is_not_an_object_is_skipped_and_the_cards_beside_it_enter(self):
+        """Emenda 7, B2: a text, a null, a number and a list in the page are read as `{}`: no id,
+        so not kept in `english`, and counted as skipped; the good ones around them are rows"""
+        lots, english = self._read(_en(1), "oops", None, 5, [1], True, _en(2))
+
+        self.assertEqual([(len(lot), lot.skipped) for lot in lots], [(2, 5)])
+        self.assertEqual(list(english), ["sv01-1", "sv01-2"])
+
+    def test_a_card_with_no_id_or_a_number_for_an_id_leaves_no_key_none_in_english(self):
+        """Emenda 7, B3: both are skipped (and the log says so: they still go to `to_cards`), and
+        `english` holds the good one by its id alone"""
+        no_id = {key: value for key, value in _en(1).items() if key != "id"}
+
+        with self.assertLogs("infrastructure.clients.card_results", "INFO") as logs:
+            lots, english = self._read(no_id, _en(1, id=5), _en(2))
+
+        self.assertEqual([(len(lot), lot.skipped) for lot in lots], [(1, 2)])
+        self.assertTrue(any("Skipped 2 pokemon cards" in line for line in logs.output))
+        self.assertEqual(list(english), ["sv01-2"])
+        self.assertTrue(all(isinstance(key, str) for key in english))
+
+
+class TestAPageLargerThanTheSizeAskedIsRefused(TestCase):
+    """Emenda 7, B4: `iter_catalog_en` with more cards in a page than `CATALOG_PAGE`"""
+
+    def setUp(self):
+        for target, kwargs in (
+            (f"{SEND}.get", {"return_value": _response(200, SERIE)}),
+            (f"{TcgdexClient.__module__}.TcgdexClient._release_dates", {"return_value": DAYS}),
+        ):
+            patcher = patch(target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _pages(*sizes: int) -> list:
+        """The answers of the pages of these sizes, then the empty page."""
+        return [
+            _response(200, {"data": {"cards": [_en(n) for n in range(size)]}}) for size in sizes
+        ] + [_response(200, {"data": {"cards": []}})]
+
+    def test_a_page_of_exactly_the_size_asked_is_read(self):
+        """10,000 are a page, not an excess"""
+        with patch(f"{SEND}.post", side_effect=self._pages(CATALOG_PAGE)):
+            lots = list(TcgdexClient().iter_catalog_en({}))
+
+        self.assertEqual([len(lot) for lot in lots], [CATALOG_PAGE])
+
+    def test_a_page_of_one_more_is_a_source_that_ignored_the_size_and_no_card_is_read(self):
+        """The error names the number and the size, and `_lean` was never called"""
+        with patch(f"{SEND}.post", side_effect=self._pages(CATALOG_PAGE + 1)):
+            with patch("infrastructure.clients.tcgdex_client._lean") as lean:
+                with self.assertRaises(ValueError) as raised:
+                    list(TcgdexClient().iter_catalog_en({}))
+
+        lean.assert_not_called()
+        self.assertIn(str(CATALOG_PAGE + 1), str(raised.exception))
+        self.assertIn(f"page of {CATALOG_PAGE}", str(raised.exception))
+
+    def test_a_short_page_is_not_the_end_of_the_catalog(self):
+        """Three cards, then three more, then the empty page: both are read"""
+        with patch(f"{SEND}.post", side_effect=self._pages(3, 3)) as post:
+            lots = list(TcgdexClient().iter_catalog_en({}))
+
+        self.assertEqual([len(lot) for lot in lots], [3, 3])
+        self.assertEqual(post.call_count, 3)
+
+    def test_a_later_page_of_one_more_is_refused_too_after_the_first_one_was_read(self):
+        """The size is asked of every page, not only of the first"""
+        english = {}
+
+        with patch(f"{SEND}.post", side_effect=self._pages(3, CATALOG_PAGE + 1)):
+            lots = TcgdexClient().iter_catalog_en(english)
+            self.assertEqual(len(next(lots)), 3)
+
+            with self.assertRaisesRegex(ValueError, f"{CATALOG_PAGE + 1} cards.*page 2"):
+                next(lots)
+
+        self.assertEqual(len(english), 3)

@@ -57,9 +57,10 @@ SEARCH_KEY = "game, term, lang"
 SEARCH_PHRASES = (
     "agumon", "anna", "bla", "bolt", "card", "cart", "carta", "counter", "counterspell", "d",
     "down in new orleans", "dragon", "elf", "elsa", "frozen", "gabumon", "in decklist",
-    "in saved", "jinx", "lightning bolt", "luffy", "ma", "magia", "magic", "magician", "mago",
-    "mickey", "mickey mouse", "mon", "nami", "nothing here", "nul", "old", "other game", "pt",
-    "raio", "roronoa zoro", "roronoa zoro op", "spell", "surrogate", "vi", "zoro",
+    "in saved", "jinx", "lightning bolt", "luffy", "ma", "magia", "magic", "magical",
+    "magical mallet", "magician", "mago", "marreta", "marreta m", "mickey", "mickey mouse", "mon",
+    "nami", "nothing here", "nul", "old", "other game", "pt", "raio", "roronoa zoro",
+    "roronoa zoro op", "spell", "surrogate", "vi", "zoro",
 )
 SEARCH_TERMS = "|".join(f"{NAME} {phrase}" for phrase in ("", *SEARCH_PHRASES))
 SEARCH_WHERE = f"strpos(lower('{SEARCH_TERMS}'), term) > 0"

@@ -79,9 +79,11 @@ class TestToCardsKeepsOnlyWhatTheDatabaseHolds(TestCase):
                 with self.subTest(field=field, bad=bad):
                     self.assertEqual(_cards([_item(**{field: bad})]), [])
 
-    def test_a_tab_or_a_line_break_is_a_text_like_any_other(self):
-        """Only the two characters that PostgreSQL or UTF-8 refuse are discarded"""
-        cards = _cards([_item(name="Two\tWords\nHere", set_name="A\rB")])
+    def test_a_tab_or_a_line_break_is_a_text_like_any_other_in_the_type_and_the_set(self):
+        """Only the two characters that PostgreSQL or UTF-8 refuse are discarded there; in the id,
+        the name and the English name of Magic the deck request refuses every control character
+        (Emenda 7, B1: see test_storable_control_characters)"""
+        cards = _cards([_item(type="Two\tWords\nHere", set_name="A\rB")])
 
         self.assertEqual(len(cards), 1)
 

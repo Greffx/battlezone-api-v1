@@ -18,6 +18,7 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import MAX_ORACLE_NAME_LENGTH, Card
+from application.domain.models.decklist import FORBIDDEN_CHARACTERS
 from infrastructure.clients.card_image_client import USER_AGENT
 from infrastructure.clients.safe_url import https_host
 
@@ -47,7 +48,9 @@ MAX_ITEM_BYTES = 1024 * 1024
 # A page or a file of a catalog is megabytes, not the few kilobytes of a search.
 CATALOG_TIMEOUT_SECONDS = 60
 # What a row of `card` cannot hold: a NUL (PostgreSQL refuses it in text) or a lone surrogate (it
-# does not encode to UTF-8). Only these: a tab or a line break is a text like any other.
+# does not encode to UTF-8). Only these for the type, the edition and the English name: a tab or a
+# line break is a text like any other there. The id, the name and the `oracle_name` also go through
+# `FORBIDDEN_CHARACTERS`, the rule of the deck request, which they are sent back to.
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 # The longest id, name, type or set kept. The btree indexes of `card` (game and name, game and id)
 # refuse an entry past 2,704 bytes, and 500 characters are at most 2,000 bytes.
@@ -247,11 +250,14 @@ def iter_json_array(pieces: Iterable[bytes], key: str) -> Iterator[Weighed]:
 
 
 def is_storable(card: Card) -> bool:
-    """Whether the database can hold the card: no NUL or lone surrogate in a field, the
-    ids, names, type and set not longer than `MAX_FIELD_LENGTH`, the picture address not
-    longer than `MAX_IMAGE_URL_LENGTH` and, for Magic, the name the printings are joined by (its
-    English name in lower case, which may be longer than the name) not longer than
-    `MAX_ORACLE_NAME_LENGTH`.
+    """Whether the database can hold the card and a deck can take it back: no NUL or lone
+    surrogate in a field, the ids, names, type and set not longer than `MAX_FIELD_LENGTH`, the
+    picture address not longer than `MAX_IMAGE_URL_LENGTH` and, for Magic, the name the printings
+    are joined by (its English name in lower case, which may be longer than the name) not longer
+    than `MAX_ORACLE_NAME_LENGTH`; and, for `api_id`, `name` and `oracle_name`, no control
+    character C0 (`FORBIDDEN_CHARACTERS`, the rule of the deck request: a card the search gives
+    and the deck refuses cannot be saved). A tab or a line break is a text like any other in the
+    type, the edition and the English name (`name_en` is the `oracle_name` in Magic).
 
     Args:
         card (Card): the card an API sent
@@ -259,9 +265,11 @@ def is_storable(card: Card) -> bool:
         bool: False for the card that would make a write fail, and with it the whole game
     """
     texts = (card.api_id, card.name, card.name_en or "", card.type, card.set_name)
+    sent_back = (card.api_id, card.name, card.oracle_name or "")
 
     return (
         not any(_UNSTORABLE.search(text) for text in texts)
+        and not any(FORBIDDEN_CHARACTERS.search(text) for text in sent_back)
         and all(len(text) <= MAX_FIELD_LENGTH for text in texts)
         and len(card.image_url) <= MAX_IMAGE_URL_LENGTH
         and len(card.oracle_name or "") <= MAX_ORACLE_NAME_LENGTH

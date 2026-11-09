@@ -131,7 +131,8 @@ def _lean(card: dict, released: dict, pocket_sets: set[str]) -> dict:
     """The little of a card the Portuguese catalog reads, so a page of fat cards is not kept.
 
     Args:
-        card (dict): the card as the GraphQL answered it
+        card (dict): the card as the GraphQL answered it; an item that is not an object is read
+            as `{}`: no id, so it is not kept and `to_cards` leaves it out
         released (dict): the day each edition came out, by id of the edition
         pocket_sets (set[str]): the ids of the editions of Pokémon TCG Pocket
     Returns:
@@ -140,6 +141,7 @@ def _lean(card: dict, released: dict, pocket_sets: set[str]) -> dict:
             text None; with `"pocket": True` for a card of Pokémon TCG Pocket, by its picture or
             by its edition
     """
+    card = card if isinstance(card, dict) else {}
     edition = card.get("set")
     edition = edition if isinstance(edition, dict) else {}
     lean = {
@@ -218,7 +220,7 @@ class TcgdexClient:
         # completed from: `iter_catalog("en")` fills it and `iter_catalog("pt")` reads it.
         self._catalog_english: dict = {}
 
-    def iter_catalog(self, lang: str = "en") -> Iterator[CardList]:
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
         """Every card of the game in a language, as the catalog job asks every client
 
         English first: the Portuguese catalog is completed from the English cards the
@@ -227,8 +229,9 @@ class TcgdexClient:
         Args:
             lang (str): "en" or "pt"
         Yields:
-            CardList: the cards in lots of a thousand; `skipped` is how many items of the answer
-                were left out (the first lot of a page carries it, the Portuguese ones carry none)
+            list[Card]: the cards in lots of a thousand; only the lots of `en` are `CardList`s,
+                where `skipped` is how many items of the answer were left out (the first lot of
+                a page carries it); the Portuguese lots are plain lists
         Raises:
             requests.RequestException: the API is unreachable or failed
             ValueError: the language is neither, the Portuguese comes before the English,
@@ -387,8 +390,8 @@ class TcgdexClient:
                 of the page are not among them (Pocket and invalid ones)
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the answer carries no data (a GraphQL error), or the
-                pages do not end within MAX_CATALOG_PAGES
+            ValueError: the answer carries no data (a GraphQL error), a page has more cards than
+                the `CATALOG_PAGE` asked, or the pages do not end within MAX_CATALOG_PAGES
         """
         pocket_sets = self._pocket_sets()
         released = self._release_dates()
@@ -402,12 +405,21 @@ class TcgdexClient:
             if not cards:
                 return
 
+            # Pages are asked at `CATALOG_PAGE`: a page with more cards is a source that ignored
+            # the size, and its items are not kept (or read) one by one.
+            if len(cards) > CATALOG_PAGE:
+                raise ValueError(
+                    f"TCGdex answered {len(cards)} cards to a page of {CATALOG_PAGE} (page {page})."
+                )
+
             kept = []
             total = len(cards)
 
             for card in cards:
                 lean = _lean(card, released, pocket_sets)
-                english[lean["id"]] = lean
+
+                if lean["id"] is not None:
+                    english[lean["id"]] = lean
 
                 if not lean.get("pocket"):
                     kept.append(lean)

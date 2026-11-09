@@ -18,7 +18,7 @@ completo, piso próprio, e a falha de um jogo não impede os outros.
 |---|---|---|---|---|
 | Pokémon | TCGdex, GraphQL em páginas (`en`) e lista REST (`pt`) | `en`, `pt` | 21.432 e 14.189 | 10.000 e 7.000 |
 | Magic | Scryfall `bulk-data` → `oracle_cards` (JSON Lines gzip, ~25 MB, uma carta por nome) | `en` | 35.062 | 17.000 |
-| Yu-Gi-Oh! | YGOPRODeck `cardinfo.php` e `cardinfo.php?language=pt` (~21 MB e ~18 MB) | `en`, `pt` | 14.656 e 10.887 | 7.000 e 5.000 |
+| Yu-Gi-Oh! | YGOPRODeck `cardinfo.php` e `cardinfo.php?language=pt` (~21 MB e ~18 MB) | `en`, `pt` | 14.656 e 10.886 | 7.000 e 5.000 |
 | Lorcana | Lorcast `/v0/sets` e `/v0/sets/{código}/cards` (uma impressão por nome, veja abaixo) | `en` | 2.720 nomes (3.519 impressões) | 1.400 |
 | One Piece | optcgapi `allSetCards/`, `allSTCards/` e `allPromos/` | `en` | 5.009 impressões | 2.500 |
 | Riftbound | Riftcodex `/cards?size=100&page=n` | `en` | 1.451 | 700 |
@@ -49,8 +49,8 @@ O ritmo e o User-Agent são os de cada cliente (`Pace`). Os arquivos grandes (Sc
 em fluxo, em lotes de mil cartas **ou 8 MiB de texto cru, o que vier primeiro** (o lote é cortado, nunca
 recusado: um JSON ocupa até 24 vezes o seu texto na memória, e o lote real do Magic tem 5,3 MB (o maior, 5,2 MiB: até os 8 MiB a folga é de 1,5 vez) e o do
 Yu-Gi-Oh! 1,5 MB), nunca inteiros na memória. Cada item do Yu-Gi-Oh! e cada linha do Magic tem no máximo 1 MiB,
-e mais de 1 MiB de espaços e vírgulas sem item também é erro, o trecho do Yu-Gi-Oh! entre o `"data"` e o `[` incluído (o
-Yu-Gi-Oh! pesa em caracteres, o Magic em bytes). Uma resposta que é lida inteira (Pokémon, Lorcana,
+e mais de 1 MiB de espaços e vírgulas sem item também é erro, e o trecho do Yu-Gi-Oh! entre o `"data"` e o `[` entra
+nessa conta. O Yu-Gi-Oh! pesa em caracteres, o Magic em bytes. Uma resposta que é lida inteira (Pokémon, Lorcana,
 One Piece, Riftbound, Digimon e a entrada do `bulk-data` do Scryfall) tem **teto de 20 MiB**, pelo
 `Content-Length` (um cabeçalho que não é número é ignorado) e, sempre, contando os bytes já decodificados (um
 gzip pequeno que incha não passa); passou disso, o jogo falha com `ValueError`. **O Yu-Gi-Oh! é a exceção ao
@@ -63,7 +63,11 @@ Riftbound passa do teto de 50 páginas de 100 (5.000 cartas, hoje são 1.451) co
 sumiu (404) ou que não é uma lista também é erro, e não um catálogo menor. Uma carta que o banco não guarda
 (um NUL ou um surrogate solto num campo, ou um `api_id` ou nome com mais de 500 caracteres, que estoura o
 btree; ou um `type` ou `set_name` com mais de 500, ou um endereço de imagem com mais de 2.000) é descartada, e o
-jogo segue. O log traz uma linha por lote ("Skipped N cards, the first ...") e não uma por carta.
+jogo segue. A carta cujo `apiId`, nome ou nome em inglês (no Magic, o `oracleName`) tem um caractere de controle (um
+tab, uma quebra de linha, qualquer um de `\x00` a `\x1f`) também não entra, porque o PUT do deck recusa esses
+caracteres e a busca não pode devolver uma carta que o deck não guarda: a Marreta Mágica (`85852291`, cujo nome em
+português traz uma quebra de linha) sai do catálogo `pt` e a `en` fica. No `type`, na edição e no nome em inglês fora
+do Magic o tab e a quebra de linha seguem sendo texto. O log traz uma linha por lote ("Skipped N cards, the first ...") e não uma por carta.
 
 ### Rodar à mão
 
@@ -89,6 +93,8 @@ O job antigo `sync_pokemon_catalog.py` virou este (BP-74); quem o chamava à mã
 - Uma carga completa faz 7 requisições ao TCGdex (as edições do Pocket, as datas das edições, 3 páginas de
   GraphQL em `en` mais a página vazia que encerra, e 1 lista REST em `pt`) e leva cerca de 30 segundos, quase todos gravando no
   banco. Deixa uns 35 mil cartas em `card` (21.432 em `en` e 14.189 em `pt` em 07/11/2026).
+  Uma página com mais cartas que o `size` pedido (10.000) é uma fonte que o ignorou: a carga falha com `ValueError`
+  antes de ler uma carta dela, e nada é registrado.
 - Entram **todas** as cartas, inclusive as que o TCGdex não tem imagem (1.590 em `en` e 652 em `pt`): ficam com
   `image_url = ""`, e o front mostra o quadro com o nome da carta. No `pt`, a imagem do `en` vale quando
   existe. O download de imagens em segundo plano e o envio da decklist tratam o endereço vazio sem erro.

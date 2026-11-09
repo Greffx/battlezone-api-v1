@@ -1356,6 +1356,89 @@ class TestDeadline(TestCase):
         repo.mark_catalog_synced.assert_called_once()
 
 
+class _FakeSignals:
+    """The `signal` module, with a timer that never runs: what `_deadline` asked of it, in order."""
+
+    SIGALRM = "SIGALRM"
+    ITIMER_REAL = "ITIMER_REAL"
+
+    def __init__(self):
+        self.handlers = {"SIGALRM": "the handler from before"}
+        self.timers = []
+
+    def signal(self, signum, handler):
+        """Install a handler, give back the one that was."""
+        previous, self.handlers[signum] = self.handlers[signum], handler
+
+        return previous
+
+    def setitimer(self, which, seconds):
+        """Record the timer asked for."""
+        self.timers.append((which, seconds))
+
+
+class TestDeadlineAskedOfTheSystem(TestCase):
+    """`_deadline` against a `signal` module that does not run a clock, so what it asks (and gives
+    back) is read as it is, on any system and under any load. The alarm itself, that really goes
+    off, is in `TestDeadline` above (Linux)."""
+
+    def setUp(self):
+        self.signals = _FakeSignals()
+        patcher = patch.object(card_catalog_service, "signal", self.signals)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_it_sets_the_alarm_for_the_seconds_given_and_clears_it_and_the_handler_at_the_end(self):
+        """In time: a timer of exactly 30 s, then a timer of 0 and the old handler back, with the
+        event quiet"""
+        with _deadline(30) as expired:
+            self.assertEqual(self.signals.timers, [("ITIMER_REAL", 30)])
+            self.assertNotEqual(
+                self.signals.handlers["SIGALRM"], "the handler from before"
+            )
+
+        self.assertEqual(self.signals.timers, [("ITIMER_REAL", 30), ("ITIMER_REAL", 0)])
+        self.assertEqual(self.signals.handlers["SIGALRM"], "the handler from before")
+        self.assertFalse(expired.is_set())
+
+    def test_the_handler_sets_the_event_the_block_got_and_raises_a_timeout_error(self):
+        """The alarm going off: the event that was handed over is set, and the error says the
+        seconds"""
+        with self.assertRaisesRegex(TimeoutError, "more than 30 s"):
+            with _deadline(30) as expired:
+                self.signals.handlers["SIGALRM"]("SIGALRM", None)
+
+        self.assertTrue(expired.is_set())
+        self.assertEqual(self.signals.timers[-1], ("ITIMER_REAL", 0))
+        self.assertEqual(self.signals.handlers["SIGALRM"], "the handler from before")
+
+    def test_a_block_that_fails_on_its_own_clears_the_alarm_too(self):
+        """Whatever error leaves the block: no timer left, no handler left"""
+        with self.assertRaises(ValueError):
+            with _deadline(30):
+                raise ValueError("not the deadline")
+
+        self.assertEqual(self.signals.timers[-1], ("ITIMER_REAL", 0))
+        self.assertEqual(self.signals.handlers["SIGALRM"], "the handler from before")
+
+    def test_a_thread_that_is_not_the_main_one_asks_nothing_of_the_system(self):
+        """SIGALRM goes to the main thread only: here the handler is not installed and no timer
+        is set, and the event stays quiet"""
+        seen = []
+
+        def run():
+            with _deadline(30) as expired:
+                seen.append((list(self.signals.timers), expired.is_set()))
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join()
+
+        self.assertEqual(seen, [([], False)])
+        self.assertEqual(self.signals.timers, [])
+        self.assertEqual(self.signals.handlers["SIGALRM"], "the handler from before")
+
+
 @patch(f"{SERVICE}.datetime_utils.now", return_value=NOW)
 class TestCatalogFloor(TestCase):
     """The fewest cards a language of a game may come with, first load or not"""
