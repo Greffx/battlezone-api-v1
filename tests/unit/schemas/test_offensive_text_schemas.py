@@ -22,10 +22,19 @@ from api.schemas.tournament_request_schemas import (
     TournamentRequest,
     TournamentUpdateRequest,
 )
-from application.domain.moderation.offensive_names import LOCATE_EXTEND, LOCATE_LEAD
+from application.domain.moderation.offensive_names import (
+    LOCATE_EXTEND,
+    LOCATE_LEAD,
+    locate_offense,
+)
 
 OFFENSIVE = "Heil Hitler white power 1488"
 ADDRESS = {"street": "Rua das Flores", "city": "Porto Alegre", "state": "RS", "zipCode": "90000000"}
+
+
+def _locate_without_a_clock(text):
+    """`locate_offense` with a budget no machine runs over: the place, not the speed, is tested."""
+    return locate_offense(text, budget=60)
 
 
 def _company(**address):
@@ -254,8 +263,9 @@ class TestPublicTextControls(TestCase):
     def test_the_place_of_the_term_is_in_the_ctx_of_the_text_and_not_in_the_one_of_a_name(self):
         text = ("palavra de teste " * 40)[:500] + " hitler " + ("palavra de teste " * 20)[:300]
 
-        with self.assertRaises(ValidationError) as caught:
-            _tournament(description=text)
+        with patch("api.schemas.common_schemas.locate_offense", _locate_without_a_clock):
+            with self.assertRaises(ValidationError) as caught:
+                _tournament(description=text)
 
         context = caught.exception.errors()[0]["ctx"]
         self.assertIn("hitler", context["excerpt"])

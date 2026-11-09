@@ -60,8 +60,10 @@ BIDI_CONTROLS = frozenset(chr(code) for code in (*range(0x202A, 0x202F), *range(
 
 # What the filter of offensive names takes out of a name before it reads it, because it sits
 # between the letters of a term and hides it: Cf, the combining marks (Mn: U+034F, the variation
-# selectors, the Mongolian ones), what has no meaning yet (Cn) and the fillers above.
-DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Cn"})
+# selectors, the Mongolian ones) and the enclosing ones (Me: U+20DD, a ring drawn around the
+# letter), what has no meaning yet (Cn) and the fillers above. Mc (a vowel sign with width) and Lm
+# (a modifier letter, which the NFKD folds into its letter) are not dropped.
+DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Me", "Cn"})
 # Line and paragraph separators (and, in `is_breaking`, the controls that are not a space) bend the
 # text: the filter reads the name with them removed and again with them as a space.
 BREAKING_CATEGORIES = frozenset({"Zl", "Zp"})

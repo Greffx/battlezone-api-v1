@@ -1083,7 +1083,7 @@ class TestLocateOffense(TestCase):
 
     def test_the_piece_with_the_term_is_short_and_has_the_term(self):
         text = self._text(500, 800, " hitler ")
-        found = locate_offense(text)
+        found = locate_offense(text, budget=60)
 
         self.assertIn("hitler", found["excerpt"])
         self.assertLessEqual(len(found["excerpt"]), LOCATE_LEAD + 50 + LOCATE_EXTEND)
@@ -1093,7 +1093,7 @@ class TestLocateOffense(TestCase):
         """A step of another size, or a cut of another kind, moves these numbers"""
         text = self._text(400, 800, " hitler ")
         self.assertEqual(
-            locate_offense(text),
+            locate_offense(text, budget=60),
             {
                 "excerpt": (
                     "te palavra de teste palavra de teste palavra d hitler "
@@ -1105,7 +1105,7 @@ class TestLocateOffense(TestCase):
 
         text = self._text(513, 1000)
         self.assertEqual(
-            locate_offense(text),
+            locate_offense(text, budget=60),
             {
                 "excerpt": (
                     " palavra de teste palavra de teste palavra de teste pal puta "
@@ -1117,7 +1117,7 @@ class TestLocateOffense(TestCase):
 
         text = self._text(41, 100)
         self.assertEqual(
-            locate_offense(text),
+            locate_offense(text, budget=60),
             {"excerpt": "palavra de teste palavra de teste palavra puta", "end": 46},
         )
 
@@ -1129,7 +1129,7 @@ class TestLocateOffense(TestCase):
             text = (filler[:400] + separator + "puta" + separator + filler)[:801]
 
             with self.subTest(ascii(separator)):
-                found = locate_offense(text)
+                found = locate_offense(text, budget=60)
 
                 self.assertEqual(found["end"], 413)
                 self.assertEqual(text[found["end"]], separator)
@@ -1141,7 +1141,7 @@ class TestLocateOffense(TestCase):
             text = self._text(position, 1000)
 
             with self.subTest(position=position):
-                found = locate_offense(text)
+                found = locate_offense(text, budget=60)
 
                 self.assertIsNotNone(found)
                 self.assertLessEqual(len(found["excerpt"]), LOCATE_LEAD + 63 + LOCATE_EXTEND)
@@ -1158,7 +1158,7 @@ class TestLocateOffense(TestCase):
 
                 if find_offense_in_text(text):
                     with self.subTest(size=size, position=position):
-                        self.assertLessEqual(locate_offense(text)["end"], size)
+                        self.assertLessEqual(locate_offense(text, budget=60)["end"], size)
 
     def test_a_term_that_ends_exactly_where_a_piece_ends_is_in_that_piece(self):
         size = 160
@@ -1170,7 +1170,7 @@ class TestLocateOffense(TestCase):
 
             with self.subTest(piece=piece):
                 self.assertEqual(text[end - 4 : end], "puta")
-                found = locate_offense(text)
+                found = locate_offense(text, budget=60)
 
                 self.assertIn("puta", found["excerpt"])
                 self.assertLessEqual(found["end"] - len(found["excerpt"]), end - 4)
@@ -1186,7 +1186,7 @@ class TestLocateOffense(TestCase):
             return real(part)
 
         with patch.object(offensive_names, "find_offense_in_text", spy):
-            locate_offense(text)
+            locate_offense(text, budget=60)
 
         self.assertGreater(len(seen), 2)
 
@@ -1201,7 +1201,7 @@ class TestLocateOffense(TestCase):
 
     def test_a_cut_without_a_blank_near_it_falls_where_it_is(self):
         text = "x" * 100 + " hitler " + "y" * 100
-        found = locate_offense(text)
+        found = locate_offense(text, budget=60)
 
         self.assertIn("hitler", found["excerpt"])
 
@@ -1210,7 +1210,7 @@ class TestLocateOffense(TestCase):
         text = "x" * 160
 
         with patch.object(offensive_names, "find_offense_in_text", lambda part: len(part) >= 100):
-            self.assertIsNone(locate_offense(text))
+            self.assertIsNone(locate_offense(text, budget=60))
 
     def test_a_clean_text_whose_size_is_a_whole_number_of_steps_has_no_place(self):
         """The last 46 characters, cut where a word starts, are an offense alone; the text is not"""
@@ -1219,7 +1219,7 @@ class TestLocateOffense(TestCase):
         self.assertEqual(len(text), 64)
         self.assertIsNone(find_offense_in_text(text))
         self.assertIsNotNone(find_offense_in_text(text[-LOCATE_LEAD:]))
-        self.assertIsNone(locate_offense(text))
+        self.assertIsNone(locate_offense(text, budget=60))
 
     def test_the_end_of_the_budget_is_not_the_budget_itself(self):
         """The clock that says exactly the budget has not run over it"""
@@ -1245,15 +1245,15 @@ class TestLocateOffense(TestCase):
         self.assertIsNone(locate_offense(text, budget=0.06, clock=lambda: next(ticks)))
 
     def test_a_clean_text_has_no_place_whatever_its_size(self):
-        self.assertIsNone(locate_offense("Torneio aberto a todos os jogadores"))
-        self.assertIsNone(locate_offense(""))
+        self.assertIsNone(locate_offense("Torneio aberto a todos os jogadores", budget=60))
+        self.assertIsNone(locate_offense("", budget=60))
 
         for size in (16, 32, 48, 1024):
             with self.subTest(size=size):
-                self.assertIsNone(locate_offense("a " * (size // 2)))
+                self.assertIsNone(locate_offense("a " * (size // 2), budget=60))
 
     def test_a_short_text_has_a_step_of_one(self):
-        self.assertEqual(locate_offense("puta"), {"excerpt": "puta", "end": 4})
+        self.assertEqual(locate_offense("puta", budget=60), {"excerpt": "puta", "end": 4})
 
     def test_the_term_spelled_letter_by_letter_that_starts_in_the_piece_before_is_shown(self):
         longest = max(
@@ -1271,14 +1271,14 @@ class TestLocateOffense(TestCase):
             text = self._text(position, 900, " " + spelled + " ")
 
             with self.subTest(position=position):
-                found = locate_offense(text)
+                found = locate_offense(text, budget=60)
 
                 self.assertIsNotNone(found)
                 self.assertIsNotNone(find_offense_in_text(found["excerpt"]))
 
     def test_the_case_of_a_name_in_a_bio(self):
         self.assertEqual(
-            locate_offense("Resultado: Go Ok venceu a final"),
+            locate_offense("Resultado: Go Ok venceu a final", budget=60),
             {"excerpt": "Resultado: Go Ok", "end": 16},
         )
 
@@ -1356,3 +1356,94 @@ class TestSignsInTheMiddleOfATerm(TestCase):
         with patch.object(offensive_names, "_find", wraps=_find) as find:
             find_offense("Maria\u2122 Silva")
             self.assertEqual([call.kwargs["spaced"] for call in find.call_args_list], [False, True])
+
+
+class TestWhatDrawsOverOrSeparatesIsReadThrough(TestCase):
+    """A sign that encloses a letter (Me) is read through like the other combining marks, a line or
+    paragraph separator is read with and without the break, and a modifier letter is folded by
+    the NFKD: none of them hides a term, in any place of it"""
+
+    # One term of three of the categories, written in lower case.
+    TERMS = {"nazism": "hitler", "profanity": "porra", "racism": "crioulo"}
+    FILLER = "palavra de teste " * 20
+
+    def _inserted(self, term, sign):
+        """The term with the sign in every place of it, the ends included."""
+        return [term[:at] + sign + term[at:] for at in range(len(term) + 1)]
+
+    def _assert_found_in_every_place(self, sign):
+        for category, term in self.TERMS.items():
+            for name in self._inserted(term, sign):
+                with self.subTest(category=category, name=ascii(name)):
+                    self.assertEqual(find_offense(name).category, category)
+                    self.assertEqual(find_offense(name).term, term)
+                    inside = self.FILLER + name + " " + self.FILLER
+                    self.assertIsNotNone(find_offense_in_text(inside))
+
+    def test_the_examples_of_the_review_are_refused(self):
+        for name in (
+            "Hitl\u20dder",
+            "Hitle\u20ddr",
+            "Hi\u20ddtler",
+            "H\u0488itler",
+            "Hitl\u20dd\u20dder",
+            "po\u20ddrra",
+        ):
+            with self.subTest(name=ascii(name)):
+                self.assertIsNotNone(find_offense(name))
+                self.assertIsNotNone(find_offense_in_text(self.FILLER + name + " " + self.FILLER))
+
+    def test_an_enclosing_mark_is_read_through_in_every_place_of_a_term(self):
+        self._assert_found_in_every_place("\u20dd")
+
+    def test_every_enclosing_mark_there_is_is_read_through(self):
+        enclosing = [
+            chr(code)
+            for code in range(0x110000)
+            if unicodedata.category(chr(code)) == "Me"
+        ]
+
+        self.assertGreaterEqual(len(enclosing), 10)
+
+        for sign in enclosing:
+            with self.subTest(sign=ascii(sign)):
+                self.assertEqual(find_offense("Hitl" + sign + "er").term, "hitler")
+
+    def test_the_emoji_of_a_key_is_still_a_name(self):
+        """The keycap is a digit, U+FE0F and an enclosing mark (U+20E3): it is not a term"""
+        for name in ("Pedro 1\ufe0f\u20e3", "Pedro 1\u20e3", "1\ufe0f\u20e3 Time"):
+            with self.subTest(name=ascii(name)):
+                self.assertIsNone(find_offense(name))
+                self.assertIsNone(find_offense_in_text(self.FILLER + name + " " + self.FILLER))
+
+    def test_a_line_or_paragraph_separator_does_not_hide_a_term_in_any_place_of_it(self):
+        for sign in ("\u2029", "\u2028"):
+            self._assert_found_in_every_place(sign)
+
+    def test_a_modifier_letter_is_folded_into_its_letter_in_any_place_of_a_term(self):
+        """Lm is not dropped: the NFKD turns it into the letter it stands for"""
+        forms = {}
+
+        for code in range(0x110000):
+            char = chr(code)
+            folded = unicodedata.normalize("NFKD", char)
+
+            if unicodedata.category(char) == "Lm" and len(folded) == 1 and folded.isascii():
+                forms.setdefault(folded.lower(), char)
+
+        for category, term in self.TERMS.items():
+            replaced = 0
+
+            for at, letter in enumerate(term):
+                if letter in forms:
+                    replaced += 1
+                    name = term[:at] + forms[letter] + term[at + 1 :]
+
+                    with self.subTest(category=category, name=ascii(name)):
+                        self.assertEqual(find_offense(name).term, term)
+
+            self.assertGreaterEqual(replaced, 3, term)
+
+    def test_the_examples_of_a_modifier_letter(self):
+        self.assertEqual(find_offense("\u02b0itler").term, "hitler")
+        self.assertEqual(find_offense("n\u1d43zi").term, "nazi")

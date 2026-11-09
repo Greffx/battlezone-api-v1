@@ -15,6 +15,14 @@ from api.schemas.customization_request_schemas import (
     refuse_hidden,
     refuse_swearing_then_hidden,
 )
+from application.domain.moderation.offensive_names import locate_offense
+
+
+
+def _locate_without_a_clock(text):
+    """`locate_offense` with a budget no machine runs over: the place, not the speed, is tested."""
+    return locate_offense(text, budget=60)
+
 
 ZWSP = chr(0x200B)
 ZWJ = chr(0x200D)
@@ -410,18 +418,20 @@ class TestTheSizeComesBeforeTheFilter(TestCase):
 
     def test_the_place_of_the_term_in_a_bio_counts_the_blanks_at_its_start(self):
         """The place is told on the text the filter read, with the blanks it still had"""
-        with self.assertRaises(ValidationError) as caught:
-            CustomizationUpdateRequest.model_validate({"bio": "   Hitler"})
+        with patch("api.schemas.common_schemas.locate_offense", _locate_without_a_clock):
+            with self.assertRaises(ValidationError) as caught:
+                CustomizationUpdateRequest.model_validate({"bio": "   Hitler"})
 
-        error = caught.exception.errors()[0]
-        self.assertEqual(
-            (error["type"], error["ctx"]), ("offensive_name", {"excerpt": "   Hitler", "end": 9})
-        )
+            error = caught.exception.errors()[0]
+            self.assertEqual(
+                (error["type"], error["ctx"]),
+                ("offensive_name", {"excerpt": "   Hitler", "end": 9}),
+            )
 
-        with self.assertRaises(ValidationError) as caught:
-            CustomizationUpdateRequest.model_validate({"bio": "Oi\n\n   Hitler  "})
+            with self.assertRaises(ValidationError) as caught:
+                CustomizationUpdateRequest.model_validate({"bio": "Oi\n\n   Hitler  "})
 
-        self.assertEqual(caught.exception.errors()[0]["ctx"]["end"], 12)
+            self.assertEqual(caught.exception.errors()[0]["ctx"]["end"], 12)
 
     def test_the_limits_themselves_are_taken(self):
         CustomizationUpdateRequest.model_validate({"name": "a" * 30, "bio": "x" * 160})
