@@ -10,13 +10,19 @@ import numpy
 
 from tests.unit.image_support import (
     chunk,
+    forged_jpeg,
     jpeg_with_exif,
     pattern,
     png_with_exif,
     tiff_block,
     webp_with_exif,
 )
-from utils.image_dimensions import read_bit_depth, read_dimensions, read_orientation
+from utils.image_dimensions import (
+    is_progressive_jpeg,
+    read_bit_depth,
+    read_dimensions,
+    read_orientation,
+)
 
 
 def encoded(extension: str, width: int, height: int, *params: int) -> bytes:
@@ -319,3 +325,64 @@ class TestReadOrientation(TestCase):
         png = png_with_exif(pattern(), tiff_block(6))
 
         self.assertEqual(read_orientation(png[:40]), 1)
+
+
+class TestIsProgressiveJpeg(TestCase):
+    """A progressive jpeg is the one whose first frame header is a `SOF2` or a `SOF10`"""
+
+    def test_a_progressive_jpeg_is_and_a_baseline_one_is_not(self):
+        progressive = encoded(".jpg", 40, 30, cv2.IMWRITE_JPEG_PROGRESSIVE, 1)
+        baseline = encoded(".jpg", 40, 30, cv2.IMWRITE_JPEG_PROGRESSIVE, 0)
+
+        self.assertTrue(is_progressive_jpeg(progressive))
+        self.assertFalse(is_progressive_jpeg(encoded(".jpg", 40, 30)))
+        self.assertFalse(is_progressive_jpeg(baseline))
+
+    def test_each_frame_marker_is_told_apart(self):
+        for marker, progressive in (
+            (0xC0, False),
+            (0xC1, False),
+            (0xC2, True),
+            (0xC3, False),
+            (0xC5, False),
+            (0xC9, False),
+            (0xCA, True),
+            (0xCB, False),
+        ):
+            for components in (1, 3, 4):
+                with self.subTest(marker=hex(marker), components=components):
+                    self.assertEqual(
+                        is_progressive_jpeg(forged_jpeg(marker, 4001, 4000, components)),
+                        progressive,
+                    )
+
+    def test_the_size_is_still_read_from_a_progressive_frame(self):
+        self.assertEqual(read_dimensions(forged_jpeg(0xC2, 4001, 4000)), (4001, 4000))
+        self.assertEqual(read_dimensions(forged_jpeg(0xCA, 4001, 4000, components=4)), (4001, 4000))
+
+    def test_the_frame_bytes_inside_a_segment_are_not_a_frame(self):
+        content = forged_jpeg(0xC0, 300, 200, comment=b"\xff\xc2\xff\xca")
+
+        self.assertFalse(is_progressive_jpeg(content))
+        self.assertEqual(read_dimensions(content), (300, 200))
+        self.assertTrue(
+            is_progressive_jpeg(forged_jpeg(0xC2, 300, 200, comment=b"\xff\xc0\xff\xc2"))
+        )
+
+    def test_a_progressive_frame_after_the_start_of_the_scan_is_not_read(self):
+        content = b"\xff\xd8\xff\xda\x00\x02" + forged_jpeg(0xC2, 300, 200)[2:]
+
+        self.assertFalse(is_progressive_jpeg(content))
+
+    def test_the_other_formats_and_a_header_cut_short_are_not(self):
+        for content in (
+            encoded(".png", 20, 10),
+            encoded(".webp", 20, 10),
+            b"",
+            b"\xff\xd8\xff",
+            b"text" * 20,
+            forged_jpeg(0xC2, 4001, 4000)[:6],
+            forged_jpeg(0xC2, 4001, 4000)[:8],
+        ):
+            with self.subTest(content=content[:12]):
+                self.assertFalse(is_progressive_jpeg(content))

@@ -22,6 +22,7 @@ from application.services import image_moderation_service
 from application.services.image_moderation_service import (
     MAX_CONCURRENT,
     MAX_PIXELS,
+    MAX_PIXELS_PROGRESSIVE,
     MAX_STORED_BYTES,
     MAX_WAITING,
     SLOT_WAIT,
@@ -29,12 +30,15 @@ from application.services.image_moderation_service import (
     TooManyPixels,
 )
 from tests.unit.image_support import (
+    animated_webp,
+    forged_jpeg,
     fresh_moderation_places,
     jpeg_with_exif,
     pattern,
     png_with_exif,
     tiff_block,
     upright,
+    webp_with_alpha,
     webp_with_exif,
 )
 from utils.exceptions.common_exceptions import (
@@ -44,6 +48,14 @@ from utils.exceptions.common_exceptions import (
     UnsupportedMediaTypeException,
 )
 from utils.image_dimensions import read_bit_depth
+
+
+# What the front shows for a picture with too many pixels, word for word: the front keeps a copy.
+TOO_MANY_PIXELS_MESSAGE = (
+    "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
+    "(16 megapixels in a progressive jpeg, 8 in a png of 16 bits a channel or a webp, "
+    "5 in a webp with transparency)."
+)
 
 
 def detector_saying_nothing() -> MagicMock:
@@ -737,11 +749,7 @@ class TestAWebpHasLessThanAThirdOfTheLimitOfPixels(TestCase):
         with self.assertRaises(UnsupportedMediaTypeException) as caught:
             service().clean(plain_webp(4800, 4800), "image/webp")
 
-        self.assertEqual(
-            caught.exception.error_message,
-            "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
-            "(8 megapixels in a png of 16 bits a channel or a webp).",
-        )
+        self.assertEqual(caught.exception.error_message, TOO_MANY_PIXELS_MESSAGE)
 
     def test_what_the_decoder_made_of_a_webp_is_held_to_the_same_limit(self):
         """The header of the file said little; the decoder made 8 megapixels and a row"""
@@ -1084,3 +1092,214 @@ class TestAWebpIsToldByItsRiffHeader(TestCase):
             ImageModerationService._pixel_limit(plain_webp(16, 16)),
             ImageModerationService._pixel_limit(png_header(10, 10, 8)),
         )
+
+
+def progressive_jpeg(width: int, height: int) -> bytes:
+    """A progressive jpeg of one grey: a few kilobytes whatever its size."""
+    flat = numpy.full((height, width, 3), 128, numpy.uint8)
+
+    return cv2.imencode(".jpg", flat, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])[1].tobytes()
+
+
+def baseline_jpeg(width: int, height: int) -> bytes:
+    """A jpeg of one grey, not progressive."""
+    return cv2.imencode(".jpg", numpy.full((height, width, 3), 128, numpy.uint8))[1].tobytes()
+
+
+def refused_before_the_decoder(test, content: bytes, content_type: str) -> None:
+    """The file is a 415 `too_many_pixels` and neither the decoder nor the model was reached."""
+    detector = detector_saying_nothing()
+
+    with patch.object(ImageModerationService, "_decode") as decode:
+        with test.assertRaises(UnsupportedMediaTypeException) as caught:
+            ImageModerationService(detector=detector).clean(content, content_type)
+
+    test.assertEqual(caught.exception.reason, "too_many_pixels")
+    test.assertEqual(caught.exception.status_code, 415)
+    decode.assert_not_called()
+    detector.detect.assert_not_called()
+
+
+class TestAProgressiveJpegHasSixteenMegapixels(TestCase):
+    """The decoder of a progressive jpeg keeps the coefficients of the whole picture: 9 to 12 bytes
+    a pixel, and 16 megapixels are the 200 MB of the account. The baseline one keeps its 25"""
+
+    def test_4000_by_4000_passes_and_4001_by_4000_is_refused_before_the_decoder(self):
+        ImageModerationService._check_dimensions(progressive_jpeg(4000, 4000))
+        refused_before_the_decoder(self, progressive_jpeg(4001, 4000), "image/jpeg")
+        refused_before_the_decoder(self, progressive_jpeg(4000, 4001), "image/jpeg")
+
+    def test_the_limit_is_in_the_pixels_and_not_in_the_sides(self):
+        for width, height in ((8192, 1953), (2000, 8000), (5000, 3200)):
+            with self.subTest(size=(width, height)):
+                ImageModerationService._check_dimensions(forged_jpeg(0xC2, width, height))
+
+        for width, height in ((8192, 1954), (2001, 8000), (5000, 3201)):
+            with self.subTest(size=(width, height)):
+                refused_before_the_decoder(self, forged_jpeg(0xC2, width, height), "image/jpeg")
+
+    def test_a_progressive_jpeg_of_four_components_has_the_same_ceiling(self):
+        ImageModerationService._check_dimensions(forged_jpeg(0xC2, 4000, 4000, components=4))
+        refused_before_the_decoder(self, forged_jpeg(0xC2, 4001, 4000, components=4), "image/jpeg")
+
+    def test_a_progressive_jpeg_with_arithmetic_coding_has_the_same_ceiling(self):
+        ImageModerationService._check_dimensions(forged_jpeg(0xCA, 4000, 4000))
+        refused_before_the_decoder(self, forged_jpeg(0xCA, 4001, 4000), "image/jpeg")
+
+    def test_a_baseline_jpeg_keeps_the_whole_limit(self):
+        for width, height in ((5000, 5000), (5000, 4000), (6000, 4000)):
+            with self.subTest(size=(width, height)):
+                ImageModerationService._check_dimensions(baseline_jpeg(width, height))
+
+        for marker in (0xC0, 0xC1):
+            ImageModerationService._check_dimensions(forged_jpeg(marker, 5000, 5000))
+            ImageModerationService._check_dimensions(forged_jpeg(marker, 5000, 5000, components=4))
+
+        refused_before_the_decoder(self, baseline_jpeg(5001, 5000), "image/jpeg")
+
+    def test_the_phone_photo_of_12_megapixels_passes_in_both_kinds(self):
+        for progressive in (False, True):
+            maker = progressive_jpeg if progressive else baseline_jpeg
+
+            with self.subTest(progressive=progressive):
+                self.assertEqual(service().clean(maker(4000, 3000), "image/jpeg")[:2], b"\xff\xd8")
+
+    def test_the_bytes_of_a_frame_inside_a_comment_do_not_make_a_jpeg_progressive(self):
+        """`FF C2` in the body of a `COM` segment of the right length is a comment, not a frame"""
+        content = baseline_jpeg(300, 200)
+        comment = b"\xff\xfe" + struct.pack(">H", 8) + b"\xff\xc2\xff\xca\x00\x00"
+
+        walked = content[:2] + comment + content[2:]
+
+        self.assertEqual(ImageModerationService._pixel_limit(walked), MAX_PIXELS)
+        self.assertEqual(
+            ImageModerationService._pixel_limit(
+                forged_jpeg(0xC0, 5000, 4000, comment=b"\xff\xc2\xff\xca")
+            ),
+            MAX_PIXELS,
+        )
+        self.assertEqual(
+            ImageModerationService._pixel_limit(
+                forged_jpeg(0xC2, 4000, 4000, comment=b"\xff\xc0")
+            ),
+            MAX_PIXELS_PROGRESSIVE,
+        )
+
+    def test_what_the_decoder_made_is_held_to_the_same_ceiling(self):
+        content = progressive_jpeg(16, 16)
+
+        with patch("cv2.imdecode", return_value=numpy.zeros((4001, 4000, 3), numpy.uint8)):
+            with self.assertRaises(TooManyPixels):
+                ImageModerationService._decode(content)
+
+        with patch("cv2.imdecode", return_value=numpy.zeros((4000, 4000, 3), numpy.uint8)):
+            self.assertEqual(ImageModerationService._decode(content).shape, (4000, 4000, 3))
+
+
+class TestAWebpWithTransparencyHasFiveMegapixels(TestCase):
+    """The alpha of a webp is written without loss: 36 to 40 bytes a pixel in the encoder, so 5
+    megapixels are the 200 MB of the account. It is the decoder that says whether there is alpha"""
+
+    def _refused_after_the_decoder(self, content: bytes) -> None:
+        """A 415 `too_many_pixels` that the decoder gave, with no model and no encoder after it"""
+        detector = detector_saying_nothing()
+
+        with patch("cv2.imencode") as encode:
+            with self.assertRaises(UnsupportedMediaTypeException) as caught:
+                ImageModerationService(detector=detector).clean(content, "image/webp")
+
+        self.assertEqual(caught.exception.reason, "too_many_pixels")
+        self.assertEqual(caught.exception.status_code, 415)
+        self.assertEqual(caught.exception.error_message, TOO_MANY_PIXELS_MESSAGE)
+        detector.detect.assert_not_called()
+        encode.assert_not_called()
+
+    def test_2236_by_2236_passes_and_2237_by_2237_is_a_415_without_the_detector_or_the_encoder(
+        self,
+    ):
+        passes = webp_with_alpha(2236, 2236)
+        detector = detector_saying_nothing()
+
+        cleaned = ImageModerationService(detector=detector).clean(passes, "image/webp")
+        written = cv2.imdecode(numpy.frombuffer(cleaned, numpy.uint8), cv2.IMREAD_UNCHANGED)
+
+        self.assertEqual(written.shape, (2236, 2236, 4))
+        detector.detect.assert_called_once()
+        self._refused_after_the_decoder(webp_with_alpha(2237, 2237))
+
+    def test_the_edge_is_the_pixels_and_not_the_sides(self):
+        """2500 x 2000 are exactly 5,000,000: they pass; one row more does not"""
+        self.assertEqual(
+            ImageModerationService._decode(webp_with_alpha(2500, 2000)).shape, (2000, 2500, 4)
+        )
+        self._refused_after_the_decoder(webp_with_alpha(2500, 2001))
+        self._refused_after_the_decoder(webp_with_alpha(2001, 2500))
+
+    def test_the_same_size_without_transparency_passes(self):
+        for width, height in ((2828, 2828), (4000, 2000)):
+            plain = cv2.imencode(
+                ".webp",
+                numpy.full((height, width, 3), 128, numpy.uint8),
+                [cv2.IMWRITE_WEBP_QUALITY, 50],
+            )[1].tobytes()
+
+            with self.subTest(size=(width, height)):
+                self.assertEqual(ImageModerationService._decode(plain).shape, (height, width, 3))
+
+    def test_an_alpha_that_is_all_opaque_is_not_alpha(self):
+        picture = numpy.full((2828, 2828, 4), 255, numpy.uint8)
+        picture[:, :, :3] = (10, 20, 30)
+        content = cv2.imencode(".webp", picture, [cv2.IMWRITE_WEBP_QUALITY, 90])[1].tobytes()
+
+        self.assertEqual(ImageModerationService._decode(content).shape, (2828, 2828, 3))
+
+    def test_what_the_decoder_made_counts_and_not_the_flag_of_the_header(self):
+        """The flag of alpha in the `VP8X` is a hint: with it cleared the decoder gives three
+        channels, and that cheap picture passes; the size has no say on the flag"""
+        content = bytearray(webp_with_alpha(2828, 2828))
+
+        self.assertEqual(content[12:16], b"VP8X")
+        content[20] &= ~0x10
+
+        self.assertEqual(ImageModerationService._decode(bytes(content)).shape, (2828, 2828, 3))
+
+    def test_a_lossless_webp_with_transparency_has_the_same_ceiling(self):
+        self.assertEqual(
+            ImageModerationService._decode(webp_with_alpha(2236, 2236, lossless=True)).shape,
+            (2236, 2236, 4),
+        )
+        self._refused_after_the_decoder(webp_with_alpha(2828, 2828, lossless=True))
+
+    def test_an_animated_webp_with_transparency_has_the_same_ceiling(self):
+        for lossless in (False, True):
+            with self.subTest(lossless=lossless):
+                still = webp_with_alpha(2236, 2236, lossless)
+                self.assertEqual(
+                    ImageModerationService._decode(animated_webp(still, 2236, 2236)).shape,
+                    (2236, 2236, 4),
+                )
+                big = webp_with_alpha(2828, 2828, lossless)
+                self._refused_after_the_decoder(animated_webp(big, 2828, 2828))
+
+    def test_only_a_webp_has_the_ceiling_of_transparency(self):
+        """A png with transparency keeps the 25 megapixels; the check is on what the decoder gave"""
+        picture = numpy.zeros((2828, 2828, 4), numpy.uint8)
+        picture[:, :1414, 3] = 255
+        picture[:, 1414:, 3] = 7
+
+        with patch("cv2.imdecode", return_value=picture):
+            self.assertEqual(ImageModerationService._decode(b"\x89PNG0000").shape, (2828, 2828, 4))
+
+        with patch("cv2.imdecode", return_value=picture):
+            with self.assertRaises(TooManyPixels):
+                ImageModerationService._decode(b"RIFF\x00\x00\x00\x00WEBP0000")
+
+    def test_the_opaque_alpha_is_dropped_before_the_ceiling_is_asked(self):
+        webp = b"RIFF\x00\x00\x00\x00WEBP0000"
+
+        with patch("cv2.imdecode", return_value=numpy.zeros((2237, 2237, 4), numpy.uint8)):
+            with self.assertRaises(TooManyPixels):
+                ImageModerationService._decode(webp)
+
+        with patch("cv2.imdecode", return_value=numpy.full((2237, 2237, 4), 255, numpy.uint8)):
+            self.assertEqual(ImageModerationService._decode(webp).shape, (2237, 2237, 3))

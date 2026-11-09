@@ -14,6 +14,7 @@ from utils.exceptions.common_exceptions import (
     UnsupportedMediaTypeException,
 )
 from utils.image_dimensions import (
+    is_progressive_jpeg,
     read_bit_depth,
     read_dimensions,
     read_orientation,
@@ -48,11 +49,26 @@ UNSAFE_SCORE = 0.5
 # of today takes 12). Measured on BP-73: a 65 KB PNG of 32000x2000 took the process to 3.4 GB.
 MAX_SIDE = 8192
 MAX_PIXELS = 25_000_000
-# A png of 16 bits a channel is decoded into a copy that is turned into 8 bits next to the
-# original, and a webp costs about 24.5 bytes a pixel in the encoder: 8 megapixels are 196 MB, the
-# same as a png of 25 megapixels with transparency (200 MB); with 10 megapixels it would be 245 MB.
-# The screen only sends 512 px or 1500 px.
+# What one picture costs is its pixels times the bytes a pixel takes in the decoder and the encoder,
+# and that is not the same for every kind of file. Each class has the ceiling of pixels that keeps a
+# single picture at 200 MB or less (measured on BP-73, the worst of the reports, on Linux):
+#
+#   class                              ceiling   bytes a pixel   cost
+#   png of 8 bits, any kind            25 MP     8.0             200 MB
+#   jpeg, baseline                     25 MP     6.9             173 MB
+#   jpeg, progressive (SOF2, SOF10)    16 MP     9 to 12         186 MB
+#   webp without transparency          8 MP      24.5            196 MB
+#   webp with transparency             5 MP      36 to 40        200 MB
+#   png of 16 bits a channel           8 MP      16.0            128 MB
+#
+# A png of 16 bits is decoded into a copy that is turned into 8 bits next to the original; a webp
+# costs 24.5 bytes a pixel in the encoder and, with transparency, 36 to 40 (the alpha is written
+# without loss); a progressive jpeg keeps the coefficients of the whole picture (9 to 12). Any new
+# format or variant goes into this table before it goes into the accepted ones: pixels times bytes
+# a pixel, 200 MB at most. The screen only sends 512 px or 1500 px.
 MAX_PIXELS_HEAVY = 8_000_000
+MAX_PIXELS_PROGRESSIVE = 16_000_000
+MAX_PIXELS_WEBP_ALPHA = 5_000_000
 
 # The model works on 320 px, so a bigger picture is shrunk to this longest side before the
 # detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
@@ -63,10 +79,9 @@ DETECTION_SIDE = 1024
 # Pictures decoded, detected and encoded at the same time in the whole process: ONE. The memory of
 # the server is then closed by its structure and not by the files that were tried: base 146 MB
 # (the process with the model) + 91 MB of inputs (45 uploads of 2 MiB read before the queue: the 40
-# threads of the web server and 5 more) + one picture at most 200 MB (25 megapixels x 8 bytes for a
-# png with transparency, 8 megapixels x 24.5 bytes for a webp or a png of 16 bits) = 437 MB, under
-# the 480 MB the server may use. Raising this number opens the peak again: each picture more adds up
-# to 200 MB. The others wait for their place.
+# threads of the web server and 5 more) + one picture at most 200 MB (the ceiling of its class, see
+# the table above) = 437 MB, under the 480 MB the server may use. Raising this number opens the
+# peak again: each picture more adds up to 200 MB. The others wait for their place.
 MAX_CONCURRENT = 1
 # How many more may wait for a place, and for how long. Past that the answer is 503 at once: a
 # burst of uploads would otherwise hold every thread of the server (40) for half a minute, with
@@ -371,17 +386,29 @@ class ImageModerationService:
         """The refusal of a picture with more pixels than the limits."""
         return UnsupportedMediaTypeException(
             "The image has too many pixels: up to 25 megapixels and 8192 px on the longest side "
-            "(8 megapixels in a png of 16 bits a channel or a webp).",
+            "(16 megapixels in a progressive jpeg, 8 in a png of 16 bits a channel or a webp, "
+            "5 in a webp with transparency).",
             reason=TOO_MANY_PIXELS_REASON,
         )
 
     @staticmethod
     def _pixel_limit(content: bytes) -> int:
-        """How many pixels the file may have: `MAX_PIXELS_HEAVY` for a webp and a png of 16 bits."""
-        if (content[:4] == b"RIFF" and content[8:12] == b"WEBP") or read_bit_depth(content) == 16:
+        """How many pixels the file may have, by its class: `MAX_PIXELS_HEAVY` for a webp and a png
+        of 16 bits, `MAX_PIXELS_PROGRESSIVE` for a progressive jpeg, `MAX_PIXELS` for the rest. The
+        webp with transparency has its own ceiling, which only the decoder can tell (see
+        `_decode`)."""
+        if ImageModerationService._is_webp(content) or read_bit_depth(content) == 16:
             return MAX_PIXELS_HEAVY
 
+        if is_progressive_jpeg(content):
+            return MAX_PIXELS_PROGRESSIVE
+
         return MAX_PIXELS
+
+    @staticmethod
+    def _is_webp(content: bytes) -> bool:
+        """Whether the file is a webp: `WEBP` at the bytes 8 to 12 counts only with `RIFF` first."""
+        return content[:4] == b"RIFF" and content[8:12] == b"WEBP"
 
     @staticmethod
     def _check_dimensions(content: bytes) -> None:
@@ -390,9 +417,9 @@ class ImageModerationService:
         Args:
             content (bytes): image file
         Raises:
-            UnsupportedMediaTypeException: past `MAX_SIDE` or `MAX_PIXELS` (`MAX_PIXELS_HEAVY`
-                for a png of 16 bits or a webp) (`too_many_pixels`), or a header that is not a
-                jpeg, png or webp one (`invalid_format`)
+            UnsupportedMediaTypeException: past `MAX_SIDE` or the ceiling of its class
+                (`_pixel_limit`) (`too_many_pixels`), or a header that is not a jpeg, png or webp
+                one (`invalid_format`)
         """
         size = read_dimensions(content)
 
@@ -419,8 +446,9 @@ class ImageModerationService:
         Returns:
             numpy.ndarray: the picture, BGR, or BGRA when it has transparency
         Raises:
-            TooManyPixels: what the decoder made is past `MAX_SIDE` or `MAX_PIXELS` (half of it in
-                16 bits a channel or in a webp; the header read before the decoding said less)
+            TooManyPixels: what the decoder made is past `MAX_SIDE` or the ceiling of its class
+                (`MAX_PIXELS`, `MAX_PIXELS_HEAVY`, `MAX_PIXELS_PROGRESSIVE`,
+                `MAX_PIXELS_WEBP_ALPHA`; the header read before the decoding said less)
             ValueError: the decoder gave nothing back. It is checked here, and not left to the
                 `AttributeError` of the next line, so that the refusal does not depend on it.
         """
@@ -456,6 +484,16 @@ class ImageModerationService:
         elif picture.shape[2] == 4 and picture[:, :, 3].min() == 255:
             # Transparency that is not used is not kept: the file is what it was, three channels
             picture = picture[:, :, :3]
+
+        # The flag of transparency in the header of a webp is only a hint (a decoder reads an
+        # `ALPH` chunk without it): what the decoder made is the last word. The decoding alone is
+        # cheap, the cost is in the encoder, so this does not open the peak.
+        if (
+            ImageModerationService._is_webp(content)
+            and picture.shape[2] == 4
+            and height * width > MAX_PIXELS_WEBP_ALPHA
+        ):
+            raise TooManyPixels("the webp has transparency and is past its ceiling")
 
         return picture if is_jpeg else ImageModerationService._upright(
             picture, read_orientation(content)

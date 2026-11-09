@@ -14,8 +14,12 @@ JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 # Markers with no length after them.
 JPEG_STANDALONE = frozenset({0x01, *range(0xD0, 0xDA)})
 MARKER_START_OF_SCAN = 0xDA
+# The frames of a progressive jpeg (SOF2, and SOF10 with arithmetic coding): the decoder keeps the
+# coefficients of the whole picture before it makes the pixels.
+JPEG_PROGRESSIVE_FRAMES = frozenset({0xC2, 0xCA})
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+JPEG_SIGNATURE = b"\xff\xd8\xff"
 # The tag of the orientation in the EXIF, and the orientations there are (1 is upright).
 EXIF_ORIENTATION_TAG = 0x0112
 ORIENTATIONS = range(1, 9)
@@ -39,7 +43,7 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
         if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
             return _webp(content)
 
-        if content[:3] == b"\xff\xd8\xff":
+        if content[:3] == JPEG_SIGNATURE:
             return _jpeg(content)
     except struct.error:
         # A header cut short: the slices are shorter than the format and `unpack` says so. There
@@ -48,6 +52,24 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
         return None
 
     return None
+
+
+def is_progressive_jpeg(content: bytes) -> bool:
+    """Whether a jpeg is a progressive one: the first frame header is a `SOF2` or a `SOF10`, found
+    by walking the segments (the bytes `FF C2` inside a comment are not a frame).
+
+    Args:
+        content (bytes): jpeg, png or webp file
+    Returns:
+        bool: True for a progressive jpeg of any number of components; False for the other jpeg
+            frames, for the other formats and for a header cut short
+    """
+    try:
+        frame = _jpeg_frame(content) if content[:3] == JPEG_SIGNATURE else None
+    except struct.error:
+        return False
+
+    return frame is not None and frame[0] in JPEG_PROGRESSIVE_FRAMES
 
 
 def read_bit_depth(content: bytes) -> int:
@@ -171,7 +193,15 @@ def _webp(content: bytes) -> Optional[tuple[int, int]]:
 
 
 def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
-    """Size in the first frame header of a jpeg, walking the segments from the start."""
+    """Size in the first frame header of a jpeg."""
+    frame = _jpeg_frame(content)
+
+    return None if frame is None else frame[1:]
+
+
+def _jpeg_frame(content: bytes) -> Optional[tuple[int, int, int]]:
+    """Marker, width and height of the first frame header of a jpeg, walking the segments from the
+    start."""
     position = 2
 
     while position + 4 <= len(content):
@@ -187,7 +217,7 @@ def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
         elif marker in JPEG_FRAMES:
             height, width = struct.unpack(">HH", content[position + 5 : position + 9])
 
-            return width, height
+            return marker, width, height
         elif marker == MARKER_START_OF_SCAN:
             return None
         elif marker == 0x00:

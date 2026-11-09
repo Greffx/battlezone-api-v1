@@ -201,3 +201,66 @@ def fresh_moderation_places(test) -> None:
                 ImageModerationService, name, type(getattr(ImageModerationService, name))(size)
             )
         )
+
+
+def webp_with_alpha(width: int, height: int, lossless: bool = False) -> bytes:
+    """A webp whose left half is opaque and whose right half is see-through: a few kilobytes
+    whatever the size, and the decoder gives it back with four channels."""
+    picture = numpy.zeros((height, width, 4), numpy.uint8)
+    picture[:, :, :3] = (200, 100, 50)
+    picture[:, : width // 2, 3] = 255
+    picture[:, width // 2 :, 3] = 100
+
+    return cv2.imencode(".webp", picture, [cv2.IMWRITE_WEBP_QUALITY, 101 if lossless else 80])[
+        1
+    ].tobytes()
+
+
+def animated_webp(still: bytes, width: int, height: int) -> bytes:
+    """An animated webp (`VP8X`, `ANIM`, one `ANMF`) with the frame of a still one, whatever it
+    is: lossy with transparency, lossless, or without."""
+    frame = still[30:] if still[12:16] == b"VP8X" else still[12:]
+    anmf = (
+        (0).to_bytes(3, "little") * 2
+        + (width - 1).to_bytes(3, "little")
+        + (height - 1).to_bytes(3, "little")
+        + (100).to_bytes(3, "little")
+        + b"\x00"
+        + frame
+    )
+    transparent = cv2.imdecode(numpy.frombuffer(still, numpy.uint8), -1).shape[2] == 4
+    flags = 0x02 | (0x10 if transparent else 0)
+    chunks = (
+        b"VP8X"
+        + struct.pack("<I", 10)
+        + bytes([flags, 0, 0, 0])
+        + (width - 1).to_bytes(3, "little")
+        + (height - 1).to_bytes(3, "little")
+        + b"ANIM"
+        + struct.pack("<I", 6)
+        + bytes(6)
+        + b"ANMF"
+        + struct.pack("<I", len(anmf))
+        + anmf
+        + (b"\x00" if len(anmf) % 2 else b"")
+    )
+    body = b"WEBP" + chunks
+
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def forged_jpeg(
+    marker: int, width: int, height: int, components: int = 3, comment: bytes = b""
+) -> bytes:
+    """The start of a jpeg: only a frame header of the marker (0xC0 baseline, 0xC2 progressive,
+    0xCA progressive with arithmetic coding) and the size, with the optional `COM` segment before
+    it.
+    All that the size check reads of a file; it is not a picture the decoder would take."""
+    segment = b"\xff\xfe" + struct.pack(">H", 2 + len(comment)) + comment if comment else b""
+    frame = (
+        bytes([0xFF, marker])
+        + struct.pack(">HBHHB", 8 + 3 * components, 8, height, width, components)
+        + bytes(3 * components)
+    )
+
+    return b"\xff\xd8" + segment + frame + b"\xff\xd9"
