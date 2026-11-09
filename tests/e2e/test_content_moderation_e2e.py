@@ -377,7 +377,11 @@ class TestUnsafeImageE2E(E2ETestCase):
         )
         self.assertEqual((big.status_code, big.json()["resultData"]["reason"]), (413, "too_large"))
 
-    def test_twelve_uploads_at_once_to_the_same_store_are_twelve_204_and_one_file(self):
+    def test_eleven_uploads_at_once_to_the_same_store_are_eleven_204_and_one_file(self):
+        """Eleven at a time is what the moderation holds (1 place and 10 waiting): the twelfth is
+        turned away with a 503 on purpose, which another test covers. The model is loaded first, so
+        that the first upload does not hold the only place while it loads."""
+        ImageModerationService().clean(PNG, "image/png")
         formats = (("image/png", PNG), ("image/webp", WEBP), ("image/jpeg", plain_image(".jpg")))
         statuses = []
 
@@ -390,7 +394,7 @@ class TestUnsafeImageE2E(E2ETestCase):
             )
             statuses.append(response.status_code)
 
-        threads = [threading.Thread(target=upload, args=(index,)) for index in range(12)]
+        threads = [threading.Thread(target=upload, args=(index,)) for index in range(11)]
 
         for thread in threads:
             thread.start()
@@ -398,7 +402,7 @@ class TestUnsafeImageE2E(E2ETestCase):
         for thread in threads:
             thread.join()
 
-        self.assertEqual(statuses, [204] * 12)
+        self.assertEqual(statuses, [204] * 11)
         self.assertEqual(len(list((self.media / "companies").iterdir())), 1)
 
     def test_a_jpeg_with_a_position_and_a_page_after_its_end_is_stored_without_them(self):

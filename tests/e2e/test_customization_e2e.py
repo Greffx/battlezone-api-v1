@@ -1290,11 +1290,12 @@ class TestAvatarE2E(CustomizationE2ETestCase):
         )
         self.assertGreater(after["avatarVersion"], before["avatarVersion"])
 
-    def test_twenty_four_uploads_in_two_formats_leave_one_file_the_row_points_at(self):
+    def test_twenty_two_uploads_in_two_formats_leave_one_file_the_row_points_at(self):
         """The race of the avatar: two formats of the same player at once, the file and the row.
 
-        Twelve at a time is what the moderation holds (2 places and 10 waiting): more are turned
-        away with a 503 on purpose, which another test covers.
+        Eleven at a time is what the moderation holds (1 place and 10 waiting): the twelfth is
+        turned away with a 503 on purpose, which another test covers. The first upload, before the
+        threads, loads the model.
         """
         account = self._user(coins=0)
         statuses = []
@@ -1321,7 +1322,7 @@ class TestAvatarE2E(CustomizationE2ETestCase):
             readings.append(TestClient(app).get(self._avatar_url(account)).status_code)
 
         for _ in range(2):
-            threads = [threading.Thread(target=upload, args=(index,)) for index in range(12)]
+            threads = [threading.Thread(target=upload, args=(index,)) for index in range(11)]
 
             for thread in threads:
                 thread.start()
@@ -1333,7 +1334,7 @@ class TestAvatarE2E(CustomizationE2ETestCase):
         prefix = str(account["player_id"]) + "."
         mine = [path.name for path in folder.iterdir() if path.name.startswith(prefix)]
 
-        self.assertEqual(statuses, [204] * 24)
+        self.assertEqual(statuses, [204] * 22)
         self.assertEqual(len(mine), 1, mine)
         self.assertEqual(set(readings), {200})
         self.assertEqual(self.client.get(self._avatar_url(account)).status_code, 200)
