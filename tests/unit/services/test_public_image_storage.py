@@ -82,6 +82,12 @@ class TestSignatures(TestCase):
         self.assertFalse(matches_signature("image/png", b"\x89PN\x00"))
         self.assertFalse(matches_signature("image/png", b"\x89PN"))
 
+    def test_a_webp_needs_the_riff_header_and_not_only_the_word(self):
+        """`WEBP` at the bytes 8 to 12 alone is what a text with a comment can have"""
+        self.assertFalse(matches_signature("image/webp", b"\x00" * 8 + b"WEBPVP8 "))
+        self.assertFalse(matches_signature("image/webp", b"RIFX\x00\x00\x00\x00WEBPVP8 "))
+        self.assertTrue(matches_signature("image/webp", b"RIFF\x00\x00\x00\x00WEBPVP8 "))
+
     def test_text_is_not_an_image(self):
         for content_type in ("image/png", "image/jpeg", "image/webp"):
             with self.subTest(content_type):

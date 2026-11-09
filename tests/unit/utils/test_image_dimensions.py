@@ -241,6 +241,13 @@ class TestReadOrientation(TestCase):
             read_orientation(png_with_exif(pattern(), tiff_block(3), after_the_image=True)), 3
         )
 
+    def test_a_chunk_after_the_end_of_the_image_is_not_read(self):
+        """What comes after `IEND` is not part of the picture: no orientation is taken from it"""
+        plain = cv2.imencode(".png", pattern())[1].tobytes()
+        trailing = chunk(b"eXIf", tiff_block(6))
+
+        self.assertEqual(read_orientation(plain + trailing), 1)
+
     def test_a_webp_exif_that_starts_with_the_exif_prefix_is_found(self):
         self.assertEqual(
             read_orientation(webp_with_exif(pattern(), tiff_block(6), prefix=b"Exif\x00\x00")), 6

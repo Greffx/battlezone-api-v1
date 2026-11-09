@@ -129,6 +129,9 @@ class TestPlayerAvatarService(TestCase):
             self.sut.save(USER, b"GIF89a" + b"0" * 64, "image/gif")
 
         self.assertEqual(caught.exception.reason, "invalid_format")
+        self.assertEqual(
+            caught.exception.error_message, "The photo must be a jpeg, png or webp image."
+        )
 
     def test_exactly_two_megabytes_are_accepted_and_one_more_byte_is_not(self):
         self.sut.save(USER, PNG + b"0" * (MAX_BYTES - len(PNG)), "image/png")
@@ -137,6 +140,7 @@ class TestPlayerAvatarService(TestCase):
             self.sut.save(USER, PNG + b"0" * (MAX_BYTES - len(PNG) + 1), "image/png")
 
         self.assertEqual(caught.exception.reason, "too_large")
+        self.assertEqual(caught.exception.error_message, "The photo must be 2 MB or smaller.")
 
     def test_the_row_of_the_player_is_locked_before_the_photo_is_recorded(self):
         """The order of the purchase and of the save of the profile; the other way round, a new

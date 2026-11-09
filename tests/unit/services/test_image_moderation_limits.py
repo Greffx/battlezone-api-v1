@@ -315,6 +315,28 @@ class TestTheFileThatIsWrittenHasACeiling(TestCase):
         encode.assert_not_called()
 
 
+class TestTheCeilingOfTheFileIsFourMebibytes(TestCase):
+    """The file written is at most 4 MiB, to the byte, whatever the format: a fake encoder gives a
+    file of the size asked for, so no number is read from the code"""
+
+    def _run(self, content_type: str, size: int):
+        with patch("cv2.imencode", return_value=(True, numpy.zeros(size, numpy.uint8))):
+            return ImageModerationService._encode(numpy.zeros((4, 4, 3), numpy.uint8), content_type)
+
+    def test_a_file_of_exactly_four_mebibytes_is_written_in_each_format(self):
+        for content_type in ("image/jpeg", "image/png", "image/webp"):
+            with self.subTest(content_type):
+                self.assertEqual(len(self._run(content_type, 4_194_304)), 4_194_304)
+
+    def test_a_file_of_one_byte_more_is_too_heavy_in_each_format(self):
+        for content_type in ("image/jpeg", "image/png", "image/webp"):
+            with self.subTest(content_type):
+                with self.assertRaises(PayloadTooLargeException) as caught:
+                    self._run(content_type, 4_194_305)
+
+                self.assertEqual(caught.exception.reason, "too_heavy")
+
+
 class TestTheQueueToGetIn(TestCase):
     """At most MAX_CONCURRENT work and MAX_WAITING wait; the rest is turned away at once"""
 
