@@ -374,6 +374,14 @@ class TestIsProgressiveJpeg(TestCase):
 
         self.assertFalse(is_progressive_jpeg(content))
 
+    def test_a_file_that_does_not_start_as_a_jpeg_is_not_one_whatever_it_has_inside(self):
+        """The signature is asked first: a frame header at the place of a jpeg's is not enough"""
+        content = b"\x00\x00" + forged_jpeg(0xC2, 300, 200)[2:]
+
+        self.assertEqual(content[2:4], b"\xff\xc2")
+        self.assertFalse(is_progressive_jpeg(content))
+        self.assertTrue(is_progressive_jpeg(forged_jpeg(0xC2, 300, 200)))
+
     def test_the_other_formats_and_a_header_cut_short_are_not(self):
         for content in (
             encoded(".png", 20, 10),
