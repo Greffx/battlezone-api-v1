@@ -131,6 +131,13 @@ PAID_STATUSES = (
     RegistrationStatus.CHECKED_IN,
     RegistrationStatus.REQUIRES_DECKLIST,
 )
+# Tournaments whose field is settled: nobody gives a seat back or is removed any more. Read
+# off the column, not the clock: registrations closed by the date still release seats.
+_FIELD_SETTLED_STATUSES = (
+    TournamentStatus.IN_PROGRESS,
+    TournamentStatus.FINISHED,
+    TournamentStatus.CANCELLED,
+)
 _RULES_NOT_ACCEPTED = "Para entrar na fila de espera, leia e aceite as regras da fila."
 # Stable identifier of that refusal, so the screen opens the rules instead of a toast.
 WAITLIST_RULES_REQUIRED_REASON = "waitlist_rules_required"
@@ -522,11 +529,7 @@ class RegistrationsService:
 
         # The column, not the clock: a tournament whose registrations closed but
         # that nobody started yet still gives the seat back, as the front does.
-        if tournament.status in (
-            TournamentStatus.IN_PROGRESS,
-            TournamentStatus.FINISHED,
-            TournamentStatus.CANCELLED,
-        ):
+        if tournament.status in _FIELD_SETTLED_STATUSES:
             raise ConflictException(
                 "This tournament already started, ended or was cancelled: "
                 "the registration can no longer be given back."
@@ -1823,7 +1826,9 @@ class RegistrationsService:
             NotFoundException: the tournament belongs to someone else, or the
                 registration does not belong to this tournament
             ConflictException: the status is not one the organizer manages, the
-                player is not confirmed yet, or the seat was already taken back
+                player is not confirmed yet, the seat was already taken back, or
+                the tournament already started, ended or was cancelled and the
+                player would be removed
         """
         tournament = self._tournaments_service.get_my_tournament(
             organizer=organizer, tournament_id=tournament_id
@@ -1836,6 +1841,13 @@ class RegistrationsService:
 
         if not registration or registration.tournament_id != tournament.id:
             raise NotFoundException("Registration not found.")
+
+        # Check-in stays out: it is allowed under way and moves no standing or total.
+        if status == RegistrationStatus.CANCELLED and tournament.status in _FIELD_SETTLED_STATUSES:
+            raise ConflictException(
+                "This tournament already started, ended or was cancelled: "
+                "a player can no longer be removed."
+            )
 
         if status == RegistrationStatus.CHECKED_IN:
             return self._check_in(registration=registration)

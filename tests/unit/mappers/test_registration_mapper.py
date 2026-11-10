@@ -137,5 +137,54 @@ class TestMyTournamentResponse(TestCase):
                 self.assertEqual(registration["refundStatus"], shown)
                 self.assertEqual(
                     set(registration),
-                    {"status", "placement", "pointsAwarded", "coinsAwarded", "refundStatus"},
+                    {
+                        "status",
+                        "placement",
+                        "pointsAwarded",
+                        "coinsAwarded",
+                        "refundStatus",
+                        "heldUntil",
+                        "paymentInProgress",
+                    },
+                )
+
+    def test_the_deadline_is_published_only_while_it_is_one(self):
+        """Awaiting payment shows it; a cancelled seat that kept it for a late
+        payment shows null, as the list does"""
+        held_until = now() + timedelta(minutes=5)
+
+        for status, shown in (
+            (RegistrationStatus.AWAITING_PAYMENT, held_until),
+            (RegistrationStatus.HELD, held_until),
+            (RegistrationStatus.CANCELLED, None),
+        ):
+            with self.subTest(status=status):
+                response = to_my_tournament_response(
+                    _registered_tournament(
+                        status=TournamentStatus.OPEN,
+                        registration_status=status,
+                        held_until=held_until,
+                    )
+                )
+
+                self.assertEqual(
+                    response.model_dump(by_alias=True)["registration"]["heldUntil"], shown
+                )
+
+    def test_it_says_when_a_payment_is_in_progress(self):
+        """True for a Pix waiting, false once it is refused, in the key the screen reads"""
+        for state, expected in (("pending", True), ("in_process", True), ("rejected", False)):
+            with self.subTest(state=state):
+                response = to_my_tournament_response(
+                    _registered_tournament(
+                        status=TournamentStatus.OPEN,
+                        held_until=now() + timedelta(minutes=5),
+                        last_payment_status=state,
+                        registration_status=RegistrationStatus.AWAITING_PAYMENT,
+                    )
+                )
+
+                self.assertIs(
+                    response.model_dump(by_alias=True)["registration"]["paymentInProgress"],
+                    expected,
                 )

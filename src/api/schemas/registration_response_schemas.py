@@ -168,7 +168,9 @@ class MyTournamentRegistrationResponse(ApiModel):
 
     `refund_status` tells whether the payment of the seat went back
     (`refunded`), failed to and waits for a hand (`failed`), or was never
-    refunded (null). Nothing else of the payment leaves the back.
+    refunded (null). `held_until` is the deadline of a held or awaiting-payment
+    registration, and `payment_in_progress` that a payment of it has not
+    resolved yet, as in the list. Nothing else of the payment leaves the back.
     """
 
     status: str
@@ -176,6 +178,8 @@ class MyTournamentRegistrationResponse(ApiModel):
     points_awarded: int = 0
     coins_awarded: int = 0
     refund_status: Optional[str] = None
+    held_until: Optional[datetime] = None
+    payment_in_progress: bool = False
 
 
 class StandingResponse(ApiModel):

@@ -1150,6 +1150,7 @@ class TestGetMyCredits(ApiTestCase):
 def _registered_tournament(
     status: TournamentStatus = TournamentStatus.FINISHED,
     standings: Optional[list] = None,
+    registration_status: RegistrationStatus = RegistrationStatus.CHECKED_IN,
     **registration,
 ) -> RegisteredTournament:
     """Build what the service answers for a tournament the player signed up for."""
@@ -1188,7 +1189,7 @@ def _registered_tournament(
                     id=40, user_id=1, name="Gilson", email="gilson@email.com", coins=1234
                 ),
                 "tournament_id": 30,
-                "status": RegistrationStatus.CHECKED_IN,
+                "status": registration_status,
                 "registered_at": datetime(2099, 9, 1, 10),
                 **registration,
             }
@@ -1249,6 +1250,8 @@ class TestMyRegisteredTournament(ApiTestCase):
                 "pointsAwarded": 120,
                 "coinsAwarded": 30,
                 "refundStatus": None,
+                "heldUntil": None,
+                "paymentInProgress": False,
             },
         )
         self.assertEqual(
@@ -1332,6 +1335,46 @@ class TestMyRegisteredTournament(ApiTestCase):
                 for private in ("800000123", "ref-secret-42", "paymentId", "refundReason",
                                 "tournament_cancelled"):
                     self.assertNotIn(private, response.text)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_the_registration_carries_its_deadline_only_while_it_is_one(self, service_cls):
+        """Awaiting payment shows heldUntil; the deadline a cancelled seat kept is null"""
+        for registration_status, shown in (
+            (RegistrationStatus.AWAITING_PAYMENT, "2099-10-01T12:00:00"),
+            (RegistrationStatus.CANCELLED, None),
+        ):
+            with self.subTest(registration_status=registration_status):
+                service_mock(
+                    service_cls,
+                    get_my_tournament=_registered_tournament(
+                        status=TournamentStatus.OPEN,
+                        registration_status=registration_status,
+                        held_until=datetime(2099, 10, 1, 12),
+                    ),
+                )
+
+                body = self.client.get(self.path).json()
+
+                self.assertEqual(body["registration"]["heldUntil"], shown)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_the_registration_says_when_a_payment_is_in_progress(self, service_cls):
+        """A Pix waiting reads true, a refused one false, in the key the screen reads"""
+        for state, expected in (("pending", True), ("rejected", False)):
+            with self.subTest(state=state):
+                service_mock(
+                    service_cls,
+                    get_my_tournament=_registered_tournament(
+                        status=TournamentStatus.OPEN,
+                        registration_status=RegistrationStatus.AWAITING_PAYMENT,
+                        held_until=datetime(2099, 10, 1, 12),
+                        last_payment_status=state,
+                    ),
+                )
+
+                body = self.client.get(self.path).json()
+
+                self.assertIs(body["registration"]["paymentInProgress"], expected)
 
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_a_line_without_a_name_comes_with_a_null_name(self, service_cls):

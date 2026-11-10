@@ -221,6 +221,60 @@ class TestMyRegisteredTournamentE2E(E2ETestCase):
         self.assertEqual(refused.status_code, 409, refused.text)
         self.assertEqual(self._view().json()["registration"]["status"], "checked_in")
 
+    def _remove(self):
+        """The organizer tries to take the seat of the player back."""
+        return self.client.patch(
+            f"/organizers/me/tournaments/{self.tournament_id}"
+            f"/registrations/{self.registration_id}",
+            json={"status": "cancelled"},
+            headers=self.organizer,
+        )
+
+    def test_the_organizer_cannot_remove_a_player_of_a_finished_tournament(self):
+        """409: the seat was played and paid, so it stays in the table, the
+        registration does not change and the totals of the player do not move"""
+        self._finish_with_the_player_first()
+        totals = player_totals(PLAYER_EMAIL)
+
+        refused = self._remove()
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn("a player can no longer be removed", refused.text)
+        body = self._view().json()
+        self.assertEqual(body["registration"]["status"], "checked_in")
+        self.assertEqual(body["registration"]["placement"], 1)
+        self.assertEqual([line["playerId"] for line in body["standings"]], [self.player_id])
+        self.assertEqual(player_totals(PLAYER_EMAIL), totals)
+
+    def test_the_organizer_cannot_remove_a_player_of_a_tournament_under_way(self):
+        """409 once it started: the seat is being played"""
+        self.move_to_the_past()
+        started = put_under_way(self.client, self.organizer, self.tournament_id)
+        self.assertEqual(started.status_code, 200, started.text)
+
+        refused = self._remove()
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(self._view().json()["registration"]["status"], "checked_in")
+
+    def test_a_seat_awaiting_payment_brings_its_deadline_and_nothing_else_of_the_payment(self):
+        """Paid tournament, seat not paid yet: heldUntil filled, no payment under
+        way, and no payment id, reason or reference"""
+        other = self.open_tournament()
+        self.addCleanup(purge_tournament, other)
+        signed_up = self.client.post(f"/tournaments/{other}/registrations", headers=self.player)
+        self.assertEqual(signed_up.status_code, 201, signed_up.text)
+
+        response = self._view(other)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        registration = response.json()["registration"]
+        self.assertEqual(registration["status"], "awaiting_payment")
+        self.assertIsNotNone(registration["heldUntil"])
+        self.assertIs(registration["paymentInProgress"], False)
+        for private in ("paymentId", "refundReason", "paymentReference"):
+            self.assertNotIn(private, response.text)
+
     def test_a_finished_tournament_brings_the_final_standings(self):
         """The ended tournament is readable, with the own result and the table"""
         self._finish_with_the_player_first()

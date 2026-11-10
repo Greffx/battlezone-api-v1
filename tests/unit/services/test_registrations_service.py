@@ -3259,6 +3259,72 @@ class TestRegistrationsService(TestCase):
         with self.assertRaises(ConflictException):
             self._update(RegistrationStatus.CANCELLED)
 
+    def test_update_registration_cannot_remove_once_the_tournament_started_ended_or_was_cancelled(
+        self,
+    ):
+        """Under way, finished or cancelled answers 409 and touches nothing: the
+        seat was played, and removing it would take it out of the standings"""
+        for status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.get_my_tournament.return_value = _tournament(
+                    status=status
+                )
+                self.repo.get_by_id.return_value = _registration()
+
+                with patch.object(self.sut, "_offer_quietly") as offer:
+                    with self.assertRaises(ConflictException) as ctx:
+                        self._update(RegistrationStatus.CANCELLED)
+
+                self.assertIn("a player can no longer be removed", str(ctx.exception))
+                self.repo.update_status.assert_not_called()
+                offer.assert_not_called()
+
+    def test_update_registration_removes_while_registrations_closed_and_nobody_started(self):
+        """Open, and open with the registrations already closed by the clock, still
+        remove: the guard reads the column, as the guard of the player does"""
+        for closes_at in (datetime(2099, 10, 3, 23, 59), datetime(2000, 1, 1)):
+            with self.subTest(closes_at=closes_at):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.get_my_tournament.return_value = _tournament(
+                    registration_closes_at=closes_at
+                )
+                self.repo.get_by_id.return_value = _registration()
+
+                self._update(RegistrationStatus.CANCELLED)
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
+    def test_update_registration_check_in_keeps_working_under_way(self):
+        """Only the removal is refused: the organizer still waves a player in"""
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS
+        )
+        self.repo.get_by_id.return_value = _registration()
+
+        result = self._update(RegistrationStatus.CHECKED_IN)
+
+        self.assertEqual(result.status, RegistrationStatus.CHECKED_IN)
+
+    def test_update_registration_of_another_tournament_in_a_finished_one_is_not_found(self):
+        """A registration outside this tournament answers 404 before the 409"""
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            status=TournamentStatus.FINISHED
+        )
+        self.repo.get_by_id.return_value = _registration(tournament_id=999)
+
+        with self.assertRaises(NotFoundException):
+            self._update(RegistrationStatus.CANCELLED)
+
+        self.repo.update_status.assert_not_called()
+
     def test_update_registration_of_another_tournament(self):
         """A registration of another tournament answers 404"""
         self.repo.get_by_id.return_value = _registration(tournament_id=999)
