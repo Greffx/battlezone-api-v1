@@ -284,6 +284,34 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
         self.assertEqual(RefundReason.REMOVED_BY_ORGANIZER.value, "removed_by_organizer")
         self.assertTrue(all(len(reason.value) <= 32 for reason in RefundReason))
 
+    def test_the_organizer_rows_carry_what_goes_back_entry_fee_plus_service_fee(self):
+        """R$ 40,00 of entry fee is R$ 42,80 paid and returned: the same account of the checkout.
+        The list and the answer of the status change carry it, in a free tournament it is 0"""
+        for entry_fee, expected in ((4000, 4280), (1000, 1070), (0, 0)):
+            with self.subTest(entry_fee=entry_fee):
+                tournament = _tournament(entry_fee=entry_fee)
+                self.tournaments_service.get_my_tournament.return_value = tournament
+                self.repo.list_by_tournament.return_value = [
+                    _registration(status=PAID),
+                    _registration(id=51, status=RegistrationStatus.CHECKED_IN),
+                ]
+
+                listed = self.sut.list_tournament_registrations(
+                    ORGANIZER, tournament_id=TOURNAMENT_ID
+                )
+                removed = self._organizer_removes(status=PAID, payment_id="111")
+                self.repo.get_by_id.return_value = _registration(status=PAID)
+                checked_in = self.sut.update_registration(
+                    ORGANIZER,
+                    tournament_id=TOURNAMENT_ID,
+                    registration_id=50,
+                    status=RegistrationStatus.CHECKED_IN,
+                    tasks=self.tasks,
+                )
+
+                self.assertEqual([row.total_due for row in listed], [expected, expected])
+                self.assertEqual((removed.total_due, checked_in.total_due), (expected, expected))
+
     def test_the_route_of_the_organizer_still_answers_the_registration_it_removed(self):
         """The refund changes nothing of the answer"""
         removed = self._organizer_removes(status=PAID, payment_id="111")

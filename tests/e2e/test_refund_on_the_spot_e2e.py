@@ -183,6 +183,27 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
         self.assertEqual(self._bell(), [])
         self.mail.assert_not_called()
 
+    def test_the_players_screen_of_the_organizer_reads_what_goes_back(self):
+        """Rule 14: `totalDue`, entry fee plus service fee in cents, on the list and on the answer
+        of the status change; the batch check-in leaves it null"""
+        first, _ = self._paid_seat()
+        base = f"/organizers/me/tournaments/{self.tournament_id}/registrations"
+
+        listed = self.client.get(base, headers=self.organizer)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual([row["totalDue"] for row in listed.json()], [1070])
+        batch = self.client.post(
+            f"{base}/check-in", json={"registrationIds": [first]}, headers=self.organizer
+        )
+        self.assertEqual(batch.status_code, 200, batch.text)
+        removed = self._remove(first)
+
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual(removed.json()["totalDue"], 1070)
+        self.assertEqual(self.gateway.refunds[0]["payment_id"], self._columns(first)["payment_id"])
+        for row in batch.json()["checkedIn"]:
+            self.assertIsNone(row["totalDue"])
+
     def test_a_seat_never_paid_is_cancelled_without_touching_the_gateway(self):
         """Rule 4: awaiting payment has nothing to give back"""
         self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)

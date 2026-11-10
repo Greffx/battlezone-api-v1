@@ -1861,15 +1861,22 @@ class RegistrationsService:
             tournament_id (int): tournament id
             status (Optional[RegistrationStatus]): only registrations in this status
         Returns:
-            list[Registration]: registrations with their players, oldest first
+            list[Registration]: registrations with their players, oldest first, each with
+                the `total_due` of the tournament
         Raises:
             NotFoundException: the tournament does not exist or belongs to someone else
         """
         tournament = self._tournaments_service.get_my_tournament(
             organizer=organizer, tournament_id=tournament_id
         )
+        total = total_due(tournament.entry_fee)
 
-        return self._repo.list_by_tournament(tournament_id=tournament.id, status=status)
+        return [
+            registration.model_copy(update={"total_due": total})
+            for registration in self._repo.list_by_tournament(
+                tournament_id=tournament.id, status=status
+            )
+        ]
 
     def update_registration(
         self,
@@ -1922,9 +1929,11 @@ class RegistrationsService:
             )
 
         if status == RegistrationStatus.CHECKED_IN:
-            return self._check_in(registration=registration)
+            changed = self._check_in(registration=registration)
+        else:
+            changed = self._remove(registration=registration, tournament=tournament, tasks=tasks)
 
-        return self._remove(registration=registration, tournament=tournament, tasks=tasks)
+        return changed.model_copy(update={"total_due": total_due(tournament.entry_fee)})
 
     def get_tournament_decklist(
         self, organizer: Organizer, tournament_id: int, registration_id: int

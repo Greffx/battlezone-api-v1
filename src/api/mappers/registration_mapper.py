@@ -83,6 +83,7 @@ def to_tournament_response(registration: Registration) -> TournamentRegistration
         placement=registration.placement,
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
+        total_due=registration.total_due,
     )
 
 

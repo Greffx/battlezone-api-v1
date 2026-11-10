@@ -70,6 +70,11 @@ class TournamentRegistrationResponse(ApiModel):
     placement: Optional[int] = None
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+    # What goes back to the player when the organizer removes a paid seat: the whole payment,
+    # entry fee plus service fee, in cents (the same `total_due` of the tournament). Filled by
+    # the listing and by the answer of the status change; null in the batch check-in. Whether
+    # the seat was paid is the status, as the screen reads it.
+    total_due: Optional[int] = None
 
 
 class RegistrationBatchCheckInResponse(ApiModel):
