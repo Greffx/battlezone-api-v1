@@ -13,6 +13,7 @@ from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_status import TournamentStatus
+from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.models.achievement import Achievement
 from application.domain.models.address import Address
 from application.domain.models.company import Company
@@ -31,8 +32,13 @@ from application.domain.models.player_registration import (
     TournamentSummary,
 )
 from application.domain.models.ranking_entry import PlayerStanding, RankingEntry
+from application.domain.models.registered_tournament import (
+    RegisteredTournament,
+    TournamentStanding,
+)
 from application.domain.models.registration import Registration
 from application.domain.models.store_credit import StoreCreditBalance, StoreCreditEntry
+from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
 from main import app
 from utils.datetime_utils import now
@@ -1138,3 +1144,188 @@ class TestGetMyCredits(ApiTestCase):
         self.assertEqual(
             service.list_my_entries.call_args.kwargs, {"company_id": 11}
         )
+
+
+def _registered_tournament(
+    status: TournamentStatus = TournamentStatus.FINISHED,
+    standings: Optional[list] = None,
+    **registration,
+) -> RegisteredTournament:
+    """Build what the service answers for a tournament the player signed up for."""
+    return RegisteredTournament(
+        tournament=Tournament(
+            id=30,
+            company=Company(
+                id=10,
+                organizer_id=7,
+                name="Loja Ferro",
+                cnpj="12345678000199",
+                address=Address(
+                    street="Av Ipiranga 100",
+                    city="Porto Alegre",
+                    state="RS",
+                    zip_code="90160091",
+                ),
+            ),
+            name="Cup do Bairro",
+            game=CardGame.YUGIOH,
+            category=TournamentCategory.CUP,
+            structure=TournamentStructure.SWISS_TOP_CUT,
+            card_format=CardFormat.YUGIOH_ADVANCED,
+            max_players=32,
+            entry_fee=4000,
+            allows_waitlist=False,
+            starts_at=datetime(2099, 10, 5, 14),
+            ends_at=datetime(2099, 10, 5, 20),
+            registration_closes_at=datetime(2099, 10, 3, 23, 59),
+            status=status,
+        ),
+        registration=Registration(
+            **{
+                "id": 50,
+                "player": Player(
+                    id=40, user_id=1, name="Gilson", email="gilson@email.com", coins=1234
+                ),
+                "tournament_id": 30,
+                "status": RegistrationStatus.CHECKED_IN,
+                "registered_at": datetime(2099, 9, 1, 10),
+                **registration,
+            }
+        ),
+        standings=standings or [],
+    )
+
+
+class TestMyRegisteredTournament(ApiTestCase):
+    """The read-only view of a tournament the logged-in player signed up for"""
+
+    overrides = {get_current_user: lambda: LOGGED_USER}
+    path = "/players/me/registrations/30"
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_it_requires_a_token(self, service_cls):
+        """Without the Authorization header the route answers 401"""
+        app.dependency_overrides.clear()
+
+        response = self.client.get(self.path)
+
+        self.assertEqual(response.status_code, 401)
+        service_cls.assert_not_called()
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_a_finished_tournament_brings_the_final_standings(self, service_cls):
+        """The public tournament with its status, the own registration and the table"""
+        service = service_mock(
+            service_cls,
+            get_my_tournament=_registered_tournament(
+                standings=[
+                    TournamentStanding(
+                        placement=1, player_id=7, name="Camila Duarte", points_awarded=300
+                    ),
+                    TournamentStanding(
+                        placement=2, player_id=40, name="Gilson", points_awarded=120
+                    ),
+                ],
+                placement=2,
+                points_awarded=120,
+                coins_awarded=30,
+            ),
+        )
+
+        response = self.client.get(self.path)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(set(body), {"tournament", "registration", "standings"})
+        self.assertEqual(body["tournament"]["id"], 30)
+        self.assertEqual(body["tournament"]["status"], "finished")
+        self.assertEqual(body["tournament"]["store"]["name"], "Loja Ferro")
+        self.assertEqual(
+            body["registration"],
+            {"status": "checked_in", "placement": 2, "pointsAwarded": 120, "coinsAwarded": 30},
+        )
+        self.assertEqual(
+            body["standings"],
+            [
+                {"placement": 1, "playerId": 7, "name": "Camila Duarte", "pointsAwarded": 300},
+                {"placement": 2, "playerId": 40, "name": "Gilson", "pointsAwarded": 120},
+            ],
+        )
+        service.get_my_tournament.assert_called_once_with(LOGGED_USER, tournament_id=30)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_a_tournament_under_way_has_an_empty_table(self, service_cls):
+        """No standings before the tournament finished"""
+        service_mock(
+            service_cls,
+            get_my_tournament=_registered_tournament(status=TournamentStatus.IN_PROGRESS),
+        )
+
+        body = self.client.get(self.path).json()
+
+        self.assertEqual(body["tournament"]["status"], "in_progress")
+        self.assertEqual(body["standings"], [])
+        self.assertIsNone(body["registration"]["placement"])
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_the_status_is_the_effective_one(self, service_cls):
+        """An open tournament whose sign-ups ended reads closed, as everywhere else"""
+        registered = _registered_tournament(status=TournamentStatus.OPEN)
+        registered.tournament.registration_closes_at = datetime(2000, 1, 1)
+        service_mock(service_cls, get_my_tournament=registered)
+
+        body = self.client.get(self.path).json()
+
+        self.assertEqual(body["tournament"]["status"], "closed")
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_it_carries_no_personal_data_and_no_balance(self, service_cls):
+        """The coin balance and the contact data of the account stay out"""
+        service_mock(
+            service_cls,
+            get_my_tournament=_registered_tournament(
+                standings=[
+                    TournamentStanding(
+                        placement=1, player_id=40, name="Gilson", points_awarded=300
+                    )
+                ]
+            ),
+        )
+
+        raw = self.client.get(self.path).text
+
+        for private in ("1234", "gilson@email.com", "555199999999", "email", "phone"):
+            self.assertNotIn(private, raw)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_without_a_registration_it_is_not_found(self, service_cls):
+        """Not signed up, no such tournament or a draft: 404"""
+        service_mock(
+            service_cls, get_my_tournament=NotFoundException("Registration not found.")
+        )
+
+        response = self.client.get(self.path)
+
+        self.assertEqual(response.status_code, 404)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_an_organizer_is_refused(self, service_cls):
+        """The same 403 the list of registrations gives"""
+        service_mock(
+            service_cls,
+            get_my_tournament=ForbiddenException(
+                "An organizer account has no player registrations."
+            ),
+        )
+
+        response = self.client.get(self.path)
+
+        self.assertEqual(response.status_code, 403)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_the_tournament_id_must_be_a_number(self, service_cls):
+        """A path that is not an id answers 422 and reads nothing"""
+        response = self.client.get("/players/me/registrations/abc")
+
+        self.assertEqual(response.status_code, 422)
+        service_cls.assert_not_called()

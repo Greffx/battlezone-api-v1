@@ -24,6 +24,7 @@ from application.domain.models.offer_window import in_quiet_hours, offer_deadlin
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
+from application.domain.models.registered_tournament import RegisteredTournament
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
     PAYMENT_DURATION,
@@ -436,6 +437,44 @@ class RegistrationsService:
             NotFoundException: the user never signed up for this tournament
         """
         return self._require_own_registration(user=user, tournament_id=tournament_id)
+
+    def get_my_tournament(self, user: User, tournament_id: int) -> RegisteredTournament:
+        """Read a tournament the logged-in player signed up for, in any status
+
+        The public detail only shows open tournaments; this is how a player
+        looks back at one that is under way, ended or cancelled. Having a
+        registration, in any state, is what allows the read, so a tournament
+        the player never joined answers 404 like one that does not exist.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            RegisteredTournament: tournament, registration of the player and,
+                only once the tournament finished, the final standings
+        Raises:
+            ForbiddenException: the account is an organizer
+            NotFoundException: the player has no registration in this
+                tournament, or it is still a draft
+        """
+        if self._organizers_service.get_profile(user=user):
+            raise ForbiddenException("An organizer account has no player registrations.")
+
+        registration = self._require_own_registration(user=user, tournament_id=tournament_id)
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if tournament.status == TournamentStatus.DRAFT:
+            raise NotFoundException("Registration not found.")
+
+        standings = (
+            self._repo.list_standings(tournament_id=tournament_id)
+            if tournament.status == TournamentStatus.FINISHED
+            else []
+        )
+
+        return RegisteredTournament(
+            tournament=tournament, registration=registration, standings=standings
+        )
 
     def list_my_registrations(self, user: User) -> list[PlayerRegistration]:
         """List every registration of the logged-in user, latest first

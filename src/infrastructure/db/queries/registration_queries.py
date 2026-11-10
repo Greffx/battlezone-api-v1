@@ -163,6 +163,27 @@ LIST_REGISTRATIONS_BY_TOURNAMENT = (
 """
 )
 
+# The final standings of a tournament, read by every player who sat in it. Only
+# what a table of results prints: the place, the public name and the points,
+# the same name the ranking shows. Nothing of the account (e-mail, phone) and
+# no coins. A registration with no placement did not place; it is not a line.
+LIST_STANDINGS_BY_TOURNAMENT = """
+    SELECT
+        r.placement,
+        p.id AS player_id,
+        p.name,
+        r.points_awarded
+
+    FROM registration r
+
+    JOIN player p
+        ON p.id = r.player_id
+
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.placement IS NOT NULL
+    ORDER BY r.placement, r.id
+"""
+
 # What the "my registrations" screen prints about each tournament. It rides
 # along with the registration instead of costing one request per row, and it
 # stays a summary: a player scanning the list wants the name, when it starts

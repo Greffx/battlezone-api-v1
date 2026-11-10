@@ -34,6 +34,7 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
+    LIST_STANDINGS_BY_TOURNAMENT,
     LOCK_REGISTRATION,
     OFFER_SEATS_TO_WAITLIST,
     REACTIVATE_REGISTRATION,
@@ -272,6 +273,39 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         params = self._cursor_mock.execute.call_args.args[1]
         self.assertEqual(params, {"player_id": 40})
+
+    def test_list_standings_builds_one_line_per_placed_player(self):
+        """The row of the query becomes a line of the table, in the order it came"""
+        self._cursor_mock.fetchall.return_value = [
+            {"placement": 1, "player_id": 7, "name": "Camila Duarte", "points_awarded": 300},
+            {"placement": 2, "player_id": 40, "name": "Gilson", "points_awarded": 120},
+        ]
+
+        result = self.sut.list_standings(tournament_id=30)
+
+        self.assertEqual(
+            [(line.placement, line.player_id, line.name, line.points_awarded) for line in result],
+            [(1, 7, "Camila Duarte", 300), (2, 40, "Gilson", 120)],
+        )
+        self._cursor_mock.execute.assert_called_once_with(
+            LIST_STANDINGS_BY_TOURNAMENT, {"tournament_id": 30}
+        )
+
+    def test_list_standings_of_a_tournament_nobody_placed_in_is_empty(self):
+        """No placed player, no line"""
+        self._cursor_mock.fetchall.return_value = []
+
+        self.assertEqual(self.sut.list_standings(tournament_id=30), [])
+
+    def test_the_standings_query_reads_only_the_placed_and_no_personal_data(self):
+        """Only registrations with a placement, first place first, and none of the
+        columns that would leak an account: the table is shown to the whole field"""
+        self.assertIn("r.tournament_id = %(tournament_id)s", LIST_STANDINGS_BY_TOURNAMENT)
+        self.assertIn("r.placement IS NOT NULL", LIST_STANDINGS_BY_TOURNAMENT)
+        self.assertIn("ORDER BY r.placement", LIST_STANDINGS_BY_TOURNAMENT)
+
+        for private in ("email", "phone", "coins", "user_id"):
+            self.assertNotIn(private, LIST_STANDINGS_BY_TOURNAMENT)
 
     def test_list_played_by_player_reads_the_public_history(self):
         """The public profile is built from the very same row as the player's
@@ -824,6 +858,7 @@ class TestRegistrationsRepository(RepositoryTestCase):
             ("get_by_id", lambda: self.sut.get_by_id(registration_id=50), False),
             ("create", lambda: self.sut.create(registration=registration), True),
             ("list_by_player", lambda: self.sut.list_by_player(player_id=40), False),
+            ("list_standings", lambda: self.sut.list_standings(tournament_id=30), False),
             (
                 "list_played_by_player",
                 lambda: self.sut.list_played_by_player(player_id=40, limit=50),

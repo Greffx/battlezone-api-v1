@@ -18,6 +18,7 @@ from application.domain.models.player_registration import (
     TournamentSummary,
 )
 from application.domain.models.payment_check import PaymentCheck, PaymentCheckList
+from application.domain.models.registered_tournament import TournamentStanding
 from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
@@ -47,6 +48,7 @@ from infrastructure.db.queries.registration_queries import (
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
+    LIST_STANDINGS_BY_TOURNAMENT,
     LIST_OVERDUE_CHECKOUTS,
     LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
@@ -321,6 +323,28 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while listing registrations by player: {exc}"
+            ) from exc
+
+    def list_standings(self, tournament_id: int) -> list[TournamentStanding]:
+        """List the placed players of a tournament, first place first
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            list[TournamentStanding]: one line per registration with a placement,
+                empty when nobody was placed
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_STANDINGS_BY_TOURNAMENT, {"tournament_id": tournament_id})
+
+                return [TournamentStanding.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing the standings of a tournament: {exc}"
             ) from exc
 
     def list_played_by_player(self, player_id: int, limit: int) -> list[PlayerRegistration]:
