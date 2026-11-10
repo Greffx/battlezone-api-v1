@@ -233,6 +233,57 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
                 with self.assertLogs("application.services.registrations_service", "ERROR"):
                     act(status=PAID, payment_id="111")
 
+    def test_checking_a_paid_player_in_never_moves_money_nor_the_refund_marks(self):
+        """Check-in only says the player got to the store: one by one or in a batch, no call to the
+        gateway, no refund written, no notice, and the stored refund fields are not touched"""
+        paid = _registration(status=PAID, payment_id="111", payment_reference="ref-1")
+        self.repo.get_by_id.return_value = paid
+        self.repo.list_by_ids.return_value = [paid]
+        self.repo.check_in_many.return_value = [paid]
+
+        one = self.sut.update_registration(
+            ORGANIZER,
+            tournament_id=TOURNAMENT_ID,
+            registration_id=50,
+            status=RegistrationStatus.CHECKED_IN,
+            tasks=self.tasks,
+        )
+        batch = self.sut.check_in_registrations(
+            ORGANIZER, tournament_id=TOURNAMENT_ID, registration_ids=[50]
+        )
+
+        self.assertEqual(one.status, RegistrationStatus.CHECKED_IN)
+        self.assertEqual(len(batch.checked_in), 1)
+        self.payment_accounts_service.refund.assert_not_called()
+        self.payment_accounts_service.require_access_token.assert_not_called()
+        self.mercado_pago_client.search_payments.assert_not_called()
+        self.repo.set_refund.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
+        self.resend_client.send_payment_refunded_email.assert_not_called()
+
+    def test_having_checked_in_changes_nothing_of_the_right_to_the_refund(self):
+        """Before the start, who is checked in is refunded exactly like who is not"""
+        for status in (RegistrationStatus.CONFIRMED, RegistrationStatus.CHECKED_IN):
+            for name, act, reason in self._both_ways():
+                with self.subTest(status=status, route=name):
+                    self.repo.set_refund.reset_mock()
+                    self.payment_accounts_service.refund.reset_mock()
+
+                    act(status=status, payment_id="111")
+
+                    self.payment_accounts_service.refund.assert_called_once_with(
+                        company_id=10, payment_id="111", idempotency_key="refund-111"
+                    )
+                    self.assertEqual(
+                        self.repo.set_refund.call_args.kwargs["refund_reason"], reason.value
+                    )
+
+    def test_the_reasons_are_stored_with_these_names_and_fit_the_column(self):
+        """`refund_reason` is VARCHAR(32) and what the reports and the front read"""
+        self.assertEqual(RefundReason.PLAYER_CANCELLED.value, "player_cancelled")
+        self.assertEqual(RefundReason.REMOVED_BY_ORGANIZER.value, "removed_by_organizer")
+        self.assertTrue(all(len(reason.value) <= 32 for reason in RefundReason))
+
     def test_the_route_of_the_organizer_still_answers_the_registration_it_removed(self):
         """The refund changes nothing of the answer"""
         removed = self._organizer_removes(status=PAID, payment_id="111")

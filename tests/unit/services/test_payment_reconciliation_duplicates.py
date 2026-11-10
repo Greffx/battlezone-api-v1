@@ -4,6 +4,7 @@
 BP-70: the one thing the daily conference changes is the duplicate payment, which it refunds.
 """
 
+from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,8 @@ import requests
 
 from application.domain.models.payment_check import PaymentCheckList
 from application.services.payment_reconciliation_service import (
+    CHECK_WINDOW,
+    CHECKOUT_LIVE_SINCE,
     COULD_NOT_CHECK,
     DUPLICATE_REFUND_FAILED,
     PaymentReconciliationService,
@@ -78,6 +81,26 @@ class TestDuplicatePayments(TestCase):
             registration_id=50, payment_id="222"
         )
         self.assertEqual((run.refunded, run.findings, run.truncated), (1, [], False))
+
+    def test_every_registration_of_the_list_is_searched_not_only_the_first(self):
+        """Two registrations, a duplicate each: both go back and both are counted"""
+        self.client.search_payments.side_effect = lambda external_reference, access_token: [
+            {"id": 900 + int(external_reference[-1]), "status": "approved"}
+        ]
+
+        run = self._run(
+            _check(payment_reference="ref-1"),
+            _check(registration_id=51, payment_reference="ref-2", payment_id="112"),
+        )
+
+        self.assertEqual(
+            [call.kwargs for call in self.registrations.refund_duplicate_payment.call_args_list],
+            [
+                {"registration_id": 50, "payment_id": "901"},
+                {"registration_id": 51, "payment_id": "902"},
+            ],
+        )
+        self.assertEqual(run.refunded, 2)
 
     def test_every_duplicate_of_the_reference_is_refunded(self):
         """Three payments, one held: the other two"""
@@ -223,3 +246,24 @@ class TestDuplicatePayments(TestCase):
         self._run(_check(), _check(registration_id=51), seats=(_check(registration_id=52),))
 
         self.accounts.require_access_token.assert_called_once_with(company_id=10)
+
+    def test_the_duplicates_are_searched_in_the_window_and_not_before_the_checkout_live(self):
+        """60 days back, and never earlier than the deploy of the checkout: before it a seat
+        paid at the counter has no reference to search for"""
+        for reference, expected in (
+            (CHECKOUT_LIVE_SINCE + timedelta(days=3), CHECKOUT_LIVE_SINCE),
+            (datetime(2027, 6, 1, 6), datetime(2027, 6, 1, 6) - CHECK_WINDOW),
+        ):
+            with self.subTest(reference=reference):
+                with patch(
+                    "application.services.payment_reconciliation_service.now",
+                    return_value=reference,
+                ):
+                    self._run()
+
+                since = [
+                    call.kwargs["since"]
+                    for call in self.repo.list_payment_checks.call_args_list
+                    if call.kwargs["which"] == PaymentCheckList.DUPLICATE
+                ]
+                self.assertEqual(since[-1], expected)

@@ -22,6 +22,7 @@ from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
     notify_payment,
+    active_registration_ids,
     put_under_way,
     seed_active_registrations,
 )
@@ -151,6 +152,36 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
 
         self.assertEqual(self._columns(registration_id)["refund_status"], "refunded")
         self.assertEqual(len(self.gateway.refunds), 1)
+
+    def test_checking_in_one_by_one_or_in_a_batch_never_moves_money(self):
+        """Check-in only says the player got to the store: no call to the gateway, no refund
+        mark, no notice, and the refund fields of the registration stay as they were"""
+        first, _ = self._paid_seat()
+        seed_active_registrations(self.tournament_id, 1)
+        before = self._columns(first)
+        single = self.client.patch(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations/{first}",
+            json={"status": "checked_in"},
+            headers=self.organizer,
+        )
+        self.assertEqual(single.status_code, 200, single.text)
+        batch = self.client.post(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations/check-in",
+            json={"registrationIds": active_registration_ids(self.tournament_id)},
+            headers=self.organizer,
+        )
+        self.assertEqual(batch.status_code, 200, batch.text)
+
+        after = self._columns(first)
+
+        self.assertEqual(after["status"], "checked_in")
+        for field in ("payment_id", "refund_status", "refund_reason"):
+            self.assertEqual(after[field], before[field])
+        self.assertIsNone(after["refund_status"])
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(self.gateway.searches, 0)
+        self.assertEqual(self._bell(), [])
+        self.mail.assert_not_called()
 
     def test_a_seat_never_paid_is_cancelled_without_touching_the_gateway(self):
         """Rule 4: awaiting payment has nothing to give back"""
