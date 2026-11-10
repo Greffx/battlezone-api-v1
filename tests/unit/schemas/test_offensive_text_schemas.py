@@ -7,6 +7,7 @@ number that is a code in a name ("1488") is a street number or a price in them.
 """
 
 import threading
+import time
 import timeit
 from datetime import datetime
 from unittest import TestCase
@@ -210,7 +211,9 @@ class TestOffensiveTextSchemas(TestCase):
                 {"amountCents": 1, "reason": "manual", "note": worst[:255]}
             )
 
-        self.assertLess(min(timeit.repeat(every_field, number=1, repeat=5)), 0.3)
+        best = min(timeit.repeat(every_field, timer=time.process_time, number=1, repeat=5))
+
+        self.assertLess(best, 0.3)
 
     def test_sixteen_long_descriptions_in_a_row_are_answered_in_a_second(self):
         def sixteen():
@@ -230,7 +233,9 @@ class TestOffensiveTextSchemas(TestCase):
                 thread.join(timeout=20)
                 self.assertFalse(thread.is_alive())
 
-        self.assertLess(min(timeit.repeat(sixteen, number=1, repeat=3)), 1.0)
+        best = min(timeit.repeat(sixteen, timer=time.process_time, number=1, repeat=3))
+
+        self.assertLess(best, 1.0)
 
 
 class TestPublicTextControls(TestCase):

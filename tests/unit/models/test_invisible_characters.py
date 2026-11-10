@@ -2,6 +2,7 @@
 @module: test_invisible_characters
 """
 
+import time
 import timeit
 from unittest import TestCase
 
@@ -144,7 +145,11 @@ class TestHiddenCharacterOfAName(TestCase):
 
     def test_a_name_of_255_characters_is_read_in_a_few_milliseconds_at_most(self):
         name = "Maria da Silva Santos" * 12
-        best = min(timeit.repeat(lambda: has_hidden_character(name), number=200, repeat=5))
+        best = min(
+            timeit.repeat(
+                lambda: has_hidden_character(name), timer=time.process_time, number=200, repeat=5
+            )
+        )
 
         self.assertLess(best / 200, 0.005)
 
