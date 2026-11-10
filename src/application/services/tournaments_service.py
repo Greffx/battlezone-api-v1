@@ -777,8 +777,9 @@ class TournamentsService:
         """Cancel a tournament of the logged-in organizer
 
         The record is kept, so the history stays readable. Every seat paid
-        through Mercado Pago and still held is then refunded in full, service
-        fee included; a player who gave their paid seat back gets nothing.
+        through Mercado Pago and not refunded yet is then refunded in full, service
+        fee included: that includes a seat given back or taken away before the player
+        was refunded for it. The key of the refund is the one of every other path.
         A refund that fails marks its registration to be resolved by hand and
         neither stops the others nor undoes the cancellation. Each player whose
         payment went back is told, in the bell and by email.
@@ -803,7 +804,7 @@ class TournamentsService:
             refunded = self._payment_accounts_service.refund(
                 company_id=tournament.company.id,
                 payment_id=registration.payment_id,
-                idempotency_key=registration.payment_reference,
+                idempotency_key=f"refund-{registration.payment_id}",
             )
 
             # The cancellation is stored already: a failed write here must

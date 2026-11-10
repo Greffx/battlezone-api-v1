@@ -2,8 +2,10 @@
 @module: reconcile payments
 
 Command line job: once a day, compare the paid registrations of the last 60 days with what
-Mercado Pago says (see PaymentReconciliationService). It only reads: it never refunds and
-never changes a registration.
+Mercado Pago says (see PaymentReconciliationService). It reads, and refunds one thing: a second
+approved payment of a seat the webhook did not refund (a duplicate), with the reason
+`duplicate_payment`, the same refund key of the webhook, and a notice to the player. It changes
+nothing else.
 
     python src/jobs/reconcile_payments.py
 
@@ -11,7 +13,9 @@ It looks for (a) an approved payment on a cancelled registration that was not re
 (b) a refund that failed, and (c) a registration holding a seat in a paid tournament with no
 approved payment, or whose payment was refunded, charged back or cancelled. Each of the three
 has its own window and limit, and (c) only looks at registrations made since the checkout went
-live (CHECKOUT_LIVE_SINCE). Each finding is one
+live (CHECKOUT_LIVE_SINCE). The duplicates are searched, up to 300 registrations a run and the
+newest first, in the registrations that applied a payment, with the window of (c); a refund the
+gateway refuses is a finding (`duplicate_refund_failed`). Each finding is one
 ERROR line (registration, tournament, payment and type, no token and no personal data). It exits
 1 when there is any finding, or when a limit left registrations unchecked (the run covered only
 part of what it should), which makes the run of the scheduler fail and warn the owner, and 0 when
@@ -73,7 +77,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if run.findings or run.truncated:
         return 1
 
-    logger.info("Reconciliation: %s registration(s) checked, nothing found.", run.checked)
+    logger.info(
+        "Reconciliation: %s registration(s) checked, nothing found (%s duplicate(s) refunded).",
+        run.checked,
+        run.refunded,
+    )
 
     return 0
 

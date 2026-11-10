@@ -452,12 +452,12 @@ REACTIVATE_REGISTRATION = """
     WHERE id = %(id)s
 """
 
-# What the daily reconciliation looks at, in a paid tournament, in three lists with a limit each
+# What the daily reconciliation looks at, in a paid tournament, in four lists with a limit each
 # (newest first, and `matching` is how many the list holds before the limit): (a) a cancelled
-# registration that never applied a payment and was not refunded, (b) a refund that failed, and
-# (c) a registration holding a seat that was not refunded. A refunded one (a cancelled tournament)
-# and a player who gave a paid seat back (payment_id set, cancelled) are expected states and are
-# not listed.
+# registration that never applied a payment and was not refunded, (b) a refund that failed, (c) a
+# registration holding a seat that was not refunded, and (d) a registration that applied a payment
+# and may have been paid a second time. A refunded one (a cancelled tournament) is an expected
+# state and is not listed in the first three.
 _PAYMENT_CHECK_HEAD = """
     SELECT
         r.id AS registration_id,
@@ -493,6 +493,19 @@ LIST_FAILED_REFUND_CHECKS = _PAYMENT_CHECK_HEAD + """
 LIST_SEAT_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.status IN ('confirmed', 'checked_in', 'requires_decklist')
       AND r.refund_status IS NULL
+""" + _PAYMENT_CHECK_TAIL
+
+# A payment is applied to a seat that is held, or to one given back whose payment was never
+# refunded. A cancelled row whose payment went back, or a row that only stores a refunded
+# stray (awaiting payment), is left out: another approved payment of its reference may be
+# the one that pays the seat and the webhook is still on its way.
+LIST_DUPLICATE_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.payment_id IS NOT NULL
+      AND r.payment_reference IS NOT NULL
+      AND (
+        r.status IN ('confirmed', 'checked_in', 'requires_decklist')
+        OR (r.status = 'cancelled' AND r.refund_status IS NULL)
+      )
 """ + _PAYMENT_CHECK_TAIL
 
 # How the webhook finds the registration an approved payment is for.
@@ -553,15 +566,13 @@ SET_REGISTRATION_REFUND = """
       AND refund_status IS DISTINCT FROM 'refunded'
 """
 
-# What cancelling a tournament still owes back: paid, not refunded yet, and
-# still holding the seat. A player who cancelled their own paid seat gets
-# nothing back, and cancelling the tournament touches no registration status,
-# so the status read here is the one the player left.
-LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + f"""
+# What cancelling a tournament still owes back: paid and not refunded yet, whatever the
+# status. A seat given back or taken away is refunded on the spot now; the ones that
+# were cancelled before that, and never refunded, are paid back here.
+LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
     WHERE r.tournament_id = %(tournament_id)s
       AND r.payment_id IS NOT NULL
       AND r.refund_status IS NULL
-      AND (r.status IN {ACTIVE_REGISTRATION_STATUSES} OR r.status = 'requires_decklist')
     ORDER BY r.registered_at, r.id
 """
 

@@ -14,6 +14,7 @@ from infrastructure.db.queries.registration_queries import (
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
     LIST_SEAT_PAYMENT_CHECKS,
@@ -82,13 +83,12 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             [{"tournament_id": 30}],
         )
 
-    def test_list_refundable_leaves_out_who_gave_the_seat_back(self):
-        """A paid seat the player cancelled is not refunded when the tournament is"""
-        self.assertIn(
-            "AND (r.status IN ('confirmed', 'checked_in') OR r.status = 'requires_decklist')",
-            LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
-        )
-        self.assertNotIn("cancelled", LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT)
+    def test_list_refundable_takes_the_paid_seat_that_was_given_back_too(self):
+        """A paid seat cancelled before it was refunded on the spot is refunded with the
+        tournament: the status is not a filter"""
+        where = LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT.split("WHERE", 1)[1]
+
+        self.assertNotIn("r.status", where)
 
     def test_list_refundable_takes_only_paid_seats_with_no_refund_yet(self):
         """A seat never paid has nothing to refund, and one already refunded or
@@ -263,13 +263,14 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
         self._conn_mock.commit.assert_called_once()
 
     def test_each_list_runs_its_own_query(self):
-        """The three lists are three queries"""
+        """The four lists are four queries"""
         self._cursor_mock.fetchall.return_value = []
 
         for which, query in (
             (PaymentCheckList.CANCELLED, LIST_CANCELLED_PAYMENT_CHECKS),
             (PaymentCheckList.FAILED_REFUND, LIST_FAILED_REFUND_CHECKS),
             (PaymentCheckList.SEAT, LIST_SEAT_PAYMENT_CHECKS),
+            (PaymentCheckList.DUPLICATE, LIST_DUPLICATE_PAYMENT_CHECKS),
         ):
             with self.subTest(which=which):
                 self._cursor_mock.execute.reset_mock()
@@ -277,6 +278,18 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
                 self.sut.list_payment_checks(which=which, since=datetime(2099, 8, 1), limit=5)
 
                 self.assertEqual(len(self._executed(query)), 1)
+
+    def test_the_duplicates_are_searched_in_seats_held_and_in_cancelled_ones_never_refunded(self):
+        """A payment is applied to a held seat, or to a given-back one nobody refunded: a row
+        that only stores a refunded stray is left out, the webhook may still be bringing the
+        payment that pays it"""
+        query = " ".join(LIST_DUPLICATE_PAYMENT_CHECKS.split())
+
+        self.assertIn("AND r.payment_id IS NOT NULL AND r.payment_reference IS NOT NULL", query)
+        self.assertIn("r.status IN ('confirmed', 'checked_in', 'requires_decklist')", query)
+        self.assertIn("OR (r.status = 'cancelled' AND r.refund_status IS NULL)", query)
+        self.assertIn("t.entry_fee > 0 AND r.registered_at >= %(since)s", query)
+        self.assertIn("ORDER BY r.registered_at DESC, r.id DESC LIMIT %(limit)s", query)
 
     def test_an_empty_list_leaves_nothing_out(self):
         """No row, no `matching` to read: nothing was left out, so the job is not 'partial'"""

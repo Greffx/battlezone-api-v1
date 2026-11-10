@@ -12,11 +12,12 @@ from application.domain.enums.registration_status import RegistrationStatus
 
 
 class PaymentCheckList(str, Enum):
-    """The three lists of registrations the reconciliation reads, each with its own window"""
+    """The lists of registrations the reconciliation reads, each with its own window"""
 
     CANCELLED = "cancelled"
     FAILED_REFUND = "failed_refund"
     SEAT = "seat"
+    DUPLICATE = "duplicate"
 
 
 class PaymentCheck(BaseModel):

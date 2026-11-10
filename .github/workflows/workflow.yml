@@ -206,8 +206,8 @@ jobs:
           }
           SCRIPT
 
-  # Roda só no agendamento. O job só confere (não estorna nem altera nada) e sai com 1 quando
-  # acha algo; o passo falha, a execução fica vermelha e o dono do repositório recebe o e-mail
+  # Roda só no agendamento. O job confere e só estorna um caso, o pagamento em duplicidade que o
+  # webhook não pegou; o resto ele só acha, e sai com 1 quando acha algo ou quando um estorno falha; o passo falha, a execução fica vermelha e o dono do repositório recebe o e-mail
   # do GitHub. O log do job (inscrição, torneio, pagamento e tipo, sem token) fica no passo.
   RECONCILE:
     if: github.event_name == 'schedule'

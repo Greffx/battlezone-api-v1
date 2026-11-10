@@ -320,23 +320,26 @@ class TestPaymentE2E(E2ETestCase):
         self.assertEqual(_payment_columns(created["id"])[1], "refunded")
         self.assertEqual(len(self.gateway.refunds), 1)
 
-    def test_cancelling_the_tournament_skips_a_seat_the_player_gave_back(self):
-        """Who cancelled their own paid seat gets nothing back, not even later"""
+    def test_cancelling_the_tournament_does_not_refund_again_a_seat_the_player_gave_back(self):
+        """BP-70: who cancelled their own paid seat was refunded on the spot, once, and the
+        cancellation of the tournament finds nothing left to refund"""
         self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
         created = self._sign_up()
         self.assertEqual(self._pay().status_code, 200)
+        payment_id = _payment_columns(created["id"])[0]
         given_back = self.client.delete(
             f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
         )
         self.assertEqual(given_back.status_code, 204, given_back.text)
+        self.assertEqual(len(self.gateway.refunds), 1)
 
         cancelled = self.client.delete(
             f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
         )
 
         self.assertEqual(cancelled.status_code, 204, cancelled.text)
-        self.assertIsNone(_payment_columns(created["id"])[1])
-        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(_payment_columns(created["id"]), (payment_id, "refunded"))
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [payment_id])
 
     def test_a_free_tournament_confirms_at_once(self):
         """Nothing to pay and no list asked: the seat is confirmed on sign-up"""

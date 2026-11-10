@@ -87,6 +87,16 @@ class TestReconcilePaymentsJob(TestCase):
 
         self.assertEqual([record.levelname for record in logs.records], ["INFO"])
 
+    def test_a_clean_run_says_how_many_duplicate_payments_it_refunded(self):
+        """A refunded duplicate is no finding: the run is green and the summary counts it"""
+        self.service.reconcile.return_value = Reconciliation(checked=3, findings=[], refunded=2)
+
+        with self.assertLogs("jobs.reconcile_payments", "INFO") as logs:
+            code = reconcile_payments.main([])
+
+        self.assertEqual(code, 0)
+        self.assertIn("3 registration(s) checked, nothing found (2 duplicate(s) refunded)", logs.output[0])
+
     def test_the_command_takes_no_argument(self):
         """The arguments are parsed: a stray one is refused"""
         with self.assertRaises(SystemExit):

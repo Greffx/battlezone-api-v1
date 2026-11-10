@@ -37,6 +37,7 @@ from infrastructure.db.queries.registration_queries import (
     EXPIRE_ABANDONED_CHECKOUTS,
     EXPIRE_OFFERS,
     LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
     LIST_SEAT_PAYMENT_CHECKS,
     GET_REGISTRATION_BY_ID,
@@ -72,6 +73,7 @@ _PAYMENT_CHECK_QUERIES = {
     PaymentCheckList.CANCELLED: LIST_CANCELLED_PAYMENT_CHECKS,
     PaymentCheckList.FAILED_REFUND: LIST_FAILED_REFUND_CHECKS,
     PaymentCheckList.SEAT: LIST_SEAT_PAYMENT_CHECKS,
+    PaymentCheckList.DUPLICATE: LIST_DUPLICATE_PAYMENT_CHECKS,
 }
 
 # The key of the advisory lock of the waitlist job: 64 for the task, 1 for the job.

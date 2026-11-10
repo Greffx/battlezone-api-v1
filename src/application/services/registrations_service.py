@@ -512,7 +512,9 @@ class RegistrationsService:
     ) -> None:
         """Give the seat of the logged-in user back
 
-        The seat that opens is offered to the first of the waitlist, at once.
+        The seat that opens is offered to the first of the waitlist, at once. A seat paid
+        through Mercado Pago is refunded in full right after the cancellation is stored, and
+        a refund that fails neither undoes the cancellation nor changes the answer.
 
         Args:
             user (User): logged-in user
@@ -547,6 +549,10 @@ class RegistrationsService:
 
         if freed_a_seat:
             self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
+
+        self._refund_given_back_seat(
+            registration=registration, tournament=tournament, reason=RefundReason.PLAYER_CANCELLED
+        )
 
     def accept_seat(self, user: User, tournament_id: int) -> Registration:
         """Accept the seat that was offered to the logged-in user, in a free tournament
@@ -894,10 +900,11 @@ class RegistrationsService:
         registration: Optional[Registration] = None,
         tournament: Optional[Tournament] = None,
         reason: Optional[RefundReason] = None,
-    ) -> None:
+    ) -> bool:
         """Refund a payment that pays no seat, store how it went and tell the player.
 
-        The player is told only of a refund the gateway accepted.
+        The player is told only of a refund the gateway accepted. The key is the same for
+        every path that refunds the payment, so two of them make one refund at the gateway.
 
         Args:
             company_id (int): store that received the payment
@@ -906,6 +913,8 @@ class RegistrationsService:
                 for, None when it matches none
             tournament (Optional[Tournament]): its tournament
             reason (Optional[RefundReason]): why it is refunded
+        Returns:
+            bool: True when the gateway accepted the refund
         """
         refunded = self._payment_accounts_service.refund(
             company_id=company_id,
@@ -932,6 +941,69 @@ class RegistrationsService:
                 self._refund_notices.tell(
                     registration=registration, tournament=tournament, reason=reason
                 )
+
+        return refunded
+
+    def _refund_given_back_seat(
+        self, *, registration: Registration, tournament: Tournament, reason: RefundReason
+    ) -> None:
+        """Refund the payment of a seat that was just given back, after the cancellation.
+
+        Runs once the cancellation is stored and no lock is held. Nothing to do for a
+        registration with no payment applied (free, held, awaiting payment) or whose refund
+        was already made or failed (a failed one is resolved by hand). A refund that fails,
+        or that cannot be stored, is logged and never undoes the cancellation.
+
+        Args:
+            registration (Registration): the registration as it was before the cancellation
+            tournament (Tournament): its tournament
+            reason (RefundReason): why it is refunded
+        """
+        if not registration.payment_id or registration.refund_status is not None:
+            return
+
+        try:
+            self._refund_payment(
+                company_id=tournament.company.id,
+                payment_id=registration.payment_id,
+                registration=registration,
+                tournament=tournament,
+                reason=reason,
+            )
+        except RepositoryException as exc:
+            logger.error("Could not store the refund of registration %s: %s", registration.id, exc)
+
+    def refund_duplicate_payment(self, *, registration_id: int, payment_id: str) -> bool:
+        """Refund a second approved payment of a seat the webhook did not catch.
+
+        The registration keeps the payment it holds. The player is told when the gateway
+        accepts the refund.
+
+        Args:
+            registration_id (int): registration the payment was made for
+            payment_id (str): the payment that is not the one the registration holds
+        Returns:
+            bool: True when the gateway accepted the refund
+        Raises:
+            NotFoundException: the registration or its tournament does not exist
+            RepositoryException: when the registration cannot be read
+        """
+        registration = self._repo.get_by_id(registration_id=registration_id)
+
+        if not registration:
+            raise NotFoundException("Registration not found.")
+
+        tournament = self._tournaments_service.require_tournament(
+            tournament_id=registration.tournament_id
+        )
+
+        return self._refund_payment(
+            company_id=tournament.company.id,
+            payment_id=payment_id,
+            registration=registration,
+            tournament=tournament,
+            reason=RefundReason.DUPLICATE_PAYMENT,
+        )
 
     def _read_payment(self, *, payment_id: str, access_token: str) -> Optional[dict]:
         """Read a payment from the gateway with the token of the store.
@@ -2052,6 +2124,8 @@ class RegistrationsService:
     ) -> Registration:
         """Take the seat of a player back and offer it to the first of the waitlist.
 
+        A seat paid through Mercado Pago is refunded in full once the removal is stored.
+
         Args:
             registration (Registration): registration of the player
             tournament (Tournament): tournament the seat belongs to
@@ -2074,6 +2148,12 @@ class RegistrationsService:
 
         if freed_a_seat:
             self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
+
+        self._refund_given_back_seat(
+            registration=registration,
+            tournament=tournament,
+            reason=RefundReason.REMOVED_BY_ORGANIZER,
+        )
 
         return removed
 

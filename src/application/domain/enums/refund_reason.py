@@ -19,3 +19,5 @@ class RefundReason(StrEnum):
     SEAT_TAKEN = "seat_taken"
     WRONG_AMOUNT = "wrong_amount"
     REGISTRATION_CLOSED = "registration_closed"
+    PLAYER_CANCELLED = "player_cancelled"
+    REMOVED_BY_ORGANIZER = "removed_by_organizer"

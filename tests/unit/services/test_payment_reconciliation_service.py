@@ -41,7 +41,8 @@ def _check(**overrides) -> PaymentCheck:
 
 
 class TestPaymentReconciliationService(TestCase):
-    """The daily conference: it reads, compares and reports, and changes nothing"""
+    """The daily conference: it reads, compares and reports. The one thing it changes is the
+    duplicate payment it refunds (see test_payment_reconciliation_duplicates)"""
 
     def setUp(self):
         self.repo = MagicMock()
@@ -162,7 +163,7 @@ class TestPaymentReconciliationService(TestCase):
         self.assertNotIn("STORE-token", logs.output[0])
 
     def test_each_list_has_its_own_window_and_limit(self):
-        """(a) 7 days, (b) 60 days, (c) 60 days but not before the checkout went live"""
+        """(a) 7 days, (b) 60 days, (c) and (d) 60 days but not before the checkout went live"""
         reference = datetime(2027, 2, 1, 6)
 
         with patch("application.services.payment_reconciliation_service.now", return_value=reference):
@@ -178,6 +179,9 @@ class TestPaymentReconciliationService(TestCase):
                 PaymentCheckList.CANCELLED: (reference - timedelta(days=7), CHECK_LIMITS[PaymentCheckList.CANCELLED]),
                 PaymentCheckList.FAILED_REFUND: (reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.FAILED_REFUND]),
                 PaymentCheckList.SEAT: (reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.SEAT]),
+                PaymentCheckList.DUPLICATE: (
+                    reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.DUPLICATE]
+                ),
             },
         )
         self.assertEqual((CANCELLED_CHECK_WINDOW, CHECK_WINDOW), (timedelta(days=7), timedelta(days=60)))
@@ -218,12 +222,12 @@ class TestPaymentReconciliationService(TestCase):
         self.assertEqual((run.unchecked, run.truncated), (0, False))
 
     def test_what_every_list_left_out_is_added_up(self):
-        """Three lists, three cuts"""
+        """Four lists, four cuts"""
         self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: ([], 4)
 
         run = self.sut.reconcile()
 
-        self.assertEqual(run.unchecked, 12)
+        self.assertEqual(run.unchecked, 16)
 
     def test_an_old_charged_back_payment_among_205_seats_is_found(self):
         """The oldest of 205 seats was charged back: one list no longer starves the others"""
@@ -243,13 +247,14 @@ class TestPaymentReconciliationService(TestCase):
         self.assertFalse(run.truncated)
 
     def test_the_limits_of_the_lists_are_these(self):
-        """200 cancelled checkouts, 100 failed refunds, 300 seats"""
+        """200 cancelled checkouts, 100 failed refunds, 300 seats, 300 to search for duplicates"""
         self.assertEqual(
             CHECK_LIMITS,
             {
                 PaymentCheckList.CANCELLED: 200,
                 PaymentCheckList.FAILED_REFUND: 100,
                 PaymentCheckList.SEAT: 300,
+                PaymentCheckList.DUPLICATE: 300,
             },
         )
 
@@ -378,7 +383,7 @@ class TestPaymentReconciliationService(TestCase):
         self.accounts.require_access_token.assert_called_once_with(company_id=10)
 
     def test_it_never_writes_anything(self):
-        """It only checks: no refund, no change of a registration"""
+        """The lists (a), (b) and (c) only check: no refund, no change of a registration"""
         self.client.get_payment.return_value = {"id": 111, "status": "refunded"}
 
         self._run(_check(), _check(registration_id=51, refund_status=RefundStatus.FAILED))
