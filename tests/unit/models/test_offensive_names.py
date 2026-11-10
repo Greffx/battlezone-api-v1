@@ -5,6 +5,7 @@
 import inspect
 import itertools
 import threading
+import time
 import timeit
 import unicodedata
 from unittest import TestCase
@@ -37,6 +38,13 @@ from application.domain.moderation.offensive_terms import (
     CONTAINED_TERMS,
     NUMERIC_CODES,
 )
+
+
+def cpu_times(function, repeat: int) -> list:
+    """The time of the process (its CPU, not the wall clock) of each of `repeat` calls: the cost of
+    the filter does not grow because other programs on the machine are using the processors."""
+    return timeit.repeat(function, timer=time.process_time, number=1, repeat=repeat)
+
 
 # Each way of dressing a term up: (name, category it must be found under).
 DISGUISED = {
@@ -626,7 +634,7 @@ class TestOffensiveNames(TestCase):
 
         for label, name in slow.items():
             with self.subTest(label):
-                best = min(timeit.repeat(lambda name=name: find_offense(name), number=1, repeat=5))
+                best = min(cpu_times(lambda name=name: find_offense(name), repeat=5))
 
                 self.assertLess(best, 0.2)
 
@@ -646,7 +654,7 @@ class TestOffensiveNames(TestCase):
                 thread.join(timeout=20)
                 self.assertFalse(thread.is_alive())
 
-        self.assertLess(min(timeit.repeat(sixteen, number=1, repeat=3)), 1.0)
+        self.assertLess(min(cpu_times(sixteen, repeat=3)), 1.0)
 
     def test_a_character_that_grows_in_nfkd_is_nothing_or_a_space_and_the_text_does_not_grow(self):
         """U+FDFA becomes 18 characters in NFKD: a name of 255 of them would be a text of 4,600
@@ -794,7 +802,7 @@ class TestOffensiveText(TestCase):
     def test_gluing_a_very_long_run_of_short_words_takes_a_time_that_grows_with_its_size(self):
         text = "a " * 400_000
 
-        best = min(timeit.repeat(lambda: _glue(text, text), number=1, repeat=3))
+        best = min(cpu_times(lambda: _glue(text, text), repeat=3))
 
         self.assertLess(best, 1.0)
 
