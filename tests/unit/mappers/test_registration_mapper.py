@@ -6,13 +6,17 @@ from datetime import timedelta
 from unittest import TestCase
 
 from api.mappers.registration_mapper import (
+    to_my_tournament_response,
     to_player_registration_response,
     to_response,
     to_tournament_response,
 )
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
+from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.player import Player
 from application.domain.models.registration import Registration
+from tests.unit.controllers.test_player_controller import _registered_tournament
 from tests.unit.services.test_registrations_service import _player_registration
 from utils.datetime_utils import now
 
@@ -107,3 +111,31 @@ class TestPlayerRegistrationResponse(TestCase):
 
                 self.assertIs(response.payment_in_progress, expected)
                 self.assertIs(response.model_dump(by_alias=True)["paymentInProgress"], expected)
+
+
+class TestMyTournamentResponse(TestCase):
+    """The read-only view of a tournament the player signed up for"""
+
+    def test_the_registration_carries_the_refund_status_and_nothing_else_of_the_payment(self):
+        """refunded, failed or null, in the key the screen reads"""
+        for stored, shown in (
+            (RefundStatus.REFUNDED, "refunded"),
+            (RefundStatus.FAILED, "failed"),
+            (None, None),
+        ):
+            with self.subTest(stored=stored):
+                response = to_my_tournament_response(
+                    _registered_tournament(
+                        status=TournamentStatus.CANCELLED,
+                        payment_id="800000123",
+                        refund_status=stored,
+                        refund_reason="tournament_cancelled",
+                    )
+                )
+                registration = response.model_dump(by_alias=True)["registration"]
+
+                self.assertEqual(registration["refundStatus"], shown)
+                self.assertEqual(
+                    set(registration),
+                    {"status", "placement", "pointsAwarded", "coinsAwarded", "refundStatus"},
+                )

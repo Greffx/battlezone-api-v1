@@ -207,6 +207,9 @@ def to_my_tournament_response(registered: RegisteredTournament) -> MyTournamentR
             placement=registration.placement,
             points_awarded=registration.points_awarded,
             coins_awarded=registration.coins_awarded,
+            refund_status=(
+                registration.refund_status.value if registration.refund_status else None
+            ),
         ),
         standings=[
             StandingResponse(

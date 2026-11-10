@@ -1042,6 +1042,64 @@ class TestRegistrationsService(TestCase):
 
         self.repo.update_status.assert_not_called()
 
+    def test_cancel_own_registration_once_the_tournament_started_ended_or_was_cancelled(self):
+        """Under way, finished or cancelled answers 409 and touches nothing: the
+        seat was played, and giving it back would take it out of the standings"""
+        for status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.repo.lock_tournament.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    status=status
+                )
+                self.repo.get_by_player_and_tournament.return_value = _registration()
+
+                with patch.object(self.sut, "_offer_quietly") as offer:
+                    with self.assertRaises(ConflictException) as ctx:
+                        self.sut.cancel_own_registration(
+                            USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks
+                        )
+
+                self.assertIn("can no longer be given back", str(ctx.exception))
+                self.repo.update_status.assert_not_called()
+                offer.assert_not_called()
+                self.repo.lock_tournament.assert_not_called()
+
+    def test_cancel_own_registration_of_a_stranger_to_a_finished_tournament_is_not_found(self):
+        """Who never signed up gets 404 before the 409, so the answer does not
+        tell a stranger the tournament already started"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.FINISHED
+        )
+        self.repo.get_by_player_and_tournament.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+    def test_cancel_own_registration_after_the_registrations_closed_still_cancels(self):
+        """Open, and open with the registrations already closed by the clock, give
+        the seat back: closed is not started, and the front offers the button"""
+        for closes_at in (datetime(2099, 10, 3, 23, 59), datetime(2000, 1, 1)):
+            with self.subTest(closes_at=closes_at):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    registration_closes_at=closes_at
+                )
+                self.repo.get_by_player_and_tournament.return_value = _registration()
+
+                self.sut.cancel_own_registration(
+                    USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks
+                )
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
     def test_cancel_own_registration_of_somebody_who_never_signed_up(self):
         """A user without a player profile answers 404"""
         self.players_repo.get_by_user_id.return_value = None

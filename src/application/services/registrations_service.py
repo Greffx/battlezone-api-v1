@@ -514,10 +514,23 @@ class RegistrationsService:
                 after the response
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the registration was already cancelled
+            ConflictException: the tournament already started, ended or was
+                cancelled, or the registration was already cancelled
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+
+        # The column, not the clock: a tournament whose registrations closed but
+        # that nobody started yet still gives the seat back, as the front does.
+        if tournament.status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+        ):
+            raise ConflictException(
+                "This tournament already started, ended or was cancelled: "
+                "the registration can no longer be given back."
+            )
 
         if registration.status == RegistrationStatus.CANCELLED:
             raise ConflictException("This registration was already cancelled.")

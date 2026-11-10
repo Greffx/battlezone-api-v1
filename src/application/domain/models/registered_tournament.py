@@ -2,6 +2,8 @@
 @module: registered tournament domain
 """
 
+from typing import Optional
+
 from pydantic import BaseModel
 
 from application.domain.models.registration import Registration
@@ -14,12 +16,14 @@ class TournamentStanding(BaseModel):
     Not a `Registration` on purpose: the standings are shown to everybody who
     sat in the tournament, so the model holds the public name and the result
     and nothing of the account behind it — no e-mail, no phone, no coins.
+    `name` may be null, like in the ranking: a bad row must not take the
+    whole table down.
     """
 
     placement: int
     player_id: int
-    name: str
-    points_awarded: int = 0
+    name: Optional[str] = None
+    points_awarded: int
 
 
 class RegisteredTournament(BaseModel):

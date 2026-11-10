@@ -164,20 +164,27 @@ class TournamentViewResponse(TournamentPublicResponse):
 
 
 class MyTournamentRegistrationResponse(ApiModel):
-    """The registration of the logged-in player inside the read-only view."""
+    """The registration of the logged-in player inside the read-only view.
+
+    `refund_status` tells whether the payment of the seat went back
+    (`refunded`), failed to and waits for a hand (`failed`), or was never
+    refunded (null). Nothing else of the payment leaves the back.
+    """
 
     status: str
     placement: Optional[int] = None
     points_awarded: int = 0
     coins_awarded: int = 0
+    refund_status: Optional[str] = None
 
 
 class StandingResponse(ApiModel):
-    """One line of the final standings. Public name and result, nothing else."""
+    """One line of the final standings. Public name and result, nothing else.
+    The name is null when the player has none, as in the ranking."""
 
     placement: int
     player_id: int
-    name: str
+    name: Optional[str] = None
     points_awarded: int
 
 

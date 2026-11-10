@@ -167,7 +167,11 @@ LIST_REGISTRATIONS_BY_TOURNAMENT = (
 # what a table of results prints: the place, the public name and the points,
 # the same name the ranking shows. Nothing of the account (e-mail, phone) and
 # no coins. A registration with no placement did not place; it is not a line.
-LIST_STANDINGS_BY_TOURNAMENT = """
+# Only the active statuses count, the rule of the ranking and of the public
+# history, so the three tell the same afternoon. The places are not renumbered:
+# a seat cancelled after the closing leaves a gap (1st, 3rd), because a new
+# number would be a placement the closing never stored nor paid.
+LIST_STANDINGS_BY_TOURNAMENT = f"""
     SELECT
         r.placement,
         p.id AS player_id,
@@ -181,6 +185,7 @@ LIST_STANDINGS_BY_TOURNAMENT = """
 
     WHERE r.tournament_id = %(tournament_id)s
       AND r.placement IS NOT NULL
+      AND r.status IN {ACTIVE_REGISTRATION_STATUSES}
     ORDER BY r.placement, r.id
 """
 

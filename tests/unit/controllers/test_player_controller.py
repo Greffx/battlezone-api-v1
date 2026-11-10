@@ -9,6 +9,7 @@ from unittest.mock import patch
 from api.validation.user_auth import get_current_user
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
+from application.domain.enums.refund_status import RefundStatus
 from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.enums.store_credit_reason import StoreCreditReason
 from application.domain.enums.tournament_category import TournamentCategory
@@ -1242,7 +1243,13 @@ class TestMyRegisteredTournament(ApiTestCase):
         self.assertEqual(body["tournament"]["store"]["name"], "Loja Ferro")
         self.assertEqual(
             body["registration"],
-            {"status": "checked_in", "placement": 2, "pointsAwarded": 120, "coinsAwarded": 30},
+            {
+                "status": "checked_in",
+                "placement": 2,
+                "pointsAwarded": 120,
+                "coinsAwarded": 30,
+                "refundStatus": None,
+            },
         )
         self.assertEqual(
             body["standings"],
@@ -1296,6 +1303,65 @@ class TestMyRegisteredTournament(ApiTestCase):
 
         for private in ("1234", "gilson@email.com", "555199999999", "email", "phone"):
             self.assertNotIn(private, raw)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_the_registration_says_whether_the_payment_went_back(self, service_cls):
+        """refunded, failed or null, read off the registration, and nothing else
+        of the payment: no payment id, no reason, no reference"""
+        for stored, shown in (
+            (RefundStatus.REFUNDED, "refunded"),
+            (RefundStatus.FAILED, "failed"),
+            (None, None),
+        ):
+            with self.subTest(stored=stored):
+                service_mock(
+                    service_cls,
+                    get_my_tournament=_registered_tournament(
+                        status=TournamentStatus.CANCELLED,
+                        payment_id="800000123",
+                        payment_reference="ref-secret-42",
+                        refund_status=stored,
+                        refund_reason="tournament_cancelled",
+                    ),
+                )
+
+                response = self.client.get(self.path)
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["registration"]["refundStatus"], shown)
+                for private in ("800000123", "ref-secret-42", "paymentId", "refundReason",
+                                "tournament_cancelled"):
+                    self.assertNotIn(private, response.text)
+
+    @patch("api.controllers.player_controller.RegistrationsService")
+    def test_a_line_without_a_name_comes_with_a_null_name(self, service_cls):
+        """A player with no name does not take the table down: null, like the ranking"""
+        service_mock(
+            service_cls,
+            get_my_tournament=_registered_tournament(
+                standings=[
+                    TournamentStanding(placement=1, player_id=7, name=None, points_awarded=300),
+                    TournamentStanding(
+                        placement=2, player_id=40, name="Gilson", points_awarded=120
+                    ),
+                ]
+            ),
+        )
+
+        response = self.client.get(self.path)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [line["name"] for line in response.json()["standings"]], [None, "Gilson"]
+        )
+
+    def test_the_route_documents_its_response(self):
+        """The OpenAPI ties the route to MyTournamentResponse: the generated
+        clients and /docs are built from it, and the JSON alone cannot tell"""
+        documented = app.openapi()["paths"]["/players/me/registrations/{tournament_id}"]["get"]
+        schema = documented["responses"]["200"]["content"]["application/json"]["schema"]
+
+        self.assertEqual(schema["$ref"], "#/components/schemas/MyTournamentResponse")
 
     @patch("api.controllers.player_controller.RegistrationsService")
     def test_without_a_registration_it_is_not_found(self, service_cls):
