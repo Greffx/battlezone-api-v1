@@ -104,7 +104,7 @@ class TestTournamentBatchE2E(E2ETestCase):
     def _body(self, days: list[dict], **overrides) -> dict:
         """Body of a batch of paid pre-releases of the seeded store."""
         body = tournament_payload(
-            self.company_id, name=self.prefix, category="pre_release", **overrides
+            self.company_id, **{"name": self.prefix, "category": "pre_release", **overrides}
         )
 
         for key in ("startsAt", "endsAt", "registrationClosesAt"):
