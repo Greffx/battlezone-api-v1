@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 
 from api.mappers import tournament_mapper
 from api.schemas.tournament_request_schemas import (
+    TournamentBatchRequest,
     TournamentFinishRequest,
     TournamentRequest,
     TournamentUpdateRequest,
@@ -17,7 +18,7 @@ from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
-from application.services.public_image_storage import MAX_BYTES
+from application.domain.models.tournament_day import TournamentDay
 from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
@@ -83,6 +84,62 @@ def post_tournament(
     )
 
     return tournament_mapper.to_response(tournament)
+
+
+@organizer_tournament_controller.post(
+    "/batch", status_code=HTTPStatus.CREATED, response_model=list[TournamentResponse]
+)
+def post_tournaments_batch(
+    request: TournamentBatchRequest,
+    organizer: Organizer = Depends(get_current_organizer),
+) -> list[TournamentResponse]:
+    """Create the same pre-release tournament on several days, all or none
+
+    Each day becomes a draft of its own, named `{name} – DD/MM`, with its own
+    registrations, seats and standings. If any day is refused nothing is
+    created, and the refusal carries `details.dayIndex`, the position of that
+    day in `days`, counted from 0.
+
+    Args:
+        request (TournamentBatchRequest): the tournament without its dates, and
+            from 2 to 15 days
+        organizer (Organizer): logged-in organizer, resolved by the guard
+    Returns:
+        list[TournamentResponse]: created tournaments, earliest start first
+    Raises:
+        ForbiddenException: 403 when the account is not an organizer or the
+            subscription is inactive
+        NotFoundException: 404 when the company does not belong to the organizer
+        ConflictException: 409 when the company is deactivated, or the free
+            tournaments of the month do not fit the batch, or it is paid and
+            the store has no Mercado Pago account
+        UnprocessableException: 422 `batch_only_for_pre_release`,
+            `batch_duplicate_day` or `card_format_not_in_game`
+        TournamentException: 400 when a day breaks a rule of a single creation
+    """
+    service = TournamentsService()
+
+    tournaments = service.create_tournaments_batch(
+        organizer,
+        company_id=request.company_id,
+        name=request.name,
+        description=request.description,
+        game=request.game,
+        category=request.category,
+        structure=request.structure,
+        card_format=request.card_format,
+        rounds=request.rounds,
+        top_cut=request.top_cut,
+        max_players=request.max_players,
+        entry_fee=request.entry_fee,
+        cashback=request.cashback,
+        prizes=tournament_mapper.to_prizes(request.prizes),
+        requires_decklist=request.requires_decklist,
+        allows_waitlist=request.allows_waitlist,
+        days=[TournamentDay(**day.model_dump()) for day in request.days],
+    )
+
+    return [tournament_mapper.to_response(tournament) for tournament in tournaments]
 
 
 @organizer_tournament_controller.get("", response_model=list[TournamentResponse])

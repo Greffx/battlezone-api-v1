@@ -21,6 +21,11 @@ MAX_DESCRIPTION_LENGTH = 1000
 Description = Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]
 DATE_FIELDS = ("starts_at", "ends_at", "registration_closes_at")
 
+MIN_BATCH_DAYS = 2
+MAX_BATCH_DAYS = 15
+# The column holds 255 and the service appends " – DD/MM", eight characters.
+MAX_BATCH_NAME_LENGTH = 247
+
 # A city is a short drive across, so this covers a player willing to travel
 # without having to say so.
 DEFAULT_RADIUS_KM = 50.0
@@ -141,8 +146,26 @@ class TournamentFinishRequest(ApiModel):
     placements: list[RegistrationPlacementRequest] = []
 
 
-class TournamentRequest(ApiModel):
-    """Body used to create a tournament. It starts as a draft."""
+class TournamentDayRequest(ApiModel):
+    """When one tournament happens: the three dates of a day."""
+
+    starts_at: datetime
+    ends_at: datetime
+    registration_closes_at: datetime
+
+    @field_validator(*DATE_FIELDS)
+    @classmethod
+    def local_naive_dates(cls, value: datetime) -> datetime:
+        """Keep every date comparable with the stored ones."""
+        return _to_local_naive(value)
+
+
+class TournamentTermsRequest(ApiModel):
+    """Everything a tournament is made of except its dates.
+
+    What a single creation and a batch of days have in common: every day of a
+    batch is a tournament with these same terms.
+    """
 
     company_id: int = Field(gt=0)
     name: Annotated[str, PUBLIC_NAME] = Field(min_length=3, max_length=255)
@@ -165,15 +188,23 @@ class TournamentRequest(ApiModel):
     prizes: Optional[list[TournamentPrizeRequest]] = Field(default=None, max_length=MAX_PLACEMENT)
     requires_decklist: bool = False
     allows_waitlist: bool = False
-    starts_at: datetime
-    ends_at: datetime
-    registration_closes_at: datetime
 
-    @field_validator(*DATE_FIELDS)
-    @classmethod
-    def local_naive_dates(cls, value: datetime) -> datetime:
-        """Keep every date comparable with the stored ones."""
-        return _to_local_naive(value)
+
+# Pydantic takes the fields of the last base first: this order keeps the dates
+# after the terms, as the body and its 422 always listed them.
+class TournamentRequest(TournamentDayRequest, TournamentTermsRequest):
+    """Body used to create a tournament. It starts as a draft."""
+
+
+class TournamentBatchRequest(TournamentTermsRequest):
+    """Body used to create the same tournament on several days, all or none.
+
+    One day alone has a route of its own, which is why the list starts at two.
+    The name leaves eight characters free for the date the service appends.
+    """
+
+    name: str = Field(min_length=3, max_length=MAX_BATCH_NAME_LENGTH)
+    days: list[TournamentDayRequest] = Field(min_length=MIN_BATCH_DAYS, max_length=MAX_BATCH_DAYS)
 
 
 class TournamentUpdateRequest(ApiModel):
