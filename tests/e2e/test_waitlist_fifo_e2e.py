@@ -28,6 +28,7 @@ from application.services.notifications_service import NotificationsService
 from application.services.payment_reconciliation_service import PaymentReconciliationService
 from application.services.registrations_service import RegistrationsService
 from application.services.tournaments_service import TournamentsService
+from infrastructure.clients.mercado_pago_client import MercadoPagoClient
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.company_payment_accounts_repository import (
     CompanyPaymentAccountsRepository,
@@ -1637,6 +1638,12 @@ class TestWaitlistFifoE2E(E2ETestCase):
                 self.assertEqual(notified.status_code, 200, notified.text)
                 self.assertEqual(self._status("q1"), "cancelled")
                 self.assertEqual(len(self.gateway.refunds), 1)
+                if leave == "decline":
+                    # What the front tells the player who declines with a payment in progress.
+                    self.assertEqual(
+                        self._what_the_return_reads(),
+                        ("cancelled", "refunded", "registration_closed"),
+                    )
                 purge_tournament(self.tournament_id)
                 self.tournament_id = None
 
@@ -2285,6 +2292,48 @@ class TestWaitlistFifoE2E(E2ETestCase):
         ]
         self.assertEqual(row["refundStatus"], "refunded")
         self.assertNotIn("refundReason", row)
+
+    def _what_the_return_reads(self) -> tuple:
+        """Status, refund and reason of the player's own seat, as the return from the checkout
+        reads them."""
+        mine = self._my_registration()
+        self.assertEqual(mine.status_code, 200, mine.text)
+        read = mine.json()
+
+        return read["status"], read["refundStatus"], read["refundReason"]
+
+    def test_the_seat_the_job_cancelled_reads_with_no_refund_until_the_webhook_refunds_it(self):
+        """Between the job and the webhook the front reads a cancelled seat with no refund and
+        no reason; once the late payment is refunded it reads refunded, late payment"""
+        payment_id = self._late_payment_of_a_cancelled_seat()
+
+        self.assertEqual(self._what_the_return_reads(), ("cancelled", None, None))
+        notified = notify_payment(self.client, company_id=self.company_id, payment_id=payment_id)
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(self._what_the_return_reads(), ("cancelled", "refunded", "late_payment"))
+
+    def test_the_seat_the_webhook_expires_reads_with_no_refund_while_the_gateway_refunds(self):
+        """The webhook cancels the seat before it asks for the refund: read while the gateway
+        is refunding, it is cancelled with no refund and no reason; after, refunded and late"""
+        self._direct_checkout()
+        self._expire_the_offer("q1", seconds=60)
+        deadline = self._row("q1")["held_until"]
+        payment_id = self.gateway.pay_last_checkout(created=deadline + timedelta(seconds=30))
+        while_refunding = []
+
+        def refund_and_read(**refund):
+            while_refunding.append(self._what_the_return_reads())
+            return self.gateway.refund_payment(**refund)
+
+        with patch.object(MercadoPagoClient, "refund_payment", side_effect=refund_and_read):
+            notified = notify_payment(
+                self.client, company_id=self.company_id, payment_id=payment_id
+            )
+
+        self.assertEqual(notified.status_code, 200, notified.text)
+        self.assertEqual(while_refunding, [("cancelled", None, None)])
+        self.assertEqual(self._what_the_return_reads(), ("cancelled", "refunded", "late_payment"))
 
     def test_the_click_400_seconds_past_the_deadline_with_a_live_pix_is_under_review(self):
         """Past the grace, a Pix created inside the deadline is still pending at the gateway:
