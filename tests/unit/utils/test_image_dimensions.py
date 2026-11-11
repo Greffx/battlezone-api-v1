@@ -9,16 +9,19 @@ import cv2
 import numpy
 
 from tests.unit.image_support import (
+    animated_png,
     chunk,
     forged_jpeg,
     jpeg_with_exif,
     pattern,
+    plain_png,
     png_with_exif,
     tiff_block,
     webp_with_exif,
 )
 from utils.image_dimensions import (
-    is_progressive_jpeg,
+    is_animated_png,
+    keeps_whole_picture,
     read_bit_depth,
     read_dimensions,
     read_orientation,
@@ -334,9 +337,9 @@ class TestIsProgressiveJpeg(TestCase):
         progressive = encoded(".jpg", 40, 30, cv2.IMWRITE_JPEG_PROGRESSIVE, 1)
         baseline = encoded(".jpg", 40, 30, cv2.IMWRITE_JPEG_PROGRESSIVE, 0)
 
-        self.assertTrue(is_progressive_jpeg(progressive))
-        self.assertFalse(is_progressive_jpeg(encoded(".jpg", 40, 30)))
-        self.assertFalse(is_progressive_jpeg(baseline))
+        self.assertTrue(keeps_whole_picture(progressive))
+        self.assertFalse(keeps_whole_picture(encoded(".jpg", 40, 30)))
+        self.assertFalse(keeps_whole_picture(baseline))
 
     def test_each_frame_marker_is_told_apart(self):
         for marker, progressive in (
@@ -352,7 +355,7 @@ class TestIsProgressiveJpeg(TestCase):
             for components in (1, 3, 4):
                 with self.subTest(marker=hex(marker), components=components):
                     self.assertEqual(
-                        is_progressive_jpeg(forged_jpeg(marker, 4001, 4000, components)),
+                        keeps_whole_picture(forged_jpeg(marker, 4001, 4000, components)),
                         progressive,
                     )
 
@@ -363,24 +366,24 @@ class TestIsProgressiveJpeg(TestCase):
     def test_the_frame_bytes_inside_a_segment_are_not_a_frame(self):
         content = forged_jpeg(0xC0, 300, 200, comment=b"\xff\xc2\xff\xca")
 
-        self.assertFalse(is_progressive_jpeg(content))
+        self.assertFalse(keeps_whole_picture(content))
         self.assertEqual(read_dimensions(content), (300, 200))
         self.assertTrue(
-            is_progressive_jpeg(forged_jpeg(0xC2, 300, 200, comment=b"\xff\xc0\xff\xc2"))
+            keeps_whole_picture(forged_jpeg(0xC2, 300, 200, comment=b"\xff\xc0\xff\xc2"))
         )
 
     def test_a_progressive_frame_after_the_start_of_the_scan_is_not_read(self):
         content = b"\xff\xd8\xff\xda\x00\x02" + forged_jpeg(0xC2, 300, 200)[2:]
 
-        self.assertFalse(is_progressive_jpeg(content))
+        self.assertFalse(keeps_whole_picture(content))
 
     def test_a_file_that_does_not_start_as_a_jpeg_is_not_one_whatever_it_has_inside(self):
         """The signature is asked first: a frame header at the place of a jpeg's is not enough"""
         content = b"\x00\x00" + forged_jpeg(0xC2, 300, 200)[2:]
 
         self.assertEqual(content[2:4], b"\xff\xc2")
-        self.assertFalse(is_progressive_jpeg(content))
-        self.assertTrue(is_progressive_jpeg(forged_jpeg(0xC2, 300, 200)))
+        self.assertFalse(keeps_whole_picture(content))
+        self.assertTrue(keeps_whole_picture(forged_jpeg(0xC2, 300, 200)))
 
     def test_the_other_formats_and_a_header_cut_short_are_not(self):
         for content in (
@@ -393,4 +396,115 @@ class TestIsProgressiveJpeg(TestCase):
             forged_jpeg(0xC2, 4001, 4000)[:8],
         ):
             with self.subTest(content=content[:12]):
-                self.assertFalse(is_progressive_jpeg(content))
+                self.assertFalse(keeps_whole_picture(content))
+
+
+class TestKeepsWholePictureInSeparateScans(TestCase):
+    """A baseline jpeg whose first scan has fewer components than the frame is decoded as a
+    progressive one is: the coefficients of the whole picture are kept (the rule of libjpeg)"""
+
+    def test_one_scan_for_each_component_keeps_the_whole_picture(self):
+        for marker in (0xC0, 0xC1):
+            for components in (3, 4):
+                with self.subTest(marker=hex(marker), components=components):
+                    separate = forged_jpeg(marker, 4001, 4000, components, scans=(1,) * components)
+
+                    self.assertTrue(keeps_whole_picture(separate))
+                    self.assertEqual(read_dimensions(separate), (4001, 4000))
+
+        self.assertTrue(keeps_whole_picture(forged_jpeg(0xC0, 4000, 4000, 3, scans=(2, 1))))
+
+    def test_all_the_components_in_the_first_scan_do_not(self):
+        for components in (1, 3, 4):
+            with self.subTest(components=components):
+                interleaved = forged_jpeg(0xC0, 5000, 5000, components, scans=(components,))
+
+                self.assertFalse(keeps_whole_picture(interleaved))
+
+        self.assertFalse(keeps_whole_picture(encoded(".jpg", 40, 30)))
+
+    def test_only_the_first_scan_counts(self):
+        self.assertFalse(keeps_whole_picture(forged_jpeg(0xC0, 5000, 5000, 3, scans=(3, 1, 1))))
+        self.assertTrue(keeps_whole_picture(forged_jpeg(0xC0, 5000, 5000, 3, scans=(1, 3))))
+
+    def test_a_first_scan_with_more_components_than_the_frame_does_not(self):
+        """A broken file, the decoder refuses it; it is not a class of its own"""
+        self.assertFalse(keeps_whole_picture(forged_jpeg(0xC0, 5000, 5000, 1, scans=(3,))))
+
+    def test_a_progressive_frame_keeps_it_whatever_its_scans(self):
+        for scans in ((), (3,), (1, 1, 1)):
+            with self.subTest(scans=scans):
+                self.assertTrue(keeps_whole_picture(forged_jpeg(0xC2, 4000, 4000, scans=scans)))
+
+    def test_a_baseline_file_that_ends_before_the_count_of_its_first_scan_does_not(self):
+        start = forged_jpeg(0xC0, 4001, 4000, 3)[:-2]
+
+        self.assertFalse(keeps_whole_picture(start))
+        self.assertFalse(keeps_whole_picture(start + b"\xff\xda\x00\x08"))
+        self.assertTrue(keeps_whole_picture(start + b"\xff\xda\x00\x08\x01"))
+        self.assertFalse(keeps_whole_picture(start[:13]))
+
+    def test_the_scans_of_a_thumbnail_inside_the_exif_are_not_read(self):
+        thumbnail = forged_jpeg(0xC0, 160, 120, 3, scans=(1, 1, 1))
+        app1 = b"\xff\xe1" + struct.pack(">H", 2 + len(thumbnail)) + thumbnail
+        photo = forged_jpeg(0xC0, 6000, 4000, 3, scans=(3,))
+
+        self.assertTrue(keeps_whole_picture(thumbnail))
+        self.assertFalse(keeps_whole_picture(photo[:2] + app1 + photo[2:]))
+        self.assertEqual(read_dimensions(photo[:2] + app1 + photo[2:]), (6000, 4000))
+
+
+class TestIsAnimatedPng(TestCase):
+    """An APNG is a png with an `acTL` chunk before its image data"""
+
+    @staticmethod
+    def _header() -> bytes:
+        return plain_png(20, 10)[:33]
+
+    def test_an_apng_of_two_frames_and_of_one_is(self):
+        self.assertTrue(is_animated_png(animated_png(20, 10)))
+        self.assertTrue(is_animated_png(animated_png(20, 10, depth=16)))
+        self.assertTrue(is_animated_png(animated_png(20, 10, frames=1)))
+
+    def test_the_acTL_alone_before_the_image_data_is_enough(self):
+        control = chunk(b"acTL", struct.pack(">II", 1, 0))
+
+        self.assertTrue(is_animated_png(plain_png(20, 10, before=control)))
+
+    def test_a_frame_control_without_the_acTL_is_not(self):
+        frame = chunk(b"fcTL", bytes(26))
+
+        self.assertFalse(is_animated_png(plain_png(20, 10, before=frame)))
+
+    def test_a_still_png_is_not(self):
+        self.assertFalse(is_animated_png(plain_png(20, 10)))
+        self.assertFalse(is_animated_png(encoded(".png", 20, 10)))
+
+    def test_an_acTL_after_the_image_data_or_after_the_end_is_not_read(self):
+        control = chunk(b"acTL", struct.pack(">II", 2, 0))
+
+        self.assertFalse(is_animated_png(plain_png(20, 10, after=control)))
+        self.assertFalse(is_animated_png(plain_png(20, 10) + control))
+        self.assertFalse(is_animated_png(self._header() + chunk(b"IEND", b"") + control))
+
+    def test_the_text_acTL_inside_another_chunk_is_not_a_chunk(self):
+        text = chunk(b"tEXt", b"Comment\x00" + chunk(b"acTL", bytes(8)))
+        data = self._header() + chunk(b"IDAT", chunk(b"acTL", bytes(8))) + chunk(b"IEND", b"")
+
+        self.assertFalse(is_animated_png(plain_png(20, 10, before=text)))
+        self.assertFalse(is_animated_png(data))
+
+    def test_the_walk_ends_where_the_file_does(self):
+        """The `acTL` counts once its 8 bytes of header are there; a chunk cut before it ends"""
+        named = self._header() + struct.pack(">I", 8) + b"acTL"
+
+        self.assertTrue(is_animated_png(named))
+        self.assertFalse(is_animated_png(named[:-1]))
+        self.assertFalse(is_animated_png(self._header() + struct.pack(">I", 99) + b"tEXt" + named))
+
+    def test_the_other_formats_are_not(self):
+        jpeg = forged_jpeg(0xC0, 20, 10, comment=chunk(b"acTL", bytes(8)))
+
+        for content in (jpeg, encoded(".webp", 20, 10), b"", b"acTL" * 8):
+            with self.subTest(content=content[:12]):
+                self.assertFalse(is_animated_png(content))

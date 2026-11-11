@@ -7,7 +7,7 @@ bit depth of a png and the orientation of the EXIF of a png and a webp are read 
 """
 
 import struct
-from typing import Optional
+from typing import Iterator, Optional
 
 # Markers of a JPEG that start a frame (the size is in them); C4, C8 and CC are not frames.
 JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
@@ -54,22 +54,66 @@ def read_dimensions(content: bytes) -> Optional[tuple[int, int]]:
     return None
 
 
-def is_progressive_jpeg(content: bytes) -> bool:
-    """Whether a jpeg is a progressive one: the first frame header is a `SOF2` or a `SOF10`, found
-    by walking the segments (the bytes `FF C2` inside a comment are not a frame).
+def keeps_whole_picture(content: bytes) -> bool:
+    """Whether the decoder keeps the coefficients of the whole picture of a jpeg before it makes
+    the pixels: a progressive frame (`SOF2`, `SOF10`), or a first scan with fewer components than
+    the frame (the components come in separate scans), which is the rule of libjpeg. The frame and
+    the scan are found by walking the segments (the bytes `FF C2` or `FF DA` inside a comment or a
+    thumbnail are not one).
 
     Args:
         content (bytes): jpeg, png or webp file
     Returns:
-        bool: True for a progressive jpeg of any number of components; False for the other jpeg
-            frames, for the other formats and for a header cut short
+        bool: True for those jpegs; False for the other jpegs, for one that ends before its first
+            scan (unless the frame is progressive), for the other formats and for a header cut
+            short
     """
-    try:
-        frame = _jpeg_frame(content) if content[:3] == JPEG_SIGNATURE else None
-    except struct.error:
+    if content[:3] != JPEG_SIGNATURE:
         return False
 
-    return frame is not None and frame[0] in JPEG_PROGRESSIVE_FRAMES
+    # The marker and the count of components of the first frame (none and 0 before it).
+    frame, components = None, 0
+
+    try:
+        for marker, position in _jpeg_segments(content):
+            if marker in JPEG_FRAMES and frame is None:
+                frame, components = marker, content[position + 9]
+            elif marker == MARKER_START_OF_SCAN:
+                return frame in JPEG_PROGRESSIVE_FRAMES or content[position + 4] < components
+    except IndexError:
+        # The walk reads 4 bytes of each segment; the count of components is past them.
+        return False
+
+    return frame in JPEG_PROGRESSIVE_FRAMES
+
+
+def is_animated_png(content: bytes) -> bool:
+    """Whether a png is an animated one: an `acTL` chunk before the first `IDAT`, found by walking
+    the chunks by their length (the text `acTL` inside the data of another chunk is not one).
+
+    Args:
+        content (bytes): jpeg, png or webp file
+    Returns:
+        bool: True for a png with an `acTL` of any number of frames; False for a still png, an
+            `acTL` after the image data, the other formats and a chunk header cut short
+    """
+    if content[:8] != PNG_SIGNATURE:
+        return False
+
+    position = 8
+
+    while position + 8 <= len(content):
+        length, kind = struct.unpack(">I4s", content[position : position + 8])
+
+        if kind == b"acTL":
+            return True
+
+        if kind in (b"IDAT", b"IEND"):
+            return False
+
+        position += 12 + length
+
+    return False
 
 
 def read_bit_depth(content: bytes) -> int:
@@ -200,13 +244,24 @@ def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
 
 
 def _jpeg_frame(content: bytes) -> Optional[tuple[int, int, int]]:
-    """Marker, width and height of the first frame header of a jpeg, walking the segments from the
-    start."""
+    """Marker, width and height of the first frame header of a jpeg (none after the first scan)."""
+    for marker, position in _jpeg_segments(content):
+        if marker in JPEG_FRAMES:
+            height, width = struct.unpack(">HH", content[position + 5 : position + 9])
+
+            return marker, width, height
+
+    return None
+
+
+def _jpeg_segments(content: bytes) -> Iterator[tuple[int, int]]:
+    """Marker and position of each segment of a jpeg that has a length, walking from the start up
+    to the first scan, which is the last one given: what follows it is the coded picture."""
     position = 2
 
     while position + 4 <= len(content):
         if content[position] != 0xFF:
-            return None
+            return
 
         marker = content[position + 1]
 
@@ -214,17 +269,14 @@ def _jpeg_frame(content: bytes) -> Optional[tuple[int, int, int]]:
             position += 1
         elif marker in JPEG_STANDALONE:
             position += 2
-        elif marker in JPEG_FRAMES:
-            height, width = struct.unpack(">HH", content[position + 5 : position + 9])
-
-            return marker, width, height
-        elif marker == MARKER_START_OF_SCAN:
-            return None
         elif marker == 0x00:
             # libjpeg reads FF 00 as padding and looks for the next FF; this walk would jump a
             # segment instead and could land on a frame header that is not the one it decodes.
-            return None
+            return
         else:
-            position += 2 + struct.unpack(">H", content[position + 2 : position + 4])[0]
+            yield marker, position
 
-    return None
+            if marker == MARKER_START_OF_SCAN:
+                return
+
+            position += 2 + struct.unpack(">H", content[position + 2 : position + 4])[0]

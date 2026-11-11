@@ -14,7 +14,8 @@ from utils.exceptions.common_exceptions import (
     UnsupportedMediaTypeException,
 )
 from utils.image_dimensions import (
-    is_progressive_jpeg,
+    is_animated_png,
+    keeps_whole_picture,
     read_bit_depth,
     read_dimensions,
     read_orientation,
@@ -51,24 +52,33 @@ MAX_SIDE = 8192
 MAX_PIXELS = 25_000_000
 # What one picture costs is its pixels times the bytes a pixel takes in the decoder and the encoder,
 # and that is not the same for every kind of file. Each class has the ceiling of pixels that keeps a
-# single picture at 200 MB or less (measured on BP-73, the worst of the reports, on Linux):
+# single picture at about 210 MB or less (measured on BP-73, 11th round, the worst file of each
+# class alone, Windows / Linux):
 #
-#   class                              ceiling   bytes a pixel   cost
-#   png of 8 bits, any kind            25 MP     8.0             200 MB
-#   jpeg, baseline                     25 MP     6.9             173 MB
-#   jpeg, progressive (SOF2, SOF10)    16 MP     9 to 12         186 MB
-#   webp without transparency          8 MP      24.5            196 MB
-#   webp with transparency             5 MP      36 to 40        200 MB
-#   png of 16 bits a channel           8 MP      16.0            128 MB
+#   class                                         ceiling   bytes a pixel   cost
+#   png of 8 bits, still (an APNG is refused)     25 MP     8.0             +200 / +191 MB
+#   jpeg, baseline, components in one scan        25 MP     6.0             +150 / +143 MB
+#   jpeg, progressive or in separate scans        16 MP     9 to 12         +176 / +195 MB
+#   webp without transparency                     8 MP      24.5            +197 / +188 MB
+#   webp with transparency                        5 MP      38 to 42        +190 / +211 MB
+#   png of 16 bits a channel                      8 MP      16.0            +128 / +122 MB
 #
 # A png of 16 bits is decoded into a copy that is turned into 8 bits next to the original; a webp
-# costs 24.5 bytes a pixel in the encoder and, with transparency, 36 to 40 (the alpha is written
-# without loss); a progressive jpeg keeps the coefficients of the whole picture (9 to 12). Any new
-# format or variant goes into this table before it goes into the accepted ones: pixels times bytes
-# a pixel, 200 MB at most. The screen only sends 512 px or 1500 px.
+# costs 24.5 bytes a pixel in the encoder and, with transparency, about 40 (the alpha is written
+# without loss); a progressive jpeg, and a baseline one whose first scan has fewer components than
+# the frame, keep the coefficients of the whole picture (`keeps_whole_picture`). An APNG costs 16
+# bytes a pixel (+400 MB at 25 MP) and the file written loses the animation anyway: it is refused.
+# Any new format or variant goes into this table before it goes into the accepted ones: pixels
+# times bytes a pixel, about 210 MB at most. The screen only sends 512 px or 1500 px.
 MAX_PIXELS_HEAVY = 8_000_000
 MAX_PIXELS_PROGRESSIVE = 16_000_000
 MAX_PIXELS_WEBP_ALPHA = 5_000_000
+# Scans a jpeg may have, counted as the bytes `FF DA` in the whole file. The decoder goes over the
+# picture once a scan (about 2.1 ms each at 16 MP): a file of 2 MiB with 70 thousand of them held
+# the only place for more than 100 s. A photo has 1 to about 15, and 100 cost about 0.44 s.
+# shortcut: the count is raw, a `FF DA` in an EXIF or a thumbnail counts too (never fewer than the
+# real scans, more only by a few); walk the scans if a real photo ever comes near 100.
+MAX_JPEG_SCANS = 100
 
 # The model works on 320 px, so a bigger picture is shrunk to this longest side before the
 # detection: NudeNet pads the picture to a square of its longest side, and a thin strip would
@@ -79,9 +89,9 @@ DETECTION_SIDE = 1024
 # Pictures decoded, detected and encoded at the same time in the whole process: ONE. The memory of
 # the server is then closed by its structure and not by the files that were tried: base 146 MB
 # (the process with the model) + 91 MB of inputs (45 uploads of 2 MiB read before the queue: the 40
-# threads of the web server and 5 more) + one picture at most 200 MB (the ceiling of its class, see
-# the table above) = 437 MB, under the 480 MB the server may use. Raising this number opens the
-# peak again: each picture more adds up to 200 MB. The others wait for their place.
+# threads of the web server and 5 more) + one picture at most about 211 MB (the ceiling of its
+# class, see the table above) = 448 MB, under the 480 MB the server may use. Raising this number
+# opens the peak again: each picture more adds up to 211 MB. The others wait for their place.
 MAX_CONCURRENT = 1
 # How many more may wait for a place, and for how long. Past that the answer is 503 at once: a
 # burst of uploads would otherwise hold every thread of the server (40) for half a minute, with
@@ -394,13 +404,13 @@ class ImageModerationService:
     @staticmethod
     def _pixel_limit(content: bytes) -> int:
         """How many pixels the file may have, by its class: `MAX_PIXELS_HEAVY` for a webp and a png
-        of 16 bits, `MAX_PIXELS_PROGRESSIVE` for a progressive jpeg, `MAX_PIXELS` for the rest. The
-        webp with transparency has its own ceiling, which only the decoder can tell (see
-        `_decode`)."""
+        of 16 bits, `MAX_PIXELS_PROGRESSIVE` for a jpeg whose decoder keeps the whole picture
+        (progressive, or in separate scans), `MAX_PIXELS` for the rest. The webp with transparency
+        has its own ceiling, which only the decoder can tell (see `_decode`)."""
         if ImageModerationService._is_webp(content) or read_bit_depth(content) == 16:
             return MAX_PIXELS_HEAVY
 
-        if is_progressive_jpeg(content):
+        if keeps_whole_picture(content):
             return MAX_PIXELS_PROGRESSIVE
 
         return MAX_PIXELS
@@ -418,8 +428,8 @@ class ImageModerationService:
             content (bytes): image file
         Raises:
             UnsupportedMediaTypeException: past `MAX_SIDE` or the ceiling of its class
-                (`_pixel_limit`) (`too_many_pixels`), or a header that is not a jpeg, png or webp
-                one (`invalid_format`)
+                (`_pixel_limit`) (`too_many_pixels`); a header that is not a jpeg, png or webp
+                one, an animated png or a jpeg past `MAX_JPEG_SCANS` (`invalid_format`)
         """
         size = read_dimensions(content)
 
@@ -427,6 +437,19 @@ class ImageModerationService:
             logger.info("Image refused, the header cannot be read.")
             raise UnsupportedMediaTypeException(
                 "The image could not be read.", reason=INVALID_FORMAT_REASON
+            )
+
+        if is_animated_png(content):
+            logger.info("Image refused, it is an animated png.")
+            raise UnsupportedMediaTypeException(
+                "The image is an animated png, which is not accepted; send a still one.",
+                reason=INVALID_FORMAT_REASON,
+            )
+
+        if content[:3] == JPEG_SIGNATURE and content.count(b"\xff\xda") > MAX_JPEG_SCANS:
+            logger.info("Image refused, the jpeg has too many scans.")
+            raise UnsupportedMediaTypeException(
+                "The image has too many scans.", reason=INVALID_FORMAT_REASON
             )
 
         if max(size) > MAX_SIDE or size[0] * size[1] > ImageModerationService._pixel_limit(content):

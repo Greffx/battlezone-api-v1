@@ -5,6 +5,7 @@ Pictures made for the tests of the image code: a png, a webp and a jpeg that car
 an orientation, and the table of what each of the eight orientations must do to a picture.
 """
 
+import functools
 import struct
 import threading
 import zlib
@@ -250,11 +251,18 @@ def animated_webp(still: bytes, width: int, height: int) -> bytes:
 
 
 def forged_jpeg(
-    marker: int, width: int, height: int, components: int = 3, comment: bytes = b""
+    marker: int,
+    width: int,
+    height: int,
+    components: int = 3,
+    *,
+    comment: bytes = b"",
+    scans: tuple = (),
 ) -> bytes:
     """The start of a jpeg: only a frame header of the marker (0xC0 baseline, 0xC2 progressive,
     0xCA progressive with arithmetic coding) and the size, with the optional `COM` segment before
-    it.
+    it, and after it one empty scan (`SOS` and no coded data) for each count of components in
+    `scans`.
     All that the size check reads of a file; it is not a picture the decoder would take."""
     segment = b"\xff\xfe" + struct.pack(">H", 2 + len(comment)) + comment if comment else b""
     frame = (
@@ -262,5 +270,56 @@ def forged_jpeg(
         + struct.pack(">HBHHB", 8 + 3 * components, 8, height, width, components)
         + bytes(3 * components)
     )
+    coded = b"".join(
+        b"\xff\xda" + struct.pack(">HB", 6 + 2 * count, count) + bytes(2 * count) + b"\x00\x3f\x00"
+        for count in scans
+    )
 
-    return b"\xff\xd8" + segment + frame + b"\xff\xd9"
+    return b"\xff\xd8" + segment + frame + coded + b"\xff\xd9"
+
+
+@functools.lru_cache(maxsize=4)
+def png_rows(width: int, height: int, depth: int = 8) -> bytes:
+    """The image data of a png of RGBA in one colour, compressed row by row: a few hundred
+    kilobytes whatever the size (kept, the big ones take seconds to make)."""
+    row = bytes(1 + width * 4 * depth // 8)
+    packer = zlib.compressobj(9)
+
+    return b"".join(packer.compress(row) for _ in range(height)) + packer.flush()
+
+
+def plain_png(
+    width: int, height: int, depth: int = 8, before: bytes = b"", after: bytes = b""
+) -> bytes:
+    """A png of RGBA that a decoder takes, with the chunks `before` and `after` around its image
+    data."""
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0))
+        + before
+        + chunk(b"IDAT", png_rows(width, height, depth))
+        + after
+        + chunk(b"IEND", b"")
+    )
+
+
+def frame_control(sequence: int, width: int, height: int) -> bytes:
+    """The `fcTL` chunk of a frame of an APNG that covers the whole picture."""
+    return chunk(b"fcTL", struct.pack(">IIIIIHHBB", sequence, width, height, 0, 0, 1, 10, 0, 0))
+
+
+def animated_png(width: int, height: int, depth: int = 8, frames: int = 2) -> bytes:
+    """An APNG of RGBA: `acTL`, the first frame in the `IDAT` and the next ones in `fdAT`."""
+    after = b"".join(
+        frame_control(2 * index - 1, width, height)
+        + chunk(b"fdAT", struct.pack(">I", 2 * index) + png_rows(width, height, depth))
+        for index in range(1, frames)
+    )
+
+    return plain_png(
+        width,
+        height,
+        depth,
+        before=chunk(b"acTL", struct.pack(">II", frames, 0)) + frame_control(0, width, height),
+        after=after,
+    )

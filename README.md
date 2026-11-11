@@ -294,22 +294,32 @@ o limiar ficam em `image_moderation_service.py`; a parte comum dos três uploads
 O tamanho é lido do cabeçalho (`utils/image_dimensions.py`) antes de decodificar: acima de 8192 px no maior lado, ou do
 teto de pixels da **classe** do arquivo, é 415 `too_many_pixels` (e um cabeçalho ilegível, 415 `invalid_format`). Um
 pedido custa *pixels x bytes por pixel da classe*, e a classe muda o custo (o decodificador e o codificador guardam coisas
-diferentes), então cada classe tem o teto que a mantém em 200 MB ou menos num pedido só:
+diferentes), então cada classe tem o teto que a mantém em cerca de 210 MB ou menos num pedido só:
 
-| classe | teto | bytes por pixel | medida do dev, Windows / Linux (um pedido sozinho) | medida da banca (10ª rodada) |
+| classe | teto | bytes por pixel | medida do dev, Windows / Linux (um pedido sozinho) | medida da banca (11ª rodada), Windows / Linux |
 |---|---|---|---|---|
-| PNG de 8 bits (RGBA, entrelaçado, paleta com `tRNS`) | 25 MP (`MAX_PIXELS`) | 8,0 | +200 / +191 MB | +200 / +191 MB |
-| JPEG de linha de base (qualquer número de componentes, EXIF, intervalos de reinício) | 25 MP | 6,0 a 6,9 | +150 / +143 MB (24 MP: +144 / +138) | +150 / +143 MB (pior: 173 MB no Linux) |
-| JPEG progressivo (`SOF2` e `SOF10`, qualquer número de componentes) | **16 MP** (`MAX_PIXELS_PROGRESSIVE`) | 9 a 12 | 4:4:4 +144 / +138 MB; CMYK e YCCK +176 / +168 MB | 4:4:4 +144 / +138; CMYK +176 / +168 MB (a 25 MP, no Windows: +225 e +275 MB) |
-| WebP sem transparência | 8 MP (`MAX_PIXELS_HEAVY`) | 24,5 | +48 a +56 / +46 a +54 MB (o que só cabe na qualidade 40: +53 / +51) | +196 MB (o padrão que só cabe na qualidade 40) |
-| WebP com transparência (também lossless e animado) | **5 MP** (`MAX_PIXELS_WEBP_ALPHA`) | 36 a 40 | +190 / +184 MB | +190 / +184 MB (a 8 MP: +300 / +289) |
+| PNG de 8 bits parado (RGBA, entrelaçado, paleta com `tRNS`; o APNG é recusado, abaixo) | 25 MP (`MAX_PIXELS`) | 8,0 | +200 / +191 MB | RGBA +200 / +191 MB |
+| JPEG de linha de base com todas as componentes na primeira varredura (qualquer número de componentes, EXIF, intervalos de reinício) | 25 MP | 6,0 a 6,9 | +150 / +143 MB (24 MP: +144 / +138) | 4:4:4 +150 / +143 MB |
+| JPEG progressivo (`SOF2` e `SOF10`) **ou de varreduras separadas** (`SOF0`/`SOF1` cuja primeira varredura traz menos componentes que o quadro), qualquer número de componentes | **16 MP** (`MAX_PIXELS_PROGRESSIVE`) | 9 a 12 | 4:4:4 +144 / +138 MB; CMYK e YCCK +176 / +168 MB | 4:4:4 +142 / +138; CMYK +176 / **+195** MB; varreduras separadas a 4000x4000, até +173 / +195 (a 25 MP: +275, 11 bytes por pixel) |
+| WebP sem transparência | 8 MP (`MAX_PIXELS_HEAVY`) | 24,5 | +48 a +56 / +46 a +54 MB (o que só cabe na qualidade 40: +53 / +51) | +197 / +188 MB |
+| WebP com transparência (também lossless e animado) | **5 MP** (`MAX_PIXELS_WEBP_ALPHA`) | 36 a 42 | +190 / +184 MB | +190 / **+211** MB (alfa `x^y`) |
 | PNG de 16 bits por cor | 8 MP (`MAX_PIXELS_HEAVY`) | 16,0 | +128 / +122 MB (RGB: +96 / +92) | +128 / +122 MB |
+| PNG animado (APNG: chunk `acTL` antes do `IDAT`, mesmo de 1 quadro) | **recusado**, 415 `invalid_format` | 16 | — | a 25 MP, +378 a +409 MB; recusado, +0 |
+| JPEG com mais de 100 varreduras (`MAX_JPEG_SCANS`) | **recusado**, 415 `invalid_format` | — | — | cada varredura custa ~2,1 ms a 16 MP: 2 MiB de 66 a 71 mil varreduras seguravam a vaga única por 100 a 173 s; recusado, +0 |
 
-O que mudou na 11ª rodada: o WebP com transparência custa 36 a 40 bytes por pixel (o alfa é gravado sem perda) e o JPEG
+O que mudou na 11ª rodada: o WebP com transparência custa 36 a 42 bytes por pixel (o alfa é gravado sem perda) e o JPEG
 progressivo 9 a 12 (guarda os coeficientes da imagem inteira), por isso os tetos de 5 e de 16 megapixels; 24,5 bytes por
 pixel é o custo de um WebP *sem* alfa. **Qualquer formato novo ou variante nova entra nesta tabela antes de entrar no
-aceite**: pixels x bytes por pixel, no máximo 200 MB. O JPEG progressivo se conhece pelo marcador do primeiro quadro
-(`is_progressive_jpeg`, que anda pelos segmentos: os bytes `FF C2` dentro de um comentário não valem). O WebP com
+aceite**: pixels x bytes por pixel, no máximo cerca de 210 MB. Na Emenda 11 entraram três variantes que a tabela não tinha:
+o APNG (16 bytes por pixel, e o arquivo gravado perde a animação de qualquer jeito) é recusado sem decodificar
+(`is_animated_png`, que anda pelos chunks: a palavra `acTL` dentro de um `tEXt` ou de um `IDAT`, ou um `acTL` depois do
+`IDAT`, não conta); o JPEG de linha de base com as componentes em varreduras separadas entra na classe do progressivo,
+porque o libjpeg guarda os coeficientes da imagem inteira quando a primeira varredura traz menos componentes que o
+quadro; e o JPEG com mais de 100 varreduras é recusado sem decodificar (a contagem é crua, os bytes `FF DA` no arquivo
+inteiro: toda varredura real tem um, nunca conta menos; uma foto tem de 1 a ~15 e o pior aceito, 100 a 16 MP, custa ~0,44 s).
+O JPEG que guarda a imagem inteira se conhece pelo marcador do primeiro quadro e pela primeira varredura
+(`keeps_whole_picture`, que anda pelos segmentos: os bytes `FF C2` ou `FF DA` dentro de um comentário ou de uma miniatura
+não valem). O WebP com
 transparência só se conhece depois da decodificação (`_decode`: vale o que o decodificador produziu, com quatro canais e
 algum pixel não opaco; o flag de alfa do cabeçalho é só uma dica, e um alfa todo 255 não conta como alfa): o 415 sai depois
 de decodificar e antes do modelo e do codificador, e a decodificação sozinha é barata (um WebP com alfa de 2237x2237
@@ -322,12 +332,13 @@ com alfa acima de 5 MP; não existe um teto menor que não recuse a foto de celu
 arte de torneio. A imagem é reduzida a 1024 px no maior lado antes do modelo (o NudeNet completa a imagem até um quadrado do
 maior lado, e uma faixa de 32000x2000 chegava a 3,4 GB). A tela só envia 512 px e 1500 px; só a API alcança esses tetos.
 
-**A conta da memória** fecha pela estrutura, não por exemplos de arquivo: há **uma vaga só** (`MAX_CONCURRENT = 1`), então só
+**A conta da memória** fecha pela estrutura, não por exemplos de arquivo, enquanto toda classe aceita estiver na tabela
+acima (as três que faltavam reabriram a conta na 11ª rodada da banca): há **uma vaga só** (`MAX_CONCURRENT = 1`), então só
 uma imagem é decodificada, examinada e codificada por vez no processo inteiro, e o pico é *base + entradas + um pedido*:
 **146 MB** de base (o processo com o modelo carregado: 146 a 147 MB em cada servidor novo desta rodada) + **91 MB** de
 entradas (até 45 envios de 2 MiB lidos antes da fila: as 40 threads do servidor e 5 de folga) + um pedido de **até
-200 MB, por classe** (a tabela acima) = **437 MB**, com folga de 43 MB sob os 480 MB que o servidor pode usar. Subir
-`MAX_CONCURRENT` reabre o pico: cada vaga a mais soma até 200 MB. Na fila cabem 10 esperando (`MAX_WAITING`): o 12º envio
+~210 MB, por classe** (a tabela acima; o pior medido, 211 MB) = **448 MB**, com folga de 32 MB sob os 480 MB que o
+servidor pode usar. Subir `MAX_CONCURRENT` reabre o pico: cada vaga a mais soma até ~210 MB. Na fila cabem 10 esperando (`MAX_WAITING`): o 12º envio
 recebe na hora 503 `moderation_unavailable`, e quem espera mais de 15 s (`SLOT_WAIT`) também.
 
 Medido na 11ª rodada de dev, **no servidor real** (uvicorn com o NudeNet carregado, base 146 a 147 MB; pico = *working
@@ -352,9 +363,12 @@ set* máximo do processo, um servidor novo por linha, tudo por HTTP, a máquina 
 | **100** PNG de 1,83 MB | **494 MB** | 10 / 90 | 17,4 s |
 
 Nenhum 504, nenhuma pasta com arquivo acima de 4 MiB, e o `GET /tournaments` de uma página sem imagem respondeu em no
-máximo 1,5 s durante as rajadas. O maior pico das rajadas de 45 foi 425 MB, abaixo do alvo de 450 e dos 480. **O que a conta
+máximo 1,5 s durante as rajadas. O maior pico das rajadas de 45 foi 425 MB, abaixo do alvo de 450 e dos 480. A banca, na 11ª rodada, mediu o
+mesmo: rajada de 45 com pior pico 428 MB (PNG de gradiente de 1,83 MB) e resposta mais lenta 25,5 s (2 WebP na qualidade 40
++ 43 PNG); 100 envios, 474 MB (8 aceitos, 92 recusados); os 415 sem custo (WebP com alfa de 2237x2237, 0,15 s e +40 MB; de
+2828x2828, +66; progressivo de 4001x4000, +0). **O que a conta
 não cobre:** mais de 45 envios ao mesmo tempo. **100 envios de 2 MB chegaram a 494 MB (10 aceitos, 90 recusados com 503):
-a conta cobre até 45, e acima disso o que limita é o nginx** (cada requisição enfileirada a mais guarda até 1 MiB no
+a conta cobre até 45, e acima disso o que limita é o `limit_conn` do nginx, por IP** (cada requisição enfileirada a mais guarda até 1 MiB no
 arquivo temporário em memória do Starlette, que lê o corpo antes de qualquer dependência; um teto de requisições em
 andamento na aplicação seria um middleware ASGI novo, mais código e risco que uma linha de `limit_conn`). O passo é do
 dono, ao lado do `client_max_body_size`: um `limit_conn` por IP nas rotas de imagem (`docs/infraestrutura.md`, seção 6).
@@ -382,7 +396,8 @@ quase, um envio sozinho, com a CPU de fundo em 75 a 90% e, entre parênteses, co
 mesmo tempo terminam em 8,5 s, e um PNG legítimo enviado junto recebe 204 (6,3 s). O pior serviço medido na 10ª rodada de dev é
 o WebP de 2828x2828 que só cabe na qualidade 40 (quatro codificações): 6,2 s, ou 10,2 s com a CPU em 100%; um WebP de 2829
 de lado ou mais responde 415 na hora. O pior caso de uma resposta é a espera pela vaga (`SLOT_WAIT`, 15 s) mais esse
-serviço: cerca de 25 s sob carga total (nas rajadas de 45 no servidor real a mais lenta foi 20,5 s), **abaixo do alvo de 30 s**, que é metade dos 60 s do nginx (o `proxy_read_timeout`
+serviço: cerca de 25 s sob carga total (nas rajadas de 45 no servidor real a mais lenta foi 20,5 s; a da banca, 25,5 s), e
+vale porque o teto de 100 varreduras impede um JPEG de segurar a vaga por mais tempo, **abaixo do alvo de 30 s**, que é metade dos 60 s do nginx (o `proxy_read_timeout`
 fica no padrão) e deixa folga para uma máquina mais lenta. Um PNG
 RGBA 5000x5000 de linhas iguais (0,12 MB enviado) é gravado com 0,13 MB. A gravação usa um arquivo
 temporário e `os.replace`; as imagens de outros formatos do mesmo id saem depois, sob a trava do id (a foto do jogador a

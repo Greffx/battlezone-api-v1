@@ -30,11 +30,14 @@ from application.services.image_moderation_service import (
     TooManyPixels,
 )
 from tests.unit.image_support import (
+    animated_png,
     animated_webp,
+    chunk,
     forged_jpeg,
     fresh_moderation_places,
     jpeg_with_exif,
     pattern,
+    plain_png,
     png_with_exif,
     tiff_block,
     upright,
@@ -1032,14 +1035,6 @@ def one_bit_noise_png(width: int, height: int) -> bytes:
     rows = numpy.random.default_rng(3).integers(0, 256, (height, width // 8 + 1), dtype=numpy.uint8)
     rows[:, 0] = 0  # the filter of every row: none
 
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + kind
-            + data
-            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-        )
-
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0))
@@ -1055,7 +1050,7 @@ class TestAPngOfNoiseIsNotHeldForAMinute(TestCase):
         content = one_bit_noise_png(4000, 3900)
         self.assertLess(len(content), 2 * 1024 * 1024)
 
-        started = time.monotonic()
+        started = time.process_time()
 
         try:
             cleaned = service().clean(content, "image/png")
@@ -1064,7 +1059,7 @@ class TestAPngOfNoiseIsNotHeldForAMinute(TestCase):
         else:
             self.assertLessEqual(len(cleaned), MAX_STORED_BYTES)
 
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.process_time() - started, 20)
 
 
 class TestAWebpIsToldByItsRiffHeader(TestCase):
@@ -1106,18 +1101,22 @@ def baseline_jpeg(width: int, height: int) -> bytes:
     return cv2.imencode(".jpg", numpy.full((height, width, 3), 128, numpy.uint8))[1].tobytes()
 
 
-def refused_before_the_decoder(test, content: bytes, content_type: str) -> None:
-    """The file is a 415 `too_many_pixels` and neither the decoder nor the model was reached."""
+def refused_before_the_decoder(
+    test, content: bytes, content_type: str, reason: str = "too_many_pixels"
+) -> UnsupportedMediaTypeException:
+    """The file is a 415 of the reason and neither the decoder nor the model was reached."""
     detector = detector_saying_nothing()
 
     with patch.object(ImageModerationService, "_decode") as decode:
         with test.assertRaises(UnsupportedMediaTypeException) as caught:
             ImageModerationService(detector=detector).clean(content, content_type)
 
-    test.assertEqual(caught.exception.reason, "too_many_pixels")
+    test.assertEqual(caught.exception.reason, reason)
     test.assertEqual(caught.exception.status_code, 415)
     decode.assert_not_called()
     detector.detect.assert_not_called()
+
+    return caught.exception
 
 
 class TestAProgressiveJpegHasSixteenMegapixels(TestCase):
@@ -1303,3 +1302,139 @@ class TestAWebpWithTransparencyHasFiveMegapixels(TestCase):
 
         with patch("cv2.imdecode", return_value=numpy.full((2237, 2237, 4), 255, numpy.uint8)):
             self.assertEqual(ImageModerationService._decode(webp).shape, (2237, 2237, 3))
+
+
+# The refusals of `invalid_format` that are new in the 11th amendment, word for word: the front
+# shows its own sentence for the reason, these are the ones of the API.
+ANIMATED_PNG_MESSAGE = "The image is an animated png, which is not accepted; send a still one."
+TOO_MANY_SCANS_MESSAGE = "The image has too many scans."
+
+
+class TestAnAnimatedPngIsRefused(TestCase):
+    """An APNG costs 16 bytes a pixel and the file written loses the animation: it is a 415
+    `invalid_format` before the decoder, whatever its size and frames"""
+
+    def test_an_apng_of_25_megapixels_and_one_of_16_bits_are_refused_before_the_decoder(self):
+        for content in (animated_png(5000, 5000), animated_png(2828, 2828, depth=16)):
+            with self.subTest(size=len(content)):
+                refusal = refused_before_the_decoder(self, content, "image/png", "invalid_format")
+
+                self.assertEqual(refusal.error_message, ANIMATED_PNG_MESSAGE)
+
+    def test_an_apng_of_one_frame_is_refused_too(self):
+        refusal = refused_before_the_decoder(
+            self, animated_png(20, 10, frames=1), "image/png", "invalid_format"
+        )
+
+        self.assertEqual(refusal.error_message, ANIMATED_PNG_MESSAGE)
+
+    def test_the_same_pngs_still_pass(self):
+        ImageModerationService._check_dimensions(plain_png(5000, 5000))
+        ImageModerationService._check_dimensions(plain_png(2828, 2828, depth=16))
+
+    def test_an_acTL_after_the_image_data_or_inside_a_text_is_a_still_png(self):
+        control = chunk(b"acTL", struct.pack(">II", 2, 0))
+        text = chunk(b"tEXt", b"Comment\x00" + control)
+
+        for content in (plain_png(20, 10, after=control), plain_png(20, 10, before=text)):
+            with self.subTest(content=content[33:41]):
+                self.assertEqual(service().clean(content, "image/png")[:8], b"\x89PNG\r\n\x1a\n")
+
+
+class TestAJpegInSeparateScansHasSixteenMegapixels(TestCase):
+    """A baseline jpeg whose first scan has fewer components than the frame is decoded keeping the
+    coefficients of the whole picture, as a progressive one: the same 16 megapixels"""
+
+    def test_4000_by_4000_passes_and_4001_by_4000_is_refused_before_the_decoder(self):
+        for marker in (0xC0, 0xC1):
+            for components in (3, 4):
+                scans = (1,) * components
+
+                with self.subTest(marker=hex(marker), components=components):
+                    ImageModerationService._check_dimensions(
+                        forged_jpeg(marker, 4000, 4000, components, scans=scans)
+                    )
+                    refused_before_the_decoder(
+                        self, forged_jpeg(marker, 4001, 4000, components, scans=scans), "image/jpeg"
+                    )
+
+    def test_the_components_in_the_first_scan_keep_the_whole_limit(self):
+        for components, scans in ((3, (3,)), (4, (4,)), (1, (1,)), (3, (3, 1, 1))):
+            for width, height in ((5000, 5000), (5000, 4000)):
+                with self.subTest(components=components, scans=scans, size=(width, height)):
+                    content = forged_jpeg(0xC0, width, height, components, scans=scans)
+
+                    self.assertEqual(ImageModerationService._pixel_limit(content), MAX_PIXELS)
+                    ImageModerationService._check_dimensions(content)
+
+    def test_the_scans_of_a_thumbnail_in_the_exif_of_a_photo_of_24_megapixels_do_not_count(self):
+        thumbnail = forged_jpeg(0xC0, 160, 120, 3, scans=(1, 1, 1))
+        app1 = b"\xff\xe1" + struct.pack(">H", 2 + len(thumbnail)) + thumbnail
+        photo = forged_jpeg(0xC0, 6000, 4000, 3, scans=(3,))
+
+        ImageModerationService._check_dimensions(photo[:2] + app1 + photo[2:])
+
+
+def scan(components: int = 1, data: bytes = b"") -> bytes:
+    """One scan of a jpeg: its `SOS` segment and the coded data after it."""
+    return (
+        b"\xff\xda"
+        + struct.pack(">HB", 6 + 2 * components, components)
+        + bytes(2 * components)
+        + b"\x00\x3f\x00"
+        + data
+    )
+
+
+def jpeg_of_scans(count: int, data: bytes = b"") -> bytes:
+    """A progressive jpeg of 4000 by 4000 with `count` scans."""
+    return forged_jpeg(0xC2, 4000, 4000)[:-2] + scan(data=data) * count + b"\xff\xd9"
+
+
+class TestAJpegHasAtMostOneHundredScans(TestCase):
+    """The decoder goes over the picture once a scan: 70 thousand scans in 2 MiB held the only
+    place for more than 100 s. Past 100 the file is a 415 before the decoder"""
+
+    def test_100_scans_reach_the_decoder_and_101_are_refused_before_it(self):
+        with patch.object(
+            ImageModerationService, "_decode", return_value=numpy.zeros((16, 16, 3), numpy.uint8)
+        ) as decode:
+            service().clean(jpeg_of_scans(100), "image/jpeg")
+
+        decode.assert_called_once()
+
+        refusal = refused_before_the_decoder(self, jpeg_of_scans(101), "image/jpeg", "invalid_format")
+
+        self.assertEqual(refusal.error_message, TOO_MANY_SCANS_MESSAGE)
+
+    def test_a_file_of_2_mebibytes_of_scans_is_refused_in_less_than_half_a_second(self):
+        for count, data in ((70_936, bytes(19)), (10_000, b"")):
+            content = jpeg_of_scans(count, data)
+
+            with self.subTest(count=count):
+                self.assertLessEqual(len(content), 2 * 1024 * 1024)
+                started = time.process_time()
+                refused_before_the_decoder(self, content, "image/jpeg", "invalid_format")
+                self.assertLess(time.process_time() - started, 0.5)
+
+        self.assertGreater(len(jpeg_of_scans(70_936, bytes(19))), 2_000_000)
+
+    def test_a_progressive_photo_and_a_baseline_one_with_a_thumbnail_pass(self):
+        progressive = progressive_jpeg(1200, 900)
+        with_thumbnail = jpeg_with_exif(pattern(64, 48), tiff_block(1) + baseline_jpeg(16, 16))
+
+        self.assertGreaterEqual(progressive.count(b"\xff\xda"), 5)
+        self.assertEqual(with_thumbnail.count(b"\xff\xda"), 2)
+
+        for content in (progressive, with_thumbnail):
+            with self.subTest(scans=content.count(b"\xff\xda")):
+                self.assertEqual(service().clean(content, "image/jpeg")[:2], b"\xff\xd8")
+
+    def test_the_bytes_of_a_scan_in_a_png_or_a_webp_do_not_count(self):
+        png = plain_png(20, 10, before=chunk(b"tEXt", b"Comment\x00" + b"\xff\xda" * 101))
+        webp = webp_with_exif(pattern(), tiff_block(1) + b"\xff\xda" * 101)
+
+        for content in (png, webp):
+            with self.subTest(content=content[:4]):
+                self.assertGreater(content.count(b"\xff\xda"), 100)
+                ImageModerationService._check_dimensions(content)
