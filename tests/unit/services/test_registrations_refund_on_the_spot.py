@@ -253,7 +253,10 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
                 self.assertIn(sentences[name], told["body"])
                 self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
                 mail = self.resend_client.send_payment_refunded_email.call_args.kwargs
-                self.assertEqual(mail["reason_text"], sentences[name])
+                self.assertEqual(
+                    mail["reason_text"],
+                    f"{sentences[name]} R$ 42,80 serão devolvidos na forma de pagamento usada.",
+                )
 
     def test_a_seat_with_no_payment_applied_never_reaches_the_gateway(self):
         """Free, held, waiting for payment or on the queue: cancelled as before"""

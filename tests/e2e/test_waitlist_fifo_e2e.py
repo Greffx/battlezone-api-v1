@@ -2152,7 +2152,11 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.assertIn("A inscrição já não estava aberta para pagamento.", told[1])
         self.assertEqual(
             [call.kwargs["reason_text"] for call in mail.call_args_list],
-            ["Você cancelou sua inscrição.", "A inscrição já não estava aberta para pagamento."],
+            [
+                "Você cancelou sua inscrição. "
+                "R$ 10,70 serão devolvidos na forma de pagamento usada.",
+                "A inscrição já não estava aberta para pagamento.",
+            ],
         )
         self.assertEqual(self._status("q1"), "cancelled")
         stored = self._stored_payment()

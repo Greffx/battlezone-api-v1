@@ -219,6 +219,11 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   conferência relê a linha e estorna pelo mesmo caminho do estorno na hora, chave `refund-{payment_id}`, motivo
   `registration_cancelled` ("Sua inscrição foi cancelada.", porque a linha não diz quem cancelou) e aviso ao
   jogador. Estorno recusado é achado `given_back_refund_failed` e a linha fica `failed` (lista b).
+- **Valor no aviso de estorno (BP-70, emenda 1):** nos motivos `player_cancelled`, `removed_by_organizer` e
+  `registration_cancelled` o sino e o e-mail dizem também "R$ 42,80 serão devolvidos na forma de pagamento usada.",
+  com o `total_due` do torneio (inscrição mais taxa, uma vez só): o pagamento da vaga foi conferido contra esse
+  total e a taxa de inscrição trava quando as inscrições abrem. Torneio grátis, ou qualquer outro motivo (o valor
+  do pagamento estornado não é conhecido), sai sem a frase do valor.
 - **Reinscrição com estorno falho (BP-70, emenda 1):** quem tem a inscrição com `refund_status = failed` recebe 409
   (`reason: refund_pending`, "Seu estorno ainda não foi concluído. Fale com o organizador antes de se inscrever de
   novo.") e a linha não muda: reativar apagaria a marca do estorno que falta.

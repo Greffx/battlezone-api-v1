@@ -121,7 +121,12 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
         self.assertEqual(refund["idempotency_key"], f"refund-{payment_id}")
         [notice] = self._bell()
         self.assertIn("Você cancelou sua inscrição.", notice["body"])
-        self.assertEqual(self.mail.call_args.kwargs["reason_text"], "Você cancelou sua inscrição.")
+        # F7: the total paid, entry fee of R$ 10,00 plus R$ 0,70 of service fee.
+        self.assertEqual(
+            self.mail.call_args.kwargs["reason_text"],
+            "Você cancelou sua inscrição. R$ 10,70 serão devolvidos na forma de pagamento usada.",
+        )
+        self.assertIn("R$ 10,70 serão devolvidos na forma de pagamento usada.", notice["body"])
 
     def test_the_organizer_who_removes_a_paid_player_refunds_and_tells_at_once(self):
         """Rule 2: 200 with the registration, the whole payment goes back"""
@@ -138,7 +143,11 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
         )
         self.assertEqual(self._keys(), [f"refund-{payment_id}"])
         [notice] = self._bell()
-        self.assertIn("O organizador tirou sua inscrição do torneio.", notice["body"])
+        self.assertIn(
+            "O organizador tirou sua inscrição do torneio. "
+            "R$ 10,70 serão devolvidos na forma de pagamento usada.",
+            notice["body"],
+        )
 
     def test_a_player_checked_in_before_the_start_is_refunded_too(self):
         """BP-75 made the start demand check-in; before it, check-in does not hold the money"""
@@ -445,7 +454,10 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
         )
         self.assertEqual(stored["refund_reason"], "registration_cancelled")
         [notice] = self._bell()
-        self.assertIn("Sua inscrição foi cancelada.", notice["body"])
+        self.assertIn(
+            "Sua inscrição foi cancelada. R$ 10,70 serão devolvidos na forma de pagamento usada.",
+            notice["body"],
+        )
 
         self._reconcile(registration_id)
 
