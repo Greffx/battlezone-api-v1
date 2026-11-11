@@ -13,6 +13,7 @@ from infrastructure.db.queries.registration_queries import (
     CONFIRM_REGISTRATION_PAYMENT,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
+    HAS_DECKLIST_CREDIT,
     LIST_CANCELLED_PAYMENT_CHECKS,
     LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
@@ -350,6 +351,32 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             self.sut.list_payment_checks(
                 which=PaymentCheckList.SEAT, since=datetime(2099, 8, 1), limit=200
             )
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_has_decklist_credit_asks_the_same_rule_as_the_list_of_the_seats_given_back(self):
+        """A decklist credit of this tournament for this player, read and committed"""
+        self._cursor_mock.fetchone.return_value = {"found": True}
+
+        self.assertIs(self.sut.has_decklist_credit(tournament_id=30, player_id=7), True)
+
+        self.assertEqual(
+            self._executed(HAS_DECKLIST_CREDIT), [{"tournament_id": 30, "player_id": 7}]
+        )
+        self.assertEqual(
+            " ".join(HAS_DECKLIST_CREDIT.split()),
+            "SELECT EXISTS ( SELECT 1 FROM store_credit_entry c "
+            "WHERE c.tournament_id = %(tournament_id)s AND c.player_id = %(player_id)s "
+            "AND c.reason = 'decklist_refund' ) AS found",
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_has_decklist_credit_rolls_back_on_error(self):
+        """A failing read is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.has_decklist_credit(tournament_id=30, player_id=7)
 
         self._conn_mock.rollback.assert_called_once()
 

@@ -527,6 +527,7 @@ class TestRefundGivenBackSeat(TestCase):
             status=RegistrationStatus.CANCELLED, payment_id="800000000"
         )
         self.repo.set_refund.return_value = True
+        self.repo.has_decklist_credit.return_value = False
         self.payment_accounts_service.refund.return_value = True
         self.sut = RegistrationsService(
             repo=self.repo,
@@ -538,6 +539,21 @@ class TestRefundGivenBackSeat(TestCase):
             payment_accounts_service=self.payment_accounts_service,
             mercado_pago_client=MagicMock(),
         )
+
+    def test_a_seat_refunded_as_decklist_credit_is_never_refunded_in_money(self):
+        """Read again, the row looks like a seat given back without its refund, but the start
+        already paid the entry fee back as store credit: None, nothing to refund, and nothing
+        reaches the gateway, the row or the player"""
+        self.repo.has_decklist_credit.return_value = True
+
+        self.assertIsNone(self.sut.refund_given_back_seat(registration_id=50))
+
+        self.repo.has_decklist_credit.assert_called_once_with(
+            tournament_id=TOURNAMENT_ID, player_id=PLAYER.id
+        )
+        self.payment_accounts_service.refund.assert_not_called()
+        self.repo.set_refund.assert_not_called()
+        self.notifications_service.notify.assert_not_called()
 
     def test_the_seat_is_refunded_with_the_key_of_the_payment_and_a_neutral_reason(self):
         """The row does not say who gave the seat back"""

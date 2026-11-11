@@ -993,7 +993,8 @@ class RegistrationsService:
         """Refund a seat given back whose refund never happened, for the daily job.
 
         The row is read again: one signed up again, or refunded since the job listed it, is
-        left alone. Who gave the seat back is not stored, so the reason is a neutral one.
+        left alone, and so is one the start refunded as store credit for a missing decklist
+        (never money too). Who gave the seat back is not stored, so the reason is a neutral one.
 
         Args:
             registration_id (int): the cancelled registration
@@ -1010,6 +1011,11 @@ class RegistrationsService:
             raise NotFoundException("Registration not found.")
 
         if registration.status != RegistrationStatus.CANCELLED:
+            return None
+
+        if self._repo.has_decklist_credit(
+            tournament_id=registration.tournament_id, player_id=registration.player.id
+        ):
             return None
 
         tournament = self._tournaments_service.require_tournament(

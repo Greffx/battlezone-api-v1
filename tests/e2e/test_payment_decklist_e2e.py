@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from application.domain.models.payment_check import PaymentCheckList
 from application.services.payment_reconciliation_service import PaymentReconciliationService
+from application.services.registrations_service import RegistrationsService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from tests.e2e.e2e_support import (
@@ -440,7 +441,12 @@ class TestDecklistRefundE2E(E2ETestCase):
         with patch.object(ResendClient, "send_payment_refunded_email") as told:
             with DbUtils.shared():
                 PaymentReconciliationService().reconcile()
+                # Not only the list: the refund itself, called straight, refuses too.
+                direct = RegistrationsService().refund_given_back_seat(
+                    registration_id=owing["id"]
+                )
 
+        self.assertIsNone(direct)
         self.assertEqual(self.gateway.refunds, [])
         told.assert_not_called()
         self.assertEqual(_payment_columns(owing["id"]), before)

@@ -508,18 +508,28 @@ LIST_DUPLICATE_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
 # and the call to the gateway, or a payment landed while it was being cancelled. A seat the start
 # took back for a missing decklist is left out: it keeps its payment and no refund mark, but the
 # entry fee already came back as store credit (REFUND_MISSING_DECKLISTS), never as money too.
+# One rule for the list and for the refund that reads the row again: a seat of this player in
+# this tournament that the start refunded as credit.
+_DECKLIST_CREDIT = """
+        SELECT 1
+        FROM store_credit_entry c
+        WHERE c.tournament_id = {tournament_id}
+          AND c.player_id = {player_id}
+          AND c.reason = 'decklist_refund'
+"""
+
 LIST_GIVEN_BACK_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.status = 'cancelled'
       AND r.payment_id IS NOT NULL
       AND r.refund_status IS NULL
-      AND NOT EXISTS (
-        SELECT 1
-        FROM store_credit_entry c
-        WHERE c.tournament_id = r.tournament_id
-          AND c.player_id = r.player_id
-          AND c.reason = 'decklist_refund'
-      )
+      AND NOT EXISTS (""" + _DECKLIST_CREDIT.format(
+    tournament_id="r.tournament_id", player_id="r.player_id"
+) + """      )
 """ + _PAYMENT_CHECK_TAIL
+
+HAS_DECKLIST_CREDIT = "SELECT EXISTS (" + _DECKLIST_CREDIT.format(
+    tournament_id="%(tournament_id)s", player_id="%(player_id)s"
+) + ") AS found"
 
 # How the webhook finds the registration an approved payment is for.
 GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """

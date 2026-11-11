@@ -44,6 +44,7 @@ from infrastructure.db.queries.registration_queries import (
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
+    HAS_DECKLIST_CREDIT,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
@@ -1156,6 +1157,34 @@ class RegistrationsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while listing the payments to check: {exc}") from exc
+
+    def has_decklist_credit(self, *, tournament_id: int, player_id: int) -> bool:
+        """Whether the start refunded the seat of this player in this tournament as store credit
+
+        Reads only, and ends the transaction.
+
+        Args:
+            tournament_id (int): tournament
+            player_id (int): player
+        Returns:
+            bool: True when a decklist refund of this tournament credited this player
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    HAS_DECKLIST_CREDIT, {"tournament_id": tournament_id, "player_id": player_id}
+                )
+                found = cur.fetchone()["found"]
+
+            self._conn.commit()
+
+            return found
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading the decklist credit: {exc}") from exc
 
     def list_tournament_ids_with_waitlist(self, now: datetime) -> list[int]:
         """List the open tournaments that have somebody queued or holding an offer
