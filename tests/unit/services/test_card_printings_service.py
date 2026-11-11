@@ -560,6 +560,15 @@ class TestMagicPrintings(TestCase):
         self.assertEqual(card.api_id, "en-bolt")
         self.scryfall.search_in_set.assert_called_once_with("M10", "Lightning Bolt")
 
+    def test_a_body_nested_too_deep_is_a_failed_api_and_the_name_path_runs(self):
+        """`.json()` of 19 MiB of `[` raises RecursionError, which is one more way the API failed:
+        no printing and no error, so the line is looked up by its name"""
+        self.scryfall.get_printing.side_effect = RecursionError("maximum recursion depth")
+
+        self.assertIsNone(
+            self.sut.find(MAGIC, Printing(name="Lightning Bolt", code="M10", number="146"))
+        )
+
     def test_no_card_of_that_name_is_none_and_nothing_is_stored(self):
         """No equal name anywhere in the set: none, nothing stored"""
         self.scryfall.get_printing.return_value = None

@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, Response
 
 from api.controllers.auth_controller import auth_controller
@@ -40,9 +41,10 @@ from api.controllers.tournament_controller import tournament_controller
 from api.controllers.user_controller import user_controller
 from api.schemas.common_schemas import BaseResponse
 from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
+from application.services.public_image_storage import MAX_BYTES
 from logging_config import AccessLogQueryFilter
 # from logging_config import setup_logging
-from utils.exceptions.common_exceptions import BaseApiException
+from utils.exceptions.common_exceptions import BaseApiException, PayloadTooLargeException
 from utils.sql_db_utils import request_connection
 
 # setup_logging()
@@ -54,6 +56,90 @@ app = FastAPI(redirect_slashes=False, dependencies=[Depends(request_connection)]
 
 logger = logging.getLogger(__name__)
 
+# The biggest body the API takes: a picture of 2 MB and the form around it. Nothing else it
+# receives comes near it (the longest is a decklist of a few hundred cards).
+MAX_REQUEST_BYTES = MAX_BYTES + 1024 * 1024
+
+
+class BodyTooLarge(Exception):
+    """The body that arrives is bigger than `MAX_REQUEST_BYTES`."""
+
+
+class BodyLimitMiddleware:
+    """Refuse a body that is too large before anything reads it, and so before the login.
+
+    A body that says so in `Content-Length` is refused without a byte of it being read; one that
+    does not (chunked) is cut at the limit. Without it a request of 300 MB is received whole and
+    answered 401 at the end.
+    """
+
+    def __init__(self, inner, limit: int = MAX_REQUEST_BYTES):
+        self._inner = inner
+        self._limit = limit
+
+    @staticmethod
+    async def _refuse(scope, receive, send):
+        refusal = PayloadTooLargeException("The request is too large.", reason="too_large")
+
+        await JSONResponse(
+            status_code=refusal.status_code,
+            content=BaseResponse.from_exception(refusal).model_dump(
+                by_alias=True, exclude_none=True
+            ),
+        )(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self._inner(scope, receive, send)
+            return
+
+        declared = Headers(scope=scope).get("content-length", "0")
+
+        if declared.isdigit() and int(declared) > self._limit:
+            await self._refuse(scope, receive, send)
+            return
+
+        received = 0
+        refused = False
+        started = False
+
+        async def limited_receive():
+            nonlocal received, refused
+            message = await receive()
+
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+
+                if received > self._limit:
+                    refused = True
+                    raise BodyTooLarge()
+
+            return message
+
+        async def guarded_send(message):
+            # The application turns the failure of reading the body into its own answer (a 400
+            # when it is parsing it): the refusal takes its place, and the rest is dropped.
+            nonlocal started
+
+            if refused:
+                if not started:
+                    started = True
+                    await self._refuse(scope, receive, send)
+
+                return
+
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self._inner(scope, limited_receive, guarded_send)
+        except BodyTooLarge:
+            if not started:
+                await self._refuse(scope, receive, send)
+
+
+# Inside the CORS and the nosniff, so that the refusal carries their headers.
+app.add_middleware(BodyLimitMiddleware)
 # todo: liberar algumas coisas
 app.add_middleware(
     CORSMiddleware,
@@ -62,6 +148,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class NoSniffMiddleware:
+    """Tell the browser to trust the declared type of every response, never guess it.
+
+    An uploaded image is served as the type its extension says: without this, an old
+    browser could read a file that only pretends to be a picture as a page.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_header(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Content-Type-Options"] = "nosniff"
+            await send(message)
+
+        await self._inner(scope, receive, send_with_header)
+
+
+app.add_middleware(NoSniffMiddleware)
 app.include_router(status_controller)
 app.include_router(user_controller)
 app.include_router(auth_controller)

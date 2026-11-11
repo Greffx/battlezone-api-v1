@@ -4,22 +4,18 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
+from application.services.image_moderation_service import ImageModerationService
+from application.services.public_image_storage import (
+    locate_public_image,
+    open_public_image,
+    save_public_image,
+)
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import NotFoundException, TournamentException
+from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
-
-# The extension comes from the content type, never from the uploaded name: a
-# name is attacker controlled and could carry a path or overwrite another file.
-ALLOWED_TYPES = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-}
-
-MAX_BYTES = 2 * 1024 * 1024
 
 
 class TournamentImagesService:
@@ -35,8 +31,13 @@ class TournamentImagesService:
     justamente porque não existe coluna: só muda de onde o arquivo é lido.
     """
 
-    def __init__(self, media_dir: Optional[str] = None):
+    def __init__(
+        self,
+        media_dir: Optional[str] = None,
+        moderation: Optional[ImageModerationService] = None,
+    ):
         self._folder = Path(media_dir or ApiConfig.media_dir()) / "tournaments"
+        self._moderation = moderation or ImageModerationService()
 
     def save(self, tournament_id: int, content: bytes, content_type: str) -> None:
         """Store the art of a tournament, replacing the previous one
@@ -46,26 +47,15 @@ class TournamentImagesService:
             content (bytes): file content
             content_type (str): mime type sent by the client
         Raises:
-            TournamentException: the type is not an accepted image, or the
-                file is larger than the limit
+            PayloadTooLargeException: the file is larger than the limit (`too_large`)
+            UnsupportedMediaTypeException: the type is not accepted, or the first bytes do
+                not match it (`invalid_format`)
+            UnprocessableException: the art looks like adult content (`unsafe_image`)
+            ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
-        extension = ALLOWED_TYPES.get(content_type)
-
-        if not extension:
-            accepted = ", ".join(sorted(ALLOWED_TYPES))
-            raise TournamentException(f"The art must be one of {accepted}.")
-
-        if len(content) > MAX_BYTES:
-            raise TournamentException("The art must be 2 MB or smaller.")
-
-        self._folder.mkdir(parents=True, exist_ok=True)
-
-        # Only one art per tournament: a new upload in another format would
-        # otherwise leave the old file behind and make the lookup ambiguous.
-        self._remove(tournament_id)
-
-        destination = self._folder / f"{tournament_id}.{extension}"
-        destination.write_bytes(content)
+        save_public_image(
+            self._folder, str(tournament_id), content, content_type, self._moderation, noun="art"
+        )
 
         logger.info("Art stored for tournament %s.", tournament_id)
 
@@ -79,20 +69,26 @@ class TournamentImagesService:
         Raises:
             NotFoundException: the tournament has no art
         """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{tournament_id}.{extension}"
+        art = locate_public_image(self._folder, str(tournament_id))
 
-            if candidate.is_file():
-                return candidate
+        if art is None:
+            raise NotFoundException("Tournament art not found.")
 
-        raise NotFoundException("Tournament art not found.")
+        return art
 
-    def _remove(self, tournament_id: int) -> None:
-        """Delete whichever art file the tournament has, if any.
+    def read(self, tournament_id: int) -> tuple[BinaryIO, str]:
+        """Open the art of a tournament: the file and its media type
 
         Args:
             tournament_id (int): tournament id
+        Returns:
+            tuple[BinaryIO, str]: the open file, which the caller closes, and its media type
+        Raises:
+            NotFoundException: the tournament has no art
         """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{tournament_id}.{extension}"
-            candidate.unlink(missing_ok=True)
+        art = open_public_image(self._folder, str(tournament_id))
+
+        if art is None:
+            raise NotFoundException("Tournament art not found.")
+
+        return art

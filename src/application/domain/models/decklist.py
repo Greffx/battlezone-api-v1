@@ -34,6 +34,8 @@ class DecklistCard(BaseModel):
     image_url: str
     section: DecklistSection
     qty: int
+    # What joins the printings of one card in the deck builder; only Magic has one.
+    oracle_name: Optional[str] = None
 
 
 class DecklistSummary(BaseModel):

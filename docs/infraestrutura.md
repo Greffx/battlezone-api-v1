@@ -165,6 +165,9 @@ log_format battlezone_safe '$remote_addr [$time_local] '
                           '"$request_method $uri $server_protocol" '
                           '$status $body_bytes_sent';
 
+# Envios de imagem em andamento por IP (zona usada no `location` das rotas de imagem, abaixo).
+limit_conn_zone $binary_remote_addr zone=upload:10m;
+
 server {
     listen 80;
     server_name battlezone.net.br www.battlezone.net.br;
@@ -174,6 +177,17 @@ server {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+
+    # A API aceita 2 MB de imagem + formulário: MAX_REQUEST_BYTES em main.py (o padrão do nginx é 1 MB).
+    client_max_body_size 3m;
+    # `proxy_read_timeout` fica no padrão do nginx (60 s): o alvo da API é 30 s (pior caso medido, ~25 s; README, imagens).
+    # Até 4 envios de imagem ao mesmo tempo por IP: a conta de memória da API cobre 45 envios
+    # simultâneos (README, "A conta da memória"); acima disso o que limita é este `limit_conn`, por IP.
+    location ~ ^/(organizers/me/(companies|tournaments)/[0-9]+/image|players/me/avatar)$ {
+        limit_conn upload 4;
+        limit_conn_status 503;
+        proxy_pass http://127.0.0.1:8000;
+    }
 
     location ^~ /auth/ {
         # Falhas de upstream no error_log padrão podem repetir a URL bruta com code/state.
@@ -230,10 +244,11 @@ TEST ──▶ MIGRATION ──▶ DEPLOY
 - **TEST**: lint (pylint), testes unitários, e2e, cobertura.
 - **MIGRATION**: SSH na EC2 → `git pull` → roda `run_migrations.py update` (as migrations precisam rodar **na EC2** porque o RDS é privado — o runner do GitHub não alcança).
 - **DEPLOY** (`needs: MIGRATION`): SSH na EC2 → `git pull` → instala deps → `systemctl restart fastapi`.
-  O último passo instala, no crontab do `ubuntu`, o job que baixa o catálogo de cartas de Pokémon
-  (`src/jobs/sync_pokemon_catalog.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
-  trabalha se a última carga tem 15 dias ou mais). A linha é marcada com `# battlezone-pokemon-catalog`
-  e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
+  O último passo instala, no crontab do `ubuntu`, o job que baixa o catálogo de cartas dos sete jogos
+  (`src/jobs/sync_card_catalogs.py`, uma vez por dia às 04:17, log em `logs/catalog.log`; o job só
+  trabalha num jogo se a última carga de algum idioma dele tem 15 dias ou mais). A linha é marcada com
+  `# battlezone-pokemon-catalog` (a marca do tempo em que o job era só do Pokémon, mantida de propósito: é
+  por ela que a linha antiga sai) e reinstalada a cada deploy sem duplicar. Como rodar à mão: [README](../README.md).
   Logo depois, outra linha, a cada minuto (`src/jobs/advance_waitlists.py`, log em `logs/waitlists.log`,
   marca `# battlezone-advance-waitlists`), entrega a vaga que abriu ao primeiro da fila de espera e vence a
   oferta de 30 minutos; também reinstalada a cada deploy sem duplicar e sem tocar a do catálogo.

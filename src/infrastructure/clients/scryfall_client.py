@@ -2,9 +2,11 @@
 @module: scryfall client
 """
 
+import gzip
+import json
 import re
 from http import HTTPStatus
-from typing import Optional
+from typing import Iterator, Optional
 from urllib.parse import quote
 
 import requests
@@ -12,16 +14,45 @@ import requests
 from application.domain.enums.card_game import CardGame
 from application.domain.models.card import Card
 from application.domain.models.card_legality import MagicCard
+from infrastructure.clients.safe_url import https_host
 from infrastructure.clients.card_results import (
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     chunks,
+    Weighed,
+    in_lots,
     to_cards,
 )
 
 API_URL = "https://api.scryfall.com"
+# The file with one card per name (an "oracle card"), ~25 MB gzipped, one JSON object a line.
+BULK_URL = f"{API_URL}/bulk-data/oracle_cards"
+# The file is served from this domain (the entry of bulk-data names the address): an address
+# anywhere else is not followed, and neither is a redirect.
+BULK_DOMAIN = "scryfall.io"
+# A card of the file is a few KB; a line past this is a file that is not one.
+MAX_LINE_BYTES = 1024 * 1024
+# What Scryfall's own search leaves out unless asked for (`include_extras`): cards that are
+# not played in a deck. The bulk file has them all; they stay out of the catalog, so the
+# local search does not show Jace's art card or a Goblin token to a player building a deck.
+# shortcut: the layouts are the ones measured on 07/11/2026; a new extra layout would enter the
+# catalog until it is added here.
+EXTRA_LAYOUTS = frozenset(
+    {
+        "art_series",
+        "token",
+        "double_faced_token",
+        "emblem",
+        "planar",
+        "scheme",
+        "vanguard",
+        "front_card",
+    }
+)
 _ACCEPT = {"Accept": "application/json", **HEADERS}
 # Scryfall asks for at most 10 requests a second; an import asks for a
 # printing per line, in quick sequence.
@@ -63,6 +94,35 @@ def _translate(card: dict) -> dict:
         "type": card.get("type_line") or face.get("type_line") or "",
         "set_name": card["set_name"],
     }
+
+
+def _json_lines(unzipped) -> Iterator[Weighed]:
+    """The cards of a JSON Lines file, one at a time, a line never read past `MAX_LINE_BYTES`.
+
+    Args:
+        unzipped: the file, opened for reading bytes
+    Yields:
+        Weighed: each card and the bytes of its line; a blank line is a `None` card, which the
+            lot counts as discarded (a file of blank lines reaches the ceiling, not the deadline)
+    Raises:
+        ValueError: a line is longer than `MAX_LINE_BYTES` (a compressed file of a few KB can
+            hold hundreds of MB with no line break, which is the memory of a process)
+    """
+    while line := unzipped.readline(MAX_LINE_BYTES + 1):
+        if len(line) > MAX_LINE_BYTES:
+            raise ValueError(f"A line of the oracle file is longer than {MAX_LINE_BYTES} bytes.")
+
+        yield Weighed(json.loads(line) if line.strip() else None, len(line))
+
+
+def _is_extra(card: dict) -> bool:
+    """Whether the card is of a layout that is not a card of the game (a token, an art card...).
+
+    A layout that is not a text is none of them: the card goes on to `to_cards`, which takes
+    it or leaves it out."""
+    layout = card.get("layout")
+
+    return isinstance(layout, str) and layout in EXTRA_LAYOUTS
 
 
 def _translate_printed(card: dict) -> dict:
@@ -121,6 +181,63 @@ class ScryfallClient:
             ),
             complete=not body.get("has_more"),
         )
+
+    def iter_catalog(self, unused_lang: str = "en") -> Iterator[list[Card]]:
+        """Every Magic card, one per name, a lot at a time
+
+        Two requests: the bulk-data entry, then the file it points to, read as it
+        downloads (never whole in memory). Only English: the file has no Portuguese,
+        and a Portuguese search keeps going to the API. The extras (tokens, art cards,
+        emblems...) stay out, and a card with no picture stays in, with an empty address.
+
+        Args:
+            unused_lang (str): the language of the catalog, English, the only one of the file
+        Yields:
+            list[Card]: a lot of cards, in the order of the file
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: Scryfall names no JSON Lines file, or one outside its own domain, the
+                answer is a redirect, or a line of the file is longer than `MAX_LINE_BYTES`
+            EOFError: the download ends before the file does
+        """
+        _PACE.wait()
+        entry = requests.get(
+            BULK_URL, headers=_ACCEPT, timeout=REQUEST_TIMEOUT_SECONDS, stream=True
+        )
+
+        entry.raise_for_status()
+        entry = capped(entry)
+        url = entry.json().get("jsonl_download_uri")
+
+        if not url:
+            raise ValueError("Scryfall names no JSON Lines file for the oracle cards.")
+
+        host = https_host(url)
+
+        if not host or not (host == BULK_DOMAIN or host.endswith(f".{BULK_DOMAIN}")):
+            raise ValueError(f"Scryfall names a file outside {BULK_DOMAIN}: {url[:80]!r}.")
+
+        with requests.get(
+            url,
+            headers=HEADERS,
+            stream=True,
+            allow_redirects=False,
+            timeout=CATALOG_TIMEOUT_SECONDS,
+        ) as response:
+            response.raise_for_status()
+
+            if response.status_code != HTTPStatus.OK:
+                raise ValueError(f"The oracle file answered {response.status_code}, not 200.")
+
+            with gzip.GzipFile(fileobj=response.raw) as unzipped:
+                # The lots are cut before the extras go, and the extras count as discarded: a
+                # file of nothing else reaches the ceiling of the service instead of going on.
+                for lot in in_lots(_json_lines(unzipped), weighed=True):
+                    kept = [card for card in lot if isinstance(card, dict) and not _is_extra(card)]
+                    parsed = to_cards(CardGame.MAGIC, kept, _translate, allow_no_image=True)
+                    parsed.skipped += len(lot) - len(kept)
+
+                    yield parsed
 
     def get_printing(self, code: str, number: str, lang: str = "en") -> Optional[Card]:
         """One printing of a card, by the code of its set and its number

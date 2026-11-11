@@ -41,6 +41,7 @@ CARD_BODY = {
     "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
     "section": "main",
     "qty": 3,
+    "oracleName": None,
 }
 CARD = DecklistCard(
     api_id="89631139",
@@ -275,8 +276,8 @@ class TestSavedDecklistController(ApiTestCase):
             [
                 (
                     ["body", "cards", 0, "apiId"],
-                    "value_error",
-                    "Value error, The text has a control character or a lone surrogate.",
+                    "control_character",
+                    "O texto tem caractere de controle ou surrogate solto.",
                 ),
                 (
                     ["body", "name"],
@@ -326,6 +327,31 @@ class TestSavedDecklistController(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), DECKLIST_BODY)
         mock_service.get_my_decklist.assert_called_once_with(LOGGED_USER, decklist_id=7)
+
+    @patch(SERVICE)
+    def test_put_and_get_carry_the_oracle_name_and_a_put_without_it_is_200(self, mock_service_cls):
+        """`oracleName` goes to the service and comes back in the GET; the body of an older
+        screen, with no such key, is a card with `oracle_name` None"""
+        named = CARD.model_copy(update={"oracle_name": "tavern swindler"})
+        mock_service = service_mock(
+            mock_service_cls,
+            save_my_decklist=_decklist(cards=[named]),
+            get_my_decklist=_decklist(cards=[named]),
+        )
+        old_body = {k: v for k, v in CARD_BODY.items() if k != "oracleName"}
+
+        sent = self.client.put(
+            f"{URL}/7", json={"cards": [{**CARD_BODY, "oracleName": "tavern swindler"}]}
+        )
+        old = self.client.put(f"{URL}/7", json={"cards": [old_body]})
+        read = self.client.get(f"{URL}/7")
+
+        self.assertEqual((sent.status_code, old.status_code), (200, 200))
+        self.assertEqual(
+            [call.kwargs["cards"] for call in mock_service.save_my_decklist.call_args_list],
+            [[named], [CARD]],
+        )
+        self.assertEqual(read.json()["cards"][0]["oracleName"], "tavern swindler")
 
     @patch(SERVICE)
     def test_put_my_decklist_success(self, mock_service_cls):

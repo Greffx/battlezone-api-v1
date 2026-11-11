@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from main import app
-from utils.sql_db_utils import DbUtils, _SharedConnection, request_connection
+from utils.sql_db_utils import DbUtils, _shared, _SharedConnection, request_connection
 
 OPEN = "utils.sql_db_utils.psycopg2.connect"
 
@@ -170,9 +170,10 @@ class TestSharedConnection(TestCase):
         with patch(OPEN, side_effect=_fresh_connection):
             with DbUtils.shared():
                 mine = DbUtils.connect()
-                outside = threading.Thread(target=ask, args=("outside",))
+                outside = threading.Thread(daemon=True, target=ask, args=("outside",))
                 outside.start()
-                outside.join()
+                outside.join(timeout=20)
+                self.assertFalse(outside.is_alive())
 
         self.assertIsNot(seen["outside"], mine)
 
@@ -185,14 +186,37 @@ class TestRequestConnection(IsolatedAsyncioTestCase):
         generator = request_connection()
 
         with patch(OPEN, side_effect=_fresh_connection):
-            await generator.__anext__()
+            await anext(generator)
             connection = DbUtils.connect()
             connection.close.assert_not_called()
 
             with self.assertRaises(StopAsyncIteration):
-                await generator.__anext__()
+                await anext(generator)
 
         connection.close.assert_called_once()
+
+
+    async def test_a_request_that_inherits_the_scope_of_the_one_before_opens_its_own(self):
+        """The next request of a keep-alive connection starts inside the context of the previous"""
+        inherited = _SharedConnection()
+        reset = _shared.set(inherited)
+        generator = request_connection()
+
+        try:
+            with patch(OPEN, side_effect=_fresh_connection):
+                await anext(generator)
+                mine = DbUtils.connect()
+                inherited.close()
+
+                mine.close.assert_not_called()
+
+                with self.assertRaises(StopAsyncIteration):
+                    await anext(generator)
+
+            self.assertIs(_shared.get(), inherited)
+            mine.close.assert_called_once()
+        finally:
+            _shared.reset(reset)
 
 
 class TestRoutesShareTheConnection(TestCase):
@@ -236,12 +260,12 @@ class TestRoutesShareTheConnection(TestCase):
         """A real app: the dependency, a sync route and a background task all get the same
         connection, and it is closed once the task is done, not before"""
         seen = []
-        app = FastAPI()
+        api = FastAPI()
 
         def task():
             seen.append(("task", DbUtils.connect()))
 
-        @app.get("/x", dependencies=[Depends(request_connection)])
+        @api.get("/x", dependencies=[Depends(request_connection)])
         def route(tasks: BackgroundTasks):
             seen.append(("route", DbUtils.connect()))
             tasks.add_task(task)
@@ -249,7 +273,7 @@ class TestRoutesShareTheConnection(TestCase):
             return {}
 
         with patch(OPEN, side_effect=_fresh_connection) as connect:
-            response = TestClient(app).get("/x")
+            response = TestClient(api).get("/x")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(connect.call_count, 1)
@@ -258,16 +282,16 @@ class TestRoutesShareTheConnection(TestCase):
 
     def test_the_connection_goes_back_when_the_route_raises(self):
         """An unhandled error is still a connection returned"""
-        app = FastAPI()
+        api = FastAPI()
         taken = []
 
-        @app.get("/boom", dependencies=[Depends(request_connection)])
+        @api.get("/boom", dependencies=[Depends(request_connection)])
         def boom():
             taken.append(DbUtils.connect())
             raise RuntimeError("boom")
 
         with patch(OPEN, side_effect=_fresh_connection):
-            response = TestClient(app, raise_server_exceptions=False).get("/boom")
+            response = TestClient(api, raise_server_exceptions=False).get("/boom")
 
         self.assertEqual(response.status_code, 500)
         taken[0].close.assert_called_once()

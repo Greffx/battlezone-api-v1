@@ -20,6 +20,7 @@ from application.domain.models.social_profile import (
     SocialSignupInfo,
 )
 from application.domain.models.user import User
+from application.domain.moderation.offensive_names import find_offense
 from application.services.security_service import SecurityService
 from infrastructure.clients.social_provider_client import SocialProviderClient
 from infrastructure.repositories.user_identities_repository import UserIdentitiesRepository
@@ -40,6 +41,7 @@ LOGIN_CODE_TTL_SECONDS = 120
 SESSION_MINUTES = 60
 MIN_USERNAME_LENGTH = 5
 MAX_USERNAME_LENGTH = 100
+MAX_PROVIDER_NAME_LENGTH = 255
 
 EXCHANGE_EXPIRED_MESSAGE = "Este acesso venceu. Entre de novo."
 SIGNUP_EXPIRED_MESSAGE = "Este cadastro venceu. Entre de novo com o Google ou o Discord."
@@ -253,15 +255,22 @@ class SocialLoginService:
         """A username from the name the provider gave
 
         Accents are dropped, only letters, digits, "." and "_" stay, it is cut
-        at 100 characters and completed up to the 5 the signup demands.
+        at 100 characters and completed up to the 5 the signup demands. A name the
+        signup would refuse as offensive is not suggested: "jogador" takes its place.
 
         Args:
             name (Optional[str]): name at the provider
         Returns:
             str: suggested username
         """
-        ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+        # The column of a name is 255 wide, and the filter and the NFKD cost grows with the text: a
+        # name of thousands of characters from the provider is cut before anything reads it.
+        name = (name or "")[:MAX_PROVIDER_NAME_LENGTH]
+        ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
         base = re.sub(r"[^A-Za-z0-9._]", "", ascii_name)[:MAX_USERNAME_LENGTH] or "jogador"
+
+        if find_offense(name) or find_offense(base):
+            base = "jogador"
 
         if len(base) < MIN_USERNAME_LENGTH:
             base = (base + "12345")[:MIN_USERNAME_LENGTH]

@@ -19,6 +19,8 @@ from typing import Optional
 from unittest import TestCase
 from unittest.mock import patch
 
+import cv2
+import numpy
 import psycopg2
 import requests
 from fastapi.testclient import TestClient
@@ -56,6 +58,26 @@ STAMP = "%Y-%m-%dT%H:%M:%S"
 # never seeded. No route creates a store without a subscription, so this is a
 # state of the environment and not a broken expectation.
 NO_ACTIVE_COMPANY = "the seeded organizer has no active company"
+
+
+def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> bytes:
+    """A plain grey picture that decodes, for the uploads: the moderation reads the bytes.
+
+    Made here, so no real photo is kept in the repository. A png is written with the compression
+    the moderation writes it with (9), so what an upload serves back is byte for byte what was sent.
+
+    Args:
+        extension (str): `.png`, `.jpg` or `.webp`
+        width (int): width in pixels
+        height (int): height in pixels
+    Returns:
+        bytes: the encoded file
+    """
+    parameters = [cv2.IMWRITE_PNG_COMPRESSION, 6] if extension == ".png" else []
+    grey = numpy.full((height, width, 3), 128, numpy.uint8)
+    _, encoded = cv2.imencode(extension, grey, parameters)
+
+    return encoded.tobytes()
 
 
 def database_available() -> bool:
@@ -1215,6 +1237,9 @@ class FakeMercadoPago:
         # When set, a payment already refunded cannot be refunded again: the gateway refuses it,
         # as the real one does for a second notification that gets past the first.
         self.reject_repeated_refunds = False
+        # When set, a refund with a key already used answers what it answered before and
+        # refunds nothing more, as the idempotency key of the real gateway does.
+        self.idempotent_refunds = False
         self._refund_lock = threading.Lock()
         # What the search by our reference answers, per reference; and a failure to answer.
         self.searchable: dict[str, list[dict]] = {}
@@ -1256,11 +1281,13 @@ class FakeMercadoPago:
 
         return list(self.searchable.get(external_reference, []))
 
-    def put_payment(self, reference: str, status: str, created: datetime) -> None:
+    def put_payment(
+        self, reference: str, status: str, created: datetime, payment_id: Optional[str] = None
+    ) -> None:
         """Put a payment where the search of the gateway finds it."""
         self.searchable.setdefault(reference, []).append(
             {
-                "id": 700000000 + len(self.searchable),
+                "id": int(payment_id) if payment_id else 700000000 + len(self.searchable),
                 "status": status,
                 "external_reference": reference,
                 "date_created": gateway_stamp(created),
@@ -1277,6 +1304,11 @@ class FakeMercadoPago:
                 done["payment_id"] == refund["payment_id"] for done in self.refunds
             ):
                 raise requests.HTTPError("The payment was already refunded.")
+
+            if self.idempotent_refunds and any(
+                done["idempotency_key"] == refund["idempotency_key"] for done in self.refunds
+            ):
+                return {"id": len(self.refunds), "status": "approved"}
 
             self.refunds.append(refund)
 

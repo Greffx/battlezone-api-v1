@@ -24,6 +24,7 @@ from application.domain.models.organizer import Organizer
 from application.services.audits_service import AuditsService
 from application.services.companies_service import CompaniesService
 from application.services.company_images_service import CompanyImagesService
+from application.services.public_image_storage import MAX_BYTES
 from application.services.payment_accounts_service import PaymentAccountsService
 from application.services.store_credits_service import StoreCreditsService
 
@@ -262,14 +263,18 @@ def put_company_image(
     Raises:
         NotFoundException: 404 when the company does not belong to the organizer
         SubscriptionInactiveException: 403 when the plan cannot be used
-        CompanyException: 400 when the file is not an accepted image
+        PayloadTooLargeException: 413 `too_large`
+        UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the picture looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = CompaniesService()
     company = service.require_editable_company(organizer=organizer, company_id=company_id)
 
     CompanyImagesService().save(
         company_id=company.id,
-        content=file.file.read(),
+        # One byte past the limit is enough to know the file is too large without reading the rest.
+        content=file.file.read(MAX_BYTES + 1),
         content_type=file.content_type or "",
     )
 

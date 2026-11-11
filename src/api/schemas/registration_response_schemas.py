@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Optional
 
 from api.schemas.common_schemas import ApiModel
+from api.schemas.tournament_response_schemas import TournamentPublicResponse
 
 
 class RegistrationBaseResponse(ApiModel):
@@ -20,6 +21,12 @@ class RegistrationBaseResponse(ApiModel):
     # A payment of this registration is on its way (a Pix waiting, a card in analysis): the
     # "Pagar" button stays off until it resolves. Never read from the gateway on a request.
     payment_in_progress: bool = False
+    # Whether the payment of the seat went back (`refunded`), failed to and waits for a hand
+    # (`failed`), or was never refunded (null): the screen promises no refund on `failed`.
+    refund_status: Optional[str] = None
+    # Why the back refunded it (a RefundReason, e.g. `late_payment`), or null: the player's own
+    # reads only, so the screen can say a late payment came back. The organizer list has none.
+    refund_reason: Optional[str] = None
 
 
 class RegistrationResponse(RegistrationBaseResponse):
@@ -69,6 +76,14 @@ class TournamentRegistrationResponse(ApiModel):
     placement: Optional[int] = None
     registered_at: Optional[datetime] = None
     held_until: Optional[datetime] = None
+    # What goes back to the player when the organizer removes a paid seat: the whole payment,
+    # entry fee plus service fee, in cents (the same `total_due` of the tournament). Filled by
+    # the listing and by the answer of the status change; null in the batch check-in. Whether
+    # the seat was paid is the status, as the screen reads it.
+    total_due: Optional[int] = None
+    # `refunded`, `failed` or null, as in the player's own reads: a failed refund is not
+    # asked again, so the screen does not promise the money back.
+    refund_status: Optional[str] = None
 
 
 class RegistrationBatchCheckInResponse(ApiModel):
@@ -153,3 +168,51 @@ class RegistrationCheckoutResponse(ApiModel):
     """Mercado Pago checkout the player is sent to, to pay for the seat."""
 
     checkout_url: str
+
+
+class TournamentViewResponse(TournamentPublicResponse):
+    """The public tournament, plus the status it is in: the read-only view
+    serves tournaments the public detail hides."""
+
+    status: str
+
+
+class MyTournamentRegistrationResponse(ApiModel):
+    """The registration of the logged-in player inside the read-only view.
+
+    `refund_status` tells whether the payment of the seat went back
+    (`refunded`), failed to and waits for a hand (`failed`), or was never
+    refunded (null). `held_until` is the deadline of a held or awaiting-payment
+    registration, and `payment_in_progress` that a payment of it has not
+    resolved yet, as in the list. Nothing else of the payment leaves the back.
+    """
+
+    status: str
+    placement: Optional[int] = None
+    points_awarded: int = 0
+    coins_awarded: int = 0
+    refund_status: Optional[str] = None
+    held_until: Optional[datetime] = None
+    payment_in_progress: bool = False
+
+
+class StandingResponse(ApiModel):
+    """One line of the final standings. Public name and result, nothing else.
+    The name is null when the player has none, as in the ranking."""
+
+    placement: int
+    player_id: int
+    name: Optional[str] = None
+    points_awarded: int
+
+
+class MyTournamentResponse(ApiModel):
+    """A tournament the logged-in player signed up for, read-only.
+
+    `standings` holds the final table once the tournament finished and is
+    empty before that.
+    """
+
+    tournament: TournamentViewResponse
+    registration: MyTournamentRegistrationResponse
+    standings: list[StandingResponse] = []

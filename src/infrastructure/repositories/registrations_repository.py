@@ -18,6 +18,7 @@ from application.domain.models.player_registration import (
     TournamentSummary,
 )
 from application.domain.models.payment_check import PaymentCheck, PaymentCheckList
+from application.domain.models.registered_tournament import TournamentStanding
 from application.domain.models.registration import PAYMENT_GRACE, Registration
 from infrastructure.db.queries.decklist_queries import (
     DELETE_DECKLIST_BY_REGISTRATION,
@@ -36,17 +37,21 @@ from infrastructure.db.queries.registration_queries import (
     EXPIRE_ABANDONED_CHECKOUTS,
     EXPIRE_OFFERS,
     LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
+    LIST_GIVEN_BACK_PAYMENT_CHECKS,
     LIST_SEAT_PAYMENT_CHECKS,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
     GET_REGISTRATION_BY_PLAYER_AND_TOURNAMENT,
+    HAS_DECKLIST_CREDIT,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
     LIST_PLAYED_RESULTS_BY_PLAYER,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
     LIST_REGISTRATIONS_BY_IDS,
     LIST_REGISTRATIONS_BY_PLAYER,
     LIST_REGISTRATIONS_BY_TOURNAMENT,
+    LIST_STANDINGS_BY_TOURNAMENT,
     LIST_OVERDUE_CHECKOUTS,
     LIST_TOURNAMENTS_WITH_WAITLIST,
     LOCK_REGISTRATION,
@@ -70,6 +75,8 @@ _PAYMENT_CHECK_QUERIES = {
     PaymentCheckList.CANCELLED: LIST_CANCELLED_PAYMENT_CHECKS,
     PaymentCheckList.FAILED_REFUND: LIST_FAILED_REFUND_CHECKS,
     PaymentCheckList.SEAT: LIST_SEAT_PAYMENT_CHECKS,
+    PaymentCheckList.DUPLICATE: LIST_DUPLICATE_PAYMENT_CHECKS,
+    PaymentCheckList.GIVEN_BACK: LIST_GIVEN_BACK_PAYMENT_CHECKS,
 }
 
 # The key of the advisory lock of the waitlist job: 64 for the task, 1 for the job.
@@ -321,6 +328,28 @@ class RegistrationsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while listing registrations by player: {exc}"
+            ) from exc
+
+    def list_standings(self, tournament_id: int) -> list[TournamentStanding]:
+        """List the placed players of a tournament, first place first
+
+        Args:
+            tournament_id (int): tournament id
+        Returns:
+            list[TournamentStanding]: one line per registration with a placement,
+                empty when nobody was placed
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LIST_STANDINGS_BY_TOURNAMENT, {"tournament_id": tournament_id})
+
+                return [TournamentStanding.model_validate(row) for row in cur.fetchall()]
+        except Exception as exc:
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while listing the standings of a tournament: {exc}"
             ) from exc
 
     def list_played_by_player(self, player_id: int, limit: int) -> list[PlayerRegistration]:
@@ -1097,36 +1126,65 @@ class RegistrationsRepository:
 
     def list_payment_checks(
         self, *, which: PaymentCheckList, since: datetime, limit: int
-    ) -> tuple[list[PaymentCheck], int]:
+    ) -> tuple[list[PaymentCheck], set[int]]:
         """List the paid registrations of one list the daily reconciliation has to look at
 
-        Reads only, and ends the transaction: nothing here holds a lock.
+        Reads only, and ends the transaction: nothing here holds a lock. The ids the limit
+        left out come back too, so a registration cut from two lists is counted once.
 
         Args:
             which (PaymentCheckList): the list
             since (datetime): only registrations made from this moment on
             limit (int): how many at most, the newest first
         Returns:
-            tuple[list[PaymentCheck], int]: the registrations to check, and how many more the
-                limit left out
+            tuple[list[PaymentCheck], set[int]]: the registrations to check, and the ids of the
+                ones the limit left out
         Raises:
             RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since, "limit": limit})
+                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since})
                 rows = cur.fetchall()
 
             self._conn.commit()
 
             return (
-                [PaymentCheck.model_validate(row) for row in rows],
-                rows[0]["matching"] - len(rows) if rows else 0,
+                [PaymentCheck.model_validate(row) for row in rows[:limit]],
+                {row["registration_id"] for row in rows[limit:]},
             )
         except Exception as exc:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while listing the payments to check: {exc}") from exc
+
+    def has_decklist_credit(self, *, tournament_id: int, player_id: int) -> bool:
+        """Whether the start refunded the seat of this player in this tournament as store credit
+
+        Reads only, and ends the transaction.
+
+        Args:
+            tournament_id (int): tournament
+            player_id (int): player
+        Returns:
+            bool: True when a decklist refund of this tournament credited this player
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    HAS_DECKLIST_CREDIT, {"tournament_id": tournament_id, "player_id": player_id}
+                )
+                found = cur.fetchone()["found"]
+
+            self._conn.commit()
+
+            return found
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while reading the decklist credit: {exc}") from exc
 
     def list_tournament_ids_with_waitlist(self, now: datetime) -> list[int]:
         """List the open tournaments that have somebody queued or holding an offer

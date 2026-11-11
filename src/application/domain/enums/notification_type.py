@@ -16,3 +16,4 @@ class NotificationType(StrEnum):
     PAYMENT_REFUNDED = "payment_refunded"
     COSMETIC_UNLOCKED = "cosmetic_unlocked"
     COSMETIC_AWARDED = "cosmetic_awarded"
+    PAYMENT_CONNECTION_LOST = "payment_connection_lost"

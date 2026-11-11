@@ -14,16 +14,22 @@ the sign-up makes both read the clock, and nothing rewrites the row.
 import unittest
 from datetime import timedelta
 from typing import Optional
+from unittest.mock import patch
 
+from application.domain.models.payment_check import PaymentCheckList
+from application.services.payment_reconciliation_service import PaymentReconciliationService
+from application.services.registrations_service import RegistrationsService
+from infrastructure.clients.resend_client import ResendClient
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
     notify_payment,
+    purge_tournament,
     put_under_way,
     reschedule,
     seed_active_registrations,
 )
-from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
@@ -320,23 +326,26 @@ class TestPaymentE2E(E2ETestCase):
         self.assertEqual(_payment_columns(created["id"])[1], "refunded")
         self.assertEqual(len(self.gateway.refunds), 1)
 
-    def test_cancelling_the_tournament_skips_a_seat_the_player_gave_back(self):
-        """Who cancelled their own paid seat gets nothing back, not even later"""
+    def test_cancelling_the_tournament_does_not_refund_again_a_seat_the_player_gave_back(self):
+        """BP-70: who cancelled their own paid seat was refunded on the spot, once, and the
+        cancellation of the tournament finds nothing left to refund"""
         self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
         created = self._sign_up()
         self.assertEqual(self._pay().status_code, 200)
+        payment_id = _payment_columns(created["id"])[0]
         given_back = self.client.delete(
             f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
         )
         self.assertEqual(given_back.status_code, 204, given_back.text)
+        self.assertEqual(len(self.gateway.refunds), 1)
 
         cancelled = self.client.delete(
             f"/organizers/me/tournaments/{self.tournament_id}", headers=self.organizer
         )
 
         self.assertEqual(cancelled.status_code, 204, cancelled.text)
-        self.assertIsNone(_payment_columns(created["id"])[1])
-        self.assertEqual(self.gateway.refunds, [])
+        self.assertEqual(_payment_columns(created["id"]), (payment_id, "refunded"))
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [payment_id])
 
     def test_a_free_tournament_confirms_at_once(self):
         """Nothing to pay and no list asked: the seat is confirmed on sign-up"""
@@ -416,6 +425,77 @@ class TestDecklistRefundE2E(E2ETestCase):
         self.assertEqual(again.status_code, 409, again.text)
         self.assertEqual(len(_refunds(self.tournament_id)), 1)
 
+    def test_the_conference_never_pays_back_in_money_a_list_refunded_as_credit(self):
+        """The seat the start took back keeps its payment and no refund mark, which is what a
+        seat given back without its refund looks like. The daily conference leaves it alone:
+        nothing goes to the gateway, the row is not marked and the credit stays"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        owing = self._owing_player()
+        self.assertEqual(self._start().status_code, 200)
+        before = _payment_columns(owing["id"])
+        self.assertIsNotNone(before[0])
+        self.assertIsNone(before[1])
+
+        with patch.object(ResendClient, "send_payment_refunded_email") as told:
+            with DbUtils.shared():
+                PaymentReconciliationService().reconcile()
+                # Not only the list: the refund itself, called straight, refuses too.
+                direct = RegistrationsService().refund_given_back_seat(
+                    registration_id=owing["id"]
+                )
+
+        self.assertIsNone(direct)
+        self.assertEqual(self.gateway.refunds, [])
+        told.assert_not_called()
+        self.assertEqual(_payment_columns(owing["id"]), before)
+        self.assertEqual(_stored_status(owing["id"]), "cancelled")
+        self.assertEqual(len(_refunds(self.tournament_id)), 1)
+
+    def test_a_list_credit_spares_only_its_own_player_and_tournament(self):
+        """The credit of the list leaves out of the seats given back only the seat it paid
+        back: another player of the same tournament, and the same player in another
+        tournament, are still refunded by the conference"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        owing = self._owing_player()
+        self.assertEqual(self._start().status_code, 200)
+        other = self.open_tournament(entryFee=ENTRY_FEE)
+        self.addCleanup(purge_tournament, other)
+        _run(
+            """
+            UPDATE registration
+            SET status = 'cancelled', payment_id = '900000071'
+            WHERE tournament_id = %(id)s AND id <> %(owing)s
+            """,
+            {"id": self.tournament_id, "owing": owing["id"]},
+        )
+        _run(
+            """
+            INSERT INTO registration (player_id, tournament_id, status, registered_at, payment_id)
+            VALUES (%(player)s, %(id)s, 'cancelled', LOCALTIMESTAMP, '900000072')
+            """,
+            {"player": owing["playerId"], "id": other},
+        )
+
+        with DbUtils.shared():
+            listed, _ = RegistrationsRepository().list_payment_checks(
+                which=PaymentCheckList.GIVEN_BACK,
+                since=datetime_utils.now() - timedelta(hours=1),
+                limit=10_000,
+            )
+
+        ours = {
+            (check.tournament_id, check.payment_id)
+            for check in listed
+            if check.tournament_id in (self.tournament_id, other)
+        }
+        self.assertEqual(
+            ours, {(self.tournament_id, "900000071"), (other, "900000072")}
+        )
+
     def test_a_free_tournament_cancels_without_a_refund(self):
         """Nobody paid, so starting takes the seat back and credits nothing"""
         self.require_free_tournament_slot()
@@ -461,7 +541,11 @@ class TestThirdAmendmentE2E(E2ETestCase):
         )
 
         self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertIn("decklist deadline", refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "decklist_closed")
+        self.assertEqual(
+            refused.json()["resultData"]["description"],
+            "As inscrições fecharam: o prazo da decklist já passou.",
+        )
 
     def test_the_terms_are_locked_once_registrations_opened(self):
         """Fee and decklist refuse a change; the same value and the rest pass"""

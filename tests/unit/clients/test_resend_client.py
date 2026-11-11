@@ -124,10 +124,13 @@ class TestResendClient(TestCase):
         self.assertIn(sentence, self._sent()["html"])
         self.assertIn(sentence, self._sent()["text"])
 
-    def test_offer_email_of_a_paid_seat_says_checked_in_registrations_are_not_refunded(self):
-        """The sentence of the refunds, literal, in the html and in the text of a paid seat
-        only: a free one has no payment to refund"""
-        sentence = "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+    def test_offer_email_of_a_paid_seat_says_cancelling_before_the_start_refunds_at_once(self):
+        """The sentence of the refunds, literal and the same as the screen, in the html and in
+        the text of a paid seat only: a free one has no payment to refund"""
+        sentence = (
+            "Se você cancelar a inscrição antes do torneio começar, o valor volta para você "
+            "pelo Mercado Pago na hora. Depois que ele começa, não dá mais para cancelar."
+        )
 
         self._offer(paid=True)
         paid = self._sent()
@@ -136,8 +139,9 @@ class TestResendClient(TestCase):
 
         self.assertIn(sentence, paid["html"])
         self.assertIn(sentence, paid["text"])
-        self.assertNotIn("estornada", free["html"])
-        self.assertNotIn("estornada", free["text"])
+        self.assertNotIn("Mercado Pago", free["html"])
+        self.assertNotIn("Mercado Pago", free["text"])
+        self.assertNotIn("check-in não é estornada", paid["text"])
 
     def test_refund_email_tells_why_and_when_in_both_formats_with_the_values_escaped(self):
         """The reason and the time the money is back, literal; typed values never become markup"""
@@ -216,7 +220,8 @@ class TestResendClient(TestCase):
         self.assertNotIn("PIX", self._sent()["html"])
 
     def test_offer_email_button_is_accept_in_a_free_tournament_and_pay_in_a_paid_one(self):
-        """The button changes with the tournament, the links do not"""
+        """The button changes with the tournament; a paid seat opens the payment page, a free
+        one the tournament, and declining is the tournament page for both"""
         self._offer(paid=False)
         free = self._sent()
         self._offer(paid=True)
@@ -226,10 +231,19 @@ class TestResendClient(TestCase):
         self.assertNotIn("Pagar inscrição", free["html"])
         self.assertIn(">Pagar inscrição</a>", paid["html"])
         self.assertIn("Pagar inscrição", paid["text"])
-        for params in (free, paid):
-            self.assertEqual(params["html"].count('<a href="https://app.test/campeonatos/7" style='), 2)
-            self.assertIn('<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"])
-            self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
+        for params, link in (
+            (free, "https://app.test/campeonatos/7"),
+            (paid, "https://app.test/campeonatos/7/pagamento"),
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(params["html"].count(f'<a href="{link}" style='), 2)
+                self.assertIn(f"{link}\n", params["text"])
+                self.assertIn(
+                    '<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"]
+                )
+                self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
+        self.assertNotIn('<a href="https://app.test/campeonatos/7" style=', paid["html"])
+        self.assertNotIn("/pagamento", free["html"])
 
     def test_offer_email_text_version_has_the_links_in_full_and_the_raw_names(self):
         """The text is not HTML, so nothing is escaped there"""
@@ -282,6 +296,38 @@ class TestResendClient(TestCase):
         self.assertNotIn("Recusar", params["html"])
         self.assertIn("https://app.test/campeonatos/7", params["text"])
         self.assertIn(f"em {MALICIOUS} saiu da fila", params["text"])
+
+    def test_the_lost_connection_email_names_the_store_and_opens_my_stores_escaped(self):
+        """Sent to the organizer: the store in the subject and the body, the way back in the
+        link, and typed names never become markup"""
+        result = ResendClient.send_payment_connection_lost_email(
+            email="o@example.com", organizer_name="Matheus", company_name=MALICIOUS
+        )
+
+        params = self._sent()
+        self.assertEqual(result, "provider-id")
+        self.assertEqual(params["to"], "o@example.com")
+        self.assertEqual(
+            params["subject"], f"A conexão com o Mercado Pago caiu na loja {MALICIOUS}"
+        )
+        self.assertIn(">A conexão com o Mercado Pago caiu</h1>", params["html"])
+        self.assertIn(
+            f'A conexão da loja <strong style="color:#ffffff">{ESCAPED}</strong> com o '
+            "Mercado Pago caiu. Os jogadores não conseguem pagar a inscrição até você reconectar.",
+            params["html"],
+        )
+        self.assertIn("Reconectar Mercado Pago</a>", params["html"])
+        self.assertNotIn("<b>x</b>", params["html"])
+        self.assertIn("Olá, Matheus!", params["html"])
+        self.assertIn("Olá, Matheus!", params["text"])
+        self.assertIn(
+            f"A conexão da loja {MALICIOUS} com o Mercado Pago caiu. "
+            "Os jogadores não conseguem pagar a inscrição até você reconectar.",
+            params["text"],
+        )
+        for kind in ("html", "text"):
+            with self.subTest(kind=kind):
+                self.assertIn("https://app.test/organizador/lojas", params[kind])
 
     def test_verification_email_has_button_link_in_full_logo_and_text(self):
         """Confirmation: same subject as before, now with the template and a text version"""

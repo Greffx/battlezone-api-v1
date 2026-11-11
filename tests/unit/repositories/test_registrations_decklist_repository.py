@@ -101,7 +101,8 @@ class TestRegistrationsDecklistRepository(RepositoryTestCase):
         self.assertEqual(self._queries(), [SAVE_DECKLIST, GET_DECKLIST_BY_REGISTRATION])
         params = self._executed(SAVE_DECKLIST)[0]
         self.assertEqual(params["registration_id"], 50)
-        self.assertEqual(params["cards"].adapted, [ROW["cards"][0]])
+        # A row saved before `oracleName` has no key; what is written now carries it.
+        self.assertEqual(params["cards"].adapted, [{**ROW["cards"][0], "oracleName": None}])
         self.assertIsNone(params["submitted_at"])
         self.assertEqual(params["updated_at"], NOW)
         self.assertIsNone(params["client_saved_at"])

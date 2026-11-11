@@ -28,6 +28,17 @@ class PaymentAccount(BaseModel):
     expires_at: datetime
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # When the gateway turned the connection down for good; None is a good connection.
+    reconnect_required_at: Optional[datetime] = None
+
+    @property
+    def needs_reconnect(self) -> bool:
+        """Whether the store has to connect again before this account is used.
+
+        Returns:
+            bool: True when the connection was marked as lost
+        """
+        return self.reconnect_required_at is not None
 
     def needs_refresh(self, now: datetime) -> bool:
         """Whether the token has to be renewed before it is used.

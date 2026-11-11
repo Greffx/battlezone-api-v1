@@ -55,14 +55,35 @@ class _MemoryCards:
         """When the term was searched in that language."""
         return self.searched.get((game, term, lang))
 
-    def list_by_name(self, game, term, lang, *, limit=None):
-        """Every stored match of the language."""
+    def list_by_name(self, game, term, lang, *, limit=None, one_per_name=False):
+        """Every stored match of the language; with `one_per_name`, one card for each name (the
+        one with a picture, then the lowest id), as the query keeps it."""
         found = [
             card
             for (stored_game, _, stored_lang), card in self.cards.items()
             if stored_game == game and stored_lang == lang and card.matches(fold(term))
         ]
+
+        if one_per_name:
+            kept = {}
+
+            for card in sorted(found, key=lambda card: (card.image_url == "", card.api_id)):
+                kept.setdefault((card.name_en or card.name).casefold(), card)
+
+            found = list(kept.values())
+
         return list(reversed(found))[:limit]
+
+    def list_named(self, game, name, lang):
+        """Every stored print of a card of this exact name, in either name."""
+        found = [
+            card
+            for (stored_game, _, stored_lang), card in self.cards.items()
+            if stored_game == game and stored_lang == lang and card.is_named(name)
+        ]
+
+        # The query orders by the rank of the card, and the ids last.
+        return sorted(found, key=lambda card: card.rank(fold(name)))
 
     def save_search(self, game, term, lang, cards, *, searched_at, complete=False):
         """Upsert the cards by (game, api_id, lang) and remember the term."""
@@ -113,7 +134,7 @@ class TestCardsService(TestCase):
         self.repo.save_search.assert_not_called()
         # Every match of the language: the cut comes only after the join.
         self.repo.list_by_name.assert_called_once_with(
-            CardGame.LORCANA, "elsa", "en", limit=None
+            CardGame.LORCANA, "elsa", "en", limit=None, one_per_name=True
         )
 
     def test_search_of_a_new_term(self, unused_now):
@@ -459,8 +480,8 @@ class TestCardsServiceInPortuguese(TestCase):
         self.assertEqual(
             self.repo.list_by_name.call_args_list,
             [
-                call(CardGame.YUGIOH, "dark magician", "pt", limit=None),
-                call(CardGame.YUGIOH, "dark magician", "en", limit=None),
+                call(CardGame.YUGIOH, "dark magician", "pt", limit=None, one_per_name=False),
+                call(CardGame.YUGIOH, "dark magician", "en", limit=None, one_per_name=False),
             ],
         )
         self.client.search.assert_not_called()
@@ -618,7 +639,9 @@ class TestCardsServiceInPortuguese(TestCase):
         result = self.sut.search(game=CardGame.YUGIOH, query="dark magician")
 
         self.assertEqual([card.api_id for card in result], ["1", "2"])
-        self.repo.list_by_name.assert_called_once_with(CardGame.YUGIOH, "dark magician", "pt")
+        self.repo.list_by_name.assert_called_once_with(
+            CardGame.YUGIOH, "dark magician", "pt", one_per_name=False
+        )
         self.repo.save_search.assert_called_once_with(
             CardGame.YUGIOH, "dark magician", "en", english, searched_at=NOW, complete=False
         )

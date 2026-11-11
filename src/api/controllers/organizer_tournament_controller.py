@@ -401,7 +401,10 @@ def put_tournament_image(
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
         SubscriptionInactiveException: 403 when the plan cannot be used
-        TournamentException: 400 when the file is not an accepted image
+        PayloadTooLargeException: 413 `too_large`
+        UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the art looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = TournamentsService()
     tournament = service.require_editable_tournament(
@@ -410,7 +413,8 @@ def put_tournament_image(
 
     TournamentImagesService().save(
         tournament_id=tournament.id,
-        content=file.file.read(),
+        # One byte past the limit is enough to know the file is too large without reading the rest.
+        content=file.file.read(MAX_BYTES + 1),
         content_type=file.content_type or "",
     )
 

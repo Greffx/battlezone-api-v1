@@ -5,10 +5,12 @@
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.card import MAX_ORACLE_NAME_LENGTH
 from application.domain.models.decklist import FORBIDDEN_CHARACTERS
 from application.services.card_images_service import local_url
 
@@ -30,10 +32,12 @@ def refuse_control(value: str) -> str:
     Returns:
         str: the same text
     Raises:
-        ValueError: it holds a control character
+        PydanticCustomError: `control_character`, it holds a control character
     """
     if FORBIDDEN_CHARACTERS.search(value):
-        raise ValueError("The text has a control character or a lone surrogate.")
+        raise PydanticCustomError(
+            "control_character", "O texto tem caractere de controle ou surrogate solto."
+        )
 
     return value
 
@@ -52,6 +56,8 @@ class DecklistCardRequest(ApiModel):
     # shortcut: 99 is only a sanity ceiling at the border, not a game rule; the
     # real copy limit per game and per card belongs to the format validation.
     qty: int = Field(ge=1, le=99)
+    # What joins the printings of one card (Magic); the screen sends back what it was given.
+    oracle_name: Optional[PlainText] = Field(default=None, max_length=MAX_ORACLE_NAME_LENGTH)
 
     @model_validator(mode="after")
     def https_or_our_own(self) -> "DecklistCardRequest":

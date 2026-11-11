@@ -95,6 +95,19 @@ class TestSignupAccountTypeE2E(TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         self.assertIsNotNone(player_totals(PLAYER_SIGNUP_EMAIL))
 
+    def test_a_repeated_email_is_400_with_the_sentence_in_portuguese(self):
+        body = signup_payload(PLAYER_SIGNUP_EMAIL, accountType="player")
+
+        first = self.client.post("/users", json=body)
+        second = self.client.post("/users", json=body)
+
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 400, second.text)
+        self.assertEqual(
+            second.json()["resultData"]["description"], "Este e-mail já está em uso."
+        )
+        self.assertEqual(second.json()["resultData"]["reason"], "email_in_use")
+
     def test_the_profile_is_born_on_zero(self):
         """Nobody signs up already holding points, wins or coins
 

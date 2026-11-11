@@ -18,19 +18,27 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import cv2
+import numpy
 from fastapi.testclient import TestClient
 
 from application.domain.models.player_customization import PlayerCustomization
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from main import app
-from tests.e2e.e2e_support import ORGANIZER_EMAIL, auth_header, database_available, table_exists
+from tests.e2e.e2e_support import (
+    ORGANIZER_EMAIL,
+    auth_header,
+    database_available,
+    plain_image,
+    table_exists,
+)
 from utils.sql_db_utils import DbUtils
 
 HAS_DATABASE = database_available() and table_exists("customization_item")
 PREFIX = "bp67e-"
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
-JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
-WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"0" * 64
+PNG = plain_image(".png")
+JPEG = plain_image(".jpg")
+WEBP = plain_image(".webp")
 SHOWCASES = ["emblems", "stats", "decklist", "results"]
 KINDS = ("background", "emblem", "border", "frame", "title")
 
@@ -863,7 +871,7 @@ class TestUpdateE2E(CustomizationE2ETestCase):
         account = self._user(coins=0)
         family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
 
-        for name in ("João", "Ana Lú", family):
+        for name in ("João", "Ana Lú", "Ana " + family):
             with self.subTest(name=name):
                 response = self._patch(account, {"name": name})
 
@@ -1107,6 +1115,116 @@ class TestUpdateE2E(CustomizationE2ETestCase):
         self.assertEqual(self.client.patch(self.URL, json={}).status_code, 401)
 
 
+class TestPublicTextE2E(CustomizationE2ETestCase):
+    """The name and the bio of the profile: the swear word first, and nothing saved when refused"""
+
+    URL = "/players/me/customization"
+
+    def _refused(self, body: dict):
+        account = self._user(coins=0)
+        before = self.client.get(self.URL, headers=account["headers"]).json()
+        response = self.client.patch(self.URL, headers=account["headers"], json=body)
+        after = self.client.get(self.URL, headers=account["headers"]).json()
+
+        self.assertEqual(before, after)
+
+        return response
+
+    def test_an_offensive_bio_is_422_with_the_type_and_the_loc_of_the_bio(self):
+        response = self._refused({"bio": "Heil Hitler white power 1488"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        (detail,) = response.json()["detail"]
+        self.assertEqual((detail["type"], detail["loc"]), ("offensive_name", ["body", "bio"]))
+
+    def test_a_swear_word_hidden_by_a_line_separator_answers_with_the_swear_word(self):
+        response = self._refused({"name": "Maria\u2028Puta"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["type"], "offensive_name")
+
+    def test_a_tab_in_the_name_is_the_sentence_of_the_invisible_character(self):
+        response = self._refused({"name": "Maria\tSilva"})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
+
+    def test_a_name_past_the_limit_is_string_too_long_with_the_limit(self):
+        response = self._refused({"name": "a" * 60})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        detail = response.json()["detail"][0]
+        self.assertEqual((detail["type"], detail["ctx"]), ("string_too_long", {"max_length": 30}))
+
+    def test_a_bio_past_the_limit_is_string_too_long_with_the_limit(self):
+        response = self._refused({"bio": "x" * 500})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        detail = response.json()["detail"][0]
+        self.assertEqual((detail["type"], detail["ctx"]), ("string_too_long", {"max_length": 160}))
+
+    def test_a_bio_with_a_line_break_is_saved_as_one_line(self):
+        account = self._user(coins=0)
+
+        response = self.client.patch(
+            self.URL, headers=account["headers"], json={"bio": "Jogo TCG.\nMoro em Cuiab\u00e1."}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["bio"], "Jogo TCG. Moro em Cuiab\u00e1.")
+
+    def test_a_bio_takes_the_marks_of_direction_and_turns_a_line_separator_into_a_space(self):
+        account = self._user(coins=0)
+
+        for bio, expected in (
+            ("x\u200ey", "x\u200ey"),
+            ("x\u200fy", "x\u200fy"),
+            ("x\u2028y", "x y"),
+            ("x\u2029y", "x y"),
+        ):
+            with self.subTest(bio=ascii(bio)):
+                response = self.client.patch(
+                    self.URL, headers=account["headers"], json={"bio": bio}
+                )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["bio"], expected)
+
+    def test_a_row_of_tags_in_a_bio_and_in_a_name_is_hidden_characters(self):
+        tags = "".join(chr(0xE0000 + ord(letter)) for letter in "hitler")
+
+        for body in ({"bio": "Oi " + tags}, {"name": "Maria " + tags}):
+            with self.subTest(body=list(body)):
+                response = self._refused(body)
+
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
+
+    def test_a_name_of_the_limit_with_blanks_around_it_is_taken(self):
+        account = self._user(coins=0)
+
+        response = self.client.patch(
+            self.URL, headers=account["headers"], json={"name": "  " + "a" * 30 + "  "}
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_a_bio_with_a_nul_or_a_bidi_override_is_hidden_characters(self):
+        for bio in ("x\x00y", "ab\u202ecd"):
+            with self.subTest(bio=ascii(bio)):
+                response = self._refused({"bio": bio})
+
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"][0]["type"], "hidden_characters")
+
+    def test_a_name_with_no_letter_or_number_is_422(self):
+        for name in ("\ufdfa" * 20, "!!!!!", "\U0001f525" * 5):
+            with self.subTest(name=ascii(name)):
+                response = self._refused({"name": name})
+
+                self.assertEqual(response.status_code, 422, response.text)
+
+
 class TestAvatarE2E(CustomizationE2ETestCase):
     """The photo"""
 
@@ -1150,9 +1268,7 @@ class TestAvatarE2E(CustomizationE2ETestCase):
         account = self._user()
 
         self.assertEqual(self._put(account, WEBP, "image/webp").status_code, 204)
-        self.assertEqual(
-            len(self._players_of(account)), 1
-        )
+        self.assertEqual(len(self._players_of(account)), 1)
 
     def test_a_new_format_replaces_the_old_file_and_changes_the_version(self):
         account = self._user(coins=0)
@@ -1165,8 +1281,63 @@ class TestAvatarE2E(CustomizationE2ETestCase):
         after = self.client.get("/players/me/customization", headers=account["headers"]).json()
         read = self.client.get(self._avatar_url(account))
         self.assertFalse(self._photo(account, "png").exists())
-        self.assertEqual((read.headers["content-type"], read.content), ("image/webp", WEBP))
+        # The file is written again from its pixels, in the format it came in
+        self.assertEqual(read.headers["content-type"], "image/webp")
+        self.assertEqual(read.content[:4], b"RIFF")
+        self.assertEqual(
+            cv2.imdecode(numpy.frombuffer(read.content, numpy.uint8), 1).shape,
+            cv2.imdecode(numpy.frombuffer(WEBP, numpy.uint8), 1).shape,
+        )
         self.assertGreater(after["avatarVersion"], before["avatarVersion"])
+
+    def test_twenty_two_uploads_in_two_formats_leave_one_file_the_row_points_at(self):
+        """The race of the avatar: two formats of the same player at once, the file and the row.
+
+        Eleven at a time is what the moderation holds (1 place and 10 waiting): the twelfth is
+        turned away with a 503 on purpose, which another test covers. The first upload, before the
+        threads, loads the model.
+        """
+        account = self._user(coins=0)
+        statuses = []
+        readings = []
+        jpeg = plain_image(".jpg")
+        first = self.client.put(
+            "/players/me/avatar",
+            headers=account["headers"],
+            files={"file": ("p", PNG, "image/png")},
+        )
+        self.assertEqual(first.status_code, 204, first.text)
+
+        def upload(index: int) -> None:
+            content_type, content = (("image/png", PNG), ("image/jpeg", jpeg))[index % 2]
+            statuses.append(
+                TestClient(app)
+                .put(
+                    "/players/me/avatar",
+                    headers=account["headers"],
+                    files={"file": ("photo", content, content_type)},
+                )
+                .status_code
+            )
+            readings.append(TestClient(app).get(self._avatar_url(account)).status_code)
+
+        for _ in range(2):
+            threads = [threading.Thread(target=upload, args=(index,)) for index in range(11)]
+
+            for thread in threads:
+                thread.start()
+
+            for thread in threads:
+                thread.join()
+
+        folder = Path(os.environ["MEDIA_DIR"]) / "players"
+        prefix = str(account["player_id"]) + "."
+        mine = [path.name for path in folder.iterdir() if path.name.startswith(prefix)]
+
+        self.assertEqual(statuses, [204] * 22)
+        self.assertEqual(len(mine), 1, mine)
+        self.assertEqual(set(readings), {200})
+        self.assertEqual(self.client.get(self._avatar_url(account)).status_code, 200)
 
     def test_a_png_with_the_bytes_of_a_text_is_415_and_changes_nothing(self):
         account = self._user(coins=0)
@@ -1176,9 +1347,7 @@ class TestAvatarE2E(CustomizationE2ETestCase):
 
         self.assertEqual(response.status_code, 415)
         self.assertEqual(response.json()["resultData"]["reason"], "invalid_format")
-        self.assertEqual(
-            self.client.get(self._avatar_url(account)).content, PNG
-        )
+        self.assertEqual(self.client.get(self._avatar_url(account)).content, PNG)
 
     def test_a_type_that_is_not_accepted_is_415(self):
         account = self._user(coins=0)

@@ -108,6 +108,11 @@ def delete_my_registration(
     response, because a mail provider outage cannot be allowed to break a
     cancellation that is already stored.
 
+    Only before the tournament starts: once it is under way, finished or
+    cancelled the seat was played (or refunded) and giving it back would take
+    the result out of the standings and the ranking. A tournament whose
+    registrations closed but that was not started yet still cancels.
+
     Args:
         tournament_id (int): tournament id
         background_tasks (BackgroundTasks): queue that mails the player who gets the offer
@@ -116,7 +121,8 @@ def delete_my_registration(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the tournament or the registration does not exist
-        ConflictException: 409 when the registration was already cancelled
+        ConflictException: 409 when the tournament already started, ended or was
+            cancelled, or the registration was already cancelled
     """
     service = RegistrationsService()
     service.cancel_own_registration(user, tournament_id=tournament_id, tasks=background_tasks)
@@ -202,7 +208,8 @@ def post_my_checkout(
         ConflictException: 409 when there is nothing to pay, the deadline
             passed (an offer or a payment due is cancelled), the tournament takes no
             payment, or the store has no
-            Mercado Pago account (reason `payment_account_missing`)
+            Mercado Pago account or lost the connection (reason `payment_account_missing` or
+            `payment_account_disconnected`)
         ExternalServiceException: 503 when the payment gateway is unreachable
     """
     service = RegistrationsService()

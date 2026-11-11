@@ -72,11 +72,11 @@ class UsersService:
             account_type (Optional[AccountType]): what the person signed up
                 as, or None when the client did not say
         Raises:
-            InvalidEmailException: This email is already in use
+            InvalidEmailException: Este e-mail já está em uso.
         """
         # Inclui contas excluídas: o email continua reservado (uq_user_email).
         if self._repo.email_exists(email=email):
-            raise InvalidEmailException("This email is already in use.")
+            raise InvalidEmailException("Este e-mail já está em uso.", reason="email_in_use")
 
         hashed_password = self._security_service.hash_password(password)
 

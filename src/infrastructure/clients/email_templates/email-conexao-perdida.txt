@@ -1,0 +1,14 @@
+A conexão com o Mercado Pago caiu
+
+Olá, {nome}!
+
+A conexão da loja {torneio} com o Mercado Pago caiu. Os jogadores não conseguem pagar a inscrição até você reconectar.
+
+Entre em Minhas lojas e use o botão Reconectar Mercado Pago.
+
+Abra este endereço no navegador:
+{link}
+
+Você recebeu este e-mail porque é o organizador da loja {torneio}.
+
+BattleZone, torneios de card game

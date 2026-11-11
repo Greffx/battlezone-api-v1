@@ -122,8 +122,9 @@ def patch_tournament_registration(
         ForbiddenException: 403 when the account is not an organizer
         NotFoundException: 404 when the tournament belongs to someone else, or
             the registration is not part of this tournament
-        ConflictException: 409 when the player is not confirmed yet, or the
-            seat was already taken back
+        ConflictException: 409 when the player is not confirmed yet, the seat
+            was already taken back, or the tournament already started, ended or
+            was cancelled and the player would be removed
     """
     service = RegistrationsService()
 

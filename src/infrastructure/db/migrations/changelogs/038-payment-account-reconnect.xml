@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- When the gateway turned the connection of a store down for good (it refused to renew the
+       token, or answered 401 or 403 to a call made with it). NULL is a good connection. The
+       account is not used while it is set, and connecting the store again replaces the row,
+       which brings it back to NULL. -->
+  <changeSet id="071-company-payment-account-reconnect" author="matheus">
+    <addColumn tableName="company_payment_account">
+      <column name="reconnect_required_at" type="TIMESTAMP"/>
+    </addColumn>
+
+    <rollback>
+      <dropColumn tableName="company_payment_account" columnName="reconnect_required_at"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

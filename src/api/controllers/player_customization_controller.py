@@ -3,9 +3,9 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Header, Response, UploadFile
 
 from api.mappers import customization_mapper
 from api.schemas.customization_request_schemas import CustomizationUpdateRequest
@@ -13,7 +13,9 @@ from api.schemas.customization_response_schemas import MyCustomizationResponse
 from api.validation.user_auth import get_current_user
 from application.domain.models.user import User
 from application.services.customization_service import CustomizationService
-from application.services.player_avatar_service import MAX_BYTES, PlayerAvatarService
+from application.services.player_avatar_service import PlayerAvatarService
+from application.services.public_image_storage import MAX_BYTES
+from utils.image_response import image_response
 
 # Included before player_controller, whose `/{player_id}` would otherwise be tried first.
 player_customization_controller = APIRouter(prefix="/players", tags=["customization"])
@@ -77,6 +79,8 @@ def put_my_avatar(
     Raises:
         PayloadTooLargeException: 413 `too_large`
         UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the photo looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
         ForbiddenException: 403 when the account is an organizer
     """
     # One byte past the limit is enough to know the file is too large without reading the rest.
@@ -104,16 +108,19 @@ def delete_my_avatar(user: User = Depends(get_current_user)) -> Response:
 
 
 @player_customization_controller.get("/{player_id}/avatar")
-def get_player_avatar(player_id: int) -> FileResponse:
+def get_player_avatar(
+    player_id: int, if_none_match: Optional[str] = Header(default=None)
+) -> Response:
     """Read the photo of a player. Open to anyone, like the public profile
 
     Args:
         player_id (int): player id
+        if_none_match (Optional[str]): the tag of the photo the client already has
     Returns:
-        FileResponse: the image
+        Response: the image streamed from the open file, or 304 when the client has this one
     Raises:
         NotFoundException: 404 when the player does not exist or has no photo
     """
-    path, media_type = PlayerAvatarService().find(player_id)
+    handle, media_type = PlayerAvatarService().read(player_id)
 
-    return FileResponse(path, media_type=media_type)
+    return image_response(handle, media_type, if_none_match)

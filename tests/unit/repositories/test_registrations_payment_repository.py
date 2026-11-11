@@ -13,8 +13,11 @@ from infrastructure.db.queries.registration_queries import (
     CONFIRM_REGISTRATION_PAYMENT,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
+    HAS_DECKLIST_CREDIT,
     LIST_CANCELLED_PAYMENT_CHECKS,
+    LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
+    LIST_GIVEN_BACK_PAYMENT_CHECKS,
     LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
     LIST_SEAT_PAYMENT_CHECKS,
     REACTIVATE_REGISTRATION,
@@ -82,13 +85,12 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             [{"tournament_id": 30}],
         )
 
-    def test_list_refundable_leaves_out_who_gave_the_seat_back(self):
-        """A paid seat the player cancelled is not refunded when the tournament is"""
-        self.assertIn(
-            "AND (r.status IN ('confirmed', 'checked_in') OR r.status = 'requires_decklist')",
-            LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT,
-        )
-        self.assertNotIn("cancelled", LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT)
+    def test_list_refundable_takes_the_paid_seat_that_was_given_back_too(self):
+        """A paid seat cancelled before it was refunded on the spot is refunded with the
+        tournament: the status is not a filter"""
+        where = LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT.split("WHERE", 1)[1]
+
+        self.assertNotIn("r.status", where)
 
     def test_list_refundable_takes_only_paid_seats_with_no_refund_yet(self):
         """A seat never paid has nothing to refund, and one already refunded or
@@ -247,7 +249,6 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             "payment_reference": "ref-1",
             "payment_id": None,
             "refund_status": None,
-            "matching": 1,
         }
         self._cursor_mock.fetchall.return_value = [row]
 
@@ -256,20 +257,20 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
         )
 
         self.assertEqual([check.registration_id for check in checks], [50])
-        self.assertEqual(left_out, 0)
-        self.assertEqual(
-            self._executed(LIST_CANCELLED_PAYMENT_CHECKS), [{"since": since, "limit": 200}]
-        )
+        self.assertEqual(left_out, set())
+        self.assertEqual(self._executed(LIST_CANCELLED_PAYMENT_CHECKS), [{"since": since}])
         self._conn_mock.commit.assert_called_once()
 
     def test_each_list_runs_its_own_query(self):
-        """The three lists are three queries"""
+        """The five lists are five queries"""
         self._cursor_mock.fetchall.return_value = []
 
         for which, query in (
             (PaymentCheckList.CANCELLED, LIST_CANCELLED_PAYMENT_CHECKS),
             (PaymentCheckList.FAILED_REFUND, LIST_FAILED_REFUND_CHECKS),
             (PaymentCheckList.SEAT, LIST_SEAT_PAYMENT_CHECKS),
+            (PaymentCheckList.DUPLICATE, LIST_DUPLICATE_PAYMENT_CHECKS),
+            (PaymentCheckList.GIVEN_BACK, LIST_GIVEN_BACK_PAYMENT_CHECKS),
         ):
             with self.subTest(which=which):
                 self._cursor_mock.execute.reset_mock()
@@ -278,8 +279,38 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
 
                 self.assertEqual(len(self._executed(query)), 1)
 
+    def test_the_duplicates_are_searched_in_seats_held_and_in_every_one_given_back(self):
+        """A payment is applied to a held seat, or to a given-back one, refunded or not: a row
+        that only stores a refunded stray is left out, the webhook may still be bringing the
+        payment that pays it"""
+        query = " ".join(LIST_DUPLICATE_PAYMENT_CHECKS.split())
+
+        self.assertIn("AND r.payment_id IS NOT NULL AND r.payment_reference IS NOT NULL", query)
+        self.assertIn(
+            "AND r.status IN ('confirmed', 'checked_in', 'requires_decklist', 'cancelled') "
+            "ORDER BY",
+            query,
+        )
+        self.assertNotIn("refund_status IS", query)
+        self.assertIn("t.entry_fee > 0 AND r.registered_at >= %(since)s", query)
+        self.assertIn("ORDER BY r.registered_at DESC, r.id DESC", query)
+
+    def test_the_seats_given_back_are_the_cancelled_ones_holding_an_unrefunded_payment(self):
+        """The process stopped between the cancellation and the gateway. A seat the start took
+        back for a missing decklist is not one: its entry fee came back as store credit"""
+        query = " ".join(LIST_GIVEN_BACK_PAYMENT_CHECKS.split())
+
+        self.assertIn(
+            "AND r.status = 'cancelled' AND r.payment_id IS NOT NULL "
+            "AND r.refund_status IS NULL AND NOT EXISTS ( SELECT 1 FROM store_credit_entry c "
+            "WHERE c.tournament_id = r.tournament_id AND c.player_id = r.player_id "
+            "AND c.reason = 'decklist_refund' ) ORDER BY r.registered_at DESC, r.id DESC",
+            query,
+        )
+        self.assertIn("t.entry_fee > 0 AND r.registered_at >= %(since)s", query)
+
     def test_an_empty_list_leaves_nothing_out(self):
-        """No row, no `matching` to read: nothing was left out, so the job is not 'partial'"""
+        """No row: nothing was left out, so the job is not 'partial'"""
         self._cursor_mock.fetchall.return_value = []
 
         for which in PaymentCheckList:
@@ -289,10 +320,10 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
                 )
 
                 self.assertEqual(checks, [])
-                self.assertEqual(left_out, 0)
+                self.assertEqual(left_out, set())
 
-    def test_the_limit_counts_what_it_left_out(self):
-        """`matching` is the size of the list before the limit"""
+    def test_the_limit_keeps_the_newest_and_gives_the_ids_it_left_out(self):
+        """The rows come newest first: the first `limit` are checked, the rest are told by id"""
         base = {
             "tournament_id": 30,
             "company_id": 10,
@@ -300,19 +331,17 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             "payment_reference": "ref",
             "payment_id": "1",
             "refund_status": None,
-            "matching": 7,
         }
         self._cursor_mock.fetchall.return_value = [
-            {**base, "registration_id": 50},
-            {**base, "registration_id": 51},
+            {**base, "registration_id": 50 + i} for i in range(7)
         ]
 
         checks, left_out = self.sut.list_payment_checks(
             which=PaymentCheckList.SEAT, since=datetime(2099, 8, 1), limit=2
         )
 
-        self.assertEqual(len(checks), 2)
-        self.assertEqual(left_out, 5)
+        self.assertEqual([check.registration_id for check in checks], [50, 51])
+        self.assertEqual(left_out, {52, 53, 54, 55, 56})
 
     def test_list_payment_checks_rolls_back_on_error(self):
         """A failing read is rolled back"""
@@ -322,6 +351,32 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
             self.sut.list_payment_checks(
                 which=PaymentCheckList.SEAT, since=datetime(2099, 8, 1), limit=200
             )
+
+        self._conn_mock.rollback.assert_called_once()
+
+    def test_has_decklist_credit_asks_the_same_rule_as_the_list_of_the_seats_given_back(self):
+        """A decklist credit of this tournament for this player, read and committed"""
+        self._cursor_mock.fetchone.return_value = {"found": True}
+
+        self.assertIs(self.sut.has_decklist_credit(tournament_id=30, player_id=7), True)
+
+        self.assertEqual(
+            self._executed(HAS_DECKLIST_CREDIT), [{"tournament_id": 30, "player_id": 7}]
+        )
+        self.assertEqual(
+            " ".join(HAS_DECKLIST_CREDIT.split()),
+            "SELECT EXISTS ( SELECT 1 FROM store_credit_entry c "
+            "WHERE c.tournament_id = %(tournament_id)s AND c.player_id = %(player_id)s "
+            "AND c.reason = 'decklist_refund' ) AS found",
+        )
+        self._conn_mock.commit.assert_called_once()
+
+    def test_has_decklist_credit_rolls_back_on_error(self):
+        """A failing read is rolled back"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.has_decklist_credit(tournament_id=30, player_id=7)
 
         self._conn_mock.rollback.assert_called_once()
 

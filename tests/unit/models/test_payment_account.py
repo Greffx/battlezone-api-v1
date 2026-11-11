@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from application.domain.enums.notification_type import NotificationType
 from application.domain.models.payment_account import PaymentAccount
 from utils import token_cipher
 
@@ -41,6 +42,20 @@ class TestPaymentAccount(TestCase):
                 self.assertFalse(_account(NOW + left).needs_refresh(NOW))
 
 
+class TestNeedsReconnect(TestCase):
+    """Test PaymentAccount.needs_reconnect"""
+
+    def test_a_good_connection_has_no_mark(self):
+        """NULL is a connection that never fell"""
+        self.assertFalse(_account(NOW).needs_reconnect)
+
+    def test_a_marked_connection_needs_to_be_made_again(self):
+        """Any moment in the mark says the connection fell"""
+        account = _account(NOW).model_copy(update={"reconnect_required_at": NOW})
+
+        self.assertTrue(account.needs_reconnect)
+
+
 class TestTokenCipher(TestCase):
     """Test the token cipher"""
 
@@ -68,3 +83,11 @@ class TestTokenCipher(TestCase):
         ):
             with self.assertRaises(InvalidToken):
                 token_cipher.decrypt(encrypted)
+
+
+class TestPaymentConnectionLostType(TestCase):
+    """Test the notification type of a lost connection"""
+
+    def test_the_stored_value_is_stable(self):
+        """The bell of the front filters on this exact text"""
+        self.assertEqual(NotificationType.PAYMENT_CONNECTION_LOST.value, "payment_connection_lost")

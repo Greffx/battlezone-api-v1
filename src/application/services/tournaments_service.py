@@ -294,7 +294,7 @@ class TournamentsService:
                 chosen company is deactivated, the tournament is free and
                 the store already used the free tournaments of the month, or
                 it is paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -662,7 +662,8 @@ class TournamentsService:
                 registrations opened, the card format changes after a decklist
                 was sent, it goes from paid to free and the store already used
                 the free tournaments of the month, or it is paid and the store
-                has no Mercado Pago account (reason `payment_account_missing`)
+                has no Mercado Pago account (reason `payment_account_missing`) or its
+                connection fell (reason `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -776,7 +777,7 @@ class TournamentsService:
             ConflictException: the tournament is not a draft, its company is
                 deactivated, the registration deadline has passed, or it is
                 paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -968,8 +969,9 @@ class TournamentsService:
         """Cancel a tournament of the logged-in organizer
 
         The record is kept, so the history stays readable. Every seat paid
-        through Mercado Pago and still held is then refunded in full, service
-        fee included; a player who gave their paid seat back gets nothing.
+        through Mercado Pago and not refunded yet is then refunded in full, service
+        fee included: that includes a seat given back or taken away before the player
+        was refunded for it. The key of the refund is the one of every other path.
         A refund that fails marks its registration to be resolved by hand and
         neither stops the others nor undoes the cancellation. Each player whose
         payment went back is told, in the bell and by email.
@@ -994,7 +996,7 @@ class TournamentsService:
             refunded = self._payment_accounts_service.refund(
                 company_id=tournament.company.id,
                 payment_id=registration.payment_id,
-                idempotency_key=registration.payment_reference,
+                idempotency_key=f"refund-{registration.payment_id}",
             )
 
             # The cancellation is stored already: a failed write here must

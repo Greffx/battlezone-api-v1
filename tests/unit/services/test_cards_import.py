@@ -80,6 +80,7 @@ class TestCardsImport(TestCase):
                     "image_url": "https://images.ygoprodeck.com/46986414.jpg",
                     "section": MAIN,
                     "qty": 3,
+                    "oracle_name": None,
                 },
                 {
                     "api_id": "89631139",
@@ -87,6 +88,7 @@ class TestCardsImport(TestCase):
                     "image_url": "https://images.ygoprodeck.com/89631139.jpg",
                     "section": MAIN,
                     "qty": 1,
+                    "oracle_name": None,
                 },
             ],
         )
