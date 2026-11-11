@@ -33,6 +33,9 @@ def _response(status_code: int, payload=None, text: str = "") -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
     response.json.return_value = payload
+    # The body is read through `capped`: no declared length, and nothing left to read.
+    response.headers = {}
+    response.iter_content.return_value = []
     response.text = text
 
     if status_code >= 400:

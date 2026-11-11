@@ -155,7 +155,7 @@ class TestSavedDecklistsRepository(RepositoryTestCase):
         result = self.sut.create(_decklist(id=None, client_saved_at=None))
 
         [params] = self._executed(CREATE_SAVED_DECKLIST)
-        self.assertEqual(params["cards"].adapted, [CARD_ITEM])
+        self.assertEqual(params["cards"].adapted, [{**CARD_ITEM, "oracleName": None}])
         self.assertEqual(
             _without_cards(params),
             {

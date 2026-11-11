@@ -28,17 +28,20 @@ from fastapi.testclient import TestClient
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.catalog_sync_outcome import CatalogSyncOutcome
 from application.domain.models.card import Card
+from application.services import card_catalog_service
 from application.services.card_catalog_service import CATALOG_MIN_SIZE, CardCatalogService
 from infrastructure.clients.tcgdex_client import CATALOG_PAGE, TcgdexClient
 from infrastructure.repositories.cards_repository import CardsRepository
-from jobs import sync_pokemon_catalog
+from jobs import sync_card_catalogs
 from main import app
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
+from tests.e2e.catalog_support import put_aside, restore
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, table_exists
 
 PREFIX = "bp61-"
+BACKUP = "card_catalog_bak_e2e_pokemon"
 # A term that is to be stored as complete has only letters, digits and spaces, so the
 # searches of the reuse tests start with "bp61 " and not with the prefix of the ids.
 TERM_PREFIXES = ("bp61-", "bp61 ")
@@ -277,26 +280,20 @@ class _CatalogCase(TestCase):
         self.addCleanup(_purge)
         self._put_the_catalog_aside()
         # A catalog of a few cards stands for the real one; the floor is for its own tests.
-        floors = patch.dict(CATALOG_MIN_SIZE, {"en": 1, "pt": 1})
+        floors = patch.dict(CATALOG_MIN_SIZE[CardGame.POKEMON], {"en": 1, "pt": 1})
         floors.start()
         self.addCleanup(floors.stop)
+        ceiling = patch.object(card_catalog_service, "CATALOG_CEILING_FACTOR", 1000)
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
 
     def _put_the_catalog_aside(self) -> None:
-        """Take the catalog rows of Pokémon out, and give them back at the end."""
-        saved = _run("SELECT * FROM card_catalog WHERE game = 'pokemon'", fetch=True)
-        print("bp61 catalog put aside:", [(row["lang"], row["cards"]) for row in saved])
-        _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
-
-        def give_back():
-            _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
-            for row in saved:
-                _run(
-                    "INSERT INTO card_catalog (game, lang, synced_at, cards) "
-                    "VALUES (%(game)s, %(lang)s, %(synced_at)s, %(cards)s)",
-                    row,
-                )
-
-        self.addCleanup(give_back)
+        """Take every catalog row out, of every game (a database with the catalogs of the seven
+        games loaded changes what a search does for a game that goes to the API), to a table of
+        the database (a run killed in the middle gives them back at the start of the next), and
+        give them back at the end."""
+        print("bp61 catalog put aside:", put_aside(BACKUP))
+        self.addCleanup(restore, BACKUP, "TRUE")
 
     def _search(self, game: str, term: str):
         """GET /cards/search as the seeded player."""
@@ -312,8 +309,8 @@ class _CatalogCase(TestCase):
         try:
             with post, get:
                 return CardCatalogService(
-                    repo=CardsRepository(connection), client=TcgdexClient()
-                ).sync(force=force)
+                    repo=CardsRepository(connection), clients={CardGame.POKEMON: TcgdexClient()}
+                ).sync_game(CardGame.POKEMON, force=force)
         finally:
             connection.close()
 
@@ -420,10 +417,10 @@ class TestCatalogJobE2E(_CatalogCase):
             for card, mark in zip(EN_CARDS[:4], ("ABCDEFG", "None", "h", None))
         ]
         post, get = FakeTcgdex(english=marked).installed()
-        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+        self.enterContext(patch("jobs.sync_card_catalogs.logging.basicConfig"))
 
         with post, get:
-            self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+            self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 0)
 
         rows = _run(
             "SELECT api_id, regulation_mark FROM card WHERE game = 'pokemon' AND lang = 'en' "
@@ -468,11 +465,11 @@ class TestCatalogJobE2E(_CatalogCase):
         """Nothing stored before, 30 cards: exit 1 and no card_catalog row; the cards that
         came stay (the writes are upserts)"""
         post, get = FakeTcgdex().installed()
-        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+        self.enterContext(patch("jobs.sync_card_catalogs.logging.basicConfig"))
 
-        with post, get, patch.dict(CATALOG_MIN_SIZE, {"en": 10_000, "pt": 5_000}):
-            with self.assertLogs("jobs.sync_pokemon_catalog", "ERROR"):
-                self.assertEqual(sync_pokemon_catalog.main(["--force"]), 1)
+        with post, get, patch.dict(CATALOG_MIN_SIZE[CardGame.POKEMON], {"en": 10_000, "pt": 5_000}):
+            with self.assertLogs("application.services.card_catalog_service", "ERROR"):
+                self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 1)
 
         self.assertEqual(self._catalog(), {})
 
@@ -567,8 +564,8 @@ class TestCatalogJobE2E(_CatalogCase):
         try:
             with post, get:
                 CardCatalogService(
-                    repo=CardsRepository(connection), client=TcgdexClient()
-                ).sync(force=True)
+                    repo=CardsRepository(connection), clients={CardGame.POKEMON: TcgdexClient()}
+                ).sync_game(CardGame.POKEMON, force=True)
 
             states.append(_backend_state(pid))
         finally:
@@ -582,13 +579,13 @@ class TestCatalogJobE2E(_CatalogCase):
         """While one connection holds the lock the other run leaves at once: no
         request, no card, no catalog row"""
         holder = CardsRepository(DbUtils.connect())
-        self.assertTrue(holder.try_lock_catalog())
+        self.assertTrue(holder.try_lock_catalog(CardGame.POKEMON))
         fake = FakeTcgdex()
 
         try:
             outcome = self._sync(fake)
         finally:
-            holder.unlock_catalog()
+            holder.unlock_catalog(CardGame.POKEMON)
             holder._conn.close()  # pylint: disable=protected-access
 
         self.assertEqual(outcome, CatalogSyncOutcome.BUSY)
@@ -646,10 +643,10 @@ class TestCatalogJobE2E(_CatalogCase):
         _run("UPDATE card_catalog SET cards = 20000 WHERE game = 'pokemon'")
         empty = FakeTcgdex(empty=True)
         post, get = empty.installed()
-        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+        self.enterContext(patch("jobs.sync_card_catalogs.logging.basicConfig"))
 
-        with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "ERROR"):
-            self.assertEqual(sync_pokemon_catalog.main([]), 1)
+        with post, get, self.assertLogs("application.services.card_catalog_service", "ERROR"):
+            self.assertEqual(sync_card_catalogs.main(["--game", "pokemon"]), 1)
 
         rows = _run("SELECT lang, cards, synced_at FROM card_catalog ORDER BY lang", fetch=True)
         self.assertEqual(
@@ -685,28 +682,28 @@ class TestCatalogJobE2E(_CatalogCase):
             _count("SELECT count(*) AS total FROM card_catalog WHERE left(lang, 4) = 'bp61'"), 2
         )
 
-    def test_the_command_line_runs_it_and_a_busy_run_exits_quietly(self):
-        """main() on its own connection: 0 when it synchronized, 0 again when
-        another run holds the lock, and nothing is written then"""
+    def test_the_command_line_runs_it_and_a_busy_run_exits_with_1(self):
+        """main() on its own connection: 0 when it synchronized, 1 when another run holds the
+        lock (a run stuck, if it is the one of yesterday), and nothing is written then"""
         fake = FakeTcgdex()
         post, get = fake.installed()
         # The job sets up the logging of a process of its own: not in the test run.
-        self.enterContext(patch("jobs.sync_pokemon_catalog.logging.basicConfig"))
+        self.enterContext(patch("jobs.sync_card_catalogs.logging.basicConfig"))
 
-        with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "INFO"):
-            self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+        with post, get, self.assertLogs("jobs.sync_card_catalogs", "INFO"):
+            self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 0)
 
         self.assertEqual(set(self._catalog()), {"en", "pt"})
         _run("DELETE FROM card_catalog WHERE game = 'pokemon'")
         holder = CardsRepository(DbUtils.connect())
-        self.assertTrue(holder.try_lock_catalog())
+        self.assertTrue(holder.try_lock_catalog(CardGame.POKEMON))
         fake.requests.clear()
 
         try:
-            with post, get, self.assertLogs("jobs.sync_pokemon_catalog", "INFO"):
-                self.assertEqual(sync_pokemon_catalog.main(["--force"]), 0)
+            with post, get, self.assertLogs("jobs.sync_card_catalogs", "INFO"):
+                self.assertEqual(sync_card_catalogs.main(["--force", "--game", "pokemon"]), 1)
         finally:
-            holder.unlock_catalog()
+            holder.unlock_catalog(CardGame.POKEMON)
             holder._conn.close()  # pylint: disable=protected-access
 
         self.assertEqual(fake.requests, [])

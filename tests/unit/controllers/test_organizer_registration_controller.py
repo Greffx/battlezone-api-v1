@@ -178,6 +178,7 @@ class TestOrganizerRegistrationController(ApiTestCase):
                         "imageUrl": "https://images.ygoprodeck.com/images/cards/89631139.jpg",
                         "section": "main",
                         "qty": 3,
+                        "oracleName": None,
                     }
                 ],
                 "submittedAt": "2099-09-02T10:00:00",
