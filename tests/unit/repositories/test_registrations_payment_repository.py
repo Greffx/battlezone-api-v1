@@ -295,12 +295,15 @@ class TestRegistrationsPaymentRepository(RepositoryTestCase):
         self.assertIn("ORDER BY r.registered_at DESC, r.id DESC", query)
 
     def test_the_seats_given_back_are_the_cancelled_ones_holding_an_unrefunded_payment(self):
-        """The process stopped between the cancellation and the gateway"""
+        """The process stopped between the cancellation and the gateway. A seat the start took
+        back for a missing decklist is not one: its entry fee came back as store credit"""
         query = " ".join(LIST_GIVEN_BACK_PAYMENT_CHECKS.split())
 
         self.assertIn(
             "AND r.status = 'cancelled' AND r.payment_id IS NOT NULL "
-            "AND r.refund_status IS NULL ORDER BY r.registered_at DESC, r.id DESC",
+            "AND r.refund_status IS NULL AND NOT EXISTS ( SELECT 1 FROM store_credit_entry c "
+            "WHERE c.tournament_id = r.tournament_id AND c.player_id = r.player_id "
+            "AND c.reason = 'decklist_refund' ) ORDER BY r.registered_at DESC, r.id DESC",
             query,
         )
         self.assertIn("t.entry_fee > 0 AND r.registered_at >= %(since)s", query)

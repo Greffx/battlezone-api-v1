@@ -505,11 +505,20 @@ LIST_DUPLICATE_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
 """ + _PAYMENT_CHECK_TAIL
 
 # A seat given back whose refund never happened: the process stopped between the cancellation
-# and the call to the gateway, or a payment landed while it was being cancelled.
+# and the call to the gateway, or a payment landed while it was being cancelled. A seat the start
+# took back for a missing decklist is left out: it keeps its payment and no refund mark, but the
+# entry fee already came back as store credit (REFUND_MISSING_DECKLISTS), never as money too.
 LIST_GIVEN_BACK_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.status = 'cancelled'
       AND r.payment_id IS NOT NULL
       AND r.refund_status IS NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM store_credit_entry c
+        WHERE c.tournament_id = r.tournament_id
+          AND c.player_id = r.player_id
+          AND c.reason = 'decklist_refund'
+      )
 """ + _PAYMENT_CHECK_TAIL
 
 # How the webhook finds the registration an approved payment is for.

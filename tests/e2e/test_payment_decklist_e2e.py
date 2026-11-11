@@ -14,16 +14,21 @@ the sign-up makes both read the clock, and nothing rewrites the row.
 import unittest
 from datetime import timedelta
 from typing import Optional
+from unittest.mock import patch
 
+from application.domain.models.payment_check import PaymentCheckList
+from application.services.payment_reconciliation_service import PaymentReconciliationService
+from infrastructure.clients.resend_client import ResendClient
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
     notify_payment,
+    purge_tournament,
     put_under_way,
     reschedule,
     seed_active_registrations,
 )
-from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from utils import datetime_utils
 from utils.sql_db_utils import DbUtils
 
@@ -418,6 +423,72 @@ class TestDecklistRefundE2E(E2ETestCase):
 
         self.assertEqual(again.status_code, 409, again.text)
         self.assertEqual(len(_refunds(self.tournament_id)), 1)
+
+    def test_the_conference_never_pays_back_in_money_a_list_refunded_as_credit(self):
+        """The seat the start took back keeps its payment and no refund mark, which is what a
+        seat given back without its refund looks like. The daily conference leaves it alone:
+        nothing goes to the gateway, the row is not marked and the credit stays"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        owing = self._owing_player()
+        self.assertEqual(self._start().status_code, 200)
+        before = _payment_columns(owing["id"])
+        self.assertIsNotNone(before[0])
+        self.assertIsNone(before[1])
+
+        with patch.object(ResendClient, "send_payment_refunded_email") as told:
+            with DbUtils.shared():
+                PaymentReconciliationService().reconcile()
+
+        self.assertEqual(self.gateway.refunds, [])
+        told.assert_not_called()
+        self.assertEqual(_payment_columns(owing["id"]), before)
+        self.assertEqual(_stored_status(owing["id"]), "cancelled")
+        self.assertEqual(len(_refunds(self.tournament_id)), 1)
+
+    def test_a_list_credit_spares_only_its_own_player_and_tournament(self):
+        """The credit of the list leaves out of the seats given back only the seat it paid
+        back: another player of the same tournament, and the same player in another
+        tournament, are still refunded by the conference"""
+        self.tournament_id = self.open_tournament(
+            entryFee=ENTRY_FEE, requiresDecklist=True
+        )
+        owing = self._owing_player()
+        self.assertEqual(self._start().status_code, 200)
+        other = self.open_tournament(entryFee=ENTRY_FEE)
+        self.addCleanup(purge_tournament, other)
+        _run(
+            """
+            UPDATE registration
+            SET status = 'cancelled', payment_id = '900000071'
+            WHERE tournament_id = %(id)s AND id <> %(owing)s
+            """,
+            {"id": self.tournament_id, "owing": owing["id"]},
+        )
+        _run(
+            """
+            INSERT INTO registration (player_id, tournament_id, status, registered_at, payment_id)
+            VALUES (%(player)s, %(id)s, 'cancelled', LOCALTIMESTAMP, '900000072')
+            """,
+            {"player": owing["playerId"], "id": other},
+        )
+
+        with DbUtils.shared():
+            listed, _ = RegistrationsRepository().list_payment_checks(
+                which=PaymentCheckList.GIVEN_BACK,
+                since=datetime_utils.now() - timedelta(hours=1),
+                limit=10_000,
+            )
+
+        ours = {
+            (check.tournament_id, check.payment_id)
+            for check in listed
+            if check.tournament_id in (self.tournament_id, other)
+        }
+        self.assertEqual(
+            ours, {(self.tournament_id, "900000071"), (other, "900000072")}
+        )
 
     def test_a_free_tournament_cancels_without_a_refund(self):
         """Nobody paid, so starting takes the seat back and credits nothing"""

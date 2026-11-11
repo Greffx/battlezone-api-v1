@@ -427,7 +427,7 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
                 registration_id=registration_id, payment_id=payment_id
             )
 
-        self.assertFalse(done)
+        self.assertIsNone(done)
         self.assertEqual(self.gateway.refunds, [])
         self.assertIsNone(self._columns(registration_id)["refund_status"])
 

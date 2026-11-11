@@ -1022,7 +1022,7 @@ class RegistrationsService:
             reason=RefundReason.REGISTRATION_CANCELLED,
         )
 
-    def refund_duplicate_payment(self, *, registration_id: int, payment_id: str) -> bool:
+    def refund_duplicate_payment(self, *, registration_id: int, payment_id: str) -> Optional[bool]:
         """Refund a second approved payment of a seat the webhook did not catch.
 
         The registration keeps the payment it holds, read again here: when it holds no
@@ -1033,8 +1033,9 @@ class RegistrationsService:
             registration_id (int): registration the payment was made for
             payment_id (str): the payment that is not the one the registration holds
         Returns:
-            bool: True when the gateway accepted the refund, False when it refused or the
-                payment is the one that pays the seat
+            Optional[bool]: True when the gateway accepted the refund, False when it refused,
+                None when there is nothing to refund (no payment held, or this is the one that
+                pays the seat)
         Raises:
             NotFoundException: the registration or its tournament does not exist
             RepositoryException: when the registration cannot be read
@@ -1045,7 +1046,7 @@ class RegistrationsService:
             raise NotFoundException("Registration not found.")
 
         if not registration.payment_id or registration.payment_id == payment_id:
-            return False
+            return None
 
         tournament = self._tournaments_service.require_tournament(
             tournament_id=registration.tournament_id

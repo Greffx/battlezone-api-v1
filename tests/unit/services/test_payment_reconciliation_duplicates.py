@@ -173,6 +173,22 @@ class TestDuplicatePayments(TestCase):
             logs.output[0],
         )
 
+    def test_a_duplicate_with_nothing_left_to_refund_is_not_a_finding(self):
+        """B1 cut it (the row holds this payment or none any more): no refusal, so no ERROR
+        line, no exit 1, and the next duplicate still runs"""
+        self.client.search_payments.return_value = [
+            {"id": 333, "status": "approved"},
+            {"id": 222, "status": "approved"},
+        ]
+        self.registrations.refund_duplicate_payment.side_effect = [None, True]
+
+        with self.assertNoLogs("application.services.payment_reconciliation_service", "ERROR"):
+            run = self._run(_check())
+
+        self.assertEqual(run.findings, [])
+        self.assertEqual(run.refunded, 1)
+        self.assertEqual(self._refunded_ids(), ["333", "222"])
+
     def test_a_registration_that_cannot_be_read_is_a_finding_too(self):
         """A lost row or a database down on one registration does not stop the run"""
         self.client.search_payments.return_value = [{"id": 222, "status": "approved"}]

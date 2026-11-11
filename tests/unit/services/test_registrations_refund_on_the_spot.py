@@ -498,14 +498,14 @@ class TestRefundDuplicatePayment(TestCase):
 
     def test_the_payment_that_pays_the_seat_is_never_refunded_as_a_duplicate(self):
         """Read again: the row holds this very payment, or holds none any more (signed up
-        again since the job listed it). False, and the gateway is not called"""
+        again since the job listed it). None, nothing to refund, and the gateway is not called"""
         for payment_id in ("222", None):
             with self.subTest(held=payment_id):
                 self.repo.get_by_id.return_value = _registration(
                     status=PAID, payment_id=payment_id
                 )
 
-                self.assertFalse(
+                self.assertIsNone(
                     self.sut.refund_duplicate_payment(registration_id=50, payment_id="222")
                 )
 
