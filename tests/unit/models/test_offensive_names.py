@@ -804,7 +804,8 @@ class TestOffensiveText(TestCase):
 
         best = min(cpu_times(lambda: _glue(text, text), repeat=3))
 
-        self.assertLess(best, 1.0)
+        # The GitHub runner took 1.005 s; a quadratic glue at this size takes minutes.
+        self.assertLess(best, 3.0)
 
     def test_the_numbers_that_are_a_code_in_a_name_are_only_numbers_in_a_text(self):
         for text in ("Rua Pedro II, 1488", "R$ 14,88", "14 88", "Rodada 88", "1488"):
