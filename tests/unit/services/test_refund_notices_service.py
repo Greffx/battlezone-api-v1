@@ -26,6 +26,7 @@ TEXTS = {
     RefundReason.REGISTRATION_CLOSED: "A inscrição já não estava aberta para pagamento.",
     RefundReason.PLAYER_CANCELLED: "Você cancelou sua inscrição.",
     RefundReason.REMOVED_BY_ORGANIZER: "O organizador tirou sua inscrição do torneio.",
+    RefundReason.REGISTRATION_CANCELLED: "Sua inscrição foi cancelada.",
 }
 
 

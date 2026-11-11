@@ -2,10 +2,12 @@
 @module: reconcile payments
 
 Command line job: once a day, compare the paid registrations of the last 60 days with what
-Mercado Pago says (see PaymentReconciliationService). It reads, and refunds one thing: a second
+Mercado Pago says (see PaymentReconciliationService). It reads, and refunds two things: a second
 approved payment of a seat the webhook did not refund (a duplicate), with the reason
-`duplicate_payment`, the same refund key of the webhook, and a notice to the player. It changes
-nothing else.
+`duplicate_payment`, and a seat given back whose refund never happened (cancelled, payment
+applied, no refund mark, signed up for since REFUND_ON_THE_SPOT_SINCE), with the reason
+`registration_cancelled`; both with the refund key of the webhook and a notice to the player. It
+changes nothing else.
 
     python src/jobs/reconcile_payments.py
 
@@ -15,7 +17,8 @@ approved payment, or whose payment was refunded, charged back or cancelled. Each
 has its own window and limit, and (c) only looks at registrations made since the checkout went
 live (CHECKOUT_LIVE_SINCE). The duplicates are searched, up to 300 registrations a run and the
 newest first, in the registrations that applied a payment, with the window of (c); a refund the
-gateway refuses is a finding (`duplicate_refund_failed`). Each finding is one
+gateway refuses is a finding (`duplicate_refund_failed`), as is a seat given back whose refund
+the gateway refuses (`given_back_refund_failed`). Each finding is one
 ERROR line (registration, tournament, payment and type, no token and no personal data). It exits
 1 when there is any finding, or when a limit left registrations unchecked (the run covered only
 part of what it should), which makes the run of the scheduler fail and warn the owner, and 0 when
@@ -78,7 +81,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     logger.info(
-        "Reconciliation: %s registration(s) checked, nothing found (%s duplicate(s) refunded).",
+        "Reconciliation: %s registration(s) checked, nothing found (%s refund(s) made).",
         run.checked,
         run.refunded,
     )

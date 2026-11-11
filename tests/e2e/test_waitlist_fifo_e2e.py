@@ -2336,7 +2336,10 @@ class TestWaitlistFifoE2E(E2ETestCase):
             )
         }
 
-        return [by_id[c.registration_id] for c in listed if c.registration_id in by_id], left_out
+        return (
+            [by_id[c.registration_id] for c in listed if c.registration_id in by_id],
+            len(left_out),
+        )
 
     def test_the_list_of_cancelled_checkouts_reads_the_last_7_days_and_only_the_unpaid(self):
         """(a) Six days old is read, eight is not; a seat given back after paying, one with no

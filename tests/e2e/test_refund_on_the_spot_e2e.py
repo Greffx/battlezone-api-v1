@@ -17,7 +17,9 @@ from application.services.payment_reconciliation_service import (
     DUPLICATE_REFUND_FAILED,
     PaymentReconciliationService,
 )
+from application.services.registrations_service import RegistrationsService
 from infrastructure.clients.resend_client import ResendClient
+from infrastructure.repositories.registrations_repository import RegistrationsRepository
 from tests.e2e.e2e_support import (
     E2ETestCase,
     database_available,
@@ -381,3 +383,162 @@ class TestRefundOnTheSpotE2E(E2ETestCase):
         )
         self.assertEqual(before, self._columns(registration_id))
         self.assertEqual(self._bell(), [])
+
+    # -- Emenda 1: what the first round of review found -------------------------------------
+
+    def test_a_payment_applied_between_the_read_and_the_cancellation_is_refunded(self):
+        """B2: the route read the seat before the webhook applied the payment; the refund is
+        decided on the row the cancellation stored, so the payment still goes back"""
+        registration_id, payment_id = self._paid_seat()
+        real = RegistrationsRepository.get_by_player_and_tournament
+
+        def read_before_the_webhook(repo, **kwargs):
+            return real(repo, **kwargs).model_copy(update={"payment_id": None})
+
+        with patch.object(
+            RegistrationsRepository, "get_by_player_and_tournament", read_before_the_webhook
+        ):
+            answer = self._give_back()
+
+        self.assertEqual(answer.status_code, 204, answer.text)
+        self.assertEqual(self._keys(), [f"refund-{payment_id}"])
+        stored = self._columns(registration_id)
+        self.assertEqual(
+            (stored["status"], stored["refund_status"], stored["refund_reason"]),
+            ("cancelled", "refunded", "player_cancelled"),
+        )
+
+    def test_the_payment_that_pays_the_seat_is_never_refunded_as_a_duplicate(self):
+        """B1: asked to refund the very payment the row holds, the service refuses before the
+        gateway"""
+        registration_id, payment_id = self._paid_seat()
+
+        with DbUtils.shared():
+            done = RegistrationsService().refund_duplicate_payment(
+                registration_id=registration_id, payment_id=payment_id
+            )
+
+        self.assertFalse(done)
+        self.assertEqual(self.gateway.refunds, [])
+        self.assertIsNone(self._columns(registration_id)["refund_status"])
+
+    def test_the_conference_refunds_a_seat_given_back_whose_refund_never_happened(self):
+        """B3: the process stopped between the cancellation and the gateway (cancelled, payment
+        800000000, no refund mark). The job refunds it once, with the key of the payment, and
+        the second run does not repeat it"""
+        registration_id, payment_id = self._paid_seat()
+        self.assertEqual(payment_id, "800000000")
+        _run(
+            "UPDATE registration SET status = 'cancelled' WHERE id = %(id)s",
+            {"id": registration_id},
+        )
+
+        run, ours = self._reconcile(registration_id)
+
+        self.assertEqual(ours, [])
+        self.assertGreaterEqual(run.refunded, 1)
+        self.assertEqual(self._keys(), ["refund-800000000"])
+        stored = self._columns(registration_id)
+        self.assertEqual(
+            (stored["status"], stored["payment_id"], stored["refund_status"]),
+            ("cancelled", "800000000", "refunded"),
+        )
+        self.assertEqual(stored["refund_reason"], "registration_cancelled")
+        [notice] = self._bell()
+        self.assertIn("Sua inscrição foi cancelada.", notice["body"])
+
+        self._reconcile(registration_id)
+
+        self.assertEqual(self._keys(), ["refund-800000000"])
+        self.assertEqual(len(self._bell()), 1)
+
+    def test_the_conference_refunds_the_duplicate_of_a_seat_given_back_and_refunded(self):
+        """B3: cancelled and refunded, and a second approved payment 700000050 of the same
+        reference: the job refunds the second one only"""
+        registration_id, payment_id = self._paid_seat()
+        self.assertEqual(self._give_back().status_code, 204)
+        self._put_a_second_payment(registration_id, "700000050")
+        before = self._columns(registration_id)
+
+        _, ours = self._reconcile(registration_id)
+
+        self.assertEqual(ours, [])
+        self.assertEqual(self._keys(), [f"refund-{payment_id}", "refund-700000050"])
+        self.assertEqual(before, self._columns(registration_id))
+        self.assertEqual(before["refund_status"], "refunded")
+
+    def test_signing_up_again_with_a_failed_refund_is_refused_and_the_row_kept(self):
+        """B4: 409 with its sentence and reason, and the failed mark stays for the conference;
+        once the refund is resolved the player signs up as before"""
+        self.gateway.refund_error = RuntimeError("gateway down")
+        registration_id, _ = self._paid_seat()
+        self.assertEqual(self._give_back().status_code, 204)
+        self.gateway.refund_error = None
+        before = self._columns(registration_id)
+        self.assertEqual(before["refund_status"], "failed")
+
+        again = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+
+        self.assertEqual(again.status_code, 409, again.text)
+        self.assertEqual(again.json()["resultData"]["reason"], "refund_pending")
+        self.assertEqual(
+            again.json()["resultData"]["description"],
+            "Seu estorno ainda não foi concluído. "
+            "Fale com o organizador antes de se inscrever de novo.",
+        )
+        self.assertEqual(before, self._columns(registration_id))
+
+        _run(
+            "UPDATE registration SET refund_status = 'refunded' WHERE id = %(id)s",
+            {"id": registration_id},
+        )
+        signed = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+
+        self.assertEqual(signed.status_code, 201, signed.text)
+        self.assertEqual(signed.json()["status"], "awaiting_payment")
+
+    def test_signing_up_again_with_no_refund_mark_works_as_before(self):
+        """B4: a seat given back before paying (no refund at all) signs up again"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        created = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(self._give_back().status_code, 204)
+
+        again = self.client.post(
+            f"/tournaments/{self.tournament_id}/registrations", headers=self.player
+        )
+
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertIsNone(self._columns(created.json()["id"])["refund_status"])
+
+    def test_the_three_reads_of_the_dialogs_say_the_refund_failed(self):
+        """F6: the player's registration in the tournament, "my registrations" and the organizer
+        list carry `refundStatus`, so no dialog promises the money back on `failed`"""
+        self.gateway.refund_error = RuntimeError("gateway down")
+        registration_id, _ = self._paid_seat()
+        self.assertEqual(self._give_back().status_code, 204)
+
+        own = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=self.player
+        )
+        mine = self.client.get("/players/me/registrations", headers=self.player)
+        listed = self.client.get(
+            f"/organizers/me/tournaments/{self.tournament_id}/registrations",
+            headers=self.organizer,
+        )
+
+        for answer in (own, mine, listed):
+            self.assertEqual(answer.status_code, 200, answer.text)
+        self.assertEqual(own.json()["refundStatus"], "failed")
+        [row] = [r for r in mine.json()["items"] if r["id"] == registration_id]
+        self.assertEqual(row["refundStatus"], "failed")
+        [line] = [r for r in listed.json() if r["id"] == registration_id]
+        self.assertEqual(line["refundStatus"], "failed")
+        for body in (own.json(), row, line):
+            self.assertNotIn("paymentId", body)

@@ -52,9 +52,11 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
         self.repo.expire_offers.return_value = []
         self.repo.offer_seats.return_value = []
         self.repo.count_overdue_checkouts.return_value = 0
+        # The cancellation answers the row it stored: the one read, in its new status.
+        self.read = _registration()
         self.repo.update_status.side_effect = (
-            lambda registration_id, status, held_until=None: _registration(
-                id=registration_id, status=status
+            lambda registration_id, status, held_until=None: self.read.model_copy(
+                update={"id": registration_id, "status": status}
             )
         )
         self.repo.set_refund.return_value = True
@@ -77,12 +79,14 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
 
     def _player_cancels(self, **overrides):
         """The logged-in player gives their registration back."""
-        self.repo.get_by_player_and_tournament.return_value = _registration(**overrides)
+        self.read = _registration(**overrides)
+        self.repo.get_by_player_and_tournament.return_value = self.read
         self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
 
     def _organizer_removes(self, **overrides):
         """The organizer takes the registration out of the tournament."""
-        self.repo.get_by_id.return_value = _registration(**overrides)
+        self.read = _registration(**overrides)
+        self.repo.get_by_id.return_value = self.read
 
         return self.sut.update_registration(
             ORGANIZER,
@@ -134,7 +138,7 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
                     self.payment_accounts_service.refund.assert_called_once()
 
     def test_the_refund_comes_after_the_cancellation_and_the_offer_of_the_seat(self):
-        """The cancellation is committed and the lock released before the gateway is called"""
+        """The order of the calls: cancel, offer the seat, refund"""
         for name, act, _ in self._both_ways():
             with self.subTest(route=name):
                 order = MagicMock()
@@ -148,6 +152,87 @@ class TestRegistrationsRefundOnTheSpot(TestCase):
                 self.assertEqual(
                     [call[0] for call in order.mock_calls], ["cancel", "offer", "refund"]
                 )
+
+    def test_the_refund_uses_the_payment_the_cancellation_stored_not_the_one_read_before(self):
+        """A webhook applied 800000000 between the read and the cancellation: the row the
+        cancellation stored holds it, and that is the payment that goes back"""
+        for name, act, reason in self._both_ways():
+            with self.subTest(route=name):
+                self.payment_accounts_service.refund.reset_mock()
+                stored = _registration(status=RegistrationStatus.CANCELLED, payment_id="800000000")
+                self.repo.update_status.side_effect = (
+                    lambda registration_id, status, held_until=None, row=stored: row
+                )
+
+                act(status=RegistrationStatus.AWAITING_PAYMENT, payment_id=None)
+
+                self.payment_accounts_service.refund.assert_called_once_with(
+                    company_id=10, payment_id="800000000", idempotency_key="refund-800000000"
+                )
+                self.assertEqual(
+                    self.repo.set_refund.call_args.kwargs["refund_reason"], reason.value
+                )
+
+    def test_a_payment_read_before_and_gone_from_the_stored_row_is_not_refunded(self):
+        """The decision is the stored row's, both ways: no payment there, no gateway"""
+        for name, act, _ in self._both_ways():
+            with self.subTest(route=name):
+                stored = _registration(status=RegistrationStatus.CANCELLED, payment_id=None)
+                self.repo.update_status.side_effect = (
+                    lambda registration_id, status, held_until=None, row=stored: row
+                )
+
+                act(status=PAID, payment_id="111")
+
+                self.payment_accounts_service.refund.assert_not_called()
+
+    def test_signing_up_again_after_a_failed_refund_is_refused_and_the_row_kept(self):
+        """Reviving the row would wipe the mark of the refund still owed: 409 with its reason,
+        nothing written; a refund made, or none at all, signs up as before"""
+        organizers = MagicMock()
+        organizers.get_profile.return_value = None
+        sut = RegistrationsService(
+            repo=self.repo,
+            tournaments_service=self.tournaments_service,
+            players_repo=self.players_repo,
+            organizers_service=organizers,
+            notifications_service=self.notifications_service,
+            resend_client=self.resend_client,
+            payment_accounts_service=self.payment_accounts_service,
+            mercado_pago_client=self.mercado_pago_client,
+        )
+        self.players_repo.get_or_create_by_user.return_value = PLAYER
+        self.repo.reactivate.side_effect = lambda registration_id, status, **_: _registration(
+            id=registration_id, status=status
+        )
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.CANCELLED, payment_id="111", refund_status=RefundStatus.FAILED
+        )
+
+        with self.assertRaises(ConflictException) as refused:
+            sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(refused.exception.reason, "refund_pending")
+        self.assertEqual(
+            refused.exception.error_message,
+            "Seu estorno ainda não foi concluído. "
+            "Fale com o organizador antes de se inscrever de novo.",
+        )
+        self.repo.reactivate.assert_not_called()
+        self.repo.release.assert_called()
+
+        for refund_status in (RefundStatus.REFUNDED, None):
+            with self.subTest(refund_status=refund_status):
+                self.repo.reactivate.reset_mock()
+                self.repo.get_by_player_and_tournament.return_value = _registration(
+                    status=RegistrationStatus.CANCELLED,
+                    payment_id="111",
+                    refund_status=refund_status,
+                )
+
+                sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+                self.repo.reactivate.assert_called_once()
 
     def test_the_player_is_told_in_the_bell_and_by_email_in_the_words_of_each_reason(self):
         """One sentence per reason, and the link goes to the tournament"""
@@ -405,5 +490,107 @@ class TestRefundDuplicatePayment(TestCase):
 
         with self.assertRaises(NotFoundException):
             self.sut.refund_duplicate_payment(registration_id=50, payment_id="222")
+
+        self.payment_accounts_service.refund.assert_not_called()
+
+    def test_the_payment_that_pays_the_seat_is_never_refunded_as_a_duplicate(self):
+        """Read again: the row holds this very payment, or holds none any more (signed up
+        again since the job listed it). False, and the gateway is not called"""
+        for payment_id in ("222", None):
+            with self.subTest(held=payment_id):
+                self.repo.get_by_id.return_value = _registration(
+                    status=PAID, payment_id=payment_id
+                )
+
+                self.assertFalse(
+                    self.sut.refund_duplicate_payment(registration_id=50, payment_id="222")
+                )
+
+                self.payment_accounts_service.refund.assert_not_called()
+                self.repo.set_refund.assert_not_called()
+                self.notifications_service.notify.assert_not_called()
+
+
+class TestRefundGivenBackSeat(TestCase):
+    """A seat given back whose refund never happened, refunded by the daily job"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.tournaments_service = MagicMock()
+        self.notifications_service = MagicMock()
+        self.payment_accounts_service = MagicMock()
+        self.tournaments_service.require_tournament.return_value = _tournament()
+        self.repo.get_by_id.return_value = _registration(
+            status=RegistrationStatus.CANCELLED, payment_id="800000000"
+        )
+        self.repo.set_refund.return_value = True
+        self.payment_accounts_service.refund.return_value = True
+        self.sut = RegistrationsService(
+            repo=self.repo,
+            tournaments_service=self.tournaments_service,
+            players_repo=MagicMock(),
+            organizers_service=MagicMock(),
+            notifications_service=self.notifications_service,
+            resend_client=MagicMock(),
+            payment_accounts_service=self.payment_accounts_service,
+            mercado_pago_client=MagicMock(),
+        )
+
+    def test_the_seat_is_refunded_with_the_key_of_the_payment_and_a_neutral_reason(self):
+        """The row does not say who gave the seat back"""
+        self.assertTrue(self.sut.refund_given_back_seat(registration_id=50))
+
+        self.payment_accounts_service.refund.assert_called_once_with(
+            company_id=10, payment_id="800000000", idempotency_key="refund-800000000"
+        )
+        self.assertEqual(
+            self.repo.set_refund.call_args.kwargs,
+            {
+                "registration_id": 50,
+                "payment_id": "800000000",
+                "refund_status": RefundStatus.REFUNDED,
+                "refund_reason": "registration_cancelled",
+            },
+        )
+        self.assertIn(
+            "Sua inscrição foi cancelada.",
+            self.notifications_service.notify.call_args.kwargs["body"],
+        )
+
+    def test_a_row_that_changed_since_the_list_is_left_alone(self):
+        """Signed up again, refunded or with no payment: None, and nothing reaches the gateway"""
+        for row in (
+            _registration(status=PAID, payment_id="800000000"),
+            _registration(
+                status=RegistrationStatus.CANCELLED,
+                payment_id="800000000",
+                refund_status=RefundStatus.REFUNDED,
+            ),
+            _registration(status=RegistrationStatus.CANCELLED, payment_id=None),
+        ):
+            with self.subTest(row=row):
+                self.repo.get_by_id.return_value = row
+
+                self.assertIsNone(self.sut.refund_given_back_seat(registration_id=50))
+
+                self.payment_accounts_service.refund.assert_not_called()
+
+    def test_a_refund_refused_or_not_stored_is_false(self):
+        """Either way the job reports it"""
+        self.payment_accounts_service.refund.return_value = False
+        self.assertIs(self.sut.refund_given_back_seat(registration_id=50), False)
+        self.notifications_service.notify.assert_not_called()
+
+        self.payment_accounts_service.refund.return_value = True
+        self.repo.set_refund.side_effect = RepositoryException("db down")
+        with self.assertLogs("application.services.registrations_service", "ERROR"):
+            self.assertIs(self.sut.refund_given_back_seat(registration_id=50), False)
+
+    def test_a_registration_that_does_not_exist_is_not_found(self):
+        """Nothing is refunded for a row that cannot be read"""
+        self.repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.refund_given_back_seat(registration_id=50)
 
         self.payment_accounts_service.refund.assert_not_called()

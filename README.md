@@ -194,7 +194,8 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   Depois do início do torneio as duas rotas respondem 409 (BP-75), então ninguém é estornado por elas nessa fase. O
   cancelamento do torneio estorna também quem cancelou ou foi tirado antes e ficou sem estorno.
 - **Conferência diária** (`src/jobs/reconcile_payments.py`, 06:00 de Brasília, job `RECONCILE` do `workflow.yml`
-  por `schedule`): confere e só estorna um caso, o pagamento em duplicidade (último item desta lista). Procura, nas inscrições pagas, (a) pagamento aprovado em
+  por `schedule`): confere e só estorna dois casos, o pagamento em duplicidade e a vaga devolvida que ficou sem
+  estorno (os dois últimos itens desta lista). Procura, nas inscrições pagas, (a) pagamento aprovado em
   inscrição cancelada, sem estorno e sem pagamento aplicado (últimos 7 dias, até 200); (b) estorno marcado `failed`
   (últimos 60 dias, até 100); (c) inscrição confirmada sem pagamento aprovado ou cujo pagamento está `refunded`,
   `charged_back` ou `cancelled` no Mercado Pago (últimos 60 dias e só as feitas desde `CHECKOUT_LIVE_SINCE`, 28/10/2026
@@ -205,11 +206,22 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   código 1 e a execução do GitHub Actions fica vermelha; sem achado sai com 0 e escreve um resumo. Rodar à mão: `python src/jobs/reconcile_payments.py`.
 - **Duplicidade pela conferência (BP-70):** o webhook estorna o duplicado na hora (caso comum). A conferência pega o
   que ele não pegou: nas inscrições que aplicaram um pagamento (confirmada, com check-in, aguardando lista, ou
-  cancelada sem estorno), dos últimos 60 dias e desde `CHECKOUT_LIVE_SINCE`, até 300 por execução e as mais novas
+  cancelada, estornada ou não), dos últimos 60 dias e desde `CHECKOUT_LIVE_SINCE`, até 300 por execução e as mais novas
   primeiro, busca no Mercado Pago os pagamentos pela `external_reference` e estorna todo `approved` que não é o
   `payment_id` gravado e sem nada devolvido, com motivo `duplicate_payment` e chave `refund-{payment_id}`; o jogador
-  é avisado. Estorno recusado é achado `duplicate_refund_failed` (ERROR e saída 1). O que passou do limite sai no
-  ERROR "cobertura parcial, N inscrições não conferidas". As listas (a), (b) e (c) continuam só alertando.
+  é avisado. Antes de estornar relê a inscrição: se ela não segura mais pagamento, ou segura este, não estorna.
+  Estorno recusado é achado `duplicate_refund_failed` (ERROR e saída 1). O que passou do limite sai no
+  ERROR "cobertura parcial, N inscrições não conferidas", cada inscrição contada uma vez mesmo se cortada de duas
+  listas. As listas (a), (b) e (c) continuam só alertando.
+- **Vaga devolvida sem estorno pela conferência (BP-70, emenda 1):** inscrição `cancelled` com `payment_id` e sem
+  `refund_status` (o processo caiu entre o cancelamento e o gateway), feita desde `REFUND_ON_THE_SPOT_SINCE`
+  (provisório, 11/11/2026, está no serviço: trocar pela hora do deploy da BP-70), últimos 60 dias, até 100. A
+  conferência relê a linha e estorna pelo mesmo caminho do estorno na hora, chave `refund-{payment_id}`, motivo
+  `registration_cancelled` ("Sua inscrição foi cancelada.", porque a linha não diz quem cancelou) e aviso ao
+  jogador. Estorno recusado é achado `given_back_refund_failed` e a linha fica `failed` (lista b).
+- **Reinscrição com estorno falho (BP-70, emenda 1):** quem tem a inscrição com `refund_status = failed` recebe 409
+  (`reason: refund_pending`, "Seu estorno ainda não foi concluído. Fale com o organizador antes de se inscrever de
+  novo.") e a linha não muda: reativar apagaria a marca do estorno que falta.
 
 ### Conexões com o banco
 

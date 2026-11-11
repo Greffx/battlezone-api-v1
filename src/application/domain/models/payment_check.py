@@ -18,6 +18,7 @@ class PaymentCheckList(str, Enum):
     FAILED_REFUND = "failed_refund"
     SEAT = "seat"
     DUPLICATE = "duplicate"
+    GIVEN_BACK = "given_back"
 
 
 class PaymentCheck(BaseModel):

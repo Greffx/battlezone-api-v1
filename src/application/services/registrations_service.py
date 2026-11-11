@@ -141,6 +141,11 @@ _FIELD_SETTLED_STATUSES = (
 _RULES_NOT_ACCEPTED = "Para entrar na fila de espera, leia e aceite as regras da fila."
 # Stable identifier of that refusal, so the screen opens the rules instead of a toast.
 WAITLIST_RULES_REQUIRED_REASON = "waitlist_rules_required"
+# Signing up again would wipe the mark of a refund that failed, the one trace of money owed.
+_REFUND_PENDING = (
+    "Seu estorno ainda não foi concluído. Fale com o organizador antes de se inscrever de novo."
+)
+REFUND_PENDING_REASON = "refund_pending"
 # The refusals of the seat offered from the waitlist that the screen shows as they come.
 _OFFER_EXPIRED = "O prazo para aceitar a vaga terminou e você saiu da fila."
 _NOT_OFFERED = "Não há vaga oferecida para você neste torneio."
@@ -348,8 +353,9 @@ class RegistrationsService:
             NotFoundException: the tournament does not exist
             ConflictException: the tournament is not accepting registrations,
                 the user already has a live registration, the tournament and
-                its waitlist are both full, or the sign-up lands in the queue
-                without the rules accepted (reason `waitlist_rules_required`)
+                its waitlist are both full, the sign-up lands in the queue
+                without the rules accepted (reason `waitlist_rules_required`), or the
+                refund of the seat given back failed (reason `refund_pending`)
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
 
@@ -382,6 +388,9 @@ class RegistrationsService:
             # instead of answering "already registered" for good.
             if existing and not self._gave_the_seat_back(existing, reference):
                 raise ConflictException("You are already registered for this tournament.")
+
+            if existing and existing.refund_status == RefundStatus.FAILED:
+                raise ConflictException(_REFUND_PENDING, reason=REFUND_PENDING_REASON)
 
             status = self._status_for_new_registration(tournament=tournament, reference=reference)
 
@@ -543,7 +552,7 @@ class RegistrationsService:
         freed_a_seat = registration.occupies_seat(now(), starts_at=tournament.starts_at)
 
         logger.info("Cancelling registration %s.", registration.id)
-        self._repo.update_status(
+        cancelled = self._repo.update_status(
             registration_id=registration.id, status=RegistrationStatus.CANCELLED
         )
 
@@ -551,7 +560,7 @@ class RegistrationsService:
             self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
         self._refund_given_back_seat(
-            registration=registration, tournament=tournament, reason=RefundReason.PLAYER_CANCELLED
+            registration=cancelled, tournament=tournament, reason=RefundReason.PLAYER_CANCELLED
         )
 
     def accept_seat(self, user: User, tournament_id: int) -> Registration:
@@ -946,24 +955,29 @@ class RegistrationsService:
 
     def _refund_given_back_seat(
         self, *, registration: Registration, tournament: Tournament, reason: RefundReason
-    ) -> None:
+    ) -> Optional[bool]:
         """Refund the payment of a seat that was just given back, after the cancellation.
 
-        Runs once the cancellation is stored and no lock is held. Nothing to do for a
-        registration with no payment applied (free, held, awaiting payment) or whose refund
-        was already made or failed (a failed one is resolved by hand). A refund that fails,
-        or that cannot be stored, is logged and never undoes the cancellation.
+        Runs once the cancellation is stored and no lock is held, on the row the cancellation
+        stored: a payment the webhook applied while it was being cancelled is refunded too.
+        Nothing to do for a registration with no payment applied (free, held, awaiting
+        payment) or whose refund was already made or failed (a failed one is resolved by
+        hand). A refund that fails, or that cannot be stored, is logged and never undoes the
+        cancellation.
 
         Args:
-            registration (Registration): the registration as it was before the cancellation
+            registration (Registration): the registration as the cancellation stored it
             tournament (Tournament): its tournament
             reason (RefundReason): why it is refunded
+        Returns:
+            Optional[bool]: True when the gateway accepted the refund, False when it refused or
+                the refund could not be stored, None when there was nothing to refund
         """
         if not registration.payment_id or registration.refund_status is not None:
-            return
+            return None
 
         try:
-            self._refund_payment(
+            return self._refund_payment(
                 company_id=tournament.company.id,
                 payment_id=registration.payment_id,
                 registration=registration,
@@ -973,17 +987,19 @@ class RegistrationsService:
         except RepositoryException as exc:
             logger.error("Could not store the refund of registration %s: %s", registration.id, exc)
 
-    def refund_duplicate_payment(self, *, registration_id: int, payment_id: str) -> bool:
-        """Refund a second approved payment of a seat the webhook did not catch.
+            return False
 
-        The registration keeps the payment it holds. The player is told when the gateway
-        accepts the refund.
+    def refund_given_back_seat(self, *, registration_id: int) -> Optional[bool]:
+        """Refund a seat given back whose refund never happened, for the daily job.
+
+        The row is read again: one signed up again, or refunded since the job listed it, is
+        left alone. Who gave the seat back is not stored, so the reason is a neutral one.
 
         Args:
-            registration_id (int): registration the payment was made for
-            payment_id (str): the payment that is not the one the registration holds
+            registration_id (int): the cancelled registration
         Returns:
-            bool: True when the gateway accepted the refund
+            Optional[bool]: True when the gateway accepted the refund, False when it refused or
+                the refund could not be stored, None when there is nothing to refund any more
         Raises:
             NotFoundException: the registration or its tournament does not exist
             RepositoryException: when the registration cannot be read
@@ -992,6 +1008,44 @@ class RegistrationsService:
 
         if not registration:
             raise NotFoundException("Registration not found.")
+
+        if registration.status != RegistrationStatus.CANCELLED:
+            return None
+
+        tournament = self._tournaments_service.require_tournament(
+            tournament_id=registration.tournament_id
+        )
+
+        return self._refund_given_back_seat(
+            registration=registration,
+            tournament=tournament,
+            reason=RefundReason.REGISTRATION_CANCELLED,
+        )
+
+    def refund_duplicate_payment(self, *, registration_id: int, payment_id: str) -> bool:
+        """Refund a second approved payment of a seat the webhook did not catch.
+
+        The registration keeps the payment it holds, read again here: when it holds no
+        payment any more (signed up again) or holds this very one, nothing is refunded. The
+        player is told when the gateway accepts the refund.
+
+        Args:
+            registration_id (int): registration the payment was made for
+            payment_id (str): the payment that is not the one the registration holds
+        Returns:
+            bool: True when the gateway accepted the refund, False when it refused or the
+                payment is the one that pays the seat
+        Raises:
+            NotFoundException: the registration or its tournament does not exist
+            RepositoryException: when the registration cannot be read
+        """
+        registration = self._repo.get_by_id(registration_id=registration_id)
+
+        if not registration:
+            raise NotFoundException("Registration not found.")
+
+        if not registration.payment_id or registration.payment_id == payment_id:
+            return False
 
         tournament = self._tournaments_service.require_tournament(
             tournament_id=registration.tournament_id
@@ -2159,7 +2213,7 @@ class RegistrationsService:
             self._offer_quietly(tournament_id=tournament.id, tasks=tasks)
 
         self._refund_given_back_seat(
-            registration=registration,
+            registration=removed,
             tournament=tournament,
             reason=RefundReason.REMOVED_BY_ORGANIZER,
         )

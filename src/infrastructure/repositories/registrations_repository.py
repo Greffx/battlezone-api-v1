@@ -39,6 +39,7 @@ from infrastructure.db.queries.registration_queries import (
     LIST_CANCELLED_PAYMENT_CHECKS,
     LIST_DUPLICATE_PAYMENT_CHECKS,
     LIST_FAILED_REFUND_CHECKS,
+    LIST_GIVEN_BACK_PAYMENT_CHECKS,
     LIST_SEAT_PAYMENT_CHECKS,
     GET_REGISTRATION_BY_ID,
     GET_REGISTRATION_BY_PAYMENT_REFERENCE,
@@ -74,6 +75,7 @@ _PAYMENT_CHECK_QUERIES = {
     PaymentCheckList.FAILED_REFUND: LIST_FAILED_REFUND_CHECKS,
     PaymentCheckList.SEAT: LIST_SEAT_PAYMENT_CHECKS,
     PaymentCheckList.DUPLICATE: LIST_DUPLICATE_PAYMENT_CHECKS,
+    PaymentCheckList.GIVEN_BACK: LIST_GIVEN_BACK_PAYMENT_CHECKS,
 }
 
 # The key of the advisory lock of the waitlist job: 64 for the task, 1 for the job.
@@ -1123,31 +1125,32 @@ class RegistrationsRepository:
 
     def list_payment_checks(
         self, *, which: PaymentCheckList, since: datetime, limit: int
-    ) -> tuple[list[PaymentCheck], int]:
+    ) -> tuple[list[PaymentCheck], set[int]]:
         """List the paid registrations of one list the daily reconciliation has to look at
 
-        Reads only, and ends the transaction: nothing here holds a lock.
+        Reads only, and ends the transaction: nothing here holds a lock. The ids the limit
+        left out come back too, so a registration cut from two lists is counted once.
 
         Args:
             which (PaymentCheckList): the list
             since (datetime): only registrations made from this moment on
             limit (int): how many at most, the newest first
         Returns:
-            tuple[list[PaymentCheck], int]: the registrations to check, and how many more the
-                limit left out
+            tuple[list[PaymentCheck], set[int]]: the registrations to check, and the ids of the
+                ones the limit left out
         Raises:
             RepositoryException: when the query fails
         """
         try:
             with self._conn.cursor() as cur:
-                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since, "limit": limit})
+                cur.execute(_PAYMENT_CHECK_QUERIES[which], {"since": since})
                 rows = cur.fetchall()
 
             self._conn.commit()
 
             return (
-                [PaymentCheck.model_validate(row) for row in rows],
-                rows[0]["matching"] - len(rows) if rows else 0,
+                [PaymentCheck.model_validate(row) for row in rows[:limit]],
+                {row["registration_id"] for row in rows[limit:]},
             )
         except Exception as exc:
             self._conn.rollback()

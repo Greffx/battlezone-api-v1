@@ -56,9 +56,11 @@ class TestPaymentReconciliationService(TestCase):
         )
 
     def _run(self, *checks: PaymentCheck, left_out: int = 0, **kwargs):
-        """Reconcile with every check in the list of the seats and the other two empty."""
+        """Reconcile with every check in the list of the seats and the others empty; the limit
+        of the seats leaves `left_out` other registrations out."""
+        cut = set(range(1000, 1000 + left_out))
         self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: (
-            (list(checks), left_out) if which == PaymentCheckList.SEAT else ([], 0)
+            (list(checks), cut) if which == PaymentCheckList.SEAT else ([], set())
         )
 
         return self.sut.reconcile(**kwargs)
@@ -163,7 +165,8 @@ class TestPaymentReconciliationService(TestCase):
         self.assertNotIn("STORE-token", logs.output[0])
 
     def test_each_list_has_its_own_window_and_limit(self):
-        """(a) 7 days, (b) 60 days, (c) and (d) 60 days but not before the checkout went live"""
+        """(a) 7 days, (b) 60 days, (c) and (d) 60 days but not before the checkout went live,
+        (e) 60 days but not before the refund on the spot went live"""
         reference = datetime(2027, 2, 1, 6)
 
         with patch("application.services.payment_reconciliation_service.now", return_value=reference):
@@ -182,6 +185,7 @@ class TestPaymentReconciliationService(TestCase):
                 PaymentCheckList.DUPLICATE: (
                     reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.DUPLICATE]
                 ),
+                PaymentCheckList.GIVEN_BACK: (reference - timedelta(days=60), 100),
             },
         )
         self.assertEqual((CANCELLED_CHECK_WINDOW, CHECK_WINDOW), (timedelta(days=7), timedelta(days=60)))
@@ -222,12 +226,27 @@ class TestPaymentReconciliationService(TestCase):
         self.assertEqual((run.unchecked, run.truncated), (0, False))
 
     def test_what_every_list_left_out_is_added_up(self):
-        """Four lists, four cuts"""
-        self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: ([], 4)
+        """Five lists, five cuts of different registrations"""
+        position = {which: index for index, which in enumerate(PaymentCheckList)}
+        self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: (
+            [],
+            {position[which] * 10 + i for i in range(4)},
+        )
 
         run = self.sut.reconcile()
 
-        self.assertEqual(run.unchecked, 16)
+        self.assertEqual(run.unchecked, 20)
+
+    def test_a_registration_cut_from_two_lists_is_counted_once(self):
+        """Left out of the seats and of the duplicates: one registration unchecked, not two"""
+        self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: (
+            [],
+            {77} if which in (PaymentCheckList.SEAT, PaymentCheckList.DUPLICATE) else set(),
+        )
+
+        run = self.sut.reconcile()
+
+        self.assertEqual((run.unchecked, run.truncated), (1, True))
 
     def test_an_old_charged_back_payment_among_205_seats_is_found(self):
         """The oldest of 205 seats was charged back: one list no longer starves the others"""
@@ -247,7 +266,8 @@ class TestPaymentReconciliationService(TestCase):
         self.assertFalse(run.truncated)
 
     def test_the_limits_of_the_lists_are_these(self):
-        """200 cancelled checkouts, 100 failed refunds, 300 seats, 300 to search for duplicates"""
+        """200 cancelled checkouts, 100 failed refunds, 300 seats, 300 to search for duplicates,
+        100 seats given back to refund"""
         self.assertEqual(
             CHECK_LIMITS,
             {
@@ -255,6 +275,7 @@ class TestPaymentReconciliationService(TestCase):
                 PaymentCheckList.FAILED_REFUND: 100,
                 PaymentCheckList.SEAT: 300,
                 PaymentCheckList.DUPLICATE: 300,
+                PaymentCheckList.GIVEN_BACK: 100,
             },
         )
 
