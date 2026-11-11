@@ -53,7 +53,9 @@ class TestTurnstileClient(TestCase):
 
     def test_refused_token_is_a_400(self):
         """success false means the person did not pass"""
-        self.post.return_value = _answer({"success": False, "error-codes": ["invalid-input-response"]})
+        self.post.return_value = _answer(
+            {"success": False, "error-codes": ["invalid-input-response"]}
+        )
 
         with self.assertRaises(CaptchaException) as caught:
             TurnstileClient.verify(token="widget-token")
@@ -117,7 +119,9 @@ class TestTurnstileClient(TestCase):
         for missing in (None, ""):
             self.config.turnstile_secret_key.return_value = missing
 
-            with self.assertLogs("infrastructure.clients.turnstile_client", logging.WARNING) as logs:
+            with self.assertLogs(
+                "infrastructure.clients.turnstile_client", logging.WARNING
+            ) as logs:
                 TurnstileClient.verify(token=None)
 
             self.assertIn("captcha desligado: TURNSTILE_SECRET_KEY ausente", logs.output[0])

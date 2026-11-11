@@ -2,7 +2,8 @@
 @module: test_company_controller
 """
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import mkdtemp
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
@@ -196,8 +197,8 @@ class TestGetCompanyImage(ApiTestCase):
 
     def setUp(self):
         super().setUp()
-        self._folder = TemporaryDirectory()
-        self.addCleanup(self._folder.cleanup)
+        self._folder = mkdtemp()
+        self.addCleanup(shutil.rmtree, self._folder, ignore_errors=True)
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_the_picture_needs_no_token(self, images_class):
@@ -206,7 +207,7 @@ class TestGetCompanyImage(ApiTestCase):
         A picture served at all also pins the route order: /companies/{company_id}
         sits above this route and must not swallow it.
         """
-        picture = Path(self._folder.name) / "10.png"
+        picture = Path(self._folder) / "10.png"
         picture.write_bytes(b"\x89PNG\r\n\x1a\n")
         images_class.return_value.find.return_value = picture
 

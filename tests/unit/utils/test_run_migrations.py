@@ -9,6 +9,9 @@ from unittest.mock import patch
 
 from infrastructure.db.migrations import run_migrations
 
+# `_build_properties` is the private step these tests check on its own, on purpose.
+# pylint: disable=protected-access
+
 
 class TestRunMigrations(TestCase):
     """Test run_migrations helpers"""

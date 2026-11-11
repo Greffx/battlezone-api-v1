@@ -170,7 +170,9 @@ class TestEveryPointThatReadsAnAnswerWholeIsCapped(TestCase):
         """Run `action` with the HTTP of the module answering 21 MiB and check it was refused."""
         response = _huge()
 
-        with patch(f"{target.rsplit('.', 1)[0]}._PACE"), patch(
+        module = target.rsplit(".", 1)[0]
+
+        with patch(f"{module}._PACE"), patch(
             f"{target}.{method}", return_value=response
         ) as mock_http:
             with self.assertRaises(ValueError):

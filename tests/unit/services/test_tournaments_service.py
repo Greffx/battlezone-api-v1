@@ -618,8 +618,14 @@ class TestTournamentsService(TestCase):
         """Never paid asks for the payment; without a plan asks to choose one; else renew"""
         self.repo.get_by_id.return_value = _tournament()
         cases = (
-            (SubscriptionStatus.PENDING, "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas."),
-            (SubscriptionStatus.EXPIRED, "Seu plano venceu. Renove para criar e editar torneios e lojas."),
+            (
+                SubscriptionStatus.PENDING,
+                "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas.",
+            ),
+            (
+                SubscriptionStatus.EXPIRED,
+                "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+            ),
         )
 
         for status, message in cases:

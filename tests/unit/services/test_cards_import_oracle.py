@@ -5,7 +5,6 @@ BP-74, Emenda 5, item B1: the same Magic card is one line of the deck whatever t
 printing that was found, and carries `oracle_name` so the screen can join it as well.
 """
 
-from datetime import datetime
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -65,7 +64,13 @@ class TestImportJoinsTheLanguagesOfAMagicCard(TestCase):
 
         self.assertEqual(len(cards), 1)
         self.assertEqual(
-            (cards[0].api_id, cards[0].name, cards[0].image_url, cards[0].qty, cards[0].oracle_name),
+            (
+                cards[0].api_id,
+                cards[0].name,
+                cards[0].image_url,
+                cards[0].qty,
+                cards[0].oracle_name,
+            ),
             ("en-1", TAVERN, "https://example.com/en-1.jpg", 4, "tavern swindler"),
         )
 

@@ -49,7 +49,7 @@ class TestGrantAchievementsJob(TestCase):
 
         mock_shared.return_value.__exit__.assert_called_once()
 
-    def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused):
+    def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused_mocks):
         """As it is run by hand after the deploy (--help stops before the database)"""
         root = Path(__file__).resolve().parents[3]
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
@@ -89,7 +89,7 @@ def _run(**overrides) -> AnnualAwardRun:
 class TestGrantAnnualAwardJob(TestCase):
     """python src/jobs/grant_annual_award.py --year 2026 [--dry-run]"""
 
-    def test_it_runs_the_year_and_prints_what_it_did(self, unused_shared, mock_service, _log):
+    def test_it_runs_the_year_and_prints_what_it_did(self, unused_shared, mock_service, unused_log):
         """Exit 0, the year goes to the service and the winner is printed"""
         mock_service.return_value.run.return_value = _run()
 
@@ -102,7 +102,7 @@ class TestGrantAnnualAwardJob(TestCase):
         self.assertIn("award-frame", text)
         self.assertIn("notified players: [7]", text)
 
-    def test_a_dry_run_is_passed_on_and_said(self, unused_shared, mock_service, _log):
+    def test_a_dry_run_is_passed_on_and_said(self, unused_shared, mock_service, unused_log):
         """--dry-run reaches the service and the output says nothing was written"""
         mock_service.return_value.run.return_value = _run(dry_run=True, notified=[])
 
@@ -112,7 +112,7 @@ class TestGrantAnnualAwardJob(TestCase):
         mock_service.return_value.run.assert_called_once_with(2026, dry_run=True)
         self.assertIn("DRY RUN", str(printed.call_args_list[0]))
 
-    def test_outside_the_window_it_exits_with_1(self, unused_shared, mock_service, _log):
+    def test_outside_the_window_it_exits_with_1(self, unused_shared, mock_service, unused_log):
         """The refusal of the service is exit 1 and a line in the log"""
         mock_service.return_value.run.side_effect = ConflictException(
             "The award of 2026 is handed out from 18/12/2026 to 31/12/2026."
@@ -123,7 +123,7 @@ class TestGrantAnnualAwardJob(TestCase):
 
         self.assertIn("Refused", logs.output[0])
 
-    def test_a_failure_exits_with_1(self, mock_shared, mock_service, _log):
+    def test_a_failure_exits_with_1(self, mock_shared, mock_service, unused_log):
         """The database failed: exit 1 and the connection is given back"""
         mock_service.return_value.run.side_effect = RepositoryException("down")
 
@@ -132,7 +132,7 @@ class TestGrantAnnualAwardJob(TestCase):
 
         mock_shared.return_value.__exit__.assert_called_once()
 
-    def test_the_year_is_required(self, *unused):
+    def test_the_year_is_required(self, *unused_mocks):
         """No year, no run: argparse exits 2"""
         with self.assertRaises(SystemExit) as stop, patch("sys.stderr"):
             grant_annual_award.main([])

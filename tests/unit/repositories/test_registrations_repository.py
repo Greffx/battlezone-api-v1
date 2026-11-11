@@ -581,7 +581,8 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self._conn_mock.commit.assert_not_called()
 
     def test_expire_offers_cancels_the_held_ones_that_ran_out_without_committing(self):
-        """Only `held` rows past their deadline, read back with their players, in the open transaction"""
+        """Only `held` rows past their deadline, read back with their players, in the open
+        transaction"""
         self._cursor_mock.fetchall.side_effect = [[{"id": 50}], [self.registration_row]]
 
         result = self.sut.expire_offers(tournament_id=30, now=NOW)
@@ -676,7 +677,11 @@ class TestRegistrationsRepository(RepositoryTestCase):
         self.assertIn(grace, EXPIRE_OFFERS)
         self.assertIn(grace.replace("payment_reference", "r.payment_reference").replace(
             "held_until", "r.held_until"), LIST_TOURNAMENTS_WITH_WAITLIST)
-        for statement in (LIST_OVERDUE_CHECKOUTS, COUNT_OVERDUE_CHECKOUTS, COUNT_SEATS_TAKEN_BY_OTHERS):
+        for statement in (
+            LIST_OVERDUE_CHECKOUTS,
+            COUNT_OVERDUE_CHECKOUTS,
+            COUNT_SEATS_TAKEN_BY_OTHERS,
+        ):
             self.assertNotIn("%(grace)s", statement)
         # The cancelled row keeps its deadline, which is what lets a late payment revive it.
         self.assertNotIn("held_until = NULL", EXPIRE_OFFERS)
@@ -784,7 +789,8 @@ class TestRegistrationsRepository(RepositoryTestCase):
 
         self.assertTrue(self.sut.try_lock_waitlists())
         self.assertEqual(
-            self._cursor_mock.execute.call_args.args, (TRY_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY})
+            self._cursor_mock.execute.call_args.args,
+            (TRY_WAITLIST_LOCK, {"key": WAITLIST_LOCK_KEY}),
         )
 
         self.sut.unlock_waitlists()
@@ -871,8 +877,8 @@ class TestRegistrationsRepository(RepositoryTestCase):
                 lambda: self.sut.list_tournament_ids_with_waitlist(now=NOW),
                 True,
             ),
-            ("try_lock_waitlists", lambda: self.sut.try_lock_waitlists(), True),
-            ("unlock_waitlists", lambda: self.sut.unlock_waitlists(), True),
+            ("try_lock_waitlists", self.sut.try_lock_waitlists, True),
+            ("unlock_waitlists", self.sut.unlock_waitlists, True),
             (
                 "set_waitlist_email_id",
                 lambda: self.sut.set_waitlist_email_id(
@@ -1094,6 +1100,8 @@ class TestWaitlistQueries(TestCase):
 
     def test_the_position_in_the_queue_follows_the_same_order_as_the_offer(self):
         """The number printed to the player is the place the offer will really follow"""
-        self.assertIn("(ahead.registered_at, ahead.id) < (r.registered_at, r.id)", GET_REGISTRATION_BY_ID)
+        self.assertIn(
+            "(ahead.registered_at, ahead.id) < (r.registered_at, r.id)", GET_REGISTRATION_BY_ID
+        )
         self.assertIn("ahead.status = 'waitlisted'", GET_REGISTRATION_BY_ID)
         self.assertIn("END AS waitlist_position", GET_REGISTRATION_BY_ID)

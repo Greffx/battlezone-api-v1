@@ -3,7 +3,8 @@
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import mkdtemp
 from unittest import TestCase
 
 from application.services.company_images_service import CompanyImagesService
@@ -17,10 +18,10 @@ class TestCompanyImagesService(TestCase):
     """Test CompanyImagesService class"""
 
     def setUp(self):
-        self._folder = TemporaryDirectory()
-        self.addCleanup(self._folder.cleanup)
-        self.sut = CompanyImagesService(media_dir=self._folder.name)
-        self.companies = Path(self._folder.name) / "companies"
+        self._folder = mkdtemp()
+        self.addCleanup(shutil.rmtree, self._folder, ignore_errors=True)
+        self.sut = CompanyImagesService(media_dir=self._folder)
+        self.companies = Path(self._folder) / "companies"
 
     def test_save_names_the_file_after_the_company(self):
         """The uploaded name is never used, so it cannot carry a path"""
@@ -34,14 +35,14 @@ class TestCompanyImagesService(TestCase):
         One folder would mean whichever was uploaded second overwriting the
         other, and the wrong picture being served for the rest of time.
         """
-        tournaments = TournamentImagesService(media_dir=self._folder.name)
+        tournaments = TournamentImagesService(media_dir=self._folder)
 
         self.sut.save(company_id=7, content=PNG, content_type="image/png")
         tournaments.save(tournament_id=7, content=PNG, content_type="image/png")
 
         self.assertTrue((self.companies / "7.png").is_file())
         self.assertTrue(
-            (Path(self._folder.name) / "tournaments" / "7.png").is_file()
+            (Path(self._folder) / "tournaments" / "7.png").is_file()
         )
         self.assertNotEqual(
             self.sut.find(company_id=7), tournaments.find(tournament_id=7)

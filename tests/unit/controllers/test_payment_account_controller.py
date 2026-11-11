@@ -113,7 +113,7 @@ class TestPaymentAccountRoutesWithoutLogin(ApiTestCase):
 class TestMercadoPagoOAuthCallback(ApiTestCase):
     """Test the public OAuth callback"""
 
-    def test_callback_connected_redirects_to_the_store(self, service_class, _app_link):
+    def test_callback_connected_redirects_to_the_store(self, service_class, unused_app_link):
         """A good state and code end on the page of the store"""
         service = service_mock(service_class, connect=10)
 
@@ -128,7 +128,7 @@ class TestMercadoPagoOAuthCallback(ApiTestCase):
         )
         service.connect.assert_called_once_with(code="TG-code", state="jwt")
 
-    def test_callback_refused_redirects_with_no_detail(self, service_class, _app_link):
+    def test_callback_refused_redirects_with_no_detail(self, service_class, unused_app_link):
         """An invalid state or refused code ends on the store list, no detail in the url"""
         for refusal in (
             UnauthorizedException("Invalid OAuth state: Signature has expired"),
@@ -148,7 +148,7 @@ class TestMercadoPagoOAuthCallback(ApiTestCase):
                 )
 
     def test_callback_unexpected_failure_redirects_with_no_detail(
-        self, service_class, _app_link
+        self, service_class, unused_app_link
     ):
         """A storage failure or a malformed state payload never answers 500"""
         for failure in (RepositoryException("db down"), KeyError("user_id")):
@@ -170,7 +170,7 @@ class TestMercadoPagoOAuthCallback(ApiTestCase):
                 )
                 self.assertNotIn("TG-code", "".join(logs.output))
 
-    def test_callback_unexpected_failure_logs_only_the_type(self, service_class, _app_link):
+    def test_callback_unexpected_failure_logs_only_the_type(self, service_class, unused_app_link):
         """A failure whose message carries the code logs its type, no message, no traceback"""
         service_mock(
             service_class, connect=RepositoryException("insert failed for code TG-secret-code")
@@ -192,7 +192,7 @@ class TestMercadoPagoOAuthCallback(ApiTestCase):
         )
         self.assertTrue(all(record.exc_info is None for record in logs.records))
 
-    def test_callback_without_parameters_reaches_the_service(self, service_class, _app_link):
+    def test_callback_without_parameters_reaches_the_service(self, service_class, unused_app_link):
         """A denied authorization comes back with no code: the service refuses it"""
         service = service_mock(service_class, connect=UnauthorizedException("missing"))
 

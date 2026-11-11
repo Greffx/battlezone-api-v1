@@ -216,7 +216,11 @@ class TestShowcasesBound(TestCase):
 
     def test_sixteen_entries_reach_the_service_and_seventeen_do_not(self):
         self.assertEqual(
-            len(CustomizationUpdateRequest.model_validate({"showcases": self._entries(16)}).showcases),
+            len(
+                CustomizationUpdateRequest.model_validate(
+                    {"showcases": self._entries(16)}
+                ).showcases
+            ),
             16,
         )
         with self.assertRaises(ValidationError):

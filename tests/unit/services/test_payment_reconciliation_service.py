@@ -94,7 +94,9 @@ class TestPaymentReconciliationService(TestCase):
 
     def test_a_refund_that_failed_is_a_finding_without_asking_the_gateway(self):
         """(b) Marked by the platform itself"""
-        run = self._run(_check(refund_status=RefundStatus.FAILED, status=RegistrationStatus.CANCELLED))
+        run = self._run(
+            _check(refund_status=RefundStatus.FAILED, status=RegistrationStatus.CANCELLED)
+        )
 
         self.assertEqual([f.kind for f in run.findings], [REFUND_FAILED])
         self.client.get_payment.assert_not_called()
@@ -151,7 +153,9 @@ class TestPaymentReconciliationService(TestCase):
         """Registration, tournament, payment and type, nothing else"""
         self.client.get_payment.return_value = {"id": 111, "status": "refunded"}
 
-        with self.assertLogs("application.services.payment_reconciliation_service", "ERROR") as logs:
+        with self.assertLogs(
+            "application.services.payment_reconciliation_service", "ERROR"
+        ) as logs:
             self._run(_check())
 
         self.assertEqual(
@@ -165,7 +169,9 @@ class TestPaymentReconciliationService(TestCase):
         """(a) 7 days, (b) 60 days, (c) 60 days but not before the checkout went live"""
         reference = datetime(2027, 2, 1, 6)
 
-        with patch("application.services.payment_reconciliation_service.now", return_value=reference):
+        with patch(
+            "application.services.payment_reconciliation_service.now", return_value=reference
+        ):
             self._run()
 
         calls = {
@@ -175,12 +181,23 @@ class TestPaymentReconciliationService(TestCase):
         self.assertEqual(
             calls,
             {
-                PaymentCheckList.CANCELLED: (reference - timedelta(days=7), CHECK_LIMITS[PaymentCheckList.CANCELLED]),
-                PaymentCheckList.FAILED_REFUND: (reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.FAILED_REFUND]),
-                PaymentCheckList.SEAT: (reference - timedelta(days=60), CHECK_LIMITS[PaymentCheckList.SEAT]),
+                PaymentCheckList.CANCELLED: (
+                    reference - timedelta(days=7),
+                    CHECK_LIMITS[PaymentCheckList.CANCELLED],
+                ),
+                PaymentCheckList.FAILED_REFUND: (
+                    reference - timedelta(days=60),
+                    CHECK_LIMITS[PaymentCheckList.FAILED_REFUND],
+                ),
+                PaymentCheckList.SEAT: (
+                    reference - timedelta(days=60),
+                    CHECK_LIMITS[PaymentCheckList.SEAT],
+                ),
             },
         )
-        self.assertEqual((CANCELLED_CHECK_WINDOW, CHECK_WINDOW), (timedelta(days=7), timedelta(days=60)))
+        self.assertEqual(
+            (CANCELLED_CHECK_WINDOW, CHECK_WINDOW), (timedelta(days=7), timedelta(days=60))
+        )
 
     def test_the_seats_are_not_checked_from_before_the_checkout_went_live(self):
         """The cut of (c) is the later of the window and the day of the deploy"""
@@ -202,7 +219,9 @@ class TestPaymentReconciliationService(TestCase):
         """The limit of a run can be lowered, and what it left out is counted"""
         run = self._run(_check(), _check(registration_id=51), left_out=3, limit=2)
 
-        self.assertEqual({c.kwargs["limit"] for c in self.repo.list_payment_checks.call_args_list}, {2})
+        self.assertEqual(
+            {c.kwargs["limit"] for c in self.repo.list_payment_checks.call_args_list}, {2}
+        )
         self.assertEqual((run.checked, run.unchecked, run.truncated), (2, 3, True))
 
     def test_a_single_registration_left_out_is_already_a_cut_run(self):
@@ -290,10 +309,16 @@ class TestPaymentReconciliationService(TestCase):
 
     def test_a_finding_with_no_payment_logs_a_dash(self):
         """Nothing to name"""
-        with self.assertLogs("application.services.payment_reconciliation_service", "ERROR") as logs:
+        with self.assertLogs(
+            "application.services.payment_reconciliation_service", "ERROR"
+        ) as logs:
             self._run(_check(payment_id=None))
 
-        self.assertTrue(logs.output[0].endswith("type=confirmed_without_payment registration=50 tournament=30 payment=-"))
+        self.assertTrue(
+            logs.output[0].endswith(
+                "type=confirmed_without_payment registration=50 tournament=30 payment=-"
+            )
+        )
 
     def test_a_cancelled_registration_of_a_store_with_no_token_could_not_be_checked(self):
         """A check that could not be made is not a clean one, whichever way it fails"""

@@ -252,7 +252,9 @@ class TestCardsImport(TestCase):
 
         self.assertEqual(ctx.exception.reason, "import_bad_format")
 
-        with patch("application.domain.models.decklist_import.json.loads", side_effect=RecursionError):
+        with patch(
+            "application.domain.models.decklist_import.json.loads", side_effect=RecursionError
+        ):
             with self.assertRaises(UnprocessableException) as ctx:
                 self.sut.import_list(CardGame.YUGIOH, '["Kuriboh"]')
 

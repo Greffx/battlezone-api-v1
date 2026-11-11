@@ -78,7 +78,7 @@ class TestIterCatalogEn(TestCase):
         pages and the empty one"""
         everything = [_en(index) for index in range(12000)]
 
-        def graphql(url, json=None, **_):  # pylint: disable=redefined-outer-name
+        def graphql(unused_url, json=None, **_):  # pylint: disable=redefined-outer-name
             page = json["variables"]["page"]
             return _response(200, {"data": {"cards": everything[(page - 1) * 5000 : page * 5000]}})
 
@@ -132,7 +132,7 @@ class TestIterCatalogEn(TestCase):
         ]
         english = {}
 
-        (page,) = TcgdexClient().iter_catalog_en(english)
+        (page,) = list(TcgdexClient().iter_catalog_en(english))
 
         self.assertEqual(
             [(card.game, card.lang, card.api_id, card.image_url) for card in page],
@@ -161,12 +161,14 @@ class TestIterCatalogEn(TestCase):
 
         self.series.return_value = _response(404)
         mock_post.side_effect = [
-            _response(200, {"data": {"cards": [_en(1, set={"id": "B2a", "name": "x"}, image=None)]}}),
+            _response(
+                200, {"data": {"cards": [_en(1, set={"id": "B2a", "name": "x"}, image=None)]}}
+            ),
             _response(200, {"data": {"cards": []}}),
         ]
 
         with self.assertLogs("infrastructure.clients.tcgdex_client", "WARNING") as logs:
-            (page,) = TcgdexClient().iter_catalog_en({})
+            (page,) = list(TcgdexClient().iter_catalog_en({}))
 
         self.assertEqual([card.api_id for card in page], ["sv01-1"])
         self.assertIn("en/series/tcgp", logs.output[0])
@@ -193,7 +195,7 @@ class TestIterCatalogEn(TestCase):
         ]
         english = {}
 
-        (page,) = TcgdexClient().iter_catalog_en(english)
+        (page,) = list(TcgdexClient().iter_catalog_en(english))
 
         self.assertEqual([(c.api_id, c.released_on) for c in page],
                          [("sv01-1", date(2023, 3, 31)), ("sv01-2", None)])
@@ -220,7 +222,7 @@ class TestIterCatalogEn(TestCase):
             _response(200, {"data": {"cards": []}}),
         ]
 
-        (page,) = TcgdexClient().iter_catalog_en({})
+        (page,) = list(TcgdexClient().iter_catalog_en({}))
 
         self.assertEqual([c.regulation_mark for c in page], ["H", None, None, None])
 
@@ -238,7 +240,7 @@ class TestIterCatalogEn(TestCase):
         ]
         english = {}
 
-        (page,) = TcgdexClient().iter_catalog_en(english)
+        (page,) = list(TcgdexClient().iter_catalog_en(english))
 
         self.assertEqual(len(page), 6)
         self.assertEqual([c.regulation_mark for c in page], [None, None, None, None, None, "G"])

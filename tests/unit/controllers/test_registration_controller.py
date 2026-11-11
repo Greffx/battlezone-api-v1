@@ -141,7 +141,8 @@ class TestRegistrationController(ApiTestCase):
 
     @patch("api.controllers.registration_controller.RegistrationsService")
     def test_post_registration_passes_the_acceptance_of_the_queue_rules(self, mock_service_cls):
-        """The body is optional; acceptWaitlistRules true reaches the service, anything else is false"""
+        """The body is optional; acceptWaitlistRules true reaches the service, anything else is
+        false"""
         mock_service = service_mock(mock_service_cls, register=_registration())
 
         for body, accepted in (
@@ -317,7 +318,9 @@ class TestRegistrationController(ApiTestCase):
         """Past the deadline, in a paid tournament or without an offer: 409 and the sentence"""
         service_mock(
             mock_service_cls,
-            accept_seat=ConflictException("O prazo para aceitar a vaga terminou e você saiu da fila."),
+            accept_seat=ConflictException(
+                "O prazo para aceitar a vaga terminou e você saiu da fila."
+            ),
         )
 
         response = self.client.post("/tournaments/30/registrations/me/accept")

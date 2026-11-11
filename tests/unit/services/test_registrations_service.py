@@ -44,6 +44,10 @@ from utils.exceptions.common_exceptions import (
     RepositoryException,
 )
 
+# The seat offer, the payment hold, the refund and the payable check are private helpers of the
+# service that these tests run (and replace) on their own, on purpose.
+# pylint: disable=protected-access
+
 MAX_PLAYERS = 32
 TOURNAMENT_ID = 30
 PAYMENT_ID = "123"
@@ -643,7 +647,9 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
         self.assertIn("é sua por 30 minutos", told["body"])
         self.assertIn("Cup do Bairro", told["body"])
-        self.assertRegex(told["body"], r"Aceite até \d\d:\d\d de \d\d/\d\d ou ela passa para o próximo da fila\.")
+        self.assertRegex(
+            told["body"], r"Aceite até \d\d:\d\d de \d\d/\d\d ou ela passa para o próximo da fila\."
+        )
         self.tasks.add_task.assert_called_once()
 
     def test_two_free_seats_are_offered_to_the_first_two(self):
@@ -1054,7 +1060,8 @@ class TestRegistrationsService(TestCase):
         self.repo.update_status.assert_not_called()
 
     def test_accept_seat_of_a_cancelled_registration_says_the_seat_is_gone(self):
-        """Cancelled: the row cannot tell the deadline from a refusal, so the sentence does not either"""
+        """Cancelled: the row cannot tell the deadline from a refusal, so the sentence does not
+        either"""
         self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
         self._offer_to_me(status=RegistrationStatus.CANCELLED, held_until=None)
 
@@ -1336,7 +1343,9 @@ class TestRegistrationsService(TestCase):
             "date_created": created.replace(tzinfo=APP_TIMEZONE).isoformat(timespec="milliseconds"),
         }
 
-    def test_a_payment_created_inside_the_deadline_and_in_review_holds_the_seat_against_the_job(self):
+    def test_a_payment_created_inside_the_deadline_and_in_review_holds_the_seat_against_the_job(
+        self
+    ):
         """19:19:50 for a deadline of 19:20:00, still in review at 19:23: the seat is not let
         go, not counted as free, and the next one in the queue is offered nothing"""
         registration = self._overdue_checkout()
@@ -1374,7 +1383,8 @@ class TestRegistrationsService(TestCase):
                 ]
 
                 self.assertEqual(
-                    self.sut._ids_kept_by_a_payment(TOURNAMENT_ID, ask_gateway=True), [registration.id]
+                    self.sut._ids_kept_by_a_payment(TOURNAMENT_ID, ask_gateway=True),
+                    [registration.id],
                 )
 
     def test_a_payment_that_was_refused_lets_the_seat_go_and_the_next_one_is_offered(self):
@@ -1427,7 +1437,9 @@ class TestRegistrationsService(TestCase):
             }
         ]
 
-        self.assertEqual(self.sut._ids_kept_by_a_payment(TOURNAMENT_ID, ask_gateway=True), [registration.id])
+        self.assertEqual(
+            self.sut._ids_kept_by_a_payment(TOURNAMENT_ID, ask_gateway=True), [registration.id]
+        )
 
     def test_a_failure_of_the_gateway_does_not_let_the_seat_go(self):
         """Network or 5xx: not expired now, the next pass asks again"""
@@ -1496,7 +1508,10 @@ class TestRegistrationsService(TestCase):
             payment_reference="ref-1",
         )
         paid = self._deliver(
-            registration, date_created=self._gateway_payment("approved", held_until - timedelta(seconds=10))["date_created"]
+            registration,
+            date_created=self._gateway_payment("approved", held_until - timedelta(seconds=10))[
+                "date_created"
+            ],
         )
 
         self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
@@ -1512,7 +1527,10 @@ class TestRegistrationsService(TestCase):
             payment_reference="ref-1",
         )
         paid = self._deliver(
-            registration, date_created=self._gateway_payment("approved", held_until + timedelta(seconds=30))["date_created"]
+            registration,
+            date_created=self._gateway_payment("approved", held_until + timedelta(seconds=30))[
+                "date_created"
+            ],
         )
 
         self.assertIsNone(paid)
@@ -1891,7 +1909,8 @@ class TestRegistrationsService(TestCase):
                 bell, mail = self._refunded(registration, **payment)
 
                 self.assertEqual(
-                    bell.kwargs["body"], f"Seu pagamento em Cup do Bairro foi devolvido. {text} {when}"
+                    bell.kwargs["body"],
+                    f"Seu pagamento em Cup do Bairro foi devolvido. {text} {when}",
                 )
                 self.assertEqual(bell.kwargs["title"], "Seu pagamento foi devolvido")
                 self.assertEqual(
@@ -1918,7 +1937,10 @@ class TestRegistrationsService(TestCase):
             status=RegistrationStatus.CANCELLED, payment_reference="ref-1"
         )
 
-        for registration, reason in ((by_the_job, "late_payment"), (by_the_player, "registration_closed")):
+        for registration, reason in (
+            (by_the_job, "late_payment"),
+            (by_the_player, "registration_closed"),
+        ):
             with self.subTest(reason=reason):
                 self.repo.set_refund.reset_mock()
 
@@ -2131,7 +2153,10 @@ class TestRegistrationsService(TestCase):
             payment_reference="ref-1",
         )
         paid = self._deliver(
-            registration, date_created=self._gateway_payment("approved", held_until - timedelta(seconds=1))["date_created"]
+            registration,
+            date_created=self._gateway_payment("approved", held_until - timedelta(seconds=1))[
+                "date_created"
+            ],
         )
 
         self.assertEqual(paid.status, RegistrationStatus.CONFIRMED)
@@ -2298,7 +2323,9 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(
             self.repo.offer_seats.call_args.kwargs["held_until"], datetime(2026, 11, 4, 8, 20)
         )
-        self.assertIn("até 08:20 de 04/11", self.notifications_service.notify.call_args.kwargs["body"])
+        self.assertIn(
+            "até 08:20 de 04/11", self.notifications_service.notify.call_args.kwargs["body"]
+        )
         self.assertEqual(
             self.resend_client.send_waitlist_offer_email.call_args.kwargs["held_until"],
             datetime(2026, 11, 4, 8, 20),
@@ -3345,7 +3372,9 @@ class TestRegistrationsService(TestCase):
 
         self.assertEqual(order, ["gateway", "lock"])
 
-    def test_a_late_payment_the_gateway_has_no_live_payment_for_is_refused_and_cancels_the_seat(self):
+    def test_a_late_payment_the_gateway_has_no_live_payment_for_is_refused_and_cancels_the_seat(
+        self
+    ):
         """The webhook hands the answer of the gateway (this reference is dead) to the payment,
         so the seat is let go and the money goes back; without it the answer would be 'under
         review' and nothing would be written"""
@@ -3379,7 +3408,9 @@ class TestRegistrationsService(TestCase):
 
                 self.mercado_pago_client.search_payments.assert_not_called()
 
-    def test_a_payment_due_that_never_opened_a_checkout_is_cancelled_by_the_job_without_a_call(self):
+    def test_a_payment_due_that_never_opened_a_checkout_is_cancelled_by_the_job_without_a_call(
+        self
+    ):
         """No reference, no call to the gateway: the registration is not listed as an overdue
         checkout, and the job still cancels it and counts it as abandoned"""
         self.repo.list_overdue_checkouts.return_value = []
@@ -3915,7 +3946,6 @@ class TestRegistrationsService(TestCase):
             )
 
         self.assertEqual(done.offered, 1)
-
 
     # -- which payment holds the seat, and what the dates of the gateway mean --
 

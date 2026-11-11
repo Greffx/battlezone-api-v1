@@ -377,7 +377,8 @@ class TestSubscriptionsService(TestCase):
         self.assertEqual(raised.exception.reason, "trial_used")
 
     def test_a_paid_checkout_that_loses_the_race_for_the_row_reads_the_winner(self):
-        """Two first checkouts at once: the loser uses the row the other wrote and still opens its own"""
+        """Two first checkouts at once: the loser uses the row the other wrote and still opens
+        its own"""
         winner = Subscription(
             **{**self.subscription, "status": SubscriptionStatus.PENDING},
             organizer=self.organizer_model,

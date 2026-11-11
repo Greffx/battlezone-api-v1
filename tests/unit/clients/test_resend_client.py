@@ -147,7 +147,9 @@ class TestResendClient(TestCase):
             tournament_name=MALICIOUS,
             link_path="/campeonatos/7",
             reason_text="O organizador cancelou o torneio.",
-            when_text="No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura.",
+            when_text=(
+                "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura."
+            ),
         )
 
         sent = self._sent()
@@ -183,7 +185,8 @@ class TestResendClient(TestCase):
 
         self.assertIn(f"<title>Seu pagamento foi devolvido: {ESCAPED}</title>", html)
         self.assertIn(
-            f'Devolvemos o pagamento da sua inscrição em <strong style="color:#ffffff">{ESCAPED}</strong>.',
+            "Devolvemos o pagamento da sua inscrição em "
+            f'<strong style="color:#ffffff">{ESCAPED}</strong>.',
             html,
         )
         self.assertIn(f"Devolvemos o pagamento da sua inscrição em {MALICIOUS}.", text)
@@ -227,8 +230,12 @@ class TestResendClient(TestCase):
         self.assertIn(">Pagar inscrição</a>", paid["html"])
         self.assertIn("Pagar inscrição", paid["text"])
         for params in (free, paid):
-            self.assertEqual(params["html"].count('<a href="https://app.test/campeonatos/7" style='), 2)
-            self.assertIn('<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"])
+            self.assertEqual(
+                params["html"].count('<a href="https://app.test/campeonatos/7" style='), 2
+            )
+            self.assertIn(
+                '<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"]
+            )
             self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
 
     def test_offer_email_text_version_has_the_links_in_full_and_the_raw_names(self):
@@ -252,7 +259,10 @@ class TestResendClient(TestCase):
         self._offer(tournament_name="x\r\nBcc: a@b")
         offer = self._sent()["subject"]
         ResendClient.send_waitlist_expired_email(
-            email="p@example.com", player_name="Ana", tournament_name="x\r\nBcc: a@b", tournament_id=7
+            email="p@example.com",
+            player_name="Ana",
+            tournament_name="x\r\nBcc: a@b",
+            tournament_id=7,
         )
         lost = self._sent()["subject"]
 

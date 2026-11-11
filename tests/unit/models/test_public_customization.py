@@ -107,7 +107,9 @@ class TestPublicProfileDoesNotLeak(TestCase):
         text = json.dumps(body)
         for forbidden in ("price", "999", "playerItemId", "coins", "email", "phone", "isActive"):
             self.assertNotIn(forbidden, text)
-        self.assertEqual(set(body["favoriteDecklist"]), {"id", "name", "game", "cardCount", "cards"})
+        self.assertEqual(
+            set(body["favoriteDecklist"]), {"id", "name", "game", "cardCount", "cards"}
+        )
 
     def test_each_slot_answers_its_own_item_and_the_three_emblems_come(self):
         """Background, border, frame, title and emblems are not mixed up or cut"""

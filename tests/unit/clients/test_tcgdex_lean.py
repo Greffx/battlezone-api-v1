@@ -1,7 +1,8 @@
 """
 @module: test_tcgdex_lean
 
-BP-74, Emenda 6, item B1 (and Emenda 7, B2 to B4): the English card TCGdex gave is kept (for the Portuguese catalog) as only
+BP-74, Emenda 6, item B1 (and Emenda 7, B2 to B4): the English card TCGdex gave is kept (for the
+Portuguese catalog) as only
 what the Portuguese catalog reads, the texts cut at one past what a card may have, so a page of a
 few fat cards does not pile up in memory until the end of the load.
 """
@@ -53,7 +54,14 @@ class TestTheEnglishCardIsKeptLean(TestCase):
     def test_a_normal_card_keeps_the_seven_fields_the_portuguese_catalog_reads(self):
         """id, name, image, category, mark, edition (id and name) and the day; nothing else"""
         _, english = self._read(
-            _en(1, regulationMark="G", pad="x", types=["Grass"], hp=70, set={**_en(1)["set"], "n": 1})
+            _en(
+                1,
+                regulationMark="G",
+                pad="x",
+                types=["Grass"],
+                hp=70,
+                set={**_en(1)["set"], "n": 1},
+            )
         )
 
         card = english["sv01-1"]
@@ -115,7 +123,8 @@ class TestTheEnglishCardIsKeptLean(TestCase):
             _en(1, id=long, category=long, regulationMark=long, set={"id": long, "name": long})
         )
 
-        (card,) = english.values()
+        self.assertEqual(len(english), 1)
+        card = next(iter(english.values()))
         for text in (card["id"], card["category"], card["regulationMark"]):
             self.assertEqual(len(text), MAX_FIELD_LENGTH + 1)
         self.assertEqual(
@@ -140,7 +149,7 @@ class TestTheEnglishCardIsKeptLean(TestCase):
         for, so 50 pages of 19 MiB are never in memory together"""
         pages, seen = [], []
 
-        def serve(url, json=None, **_):  # pylint: disable=redefined-outer-name
+        def serve(unused_url, json=None, **_):  # pylint: disable=redefined-outer-name
             gc.collect()
             seen.append([ref() is None for ref in pages])
             number = json["variables"]["page"] if json and "variables" in json else 0

@@ -62,7 +62,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         row.update(overrides)
         return row
 
-    def test_save_encrypts_the_tokens_and_commits(self, _key):
+    def test_save_encrypts_the_tokens_and_commits(self, unused_key):
         """The table never receives a plain token"""
         self._cursor_mock.fetchone.side_effect = [{"id": 1}, self._row()]
 
@@ -81,11 +81,11 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         self.assertEqual(result.access_token, "APP_USR-plain")
         self._conn_mock.commit.assert_called_once()
 
-    def test_save_replaces_the_row_of_the_same_store(self, _key):
+    def test_save_replaces_the_row_of_the_same_store(self, unused_key):
         """Connecting again is an upsert on the store"""
         self.assertIn("ON CONFLICT (company_id) DO UPDATE", CREATE_COMPANY_PAYMENT_ACCOUNT)
 
-    def test_save_rolls_back_on_error(self, _key):
+    def test_save_rolls_back_on_error(self, unused_key):
         """A failing write is rolled back"""
         self._cursor_mock.execute.side_effect = Exception("db down")
 
@@ -95,7 +95,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()
 
-    def test_update_tokens_encrypts_and_commits(self, _key):
+    def test_update_tokens_encrypts_and_commits(self, unused_key):
         """The renewal stores the new tokens encrypted"""
         self._cursor_mock.fetchone.return_value = self._row()
 
@@ -106,7 +106,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         self.assertEqual(token_cipher.decrypt(params["access_token"]), "APP_USR-plain")
         self._conn_mock.commit.assert_called_once()
 
-    def test_update_tokens_rolls_back_on_error(self, _key):
+    def test_update_tokens_rolls_back_on_error(self, unused_key):
         """A failing write is rolled back"""
         self._cursor_mock.execute.side_effect = Exception("db down")
 
@@ -115,7 +115,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
 
         self._conn_mock.rollback.assert_called_once()
 
-    def test_get_by_company_id_decrypts_the_tokens(self, _key):
+    def test_get_by_company_id_decrypts_the_tokens(self, unused_key):
         """What is read back carries the plain tokens"""
         self._cursor_mock.fetchone.return_value = self._row()
 
@@ -127,13 +127,13 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
             self._executed(GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID), [{"company_id": 10}]
         )
 
-    def test_get_by_company_id_not_found(self, _key):
+    def test_get_by_company_id_not_found(self, unused_key):
         """A store that never connected answers None"""
         self._cursor_mock.fetchone.return_value = None
 
         self.assertIsNone(self.sut.get_by_company_id(company_id=10))
 
-    def test_get_by_company_id_error(self, _key):
+    def test_get_by_company_id_error(self, unused_key):
         """A failing read surfaces as a RepositoryException"""
         self._cursor_mock.execute.side_effect = Exception("db down")
 
@@ -143,7 +143,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         # A read that fails must not leave the shared transaction aborted for the next write.
         self._conn_mock.rollback.assert_called_once()
 
-    def test_release_ends_the_transaction(self, _key):
+    def test_release_ends_the_transaction(self, unused_key):
         """A failed refund hands the connection back clean"""
         self.sut.release()
 

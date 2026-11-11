@@ -185,12 +185,12 @@ class TestRequestConnection(IsolatedAsyncioTestCase):
         generator = request_connection()
 
         with patch(OPEN, side_effect=_fresh_connection):
-            await generator.__anext__()
+            await anext(generator)
             connection = DbUtils.connect()
             connection.close.assert_not_called()
 
             with self.assertRaises(StopAsyncIteration):
-                await generator.__anext__()
+                await anext(generator)
 
         connection.close.assert_called_once()
 
@@ -236,12 +236,12 @@ class TestRoutesShareTheConnection(TestCase):
         """A real app: the dependency, a sync route and a background task all get the same
         connection, and it is closed once the task is done, not before"""
         seen = []
-        app = FastAPI()
+        local_app = FastAPI()
 
         def task():
             seen.append(("task", DbUtils.connect()))
 
-        @app.get("/x", dependencies=[Depends(request_connection)])
+        @local_app.get("/x", dependencies=[Depends(request_connection)])
         def route(tasks: BackgroundTasks):
             seen.append(("route", DbUtils.connect()))
             tasks.add_task(task)
@@ -249,7 +249,7 @@ class TestRoutesShareTheConnection(TestCase):
             return {}
 
         with patch(OPEN, side_effect=_fresh_connection) as connect:
-            response = TestClient(app).get("/x")
+            response = TestClient(local_app).get("/x")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(connect.call_count, 1)
@@ -258,16 +258,16 @@ class TestRoutesShareTheConnection(TestCase):
 
     def test_the_connection_goes_back_when_the_route_raises(self):
         """An unhandled error is still a connection returned"""
-        app = FastAPI()
+        local_app = FastAPI()
         taken = []
 
-        @app.get("/boom", dependencies=[Depends(request_connection)])
+        @local_app.get("/boom", dependencies=[Depends(request_connection)])
         def boom():
             taken.append(DbUtils.connect())
             raise RuntimeError("boom")
 
         with patch(OPEN, side_effect=_fresh_connection):
-            response = TestClient(app, raise_server_exceptions=False).get("/boom")
+            response = TestClient(local_app, raise_server_exceptions=False).get("/boom")
 
         self.assertEqual(response.status_code, 500)
         taken[0].close.assert_called_once()

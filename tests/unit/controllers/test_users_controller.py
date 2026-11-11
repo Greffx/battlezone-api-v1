@@ -4,11 +4,11 @@
 from unittest.mock import MagicMock
 
 import pytest
+from api.controllers import user_controller
 from api.validation.user_auth import get_current_user
 from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
 from main import app
-from api.controllers import user_controller
 from utils.exceptions.common_exceptions import UserException
 
 from tests.unit.unit_support import ApiTestCase

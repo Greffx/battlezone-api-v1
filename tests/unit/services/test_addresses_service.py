@@ -16,6 +16,9 @@ from utils.exceptions.common_exceptions import (
     NotFoundException,
 )
 
+# The located zip codes are a private module cache the tests empty and fill on purpose.
+# pylint: disable=protected-access
+
 BRASIL_API_PAYLOAD = {
     "cep": "90160091",
     "state": "rs",

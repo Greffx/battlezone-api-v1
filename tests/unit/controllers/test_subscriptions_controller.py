@@ -172,7 +172,9 @@ class TestSubscriptionsController(ApiTestCase):
     def test_get_my_subscription_without_a_plan_is_200_with_state_none(self):
         """GET /subscriptions/me answers 200 and not 400 when there is no row"""
 
-        self.organizer_service.require_profile.return_value = Organizer.model_validate(self.organizer)
+        self.organizer_service.require_profile.return_value = Organizer.model_validate(
+            self.organizer
+        )
         self.subscription_service.find_subscription_by_organizer_id.return_value = None
 
         response = self.client.get("/subscriptions/me")
@@ -186,7 +188,9 @@ class TestSubscriptionsController(ApiTestCase):
 
     def test_create_subscription_conflict_carries_its_reason(self):
         """POST /subscriptions answers 409 with the reason the screen acts on"""
-        self.organizer_service.require_profile.return_value = Organizer.model_validate(self.organizer)
+        self.organizer_service.require_profile.return_value = Organizer.model_validate(
+            self.organizer
+        )
         self.subscription_service.create_subscription.side_effect = ConflictException(
             "O plano gratuito é só para começar. Escolha um plano pago.", reason="trial_used"
         )

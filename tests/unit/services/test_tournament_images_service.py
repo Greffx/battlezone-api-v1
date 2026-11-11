@@ -3,7 +3,8 @@
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import mkdtemp
 from unittest import TestCase
 
 from application.services.tournament_images_service import TournamentImagesService
@@ -16,10 +17,10 @@ class TestTournamentImagesService(TestCase):
     """Test TournamentImagesService class"""
 
     def setUp(self):
-        self._folder = TemporaryDirectory()
-        self.addCleanup(self._folder.cleanup)
-        self.sut = TournamentImagesService(media_dir=self._folder.name)
-        self.tournaments = Path(self._folder.name) / "tournaments"
+        self._folder = mkdtemp()
+        self.addCleanup(shutil.rmtree, self._folder, ignore_errors=True)
+        self.sut = TournamentImagesService(media_dir=self._folder)
+        self.tournaments = Path(self._folder) / "tournaments"
 
     def test_save_names_the_file_after_the_tournament(self):
         """The uploaded name is never used, so it cannot carry a path"""

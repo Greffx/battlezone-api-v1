@@ -328,7 +328,7 @@ class TestPaceQueue(TestCase):
 
     @patch("infrastructure.clients.card_results.time.sleep")
     @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
-    def test_the_turns_are_one_interval_apart_and_the_stamp_is_the_turn(self, _clock, sleep):
+    def test_the_turns_are_one_interval_apart_and_the_stamp_is_the_turn(self, unused_clock, sleep):
         """Five callers at the same instant take turns at 0, 0.1, 0.2... and sleep that long"""
         pace = Pace(0.1)
 
@@ -340,7 +340,7 @@ class TestPaceQueue(TestCase):
     @patch("infrastructure.clients.card_results.time.sleep")
     @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
     def test_past_the_ceiling_a_caller_is_refused_without_sleeping_or_taking_a_turn(
-        self, _clock, sleep
+        self, unused_clock, sleep
     ):
         """Interval 0.7 and a ceiling of 5 s: 8 calls fit (0 to 4.9 s), the 9th is
         refused at once; the refusals do not push the line further"""
@@ -363,7 +363,7 @@ class TestPaceQueue(TestCase):
 
     @patch("infrastructure.clients.card_results.time.sleep")
     @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
-    def test_a_turn_exactly_at_the_ceiling_is_still_served(self, _clock, _sleep):
+    def test_a_turn_exactly_at_the_ceiling_is_still_served(self, unused_clock, unused_sleep):
         """Interval 1 s and a ceiling of 2 s: the 3rd call waits exactly 2 s and is served,
         the 4th, 3 s away, is refused"""
         pace = Pace(1.0, max_wait=2.0)
@@ -389,7 +389,9 @@ class TestPaceQueue(TestCase):
             self.assertTrue(sleeping.wait(timeout=2))
             started = time.monotonic()
             # The lock is free: reserving the next turn is instant, whatever it sleeps after.
-            self.assertTrue(pace._lock.acquire(timeout=0.1))  # pylint: disable=protected-access
+            # `with` takes no timeout, and the timeout is what proves the lock is free.
+            # pylint: disable-next=protected-access,consider-using-with
+            self.assertTrue(pace._lock.acquire(timeout=0.1))
             pace._lock.release()  # pylint: disable=protected-access
             self.assertLess(time.monotonic() - started, 0.1)
             thread.join(timeout=5)

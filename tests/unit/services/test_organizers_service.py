@@ -35,7 +35,7 @@ class TestOrganizersService(TestCase):
         """Build the logged in user from the shared fixture."""
         return User(**self.user)
 
-    def _organizer(self, plan: Plan = NORMAL) -> Organizer:
+    def _organizer(self) -> Organizer:
         """Build an organizer owned by the fixture user."""
         return Organizer(
             id=7,

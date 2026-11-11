@@ -1,4 +1,4 @@
-import os
+"""Pytest setup: the paths of src and tests, and the JSON fixtures."""
 import sys
 
 import pytest

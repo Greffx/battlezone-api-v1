@@ -73,7 +73,10 @@ class TestAchievementsService(TestCase):
 
     def test_each_new_item_is_told_with_its_name_and_the_link(self):
         """One bell per item written now, to the user of the player"""
-        self.repo.grant.return_value = [_unlocked(1, "title-estreante"), _unlocked(2, "frame-podio")]
+        self.repo.grant.return_value = [
+            _unlocked(1, "title-estreante"),
+            _unlocked(2, "frame-podio"),
+        ]
 
         result = self.sut.grant_for_players([1, 2])
 
@@ -210,7 +213,7 @@ class TestAnnualAwardsService(TestCase):
             _unlocked(8, "award-background"),
         ]
 
-    def test_the_window_is_the_last_fourteen_days(self, _now):
+    def test_the_window_is_the_last_fourteen_days(self, unused_now):
         """18/12 to 31/12"""
         first, last = AnnualAwardsService.window(2026)
 

@@ -133,7 +133,8 @@ class TestRegistration(TestCase):
         self.assertTrue(registration.occupies_seat(starts_at=now() + timedelta(days=1)))
 
     def test_the_offer_lasts_thirty_minutes_and_a_direct_payment_twenty(self):
-        """The seat reserved for the first of the queue is theirs for 30 minutes, no more; a fresh sign-up has 20 to pay"""
+        """The seat reserved for the first of the queue is theirs for 30 minutes, no more; a fresh
+        sign-up has 20 to pay"""
         self.assertEqual(OFFER_DURATION, timedelta(minutes=30))
         self.assertEqual(PAYMENT_DURATION, timedelta(minutes=20))
 
@@ -219,5 +220,7 @@ class TestPaymentInProgress(TestCase):
         ):
             with self.subTest(status=status):
                 self.assertFalse(
-                    _registration(status=status, last_payment_status="pending").payment_in_progress()
+                    _registration(
+                        status=status, last_payment_status="pending"
+                    ).payment_in_progress()
                 )

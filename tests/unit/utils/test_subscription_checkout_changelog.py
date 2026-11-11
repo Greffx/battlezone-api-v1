@@ -1,7 +1,8 @@
 """
 @module: test_subscription_checkout_changelog
 
-The changelog of the checkouts of the plan (changeSet 065): registered in the master after the achievements (035),
+The changelog of the checkouts of the plan (changeSet 065): registered in the master after the
+achievements (035),
 sequential after 064, with a rollback and the columns the payment of a plan is applied from;
 and the copy of the checkouts that were open before the deploy (changeSet 066).
 """

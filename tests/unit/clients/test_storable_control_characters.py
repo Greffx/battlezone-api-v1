@@ -48,7 +48,9 @@ class TestControlCharactersInTheFieldsTheDeckTakesBack(TestCase):
                 self.assertEqual(_kept(CardGame.MAGIC, **{field: "a b"}), (1, 0))
                 self.assertEqual(_kept(CardGame.MAGIC, **{field: " "}), (1, 0))
 
-    def test_the_magic_english_name_is_the_oracle_name_and_the_name_may_be_the_one_that_is_bad(self):
+    def test_the_magic_english_name_is_the_oracle_name_and_the_name_may_be_the_one_that_is_bad(
+        self
+    ):
         """With an English name beside it the name is still checked by itself"""
         self.assertEqual(_kept(CardGame.MAGIC, name="a\tb", name_en="ab"), (0, 1))
         self.assertEqual(_kept(CardGame.MAGIC, name="ab", name_en="a\tb"), (0, 1))
@@ -92,10 +94,14 @@ class TestTheMagicalMallet(TestCase):
 
     MALLET = {"id": 85852291, "name": "Marreta Mágica\n}}", "name_en": "Magical Mallet"}
 
-    def test_the_portuguese_one_is_skipped_and_the_card_beside_it_enters(self, mock_get, _pace):
+    def test_the_portuguese_one_is_skipped_and_the_card_beside_it_enters(
+        self, mock_get, unused_pace
+    ):
         """Skipped, counted, and the lot goes on"""
         mock_get.return_value = _answer(
-            pieces=_stream({"data": [_ygo_card(1), _ygo_card(**self.MALLET, index=85852291), _ygo_card(2)]})
+            pieces=_stream(
+                {"data": [_ygo_card(1), _ygo_card(**self.MALLET, index=85852291), _ygo_card(2)]}
+            )
         )
 
         [lot] = list(YgoprodeckClient().iter_catalog("pt"))
@@ -103,7 +109,7 @@ class TestTheMagicalMallet(TestCase):
         self.assertEqual([card.api_id for card in lot], ["1", "2"])
         self.assertEqual(lot.skipped, 1)
 
-    def test_the_english_one_of_the_same_id_enters(self, mock_get, _pace):
+    def test_the_english_one_of_the_same_id_enters(self, mock_get, unused_pace):
         """The English list names it 'Magical Mallet'"""
         mock_get.return_value = _answer(
             pieces=_stream({"data": [_ygo_card(85852291, name="Magical Mallet")]})

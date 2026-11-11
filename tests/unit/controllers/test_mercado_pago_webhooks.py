@@ -30,14 +30,14 @@ def _headers(data_id="123", secret=SECRET) -> dict:
 class TestMercadoPagoWebhooks(ApiTestCase):
     """Test the Mercado Pago webhook"""
 
-    def test_payment_notification_confirms_the_payment(self, mock_service, _secret):
+    def test_payment_notification_confirms_the_payment(self, mock_service, unused_secret):
         """A signed payment notification confirms the payment by its id"""
         response = self.client.post(URL, headers=_headers(), json={"type": "payment"})
 
         self.assertEqual(response.status_code, 200)
         mock_service.return_value.confirm_payment.assert_called_once_with(payment_id="123")
 
-    def test_other_notification_is_acknowledged(self, mock_service, _secret):
+    def test_other_notification_is_acknowledged(self, mock_service, unused_secret):
         """A signed notification of another type answers 200 and does nothing"""
         response = self.client.post(
             "/webhooks/mercadopago?data.id=123&type=plan",
@@ -47,21 +47,21 @@ class TestMercadoPagoWebhooks(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         mock_service.return_value.confirm_payment.assert_not_called()
 
-    def test_invalid_signature_returns_401(self, mock_service, _secret):
+    def test_invalid_signature_returns_401(self, mock_service, unused_secret):
         """A notification signed with another secret is refused"""
         response = self.client.post(URL, headers=_headers(secret="other"))
 
         self.assertEqual(response.status_code, 401)
         mock_service.return_value.confirm_payment.assert_not_called()
 
-    def test_missing_signature_returns_401(self, mock_service, _secret):
+    def test_missing_signature_returns_401(self, mock_service, unused_secret):
         """A notification with no signature is refused"""
         response = self.client.post(URL, json={"type": "payment", "data": {"id": "123"}})
 
         self.assertEqual(response.status_code, 401)
         mock_service.return_value.confirm_payment.assert_not_called()
 
-    def test_signature_of_another_payment_returns_401(self, mock_service, _secret):
+    def test_signature_of_another_payment_returns_401(self, mock_service, unused_secret):
         """A signature taken from one payment does not confirm another"""
         response = self.client.post(URL, headers=_headers(data_id="999"))
 
@@ -77,7 +77,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
         self.assertEqual(response.status_code, 401)
         mock_service.return_value.confirm_payment.assert_not_called()
 
-    def test_gateway_unavailable_returns_503(self, mock_service, _secret):
+    def test_gateway_unavailable_returns_503(self, mock_service, unused_secret):
         """A gateway outage answers 503, so the notification is resent"""
         mock_service.return_value.confirm_payment.side_effect = ExternalServiceException(
             "The payment gateway is unavailable. Try again later."
@@ -89,7 +89,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
 
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_store_payment_notification_confirms_the_registration(
-        self, mock_registrations, mock_subscriptions, _secret
+        self, mock_registrations, mock_subscriptions, unused_secret
     ):
         """A company_id in the query routes the payment to the registrations"""
         response = self.client.post(f"{URL}&company_id=10", headers=_headers())
@@ -103,7 +103,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
     @patch("api.webhooks.mercado_pago_webhooks.DbUtils.shared")
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_store_payment_notification_runs_on_one_connection(
-        self, mock_registrations, mock_shared, mock_subscriptions, _secret
+        self, mock_registrations, mock_shared, mock_subscriptions, unused_secret
     ):
         """The service of the registrations is built inside a scope, and every scope ends after it
         (the request has one of its own, the webhook another inside it)"""
@@ -124,7 +124,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
 
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_plan_payment_notification_leaves_the_registrations_alone(
-        self, mock_registrations, mock_subscriptions, _secret
+        self, mock_registrations, mock_subscriptions, unused_secret
     ):
         """Without company_id the payment is of a plan, as before"""
         response = self.client.post(URL, headers=_headers())
@@ -137,7 +137,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
 
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_store_payment_notification_unsigned_returns_401(
-        self, mock_registrations, _subscriptions, _secret
+        self, mock_registrations, unused_subscriptions, unused_secret
     ):
         """The registration path is behind the same signature"""
         response = self.client.post(f"{URL}&company_id=10", headers=_headers(secret="other"))
@@ -147,7 +147,7 @@ class TestMercadoPagoWebhooks(ApiTestCase):
 
     @patch("api.webhooks.mercado_pago_webhooks.RegistrationsService")
     def test_store_payment_gateway_unavailable_returns_503(
-        self, mock_registrations, _subscriptions, _secret
+        self, mock_registrations, unused_subscriptions, unused_secret
     ):
         """A gateway outage on a store payment answers 503, so it is resent"""
         mock_registrations.return_value.confirm_payment.side_effect = (

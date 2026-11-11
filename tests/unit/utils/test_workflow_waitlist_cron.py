@@ -57,12 +57,18 @@ class TestWaitlistCronStep(TestCase):
             "APP": self.app,
             "FAKE_CRON_DIR": self.dir.as_posix(),
             "FAKE_CRON_MODE": mode,
-            "PATH": f"{(self.dir / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
+            "PATH": (self.dir / "bin").as_posix() + os.pathsep + os.environ["PATH"],
         }
 
         return subprocess.run(
-            [_bash(), "-s"], input=_script(step).replace(MARK, mark), env=env, capture_output=True, text=True,
-            encoding="utf-8", timeout=60, check=False,
+            [_bash(), "-s"],
+            input=_script(step).replace(MARK, mark),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
         )
 
     def _lines(self) -> list:
@@ -85,7 +91,8 @@ class TestWaitlistCronStep(TestCase):
         self.assertEqual(
             self._lines(),
             [
-                f"{MARK}: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 30 minutos",
+                f"{MARK}: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de "
+                "30 minutos",
                 f"* * * * * cd {self.app} && set -a && . ./.env && set +a && "
                 f"{self.app}/venv/bin/python src/jobs/advance_waitlists.py "
                 f">> {self.app}/logs/waitlists.log 2>&1 {MARK}",
