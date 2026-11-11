@@ -17,10 +17,15 @@ from application.domain.models.card import Card, fold, normalize_regulation_mark
 from application.domain.models.card_legality import PokemonPrinting
 from infrastructure.clients.card_results import (
     HEADERS,
+    MAX_FIELD_LENGTH,
+    MAX_IMAGE_URL_LENGTH,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
+    capped,
     chunks,
+    in_lots,
+    lots_with_skipped,
     to_cards,
 )
 
@@ -74,11 +79,13 @@ def _send(method: str, url: str, **kwargs) -> requests.Response:
         url (str): address
         **kwargs: arguments of the requests call
     Returns:
-        requests.Response: the answer
+        requests.Response: the answer, its body read (at most `MAX_BODY_BYTES`)
+    Raises:
+        ValueError: the body is longer than that
     """
     _PACE.wait()
 
-    return getattr(_SESSION, method)(url, **kwargs)
+    return capped(getattr(_SESSION, method)(url, stream=True, **kwargs))
 
 
 class TcgdexSet(BaseModel):
@@ -115,9 +122,45 @@ def _to_date(value) -> Optional[date]:
         return None
 
 
-def _of_pocket(card: dict, pocket_sets: set[str]) -> bool:
-    """Whether a card of the GraphQL is of Pokémon TCG Pocket, by its picture or its edition."""
-    return _is_pocket(card.get("image")) or (card.get("set") or {}).get("id") in pocket_sets
+def _text(value, limit: int):
+    """A text cut one character past `limit` (still too long to be stored); None for a non-text."""
+    return value[: limit + 1] if isinstance(value, str) else None
+
+
+def _lean(card: dict, released: dict, pocket_sets: set[str]) -> dict:
+    """The little of a card the Portuguese catalog reads, so a page of fat cards is not kept.
+
+    Args:
+        card (dict): the card as the GraphQL answered it; an item that is not an object is read
+            as `{}`: no id, so it is not kept and `to_cards` leaves it out
+        released (dict): the day each edition came out, by id of the edition
+        pocket_sets (set[str]): the ids of the editions of Pokémon TCG Pocket
+    Returns:
+        dict: id, name, image, category, regulation mark, edition (id and name) and the day it
+            came out, the texts cut at the longest a card may have plus one and whatever is not a
+            text None; with `"pocket": True` for a card of Pokémon TCG Pocket, by its picture or
+            by its edition
+    """
+    card = card if isinstance(card, dict) else {}
+    edition = card.get("set")
+    edition = edition if isinstance(edition, dict) else {}
+    lean = {
+        "id": _text(card.get("id"), MAX_FIELD_LENGTH),
+        "name": _text(card.get("name"), MAX_FIELD_LENGTH),
+        "image": _text(card.get("image"), MAX_IMAGE_URL_LENGTH),
+        "category": _text(card.get("category"), MAX_FIELD_LENGTH),
+        "regulationMark": _text(card.get("regulationMark"), MAX_FIELD_LENGTH),
+        "set": {
+            "id": _text(edition.get("id"), MAX_FIELD_LENGTH),
+            "name": _text(edition.get("name"), MAX_FIELD_LENGTH),
+        },
+    }
+    lean["released_on"] = released.get(lean["set"]["id"])
+
+    if _is_pocket(lean["image"]) or lean["set"]["id"] in pocket_sets:
+        lean["pocket"] = True
+
+    return lean
 
 
 def _translate(card: dict) -> dict:
@@ -173,6 +216,36 @@ class TcgdexClient:
 
     def __init__(self):
         self._base_url = "https://api.tcgdex.net/v2"
+        # The English cards of the catalog run in course, which the Portuguese list is
+        # completed from: `iter_catalog("en")` fills it and `iter_catalog("pt")` reads it.
+        self._catalog_english: dict = {}
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every card of the game in a language, as the catalog job asks every client
+
+        English first: the Portuguese catalog is completed from the English cards the
+        English run kept.
+
+        Args:
+            lang (str): "en" or "pt"
+        Yields:
+            list[Card]: the cards in lots of a thousand; only the lots of `en` are `CardList`s,
+                where `skipped` is how many items of the answer were left out (the first lot of
+                a page carries it); the Portuguese lots are plain lists
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the language is neither, the Portuguese comes before the English,
+                or TCGdex answered what it should not
+        """
+        if lang == "en":
+            self._catalog_english = {}
+
+            for page in self.iter_catalog_en(self._catalog_english):
+                yield from lots_with_skipped(page)
+        elif lang == "pt" and self._catalog_english:
+            yield from in_lots(self.get_catalog_pt(self._catalog_english))
+        else:
+            raise ValueError(f"No Pokémon catalog in {lang!r}, or the English one was not read.")
 
     def search(self, query: str, lang: str = "en") -> list[Card]:
         """Search Pokémon cards by name
@@ -299,7 +372,7 @@ class TcgdexClient:
 
         return {item["id"]: _to_date(item.get("releaseDate")) for item in editions}
 
-    def iter_catalog_en(self, english: dict) -> Iterator[list[Card]]:
+    def iter_catalog_en(self, english: dict) -> Iterator[CardList]:
         """Every English card of the game, one GraphQL page at a time
 
         The pocket cards stay out, as in the search; the cards with no picture
@@ -308,16 +381,17 @@ class TcgdexClient:
         is no sign of the end, since TCGdex may cut the size of a page.
 
         Args:
-            english (dict): filled with every card TCGdex answered, by id, as it
-                came (the Portuguese catalog is completed from it); the ones of
-                Pocket carry `"pocket": True`, and each carries the day its edition
+            english (dict): filled with every card TCGdex answered, by id, with only what the
+                Portuguese catalog reads of it (see `_lean`: the texts cut, nothing else kept);
+                the ones of Pocket carry `"pocket": True`, and each carries the day its edition
                 came out as `"released_on"` (a date, or None)
         Yields:
-            list[Card]: the cards of a page, in the order of the id
+            CardList: the cards of a page, in the order of the id; `skipped` is how many cards
+                of the page are not among them (Pocket and invalid ones)
         Raises:
             requests.RequestException: the API is unreachable or failed
-            ValueError: the answer carries no data (a GraphQL error), or the
-                pages do not end within MAX_CATALOG_PAGES
+            ValueError: the answer carries no data (a GraphQL error), a page has more cards than
+                the `CATALOG_PAGE` asked, or the pages do not end within MAX_CATALOG_PAGES
         """
         pocket_sets = self._pocket_sets()
         released = self._release_dates()
@@ -331,18 +405,29 @@ class TcgdexClient:
             if not cards:
                 return
 
+            # Pages are asked at `CATALOG_PAGE`: a page with more cards is a source that ignored
+            # the size, and its items are not kept (or read) one by one.
+            if len(cards) > CATALOG_PAGE:
+                raise ValueError(
+                    f"TCGdex answered {len(cards)} cards to a page of {CATALOG_PAGE} (page {page})."
+                )
+
             kept = []
+            total = len(cards)
 
             for card in cards:
-                day = released.get((card.get("set") or {}).get("id"))
+                lean = _lean(card, released, pocket_sets)
 
-                if _of_pocket(card, pocket_sets):
-                    english[card["id"]] = {**card, "pocket": True, "released_on": day}
-                else:
-                    english[card["id"]] = {**card, "released_on": day}
-                    kept.append(english[card["id"]])
+                if lean["id"] is not None:
+                    english[lean["id"]] = lean
 
-            yield to_cards(
+                if not lean.get("pocket"):
+                    kept.append(lean)
+
+            # The page is megabytes and the next one is requested while this one is yielded.
+            del cards
+
+            parsed = to_cards(
                 CardGame.POKEMON,
                 kept,
                 lambda card: {
@@ -352,6 +437,12 @@ class TcgdexClient:
                 },
                 allow_no_image=True,
             )
+            # Every card of the page that did not become a row counts toward the ceiling of
+            # the service: the Pocket ones and the invalid ones too, or a source of only
+            # those would pile up in `english` with no limit.
+            parsed.skipped = total - len(parsed)
+
+            yield parsed
 
         raise ValueError(f"TCGdex catalog goes on after {MAX_CATALOG_PAGES} pages.")
 

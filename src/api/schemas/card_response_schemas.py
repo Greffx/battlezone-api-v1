@@ -2,6 +2,8 @@
 @module: card response schemas
 """
 
+from typing import Optional
+
 from pydantic import Field
 
 from api.schemas.common_schemas import ApiModel
@@ -16,6 +18,7 @@ class CardResponse(ApiModel):
     image_url: str
     type: str
     set_name: str = Field(alias="set")
+    oracle_name: Optional[str] = None
 
 
 class CardImportNotFoundResponse(ApiModel):

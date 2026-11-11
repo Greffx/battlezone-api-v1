@@ -187,6 +187,45 @@ class TestSavedDecklistE2E(E2ETestCase):
             self.client.get(path, headers=self.player).status_code, 404
         )
 
+    def test_the_oracle_name_is_stored_and_read_back_and_a_list_without_it_is_200(self):
+        """BP-74 B1: `oracleName` goes into the JSONB of the list and comes back in the GET; a
+        card of an older screen, with no such key, comes back with `null`"""
+        created = self._create("Oracle", game="magic")
+        path = f"{URL}/{created["id"]}"
+        named = {**_card("bp74-oracle-1"), "oracleName": "tavern swindler"}
+
+        saved = self.client.put(path, json={"cards": [named], "savedAt": 2000}, headers=self.player)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        read = self.client.get(path, headers=self.player)
+        self.assertEqual(read.json()["cards"][0]["oracleName"], "tavern swindler")
+        [row] = _execute(
+            "SELECT cards->0->>'oracleName' AS oracle FROM saved_decklist WHERE id = %(id)s",
+            {"id": created["id"]},
+        )
+        self.assertEqual(row["oracle"], "tavern swindler")
+
+        old = self.client.put(
+            path, json={"cards": [_card("bp74-oracle-2")], "savedAt": 3000}, headers=self.player
+        )
+        self.assertEqual(old.status_code, 200, old.text)
+        self.assertIsNone(old.json()["cards"][0]["oracleName"])
+
+    def test_an_oracle_name_of_exactly_200_is_stored_and_one_of_201_is_refused(self):
+        """BP-74 Emenda 6, B4: the limit of the request is the one the search stays under"""
+        created = self._create("Oracle 200", game="magic")
+        path = f"{URL}/{created["id"]}"
+
+        for length, status in ((200, 200), (201, 422)):
+            with self.subTest(length=length):
+                card = {**_card("bp74-oracle-3"), "oracleName": "a" * length}
+                saved = self.client.put(
+                    path, json={"cards": [card], "savedAt": 4000 + length}, headers=self.player
+                )
+                self.assertEqual(saved.status_code, status, saved.text[:200])
+
+        read = self.client.get(path, headers=self.player)
+        self.assertEqual(read.json()["cards"][0]["oracleName"], "a" * 200)
+
     def test_a_rename_keeps_the_stamp_of_the_last_save(self):
         """Cards at savedAt 2000, a rename with no savedAt, then cards at 1999:
         the last one is refused and the cards of 2000 stay"""
@@ -208,9 +247,11 @@ class TestSavedDecklistE2E(E2ETestCase):
             path, json={"cards": [_card("2")], "savedAt": 1999}, headers=self.player
         )
         self.assertEqual(older.status_code, 200, older.text)
-        self.assertEqual(older.json()["cards"], first)
+        # The card of a screen with no `oracleName` is answered with it, null.
+        kept = [{**card, "oracleName": None} for card in first]
+        self.assertEqual(older.json()["cards"], kept)
         self.assertEqual(
-            self.client.get(path, headers=self.player).json()["cards"], first
+            self.client.get(path, headers=self.player).json()["cards"], kept
         )
 
     def test_the_game_filter_lists_only_that_game(self):

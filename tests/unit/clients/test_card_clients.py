@@ -15,7 +15,7 @@ import requests
 
 from application.domain.enums.card_game import CardGame
 from infrastructure.clients.card_image_client import USER_AGENT
-from infrastructure.clients.card_results import Pace, is_image_url
+from infrastructure.clients.card_results import CardList, Pace, is_image_url
 from infrastructure.clients.lorcast_client import LorcastClient
 from infrastructure.clients.optcg_client import OptcgClient
 from infrastructure.clients.riftcodex_client import RiftcodexClient, thumbnail
@@ -29,6 +29,9 @@ def _response(status_code: int, payload=None) -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
     response.json.return_value = payload
+    # The body is read through `capped`: no declared length, and nothing left to read.
+    response.headers = {}
+    response.iter_content.return_value = []
 
     if status_code >= 400:
         response.raise_for_status.side_effect = requests.HTTPError(str(status_code))
@@ -119,6 +122,18 @@ class TestUserAgent(TestCase):
             mock_get.call_args.kwargs["headers"],
             {"Accept": "application/json", "User-Agent": USER_AGENT},
         )
+
+
+class TestCardList(TestCase):
+    """The list of cards that an API answered"""
+
+    def test_it_keeps_what_it_was_told_about_completeness_and_skipped_items(self):
+        """A plain list is incomplete with nothing skipped; the two can be set at birth"""
+        self.assertEqual((CardList().complete, CardList().skipped), (False, 0))
+
+        cards = CardList(complete=True, skipped=3)
+
+        self.assertEqual((cards.complete, cards.skipped), (True, 3))
 
 
 class TestIsImageUrl(TestCase):
