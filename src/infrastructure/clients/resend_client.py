@@ -200,6 +200,30 @@ class ResendClient:
         )
 
     @staticmethod
+    def send_payment_connection_lost_email(
+        email: str, organizer_name: str, company_name: str
+    ) -> Optional[str]:
+        """Tell an organizer that the Mercado Pago connection of a store fell
+
+        The template takes the name of the store in the marker of the tournament.
+
+        Args:
+            email (str): email of the organizer
+            organizer_name (str): name of the organizer, used in the greeting
+            company_name (str): name of the store
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=company_name,
+            subject_prefix="A conexão com o Mercado Pago caiu na loja",
+            template="email-conexao-perdida",
+            link=f"{ApiConfig.app_link()}/organizador/lojas",
+            nome=organizer_name,
+        )
+
+    @staticmethod
     def _send_waitlist_email(
         *, email: str, tournament_name: str, subject_prefix: str, template: str, **values: str
     ) -> Optional[str]:

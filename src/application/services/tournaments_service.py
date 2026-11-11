@@ -288,7 +288,7 @@ class TournamentsService:
                 chosen company is deactivated, the tournament is free and
                 the store already used the free tournaments of the month, or
                 it is paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -471,7 +471,8 @@ class TournamentsService:
                 registrations opened, the card format changes after a decklist
                 was sent, it goes from paid to free and the store already used
                 the free tournaments of the month, or it is paid and the store
-                has no Mercado Pago account (reason `payment_account_missing`)
+                has no Mercado Pago account (reason `payment_account_missing`) or its
+                connection fell (reason `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -585,7 +586,7 @@ class TournamentsService:
             ConflictException: the tournament is not a draft, its company is
                 deactivated, the registration deadline has passed, or it is
                 paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 

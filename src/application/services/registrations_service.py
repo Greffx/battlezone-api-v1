@@ -354,8 +354,11 @@ class RegistrationsService:
             ConflictException: the tournament is not accepting registrations,
                 the user already has a live registration, the tournament and
                 its waitlist are both full, the sign-up lands in the queue
-                without the rules accepted (reason `waitlist_rules_required`), or the
-                refund of the seat given back failed (reason `refund_pending`)
+                without the rules accepted (reason `waitlist_rules_required`), the
+                seat would await payment and the store has no usable Mercado
+                Pago account (reason `payment_account_missing` or
+                `payment_account_disconnected`), or the refund of the seat given
+                back failed (reason `refund_pending`)
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
 
@@ -393,6 +396,13 @@ class RegistrationsService:
                 raise ConflictException(_REFUND_PENDING, reason=REFUND_PENDING_REASON)
 
             status = self._status_for_new_registration(tournament=tournament, reference=reference)
+
+            # A seat that could not be paid is not given. The queue is allowed: it charges
+            # only when the seat is offered. Reads the database, never the gateway.
+            if status == RegistrationStatus.AWAITING_PAYMENT:
+                self._payment_accounts_service.require_account_for_player(
+                    company_id=tournament.company.id
+                )
 
             if status == RegistrationStatus.WAITLISTED and not accept_waitlist_rules:
                 raise ConflictException(
@@ -663,8 +673,10 @@ class RegistrationsService:
         Raises:
             NotFoundException: the tournament or the registration does not exist
             ConflictException: the tournament is free and takes no payment;
-                the store has no Mercado Pago account (reason
-                `payment_account_missing`); the registration is neither holding
+                the store has no Mercado Pago account, or lost the connection to
+                it (reason `payment_account_missing` or `payment_account_disconnected`,
+                the latter also when the gateway answers 401 or 403 to the checkout);
+                the registration is neither holding
                 a seat nor awaiting payment; the tournament already started,
                 was cancelled or is past its decklist deadline, which cancels
                 it; or its deadline passed: an offer or a payment due is
@@ -729,6 +741,14 @@ class RegistrationsService:
             )
         except requests.RequestException as exc:
             logger.error("Mercado Pago checkout failed: %s", exc)
+            # A 401 or a 403 means the store took the platform's access back.
+            refusal = self._payment_accounts_service.disconnect_on_refusal(
+                company_id=tournament.company.id, error=exc, access_token=access_token
+            )
+
+            if refusal:
+                raise refusal from exc
+
             raise ExternalServiceException(
                 "The payment gateway is unavailable. Try again later."
             ) from exc

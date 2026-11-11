@@ -226,6 +226,8 @@ class TestRegistrationsService(TestCase):
         self.resend_client.send_waitlist_expired_email.return_value = "resend-id"
         self.payment_accounts_service.require_access_token.return_value = "STORE-token"
         self.payment_accounts_service.refund.return_value = True
+        # An error that is not a refusal of the store's token marks nothing.
+        self.payment_accounts_service.disconnect_on_refusal.return_value = None
         self.mercado_pago_client.create_registration_preference.return_value = {
             "init_point": "https://mercadopago.test/checkout"
         }
@@ -299,6 +301,56 @@ class TestRegistrationsService(TestCase):
         self.assertEqual(result.tournament_id, TOURNAMENT_ID)
         self.players_repo.get_or_create_by_user.assert_called_once_with(user=USER)
         self.repo.create.assert_called_once()
+
+    def test_register_checks_the_store_account_in_the_database_for_a_seat_to_pay(self):
+        """A seat that awaits payment asks the account of the store, and only the database"""
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.payment_accounts_service.require_account_for_player.assert_called_once_with(
+            company_id=10
+        )
+        self.payment_accounts_service.require_access_token.assert_not_called()
+        self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_register_refuses_a_seat_to_pay_when_the_store_has_no_usable_account(self):
+        """Missing or lost, the sign-up answers its 409 and writes nothing"""
+        for reason in ("payment_account_missing", "payment_account_disconnected"):
+            with self.subTest(reason=reason):
+                self.repo.reset_mock()
+                self.payment_accounts_service.require_account_for_player.side_effect = (
+                    ConflictException("unavailable", reason=reason)
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+                self.assertEqual(refusal.exception.reason, reason)
+                self.repo.create.assert_not_called()
+                self.repo.reactivate.assert_not_called()
+                self.assertEqual(self._calls_of_the_repo()[-1], "release")
+
+    def test_register_in_the_queue_never_asks_the_account(self):
+        """The seat is charged only when offered, so a lost connection does not close the queue"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            allows_waitlist=True
+        )
+        self.repo.count_occupied_seats.return_value = MAX_PLAYERS
+        self.payment_accounts_service.require_account_for_player.side_effect = ConflictException(
+            "unavailable", reason="payment_account_disconnected"
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
+
+        self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
+        self.payment_accounts_service.require_account_for_player.assert_not_called()
+
+    def test_register_in_a_free_tournament_never_asks_the_account(self):
+        """A free tournament takes no payment, so the account is none of its business"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.payment_accounts_service.require_account_for_player.assert_not_called()
 
     def test_register_in_a_paid_tournament_that_demands_a_decklist(self):
         """The decklist is asked after the payment, so the sign-up still pays first"""
@@ -3000,6 +3052,26 @@ class TestRegistrationsService(TestCase):
 
         with self.assertRaises(ExternalServiceException):
             self._checkout()
+
+        self.payment_accounts_service.disconnect_on_refusal.assert_called_once()
+
+    def test_checkout_refused_by_the_store_token_answers_the_account_refusal(self):
+        """A 401 or 403 of the preference is the lost connection: the player gets its 409"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+        error = requests.HTTPError("401")
+        self.mercado_pago_client.create_registration_preference.side_effect = error
+        refusal = ConflictException("unavailable", reason="payment_account_disconnected")
+        self.payment_accounts_service.disconnect_on_refusal.return_value = refusal
+
+        with self.assertRaises(ConflictException) as raised:
+            self._checkout()
+
+        self.assertIs(raised.exception, refusal)
+        self.payment_accounts_service.disconnect_on_refusal.assert_called_once_with(
+            company_id=10, error=error, access_token="STORE-token"
+        )
 
     def test_confirm_after_the_hold_expired(self):
         """An expired offer answers 409 and the player leaves the queue"""

@@ -208,7 +208,8 @@ def post_my_checkout(
         ConflictException: 409 when there is nothing to pay, the deadline
             passed (an offer or a payment due is cancelled), the tournament takes no
             payment, or the store has no
-            Mercado Pago account (reason `payment_account_missing`)
+            Mercado Pago account or lost the connection (reason `payment_account_missing` or
+            `payment_account_disconnected`)
         ExternalServiceException: 503 when the payment gateway is unreachable
     """
     service = RegistrationsService()
