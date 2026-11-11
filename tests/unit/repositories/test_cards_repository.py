@@ -77,7 +77,9 @@ class TestCardsRepository(RepositoryTestCase):
         # reads of `cursor.execute` is what the write sends; its own calls are in `self.batch`.
         patcher = patch(
             "infrastructure.repositories.cards_repository.execute_batch",
-            side_effect=lambda cur, sql, rows, page_size=100: [cur.execute(sql, row) for row in rows],
+            side_effect=lambda cur, sql, rows, page_size=100: [
+                cur.execute(sql, row) for row in rows
+            ],
         )
         self.batch = patcher.start()
         self.addCleanup(patcher.stop)
@@ -165,7 +167,9 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertIn("ELSE 1", order)
         self.assertIn("COALESCE(name_en_fold, name_fold) COLLATE", order)
         self.assertLess(order.index("THEN 0"), order.index("COALESCE(name_en_fold, name_fold)"))
-        self.assertLess(order.index("COALESCE(name_en_fold, name_fold)"), order.index("api_id COLLATE"))
+        self.assertLess(
+            order.index("COALESCE(name_en_fold, name_fold)"), order.index("api_id COLLATE")
+        )
         self.assertEqual(order.count('COLLATE "C"'), 2)
 
         self.sut.list_by_name(CardGame.MAGIC, "shock", "en")
@@ -221,13 +225,21 @@ class TestCardsRepository(RepositoryTestCase):
         self.assertIn("DISTINCT ON (lower(COALESCE(NULLIF(name_en, ''), name)))", sql)
         inner = sql[sql.index("DISTINCT ON"):sql.index(") one_per_name")]
         self.assertIn("(image_url = '')", inner)
-        self.assertLess(inner.index("lower(COALESCE(NULLIF(name_en, ''), name)),"), inner.index("(image_url = '')"))
+        self.assertLess(
+            inner.index("lower(COALESCE(NULLIF(name_en, ''), name)),"),
+            inner.index("(image_url = '')"),
+        )
         self.assertLess(inner.index("(image_url = '')"), inner.index('api_id COLLATE "C"'))
         outer = sql[sql.index(") one_per_name"):]
         self.assertEqual(outer.count("LIMIT %(limit)s"), 1)
         self.assertNotIn("LIMIT", inner)
         # The same rule of order as the plain query, applied after the DISTINCT.
-        self.assertIn(LIST_CARDS_BY_NAME[LIST_CARDS_BY_NAME.index("ORDER BY"):LIST_CARDS_BY_NAME.index("LIMIT")], outer)
+        self.assertIn(
+            LIST_CARDS_BY_NAME[
+                LIST_CARDS_BY_NAME.index("ORDER BY") : LIST_CARDS_BY_NAME.index("LIMIT")
+            ],
+            outer,
+        )
         self.assertEqual(sql.count("LIKE '%%' || lower(translate(%(term)s"), 2)
 
     def test_list_named_asks_for_the_exact_name_and_keeps_the_like_for_the_index(self):
@@ -255,7 +267,9 @@ class TestCardsRepository(RepositoryTestCase):
         an id wins in `_all_named`, and that must be a print with a picture"""
         order = LIST_CARDS_NAMED[LIST_CARDS_NAMED.index("ORDER BY"):]
 
-        self.assertEqual(order.split(), ["ORDER", "BY", "(image_url", "=", "''),", "api_id", "COLLATE", '"C"'])
+        self.assertEqual(
+            order.split(), ["ORDER", "BY", "(image_url", "=", "''),", "api_id", "COLLATE", '"C"']
+        )
         self.assertNotIn("CASE", order)
 
     def test_list_named_when_the_query_fails(self):
@@ -623,7 +637,9 @@ class TestCardsRepository(RepositoryTestCase):
         self.sut.try_lock_catalog(CardGame.MAGIC)
         self.sut.unlock_catalog(CardGame.MAGIC)
 
-        self.assertEqual(self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEYS[CardGame.MAGIC]}])
+        self.assertEqual(
+            self._executed(TRY_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEYS[CardGame.MAGIC]}]
+        )
         self.assertEqual(
             self._executed(RELEASE_CATALOG_LOCK), [{"key": CATALOG_LOCK_KEYS[CardGame.MAGIC]}]
         )

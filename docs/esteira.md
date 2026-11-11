@@ -39,7 +39,7 @@ Português, prefixo `BP-nn`, sem `Co-Authored-By`. Código, docstrings e nomes e
 ## Rodar o back
 
 ```
-.venv\Scripts\python.exe -m pylint src tests/unit/* tests/e2e/*   → 10.00/10 e NENHUMA mensagem
+.venv\Scripts\python.exe -m pylint src tests   → 10.00/10 e NENHUMA mensagem
 .venv\Scripts\python.exe -m pytest tests/unit -q
 set -a; . ./.env; set +a   ← antes do e2e, sempre
 .venv\Scripts\python.exe -m pytest tests/e2e -q

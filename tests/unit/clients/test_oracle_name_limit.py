@@ -74,11 +74,20 @@ class TestTheEnglishNameHasItsOwnLimitOutsideMagic(TestCase):
 
     def test_an_english_name_of_500_enters_and_one_of_501_is_skipped(self):
         """Pokémon and Yu-Gi-Oh! in Portuguese, with a short name beside it"""
-        for game, lang in ((CardGame.POKEMON, "pt"), (CardGame.YUGIOH, "pt"), (CardGame.YUGIOH, "en")):
+        for game, lang in (
+            (CardGame.POKEMON, "pt"),
+            (CardGame.YUGIOH, "pt"),
+            (CardGame.YUGIOH, "en"),
+        ):
             with self.subTest(game=game, lang=lang):
-                fits = to_cards(game, [_item(name="curto", name_en="e" * MAX_FIELD_LENGTH)], dict, lang=lang)
+                fits = to_cards(
+                    game, [_item(name="curto", name_en="e" * MAX_FIELD_LENGTH)], dict, lang=lang
+                )
                 too_long = to_cards(
-                    game, [_item(name="curto", name_en="e" * (MAX_FIELD_LENGTH + 1))], dict, lang=lang
+                    game,
+                    [_item(name="curto", name_en="e" * (MAX_FIELD_LENGTH + 1))],
+                    dict,
+                    lang=lang,
                 )
 
                 self.assertEqual((len(fits), fits.skipped), (1, 0))
@@ -94,4 +103,6 @@ class TestTheEnglishNameHasItsOwnLimitOutsideMagic(TestCase):
 
         self.assertIsNone(card.oracle_name)
         self.assertTrue(is_storable(card))
-        self.assertFalse(is_storable(card.model_copy(update={"name_en": "e" * (MAX_FIELD_LENGTH + 1)})))
+        self.assertFalse(
+            is_storable(card.model_copy(update={"name_en": "e" * (MAX_FIELD_LENGTH + 1)}))
+        )

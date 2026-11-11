@@ -1114,7 +1114,8 @@ class TestTournamentImageController(ApiTestCase):
         self, tournaments_class, images_class
     ):
         service_mock(
-            tournaments_class, require_editable_tournament=NotFoundException("Tournament not found.")
+            tournaments_class,
+            require_editable_tournament=NotFoundException("Tournament not found."),
         )
 
         self.assertEqual(self._put().status_code, 404)

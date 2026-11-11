@@ -10,7 +10,6 @@ from unittest import TestCase
 from unittest.mock import MagicMock, call, patch
 
 from application.domain.enums.card_game import CardGame
-from utils import datetime_utils
 from application.services.cards_service import (
     ACCENT_BLIND,
     CONTAINS_SEARCH,
@@ -19,6 +18,7 @@ from application.services.cards_service import (
     search_key,
 )
 from infrastructure.clients.card_results import CardList
+from utils import datetime_utils
 
 from tests.unit.services import test_cards_service as samples
 
@@ -684,7 +684,8 @@ class TestImportOfAnAmbiguousName(TestCase):
                 )
                 self.assertEqual(
                     self._imported(
-                        self._print("first", picture=picture), self._print("second", picture=picture)
+                        self._print("first", picture=picture),
+                        self._print("second", picture=picture),
                     ),
                     "first",
                 )
@@ -959,7 +960,9 @@ class TestPagesOfTheSearch(TestCase):
         )
         sut = CardsService(repo=repo, clients={})
 
-        pages = [sut.search(CardGame.POKEMON, "pika", offset=offset) for offset in (0, 60, 120, 180)]
+        pages = [
+            sut.search(CardGame.POKEMON, "pika", offset=offset) for offset in (0, 60, 120, 180)
+        ]
 
         self.assertEqual([len(page) for page in pages], [60, 60, 40, 0])
         ids = [card.api_id for page in pages for card in page]

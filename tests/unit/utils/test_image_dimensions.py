@@ -466,12 +466,12 @@ class TestIsAnimatedPng(TestCase):
         self.assertTrue(is_animated_png(animated_png(20, 10, depth=16)))
         self.assertTrue(is_animated_png(animated_png(20, 10, frames=1)))
 
-    def test_the_acTL_alone_before_the_image_data_is_enough(self):
+    def test_the_actl_alone_before_the_image_data_is_enough(self):
         control = chunk(b"acTL", struct.pack(">II", 1, 0))
 
         self.assertTrue(is_animated_png(plain_png(20, 10, before=control)))
 
-    def test_a_frame_control_without_the_acTL_is_not(self):
+    def test_a_frame_control_without_the_actl_is_not(self):
         frame = chunk(b"fcTL", bytes(26))
 
         self.assertFalse(is_animated_png(plain_png(20, 10, before=frame)))
@@ -480,14 +480,14 @@ class TestIsAnimatedPng(TestCase):
         self.assertFalse(is_animated_png(plain_png(20, 10)))
         self.assertFalse(is_animated_png(encoded(".png", 20, 10)))
 
-    def test_an_acTL_after_the_image_data_or_after_the_end_is_not_read(self):
+    def test_an_actl_after_the_image_data_or_after_the_end_is_not_read(self):
         control = chunk(b"acTL", struct.pack(">II", 2, 0))
 
         self.assertFalse(is_animated_png(plain_png(20, 10, after=control)))
         self.assertFalse(is_animated_png(plain_png(20, 10) + control))
         self.assertFalse(is_animated_png(self._header() + chunk(b"IEND", b"") + control))
 
-    def test_the_text_acTL_inside_another_chunk_is_not_a_chunk(self):
+    def test_the_text_actl_inside_another_chunk_is_not_a_chunk(self):
         text = chunk(b"tEXt", b"Comment\x00" + chunk(b"acTL", bytes(8)))
         data = self._header() + chunk(b"IDAT", chunk(b"acTL", bytes(8))) + chunk(b"IEND", b"")
 

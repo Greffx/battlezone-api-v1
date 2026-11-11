@@ -1,3 +1,4 @@
+"""Helpers shared by the unit and e2e suites."""
 import json
 import warnings
 from pathlib import Path

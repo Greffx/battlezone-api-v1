@@ -1,9 +1,9 @@
 """
 @module: test_companies_service
 """
-from datetime import datetime, timedelta
-from unittest import TestCase
+from datetime import timedelta
 from decimal import Decimal
+from unittest import TestCase
 from unittest.mock import MagicMock
 
 import pytest
@@ -163,7 +163,9 @@ class TestCompaniesService(_CompaniesServiceTestCase):
         self.repo.cnpj_exists.return_value = False
         self.repo.create.side_effect = lambda company, **_: company
 
-        result = self.sut.create_company(user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS)
+        result = self.sut.create_company(
+            user, name="Loja Ferro", cnpj="12345678000199", address=ADDRESS
+        )
 
         self.assertTrue(result.is_headquarters)
         self.repo.clear_other_headquarters.assert_called_once()
@@ -311,7 +313,9 @@ class TestCompaniesService(_CompaniesServiceTestCase):
         self.repo.cnpj_exists.return_value = False
         self.repo.create.side_effect = lambda company, **_: company
 
-        result = self.sut.create_company(user, name="Unidade 43", cnpj="12345678000200", address=ADDRESS)
+        result = self.sut.create_company(
+            user, name="Unidade 43", cnpj="12345678000200", address=ADDRESS
+        )
 
         self.assertEqual(result.name, "Unidade 43")
 
@@ -527,7 +531,9 @@ class TestCompaniesService(_CompaniesServiceTestCase):
         ):
             with self.subTest(status=status, expires_in=expires_in):
                 user = self._login_as(GOLD)
-                subscription = self.subscriptions_service.get_subscription_by_organizer_id.return_value
+                subscription = (
+                    self.subscriptions_service.get_subscription_by_organizer_id.return_value
+                )
                 subscription.status = status
                 subscription.expires_at = datetime_utils.now() + expires_in
                 self.repo.get_by_id.return_value = _company()

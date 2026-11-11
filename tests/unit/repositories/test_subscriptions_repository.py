@@ -46,7 +46,7 @@ class TestSubscriptionsRepository(RepositoryTestCase):
         self.plan = Plan(**self.plan)
         self.organizer = Organizer(**self.organizer)
 
-        subscription_data = self.subscription.copy()
+        subscription_data = type(self).subscription.copy()
 
         subscription_data["status"] = SubscriptionStatus(subscription_data["status"])
 
@@ -176,7 +176,8 @@ class TestSubscriptionsRepository(RepositoryTestCase):
         self._conn_mock.rollback.assert_called_once()
 
     def test_the_update_that_applies_a_payment_works_the_expiry_out_itself(self):
-        """The row it holds the lock of decides: 30 days from its own expiry while usable, else from now"""
+        """The row it holds the lock of decides: 30 days from its own expiry while usable, else
+        from now"""
         sql = " ".join(APPLY_PAYMENT_TO_SUBSCRIPTION.split())
 
         self.assertIn("status IN ('trial', 'active') AND expires_at > %(moment)s", sql)

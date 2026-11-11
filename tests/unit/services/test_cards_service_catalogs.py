@@ -122,7 +122,10 @@ class TestEveryGameFromTheCatalog(TestCase):
                     self.assertEqual(
                         memory.limits,
                         [
-                            (lang, offset + SEARCH_LIMIT if lang in CATALOG_LANGUAGES[game] else None)
+                            (
+                                lang,
+                                offset + SEARCH_LIMIT if lang in CATALOG_LANGUAGES[game] else None,
+                            )
                             for lang in langs
                         ],
                     )
@@ -323,7 +326,9 @@ class TestMagicInPortuguese(TestCase):
         made after the join, by the page), so the page 60 has the cards past the first 60"""
         self.memory.put(
             *(
-                _card(CardGame.MAGIC, f"pt{i:03}", f"Raio {i:03}", "pt", name_en=f"Lightning {i:03}")
+                _card(
+                    CardGame.MAGIC, f"pt{i:03}", f"Raio {i:03}", "pt", name_en=f"Lightning {i:03}"
+                )
                 for i in range(61)
             )
         )

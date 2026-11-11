@@ -48,7 +48,7 @@ from tests.unit.clients.test_card_catalog_clients import (
 
 
 # The real one, taken before any test patches it.
-REAL_GET = requests.get
+real_get = requests.get
 
 
 def _item(**fields) -> dict:
@@ -251,7 +251,7 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         """A response whose raw body is these bytes."""
         return _answer(raw=SimpleNamespace(read=BytesIO(data).read))
 
-    def test_a_line_with_no_end_is_an_error_and_the_memory_stays_small(self, mock_get, _pace):
+    def test_a_line_with_no_end_is_an_error_and_the_memory_stays_small(self, mock_get, unused_pace):
         """A .gz of a few KB that holds 400 MB of one line used to be read whole (842 MB of
         memory); a line past 1 MB is an error, and the process never holds more than that"""
         bomb = gzip.compress(b"a" * (40 * 1024 * 1024))
@@ -271,7 +271,9 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         self.assertLess(peak, 20 * 1024 * 1024)
         self.assertEqual(MAX_LINE_BYTES, 1024 * 1024)
 
-    def test_a_line_of_exactly_the_limit_is_read_and_one_byte_more_is_not(self, _get, _pace):
+    def test_a_line_of_exactly_the_limit_is_read_and_one_byte_more_is_not(
+        self, unused_get, unused_pace
+    ):
         """The edge of the bound, the line break counted: MAX_LINE_BYTES bytes pass, one more
         is refused"""
         # The literal first: with a limit of 10 GB the lines below would be built in memory.
@@ -289,10 +291,13 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         with self.assertRaises(ValueError):
             list(scryfall_client._json_lines(BytesIO(line(1_048_576 + 1))))  # pylint: disable=protected-access
 
-    def test_a_blank_line_in_the_middle_is_skipped(self, mock_get, _pace):
+    def test_a_blank_line_in_the_middle_is_skipped(self, mock_get, unused_pace):
         """A line break too many does not stop the file"""
         data = gzip.compress(
-            json.dumps(_scryfall_card(1)).encode() + b"\n\n   \n" + json.dumps(_scryfall_card(2)).encode() + b"\n"
+            json.dumps(_scryfall_card(1)).encode()
+            + b"\n\n   \n"
+            + json.dumps(_scryfall_card(2)).encode()
+            + b"\n"
         )
         mock_get.side_effect = [_answer(self.ENTRY), self._file(data)]
 
@@ -300,7 +305,7 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
 
         self.assertEqual([card.api_id for card in cards], ["id-1", "id-2"])
 
-    def test_the_extras_count_as_discarded_and_are_not_stored(self, mock_get, _pace):
+    def test_the_extras_count_as_discarded_and_are_not_stored(self, mock_get, unused_pace):
         """2,500 lines, 1,200 of them tokens and the like: the lots are cut before the extras go,
         so `skipped` carries them and the ceiling of the service counts them; the cards are the
         1,300 that are not extras"""
@@ -321,7 +326,9 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         extra_ids = {card["id"] for card in cards if card["layout"] in extras}
         self.assertFalse(extra_ids & {c.api_id for lot in lots for c in lot})
 
-    def test_a_file_of_only_extras_reaches_the_ceiling_and_stores_nothing(self, mock_get, _pace):
+    def test_a_file_of_only_extras_reaches_the_ceiling_and_stores_nothing(
+        self, mock_get, unused_pace
+    ):
         """The source of the hacker: tokens without end. Every lot is empty with `skipped` of a
         thousand, and the service stops the load at the ceiling with no card written"""
         # pylint: disable=import-outside-toplevel
@@ -350,7 +357,7 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         self.assertTrue(all(not c.args[1] for c in repo.save_cards.call_args_list))
         repo.mark_catalog_synced.assert_not_called()
 
-    def test_an_address_outside_scryfall_is_never_fetched(self, mock_get, _pace):
+    def test_an_address_outside_scryfall_is_never_fetched(self, mock_get, unused_pace):
         """An http address, a host of someone else, a host that only starts like Scryfall's"""
         for url in (
             "http://127.0.0.1/oracle.jsonl.gz",
@@ -369,7 +376,7 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
                 self.assertEqual(mock_get.call_count, 1)
 
     def test_the_domain_and_its_subdomains_are_fetched_and_a_redirect_is_not_followed(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """scryfall.io itself and data.scryfall.io are fine; the file is asked for without
         following a redirect, and a redirect answer is an error"""
@@ -392,14 +399,14 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         with self.assertRaisesRegex(ValueError, "302"):
             list(ScryfallClient().iter_catalog())
 
-    def test_a_failed_bulk_data_is_an_http_error(self, mock_get, _pace):
+    def test_a_failed_bulk_data_is_an_http_error(self, mock_get, unused_pace):
         """The entry's own 500 is not a missing field"""
         mock_get.side_effect = [_answer(status=500)]
 
         with self.assertRaises(requests.HTTPError):
             list(ScryfallClient().iter_catalog())
 
-    def test_a_file_served_with_content_encoding_gzip_is_read(self, mock_get, _pace):
+    def test_a_file_served_with_content_encoding_gzip_is_read(self, mock_get, unused_pace):
         """A real HTTP server that says `Content-Encoding: gzip` on a .gz: the connection must not
         decode it before `GzipFile`. This passes with no `decode_content = False` line at all,
         because `requests` opens `raw` undecoded: the line and its comment were taken out"""
@@ -426,10 +433,11 @@ class TestScryfallDownloadIsBoundedAndChecked(TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/oracle.jsonl.gz"
-        real_get = REAL_GET
         entry = _answer({"jsonl_download_uri": url})
-        mock_get.side_effect = lambda target, **kwargs: (
-            entry if target == scryfall_client.BULK_URL else real_get(target, **kwargs)
+        mock_get.side_effect = lambda target, timeout, **kwargs: (
+            entry
+            if target == scryfall_client.BULK_URL
+            else real_get(target, timeout=timeout, **kwargs)
         )
 
         with patch.object(scryfall_client, "https_host", return_value="data.scryfall.io"):

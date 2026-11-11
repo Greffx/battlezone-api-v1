@@ -20,7 +20,8 @@ class TestWaitlistRulesChangelog(TestCase):
         self.xml = CHANGELOG.read_text(encoding="utf-8")
 
     def test_the_master_includes_it_last_and_once(self):
-        """After the social login, followed by the payment state (033) and the customization (034)"""
+        """After the social login, followed by the payment state (033) and the customization
+        (034)"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)

@@ -77,7 +77,9 @@ class TestIterJsonArray(TestCase):
 
         for size in (1, 2, 3, 7, 64, len(self.BODY)):
             with self.subTest(size=size):
-                pieces = [self.BODY[start : start + size] for start in range(0, len(self.BODY), size)]
+                pieces = [
+                    self.BODY[start : start + size] for start in range(0, len(self.BODY), size)
+                ]
 
                 self.assertEqual([w.item for w in iter_json_array(pieces, "data")], expected)
 
@@ -157,7 +159,7 @@ class TestScryfallCatalog(TestCase):
             _answer(raw=raw or SimpleNamespace(read=io.BytesIO(_jsonl_gz(cards)).read)),
         ]
 
-    def test_it_asks_the_entry_then_downloads_the_file_as_a_stream(self, mock_get, _pace):
+    def test_it_asks_the_entry_then_downloads_the_file_as_a_stream(self, mock_get, unused_pace):
         """Two requests; the file with the User-Agent, as a stream, and never unzipped by
         the connection (it is gzip on its own)"""
         self._serve(mock_get, [_scryfall_card(1)])
@@ -172,7 +174,7 @@ class TestScryfallCatalog(TestCase):
         self.assertTrue(download.kwargs["stream"])
         self.assertEqual(download.kwargs["headers"]["User-Agent"], USER_AGENT)
 
-    def test_the_card_is_the_one_the_search_makes(self, mock_get, _pace):
+    def test_the_card_is_the_one_the_search_makes(self, mock_get, unused_pace):
         """Same fields as the search of the game, in English, one row per card"""
         item = _scryfall_card(
             1,
@@ -192,7 +194,9 @@ class TestScryfallCatalog(TestCase):
             ("Card 1", "Front", "en", "https://cards.scryfall.io/n/f.jpg", None),
         )
 
-    def test_the_extra_cards_stay_out_and_the_card_with_no_picture_stays_in(self, mock_get, _pace):
+    def test_the_extra_cards_stay_out_and_the_card_with_no_picture_stays_in(
+        self, mock_get, unused_pace
+    ):
         """Tokens, emblems and art cards are not for a deck; a card with no picture is,
         with an empty address"""
         extras = [_scryfall_card(i, layout=layout) for i, layout in enumerate(
@@ -205,7 +209,7 @@ class TestScryfallCatalog(TestCase):
         self.assertEqual([card.api_id for card in cards], ["id-1", "id-2", "id-3"])
         self.assertEqual(cards[1].image_url, "")
 
-    def test_the_extras_are_the_ones_the_search_hides(self, _get, _pace):
+    def test_the_extras_are_the_ones_the_search_hides(self, unused_get, unused_pace):
         """The list measured on 07/11/2026"""
         self.assertEqual(
             scryfall_client.EXTRA_LAYOUTS,
@@ -213,7 +217,7 @@ class TestScryfallCatalog(TestCase):
              "vanguard", "front_card"},
         )
 
-    def test_it_yields_in_lots_of_a_thousand(self, mock_get, _pace):
+    def test_it_yields_in_lots_of_a_thousand(self, mock_get, unused_pace):
         """2001 cards are 3 lots, so no commit grows with the file"""
         self._serve(mock_get, [_scryfall_card(i) for i in range(2001)])
 
@@ -221,7 +225,9 @@ class TestScryfallCatalog(TestCase):
             [len(lot) for lot in ScryfallClient().iter_catalog()], [1000, 1000, 1]
         )
 
-    def test_a_card_with_a_field_missing_is_skipped_and_the_others_go_on(self, mock_get, _pace):
+    def test_a_card_with_a_field_missing_is_skipped_and_the_others_go_on(
+        self, mock_get, unused_pace
+    ):
         """One bad card must not empty the catalog"""
         broken = _scryfall_card(2)
         del broken["set_name"]
@@ -231,7 +237,7 @@ class TestScryfallCatalog(TestCase):
 
         self.assertEqual([card.api_id for card in cards], ["id-1", "id-3"])
 
-    def test_the_entry_without_the_jsonl_file_is_an_error(self, mock_get, _pace):
+    def test_the_entry_without_the_jsonl_file_is_an_error(self, mock_get, unused_pace):
         """Scryfall changed the shape: nothing is downloaded and nothing is recorded"""
         self._serve(mock_get, [], entry={"download_uri": "https://x/y.json"})
 
@@ -240,15 +246,17 @@ class TestScryfallCatalog(TestCase):
 
         self.assertEqual(mock_get.call_count, 1)
 
-    def test_a_download_that_is_cut_short_is_an_error(self, mock_get, _pace):
+    def test_a_download_that_is_cut_short_is_an_error(self, mock_get, unused_pace):
         """A gzip that ends in the middle must not look like a small catalog"""
         whole = _jsonl_gz([_scryfall_card(i) for i in range(50)])
-        self._serve(mock_get, [], raw=SimpleNamespace(read=io.BytesIO(whole[: len(whole) // 2]).read))
+        self._serve(
+            mock_get, [], raw=SimpleNamespace(read=io.BytesIO(whole[: len(whole) // 2]).read)
+        )
 
         with self.assertRaises((EOFError, OSError, ValueError)):
             list(ScryfallClient().iter_catalog())
 
-    def test_a_failed_download_raises(self, mock_get, _pace):
+    def test_a_failed_download_raises(self, mock_get, unused_pace):
         """A 500 from the CDN"""
         mock_get.side_effect = [_answer(self.ENTRY), _answer(status=500)]
 
@@ -280,7 +288,7 @@ def _stream(body: dict, size: int = 5000) -> list:
 class TestYgoprodeckCatalog(TestCase):
     """YgoprodeckClient.iter_catalog"""
 
-    def test_english_is_one_request_with_no_filter_read_as_a_stream(self, mock_get, _pace):
+    def test_english_is_one_request_with_no_filter_read_as_a_stream(self, mock_get, unused_pace):
         """cardinfo.php alone is the whole game"""
         mock_get.return_value = _answer(pieces=_stream({"data": [_ygo_card(1), _ygo_card(2)]}))
 
@@ -294,7 +302,9 @@ class TestYgoprodeckCatalog(TestCase):
         self.assertTrue(kwargs["stream"])
         self.assertEqual(kwargs["headers"]["User-Agent"], USER_AGENT)
 
-    def test_portuguese_asks_the_language_and_keeps_the_english_name_beside(self, mock_get, _pace):
+    def test_portuguese_asks_the_language_and_keeps_the_english_name_beside(
+        self, mock_get, unused_pace
+    ):
         """The card is the one the Portuguese search makes: the name in Portuguese, the
         English one in name_en, the picture of the English edition"""
         item = _ygo_card(7, name="Mago Negro", name_en="Dark Magician")
@@ -307,9 +317,11 @@ class TestYgoprodeckCatalog(TestCase):
             CardGame.YUGIOH, [item], ygoprodeck_client._translate, lang="pt"  # pylint: disable=protected-access
         )
         self.assertEqual(card, searched)
-        self.assertEqual((card.name, card.name_en, card.lang), ("Mago Negro", "Dark Magician", "pt"))
+        self.assertEqual(
+            (card.name, card.name_en, card.lang), ("Mago Negro", "Dark Magician", "pt")
+        )
 
-    def test_a_card_with_no_picture_or_no_set_stays_in(self, mock_get, _pace):
+    def test_a_card_with_no_picture_or_no_set_stays_in(self, mock_get, unused_pace):
         """An empty address and an empty set"""
         blank = _ygo_card(2, card_images=[{}], card_sets=None)
         mock_get.return_value = _answer(pieces=_stream({"data": [blank]}))
@@ -318,7 +330,7 @@ class TestYgoprodeckCatalog(TestCase):
 
         self.assertEqual((card.image_url, card.set_name), ("", ""))
 
-    def test_it_yields_in_lots_of_a_thousand(self, mock_get, _pace):
+    def test_it_yields_in_lots_of_a_thousand(self, mock_get, unused_pace):
         """No lot grows with the file"""
         mock_get.return_value = _answer(
             pieces=_stream({"data": [_ygo_card(i) for i in range(1001)]}, 4096)
@@ -326,7 +338,7 @@ class TestYgoprodeckCatalog(TestCase):
 
         self.assertEqual([len(lot) for lot in YgoprodeckClient().iter_catalog("en")], [1000, 1])
 
-    def test_an_answer_cut_short_is_an_error(self, mock_get, _pace):
+    def test_an_answer_cut_short_is_an_error(self, mock_get, unused_pace):
         """The connection dropped"""
         body = json.dumps({"data": [_ygo_card(i) for i in range(10)]}).encode("utf-8")
         mock_get.return_value = _answer(pieces=[body[: len(body) // 2]])
@@ -334,7 +346,7 @@ class TestYgoprodeckCatalog(TestCase):
         with self.assertRaises(ValueError):
             list(YgoprodeckClient().iter_catalog("en"))
 
-    def test_a_failed_answer_raises(self, mock_get, _pace):
+    def test_a_failed_answer_raises(self, mock_get, unused_pace):
         """A 500, or the block of the hour"""
         mock_get.return_value = _answer(status=500)
 
@@ -360,7 +372,7 @@ def _lorcast_card(index: int, **fields) -> dict:
 class TestLorcastCatalog(TestCase):
     """LorcastClient.iter_catalog"""
 
-    def test_it_asks_the_sets_then_the_cards_of_each(self, mock_get, _pace):
+    def test_it_asks_the_sets_then_the_cards_of_each(self, mock_get, unused_pace):
         """1 + one request per set, a lot for each set"""
         mock_get.side_effect = [
             _answer({"results": [{"code": "1"}, {"code": "P1"}, {"code": "a/b"}]}),
@@ -384,7 +396,7 @@ class TestLorcastCatalog(TestCase):
         )
         self.assertEqual(mock_get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
-    def test_the_card_is_the_one_the_search_makes(self, mock_get, _pace):
+    def test_the_card_is_the_one_the_search_makes(self, mock_get, unused_pace):
         """The name with the version, the small picture, the types joined"""
         item = _lorcast_card(1, name="Elsa", version="Snow Queen", type=["Character", "Floodborn"])
         mock_get.side_effect = [_answer({"results": [{"code": "1"}]}), _answer([item])]
@@ -396,7 +408,7 @@ class TestLorcastCatalog(TestCase):
         self.assertEqual((card.name, card.type), ("Elsa - Snow Queen", "Character Floodborn"))
 
     def test_a_card_with_no_picture_stays_in_the_catalog_and_out_of_the_search(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """The empty address only the catalog keeps"""
         item = _lorcast_card(1, image_uris=None)
@@ -408,14 +420,14 @@ class TestLorcastCatalog(TestCase):
         mock_get.side_effect = [_answer({"results": [item]})]
         self.assertEqual(LorcastClient().search("card"), [])
 
-    def test_a_set_answered_with_anything_but_a_list_is_an_error(self, mock_get, _pace):
+    def test_a_set_answered_with_anything_but_a_list_is_an_error(self, mock_get, unused_pace):
         """An error object is not a set with no card"""
         mock_get.side_effect = [_answer({"results": [{"code": "1"}]}), _answer({"error": "x"})]
 
         with self.assertRaises(ValueError):
             list(LorcastClient().iter_catalog())
 
-    def test_a_failed_set_raises_and_the_ones_before_were_yielded(self, mock_get, _pace):
+    def test_a_failed_set_raises_and_the_ones_before_were_yielded(self, mock_get, unused_pace):
         """The job keeps what came and does not record the language"""
         mock_get.side_effect = [
             _answer({"results": [{"code": "1"}, {"code": "2"}]}),
@@ -448,7 +460,7 @@ def _optcg_card(code: str, **fields) -> dict:
 class TestOptcgCatalog(TestCase):
     """OptcgClient.iter_catalog"""
 
-    def test_it_reads_the_three_whole_lists(self, mock_get, _pace):
+    def test_it_reads_the_three_whole_lists(self, mock_get, unused_pace):
         """sets, starter decks and promos: three requests, one lot of cards in their order"""
         mock_get.side_effect = [
             _answer([_optcg_card("OP01-001"), _optcg_card("OP01-001_p1")]),
@@ -473,7 +485,7 @@ class TestOptcgCatalog(TestCase):
         self.assertEqual(mock_get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
     def test_a_printing_in_two_lists_is_one_card_the_last_list_wins_in_the_first_place(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """As the search joins the three lists: the promo list answers the printing of the
         starter deck again, with its own set, and the card keeps its place"""
@@ -488,7 +500,7 @@ class TestOptcgCatalog(TestCase):
         self.assertEqual([c.api_id for c in cards], ["OP01-001", "ST01-002", "ST01-001"])
         self.assertEqual(cards[1].set_name, "Promos")
 
-    def test_more_than_a_thousand_printings_are_lots_of_a_thousand(self, mock_get, _pace):
+    def test_more_than_a_thousand_printings_are_lots_of_a_thousand(self, mock_get, unused_pace):
         """No commit grows with the lists"""
         mock_get.side_effect = [
             _answer([_optcg_card(f"OP01-{i:03}") for i in range(1001)]), _answer([]), _answer([])
@@ -496,7 +508,9 @@ class TestOptcgCatalog(TestCase):
 
         self.assertEqual([len(lot) for lot in OptcgClient().iter_catalog()], [1000, 1])
 
-    def test_the_card_is_the_one_the_search_makes_and_the_code_is_the_id(self, mock_get, _pace):
+    def test_the_card_is_the_one_the_search_makes_and_the_code_is_the_id(
+        self, mock_get, unused_pace
+    ):
         """The printing keeps its image id as the api_id, which the import by code reads"""
         item = _optcg_card("OP01-001_p1")
         mock_get.side_effect = [_answer([item]), _answer([]), _answer([])]
@@ -507,7 +521,7 @@ class TestOptcgCatalog(TestCase):
         self.assertEqual(card, searched)
         self.assertEqual(card.api_id, "OP01-001_p1")
 
-    def test_a_printing_with_no_picture_stays_in(self, mock_get, _pace):
+    def test_a_printing_with_no_picture_stays_in(self, mock_get, unused_pace):
         """card_image null: the empty address, which the search never kept"""
         item = _optcg_card("OP07-037", card_image=None)
         mock_get.side_effect = [_answer([]), _answer([]), _answer([item])]
@@ -518,14 +532,14 @@ class TestOptcgCatalog(TestCase):
         mock_get.side_effect = [_answer([item]), _answer([]), _answer([])]
         self.assertEqual(OptcgClient().search("name"), [])
 
-    def test_a_list_that_is_gone_is_an_error_and_not_an_empty_list(self, mock_get, _pace):
+    def test_a_list_that_is_gone_is_an_error_and_not_an_empty_list(self, mock_get, unused_pace):
         """The 404 the searches take for 'no match' must not make a smaller catalog complete"""
         mock_get.side_effect = [_answer([_optcg_card("OP01-001")]), _answer(status=404)]
 
         with self.assertRaises(requests.HTTPError):
             list(OptcgClient().iter_catalog())
 
-    def test_a_list_that_is_not_a_list_is_an_error(self, mock_get, _pace):
+    def test_a_list_that_is_not_a_list_is_an_error(self, mock_get, unused_pace):
         """A 200 with an error object"""
         mock_get.side_effect = [_answer({"detail": "x"})]
 
@@ -550,7 +564,7 @@ def _rift_card(index: int, **fields) -> dict:
 class TestRiftcodexCatalog(TestCase):
     """RiftcodexClient.iter_catalog"""
 
-    def test_it_pages_until_the_empty_page(self, mock_get, _pace):
+    def test_it_pages_until_the_empty_page(self, mock_get, unused_pace):
         """100 a page, the most /cards takes; the page past the last is empty"""
         mock_get.side_effect = [
             _answer({"items": [_rift_card(1), _rift_card(2)], "pages": 2}),
@@ -563,11 +577,14 @@ class TestRiftcodexCatalog(TestCase):
         self.assertEqual([len(lot) for lot in lots], [2, 1])
         self.assertEqual(
             [(call.args[0], call.kwargs["params"]) for call in mock_get.call_args_list],
-            [("https://api.riftcodex.com/cards", {"size": 100, "page": page}) for page in (1, 2, 3)],
+            [
+                ("https://api.riftcodex.com/cards", {"size": 100, "page": page})
+                for page in (1, 2, 3)
+            ],
         )
         self.assertEqual(mock_get.call_args.kwargs["headers"]["User-Agent"], USER_AGENT)
 
-    def test_the_card_is_the_one_the_search_makes(self, mock_get, _pace):
+    def test_the_card_is_the_one_the_search_makes(self, mock_get, unused_pace):
         """The thumbnail of the picture, the type of the classification, the label of the set"""
         item = _rift_card(1)
         mock_get.side_effect = [_answer({"items": [item]}), _answer({"items": []})]
@@ -580,7 +597,7 @@ class TestRiftcodexCatalog(TestCase):
         self.assertEqual(card, searched)
         self.assertIn("w=300", card.image_url)
 
-    def test_a_card_with_no_picture_stays_in(self, mock_get, _pace):
+    def test_a_card_with_no_picture_stays_in(self, mock_get, unused_pace):
         """Empty address; the search drops it"""
         item = _rift_card(1, media={"image_url": None})
         mock_get.side_effect = [_answer({"items": [item]}), _answer({"items": []})]
@@ -591,7 +608,7 @@ class TestRiftcodexCatalog(TestCase):
         mock_get.side_effect = [_answer({"items": [item]})]
         self.assertEqual(RiftcodexClient().search("card"), [])
 
-    def test_a_server_that_ignores_the_page_hits_the_ceiling(self, mock_get, _pace):
+    def test_a_server_that_ignores_the_page_hits_the_ceiling(self, mock_get, unused_pace):
         """The same page forever: 50 pages and an error, with nothing recorded as complete"""
         mock_get.return_value = _answer({"items": [_rift_card(1)]})
 
@@ -600,7 +617,7 @@ class TestRiftcodexCatalog(TestCase):
 
         self.assertEqual(mock_get.call_count, 50)
 
-    def test_a_failed_page_raises(self, mock_get, _pace):
+    def test_a_failed_page_raises(self, mock_get, unused_pace):
         """A 422 for a size above 100, a 500"""
         mock_get.return_value = _answer(status=422)
 
@@ -621,7 +638,7 @@ DIGIMON_CARD = {
 class TestDigimonCatalog(TestCase):
     """DigimonClient.iter_catalog"""
 
-    def test_it_is_the_search_with_no_name_in_one_request(self, mock_get, _pace):
+    def test_it_is_the_search_with_no_name_in_one_request(self, mock_get, unused_pace):
         """getAllCards has only the name and the number of a card; the search with only the
         series has every field"""
         mock_get.return_value = _answer([DIGIMON_CARD])
@@ -639,14 +656,14 @@ class TestDigimonCatalog(TestCase):
         self.assertEqual(lot, [searched])
         self.assertEqual(lot[0].set_name, "BT-01: Booster New Evolution")
 
-    def test_an_answer_that_is_not_a_list_is_an_error(self, mock_get, _pace):
+    def test_an_answer_that_is_not_a_list_is_an_error(self, mock_get, unused_pace):
         """A 200 with an error object must not be stored as a complete, empty catalog"""
         mock_get.return_value = _answer({"error": "Invalid query parameters."})
 
         with self.assertRaises(ValueError):
             list(DigimonClient().iter_catalog())
 
-    def test_a_failed_answer_raises(self, mock_get, _pace):
+    def test_a_failed_answer_raises(self, mock_get, unused_pace):
         """The block of an hour, a 500"""
         mock_get.return_value = _answer(status=429)
 

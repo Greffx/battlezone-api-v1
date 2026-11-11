@@ -41,7 +41,11 @@ class TestToCardsWithNoPicture(TestCase):
     @staticmethod
     def _translate(item):
         return {
-            "api_id": item["id"], "name": "N", "image_url": item["image"], "type": "T", "set_name": "S"
+            "api_id": item["id"],
+            "name": "N",
+            "image_url": item["image"],
+            "type": "T",
+            "set_name": "S",
         }
 
     def test_by_default_a_card_with_no_picture_is_skipped(self):
@@ -108,7 +112,8 @@ class TestYgoprodeckCompleteness(TestCase):
     def _items(count: int) -> list:
         """`count` valid cards."""
         return [
-            {**samples.TestYgoprodeckClient.DARK_MAGICIAN, "id": index} for index in range(1, count + 1)
+            {**samples.TestYgoprodeckClient.DARK_MAGICIAN, "id": index}
+            for index in range(1, count + 1)
         ]
 
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")

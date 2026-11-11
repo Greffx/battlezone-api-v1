@@ -515,7 +515,9 @@ class TestImportRefusals(TestCase):
     def test_json_nested_too_deep(self):
         """A parser that runs out of stack is a bad format with no line, not a
         RecursionError (patched: whether json.loads overflows depends on the machine)"""
-        with patch("application.domain.models.decklist_import.json.loads", side_effect=RecursionError):
+        with patch(
+            "application.domain.models.decklist_import.json.loads", side_effect=RecursionError
+        ):
             self._refused('["Dreepy"]')
 
     def test_json_nested_5000_levels_is_a_bad_format(self):

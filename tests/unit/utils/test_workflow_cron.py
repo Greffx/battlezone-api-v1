@@ -83,7 +83,7 @@ class TestCatalogCronStep(TestCase):
             "APP": (self.dir / "app").as_posix(),
             "FAKE_CRON_DIR": self.dir.as_posix(),
             "FAKE_CRON_MODE": mode,
-            "PATH": f"{(self.dir / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
+            "PATH": (self.dir / "bin").as_posix() + os.pathsep + os.environ["PATH"],
         }
 
         return subprocess.run(
@@ -161,7 +161,9 @@ class TestCatalogCronStep(TestCase):
         self.assertEqual(self._run().returncode, 0)
 
         self.assertEqual(self._lines(), first)
-        self.assertEqual(first[:4], ["# backup", "0 2 * * * /usr/bin/backup", "", "@reboot /usr/bin/up"])
+        self.assertEqual(
+            first[:4], ["# backup", "0 2 * * * /usr/bin/backup", "", "@reboot /usr/bin/up"]
+        )
         self.assertEqual(sum(MARK in line for line in first), 2)
         self.assertEqual(len(first), 6)
 

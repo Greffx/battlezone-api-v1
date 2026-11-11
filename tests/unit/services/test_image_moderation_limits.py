@@ -1332,7 +1332,7 @@ class TestAnAnimatedPngIsRefused(TestCase):
         ImageModerationService._check_dimensions(plain_png(5000, 5000))
         ImageModerationService._check_dimensions(plain_png(2828, 2828, depth=16))
 
-    def test_an_acTL_after_the_image_data_or_inside_a_text_is_a_still_png(self):
+    def test_an_actl_after_the_image_data_or_inside_a_text_is_a_still_png(self):
         control = chunk(b"acTL", struct.pack(">II", 2, 0))
         text = chunk(b"tEXt", b"Comment\x00" + control)
 

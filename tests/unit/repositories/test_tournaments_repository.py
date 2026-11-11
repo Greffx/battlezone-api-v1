@@ -1150,7 +1150,7 @@ class TestFinishTournamentStoreCredit(RepositoryTestCase):
 
         def execute(query, *_args):
             if query == CREATE_STORE_CREDIT_ENTRY:
-                raise Exception("boom")
+                raise RuntimeError("boom")
 
         self._cursor_mock.execute.side_effect = execute
 

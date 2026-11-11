@@ -33,14 +33,15 @@ class TestAccessLogQueryFilter(TestCase):
             "/prefix/auth/google/callback?%63ode=code-canary&state=state-canary",
         )
         logger = logging.getLogger("uvicorn.access")
-        formatter = AccessFormatter('%(request_line)s %(status_code)s', use_colors=False)
+        formatter = AccessFormatter("%(request_line)s %(status_code)s", use_colors=False)
 
         for target in targets:
             with self.subTest(target=target), self.assertLogs(logger, logging.INFO) as logs:
                 logger.info('%s - "%s %s HTTP/%s" %d',
                             "127.0.0.1:1234", "GET", target, "1.1", 302)
             line = formatter.format(logs.records[0])
-            self.assertEqual(line, f"GET {target.split('?', 1)[0]} HTTP/1.1 302 Found")
+            path = target.split("?", 1)[0]
+            self.assertEqual(line, f"GET {path} HTTP/1.1 302 Found")
             for credential in ("code-canary", "state-canary", "ticket-canary"):
                 self.assertNotIn(credential, line)
                 self.assertNotIn(credential, repr(logs.records[0].args))

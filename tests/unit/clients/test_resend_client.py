@@ -151,7 +151,9 @@ class TestResendClient(TestCase):
             tournament_name=MALICIOUS,
             link_path="/campeonatos/7",
             reason_text="O organizador cancelou o torneio.",
-            when_text="No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura.",
+            when_text=(
+                "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura."
+            ),
         )
 
         sent = self._sent()
@@ -187,7 +189,8 @@ class TestResendClient(TestCase):
 
         self.assertIn(f"<title>Seu pagamento foi devolvido: {ESCAPED}</title>", html)
         self.assertIn(
-            f'Devolvemos o pagamento da sua inscrição em <strong style="color:#ffffff">{ESCAPED}</strong>.',
+            "Devolvemos o pagamento da sua inscrição em "
+            f'<strong style="color:#ffffff">{ESCAPED}</strong>.',
             html,
         )
         self.assertIn(f"Devolvemos o pagamento da sua inscrição em {MALICIOUS}.", text)
@@ -266,7 +269,10 @@ class TestResendClient(TestCase):
         self._offer(tournament_name="x\r\nBcc: a@b")
         offer = self._sent()["subject"]
         ResendClient.send_waitlist_expired_email(
-            email="p@example.com", player_name="Ana", tournament_name="x\r\nBcc: a@b", tournament_id=7
+            email="p@example.com",
+            player_name="Ana",
+            tournament_name="x\r\nBcc: a@b",
+            tournament_id=7,
         )
         lost = self._sent()["subject"]
 

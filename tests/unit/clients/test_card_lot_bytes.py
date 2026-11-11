@@ -100,7 +100,7 @@ class TestMagicLotsAreCutByBytes(TestCase):
 
     @patch("infrastructure.clients.scryfall_client._PACE")
     @patch("infrastructure.clients.scryfall_client.requests.get")
-    def test_ten_lines_of_a_mib_are_lots_of_eight_and_two(self, mock_get, _pace):
+    def test_ten_lines_of_a_mib_are_lots_of_eight_and_two(self, mock_get, unused_pace):
         """The line break counts: each line is exactly MAX_LINE_BYTES"""
         lines = [json.dumps(_padded(_scryfall_card(n), MIB - 1)) + "\n" for n in range(10)]
 
@@ -111,7 +111,9 @@ class TestMagicLotsAreCutByBytes(TestCase):
 
     @patch("infrastructure.clients.scryfall_client._PACE")
     @patch("infrastructure.clients.scryfall_client.requests.get")
-    def test_a_blank_line_is_a_discarded_one_and_counts_toward_the_ceiling(self, mock_get, _pace):
+    def test_a_blank_line_is_a_discarded_one_and_counts_toward_the_ceiling(
+        self, mock_get, unused_pace
+    ):
         """1,500 blank lines and a card: the blank ones are in `skipped` of the lot they are in,
         so a file of nothing else reaches the ceiling of the service and not the deadline"""
         data = b"\n" * 1500 + (json.dumps(_scryfall_card(1)) + "\n").encode("utf-8")
@@ -122,7 +124,7 @@ class TestMagicLotsAreCutByBytes(TestCase):
 
     @patch("infrastructure.clients.scryfall_client._PACE")
     @patch("infrastructure.clients.scryfall_client.requests.get")
-    def test_a_blank_line_in_the_middle_does_not_move_the_cards(self, mock_get, _pace):
+    def test_a_blank_line_in_the_middle_does_not_move_the_cards(self, mock_get, unused_pace):
         """Only the count changes; the cards are the same and in order"""
         data = (
             json.dumps(_scryfall_card(1))
@@ -142,7 +144,7 @@ class TestYugiohLotsAreCutByBytes(TestCase):
 
     @patch("infrastructure.clients.ygoprodeck_client._PACE")
     @patch("infrastructure.clients.ygoprodeck_client.requests.get")
-    def test_ten_items_of_a_million_bytes_are_lots_of_nine_and_one(self, mock_get, _pace):
+    def test_ten_items_of_a_million_bytes_are_lots_of_nine_and_one(self, mock_get, unused_pace):
         """The ninth item takes the lot past 8 MiB (8.39 million bytes) and closes it"""
         items = [_padded(_ygo_card(n), 1_000_000) for n in range(10)]
         mock_get.return_value = _answer(pieces=_stream({"data": items}, 65536))

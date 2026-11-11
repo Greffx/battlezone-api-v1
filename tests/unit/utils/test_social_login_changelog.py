@@ -72,7 +72,9 @@ class TestSocialLoginChangelog(TestCase):
         self.assertIn('name="code_hash" type="VARCHAR(64)"', table)
         self.assertIn('<constraints primaryKey="true" nullable="false"/>', table)
         self.assertIn('<column name="used_at" type="TIMESTAMP"/>', table)
-        self.assertRegex(table, r'name="expires_at" type="TIMESTAMP">\s*<constraints nullable="false"')
+        self.assertRegex(
+            table, r'name="expires_at" type="TIMESTAMP">\s*<constraints nullable="false"'
+        )
 
     def test_no_column_of_users_changes(self):
         """The accounts table is not touched"""

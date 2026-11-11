@@ -49,7 +49,9 @@ def _response(status_code: int, payload=None, text: str = "") -> MagicMock:
 class TestDigimonClient(TestCase):
     """DigimonClient"""
 
-    def test_search_asks_by_name_in_the_game_series_and_builds_the_cards(self, mock_get, _pace):
+    def test_search_asks_by_name_in_the_game_series_and_builds_the_cards(
+        self, mock_get, unused_pace
+    ):
         """The name goes in `n`, the series is fixed, the picture is the CDN one of the
         number and the first product is the set"""
         mock_get.return_value = _response(200, [AGUMON, YOKOMON])
@@ -73,7 +75,7 @@ class TestDigimonClient(TestCase):
         )
         self.assertTrue(cards.complete)
 
-    def test_search_skips_a_bad_card_and_keeps_the_others(self, mock_get, _pace):
+    def test_search_skips_a_bad_card_and_keeps_the_others(self, mock_get, unused_pace):
         """A card with no number is skipped, one with no product has an empty set"""
         no_set = {"name": "Koromon", "type": "Digi-Egg", "id": "BT1-002", "set_name": None}
         mock_get.return_value = _response(200, [{"name": "No number", "type": "Digimon"}, no_set])
@@ -82,7 +84,7 @@ class TestDigimonClient(TestCase):
 
         self.assertEqual([(c.api_id, c.set_name) for c in cards], [("BT1-002", "")])
 
-    def test_a_search_with_no_card_is_an_empty_answer(self, mock_get, _pace):
+    def test_a_search_with_no_card_is_an_empty_answer(self, mock_get, unused_pace):
         """The API says it with a 400 and a message; that is not an outage"""
         mock_get.return_value = _response(400, {"error": NO_CARDS_ERROR}, NO_CARDS_ERROR)
 
@@ -91,14 +93,14 @@ class TestDigimonClient(TestCase):
         self.assertEqual(list(cards), [])
         self.assertTrue(cards.complete)
 
-    def test_another_400_is_a_failure(self, mock_get, _pace):
+    def test_another_400_is_a_failure(self, mock_get, unused_pace):
         """A 400 that is not the empty answer reaches the caller as an HTTP error"""
         mock_get.return_value = _response(400, {"error": "bad"}, "bad")
 
         with self.assertRaises(requests.HTTPError):
             DigimonClient().search("agumon")
 
-    def test_an_outage_reaches_the_caller(self, mock_get, _pace):
+    def test_an_outage_reaches_the_caller(self, mock_get, unused_pace):
         """A 500 and a dead connection are errors for the service to turn into a 502"""
         for outage in (_response(500), requests.ConnectionError("down")):
             with self.subTest(outage=repr(outage)):
@@ -108,7 +110,7 @@ class TestDigimonClient(TestCase):
                 with self.assertRaises(requests.RequestException):
                     DigimonClient().search("agumon")
 
-    def test_get_cards_asks_the_numbers_in_one_call(self, mock_get, _pace):
+    def test_get_cards_asks_the_numbers_in_one_call(self, mock_get, unused_pace):
         """The numbers go comma separated in `card`"""
         mock_get.return_value = _response(200, [AGUMON, YOKOMON])
 
@@ -121,7 +123,7 @@ class TestDigimonClient(TestCase):
         )
         self.assertEqual([c.api_id for c in cards], ["BT1-010", "BT1-001"])
 
-    def test_get_cards_splits_a_long_list(self, mock_get, _pace):
+    def test_get_cards_splits_a_long_list(self, mock_get, unused_pace):
         """More numbers than one call takes go in more calls"""
         mock_get.return_value = _response(200, [])
         codes = [f"BT1-{number:03d}" for number in range(CODES_PER_CALL + 1)]
@@ -130,12 +132,12 @@ class TestDigimonClient(TestCase):
 
         self.assertEqual(mock_get.call_count, 2)
 
-    def test_get_cards_without_numbers_asks_nothing(self, mock_get, _pace):
+    def test_get_cards_without_numbers_asks_nothing(self, mock_get, unused_pace):
         """An empty list is not a call"""
         self.assertEqual(DigimonClient().get_cards([]), [])
         mock_get.assert_not_called()
 
-    def test_get_card_is_none_when_the_number_is_unknown(self, mock_get, _pace):
+    def test_get_card_is_none_when_the_number_is_unknown(self, mock_get, unused_pace):
         """No such number: None, and a known one is the card"""
         mock_get.return_value = _response(400, {"error": NO_CARDS_ERROR}, NO_CARDS_ERROR)
         self.assertIsNone(DigimonClient().get_card("BT9-999"))
@@ -152,7 +154,9 @@ class TestDigimonClient(TestCase):
 
         self.assertEqual(pace.wait.call_count, 2)
 
-    def test_a_200_that_is_not_a_list_is_a_failed_answer_not_an_empty_one(self, mock_get, _pace):
+    def test_a_200_that_is_not_a_list_is_a_failed_answer_not_an_empty_one(
+        self, mock_get, unused_pace
+    ):
         """An error object, a string or nothing: ValueError, which the services turn into a 502.
         Taken for "no cards" it would be stored as a complete search for 30 days"""
         for body in ({"error": "rate limit"}, "Too many requests", None, 42):
@@ -165,7 +169,9 @@ class TestDigimonClient(TestCase):
                 with self.assertRaises(ValueError):
                     DigimonClient().get_cards(["BT1-010"])
 
-    def test_85_numbers_go_in_three_calls_of_at_most_40_and_none_is_lost(self, mock_get, _pace):
+    def test_85_numbers_go_in_three_calls_of_at_most_40_and_none_is_lost(
+        self, mock_get, unused_pace
+    ):
         """40 + 40 + 5, every number asked once, in order"""
         mock_get.return_value = _response(200, [])
         codes = [f"BT1-{n:03d}" for n in range(85)]
@@ -176,7 +182,7 @@ class TestDigimonClient(TestCase):
         self.assertEqual([len(group) for group in asked], [40, 40, 5])
         self.assertEqual([code for group in asked for code in group], codes)
 
-    def test_exactly_40_numbers_are_one_call(self, mock_get, _pace):
+    def test_exactly_40_numbers_are_one_call(self, mock_get, unused_pace):
         """The boundary of the batch"""
         mock_get.return_value = _response(200, [])
 
@@ -184,7 +190,7 @@ class TestDigimonClient(TestCase):
 
         self.assertEqual(mock_get.call_count, 1)
 
-    def test_the_cards_of_every_batch_come_back(self, mock_get, _pace):
+    def test_the_cards_of_every_batch_come_back(self, mock_get, unused_pace):
         """The answers of the calls add up"""
         mock_get.side_effect = [_response(200, [AGUMON]), _response(200, [YOKOMON])]
 
@@ -197,7 +203,8 @@ class TestDigimonPace(TestCase):
     """The pace of the client as it ships: 0.7 s, a queue of 5 s, and no thread held past it"""
 
     def test_the_pace_is_the_one_the_upstream_allows(self):
-        """15 calls in 10 s is the limit and an hour of block the price: 0.7 s apart, 5 s of queue"""
+        """15 calls in 10 s is the limit and an hour of block the price: 0.7 s apart, 5 s of
+        queue"""
         self.assertEqual(digimon_client.MIN_INTERVAL_SECONDS, 0.7)
         self.assertEqual(digimon_client.MAX_QUEUE_SECONDS, 5.0)
         self.assertEqual(digimon_client.CODES_PER_CALL, 40)

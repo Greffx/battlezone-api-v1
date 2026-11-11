@@ -136,7 +136,9 @@ class TestPaymentInProgressOfTheResponse(TestCase):
         self.assertTrue(to_response(waiting).payment_in_progress)
         self.assertFalse(to_response(refused).payment_in_progress)
         self.assertTrue(to_response(waiting).model_dump(by_alias=True)["paymentInProgress"])
-        self.assertNotIn("paymentInProgress", to_tournament_response(waiting).model_dump(by_alias=True))
+        self.assertNotIn(
+            "paymentInProgress", to_tournament_response(waiting).model_dump(by_alias=True)
+        )
 
 
 class TestPlayerRegistrationResponse(TestCase):

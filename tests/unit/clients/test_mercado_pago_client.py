@@ -55,14 +55,14 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_returns_the_preference(self, mock_post, _token):
+    def test_create_preference_returns_the_preference(self, mock_post, unused_token):
         """The created preference is handed back as the gateway answered it"""
         mock_post.return_value = _response(201, PREFERENCE)
 
         self.assertEqual(self._create(), PREFERENCE)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_sends_token_reference_and_price(self, mock_post, _token):
+    def test_create_preference_sends_token_reference_and_price(self, mock_post, unused_token):
         """The token goes in the header, the reference and the price in the body"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -77,7 +77,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_excludes_cards(self, mock_post, _token):
+    def test_create_preference_excludes_cards(self, mock_post, unused_token):
         """The checkout offers Pix and boleto only"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -91,7 +91,7 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_auto_return_only_on_https(self, mock_post, _token):
+    def test_create_preference_auto_return_only_on_https(self, mock_post, unused_token):
         """The gateway refuses auto_return with a plain http back url"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -104,7 +104,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(kwargs["json"]["auto_return"], "approved")
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_notification_url_only_when_set(self, mock_post, _token):
+    def test_create_preference_notification_url_only_when_set(self, mock_post, unused_token):
         """Without a notification url the gateway uses the one on its panel"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -120,7 +120,7 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_link_expires_when_asked(self, mock_post, _token):
+    def test_create_preference_link_expires_when_asked(self, mock_post, unused_token):
         """expires_at becomes expires and expiration_date_to, in the zone it came with"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -137,7 +137,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(body["expiration_date_to"], "2026-11-12T12:00:00.000-03:00")
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_link_never_expires_when_not_asked(self, mock_post, _token):
+    def test_create_preference_link_never_expires_when_not_asked(self, mock_post, unused_token):
         """No expires_at, no expiry fields: the registrations keep their own"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -148,7 +148,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertNotIn("expiration_date_to", body)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_raises_on_error(self, mock_post, _token):
+    def test_create_preference_raises_on_error(self, mock_post, unused_token):
         """A refused request surfaces as a requests error for the service to map"""
         mock_post.return_value = _response(400, {"message": "invalid"})
 
@@ -156,7 +156,7 @@ class TestMercadoPagoClient(TestCase):
             self._create()
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_get_payment_reads_the_payment(self, mock_get, _token):
+    def test_get_payment_reads_the_payment(self, mock_get, unused_token):
         """The payment is read by id with the token"""
         payment = {"id": 123, "status": "approved", "external_reference": "ref-1"}
         mock_get.return_value = _response(200, payment)
@@ -170,7 +170,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_get_payment_raises_on_error(self, mock_get, _token):
+    def test_get_payment_raises_on_error(self, mock_get, unused_token):
         """An unknown payment surfaces as a requests error"""
         mock_get.return_value = _response(404)
 
@@ -192,7 +192,7 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_registration_preference_splits_with_the_store(self, mock_post, _token):
+    def test_create_registration_preference_splits_with_the_store(self, mock_post, unused_token):
         """The store token pays, the fee goes to the platform, the hold sets the expiry"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -221,7 +221,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_registration_preference_offers_pix_and_cards(self, mock_post, _token):
+    def test_create_registration_preference_offers_pix_and_cards(self, mock_post, unused_token):
         """Boleto and ATM clear in days, longer than the hold, so they are left out"""
         mock_post.return_value = _response(201, PREFERENCE)
 
@@ -232,7 +232,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual({item["id"] for item in excluded}, {"ticket", "atm"})
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_registration_preference_raises_on_error(self, mock_post, _token):
+    def test_create_registration_preference_raises_on_error(self, mock_post, unused_token):
         """A refused preference surfaces as a requests error"""
         mock_post.return_value = _response(400, {"message": "invalid"})
 
@@ -240,7 +240,7 @@ class TestMercadoPagoClient(TestCase):
             self._create_registration()
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_get_payment_with_the_token_of_a_store(self, mock_get, _token):
+    def test_get_payment_with_the_token_of_a_store(self, mock_get, unused_token):
         """A store payment is read with the token of the store"""
         mock_get.return_value = _response(200, {"id": 123})
 
@@ -250,7 +250,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer STORE-token")
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_refund_payment_sends_the_idempotency_key(self, mock_post, _token):
+    def test_refund_payment_sends_the_idempotency_key(self, mock_post, unused_token):
         """A whole refund, with the token of the store and the idempotency key"""
         mock_post.return_value = _response(201, {"id": 9, "status": "approved"})
 
@@ -267,7 +267,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_refund_payment_raises_on_error(self, mock_post, _token):
+    def test_refund_payment_raises_on_error(self, mock_post, unused_token):
         """A refused refund, such as a store with no balance, surfaces as an error"""
         mock_post.return_value = _response(400, {"message": "insufficient balance"})
 
@@ -278,7 +278,7 @@ class TestMercadoPagoClient(TestCase):
 
     @patch("infrastructure.clients.mercado_pago_client.ApiConfig")
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_exchange_code_sends_the_application_credentials(self, mock_post, config, _token):
+    def test_exchange_code_sends_the_application_credentials(self, mock_post, config, unused_token):
         """The code is traded with the client id, the secret and the redirect uri"""
         config.mercado_pago_client_id.return_value = "client-1"
         config.mercado_pago_client_secret.return_value = "secret-1"
@@ -304,7 +304,7 @@ class TestMercadoPagoClient(TestCase):
 
     @patch("infrastructure.clients.mercado_pago_client.ApiConfig")
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_refresh_token_sends_the_refresh_grant(self, mock_post, config, _token):
+    def test_refresh_token_sends_the_refresh_grant(self, mock_post, config, unused_token):
         """The renewal sends the refresh token with the application credentials"""
         config.mercado_pago_client_id.return_value = "client-1"
         config.mercado_pago_client_secret.return_value = "secret-1"
@@ -324,7 +324,7 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_exchange_code_raises_on_error(self, mock_post, _token):
+    def test_exchange_code_raises_on_error(self, mock_post, unused_token):
         """A refused code surfaces as a requests error"""
         mock_post.return_value = _response(400, {"error": "invalid_grant"})
 
@@ -333,10 +333,12 @@ class TestMercadoPagoClient(TestCase):
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
     def test_search_payments_asks_by_our_reference_with_the_token_of_the_store(
-        self, mock_get, _token
+        self, mock_get, unused_token
     ):
         """GET /v1/payments/search?external_reference=..., newest first, the results come back"""
-        results = [{"id": 1, "status": "in_process", "date_created": "2026-11-03T19:19:50.000-03:00"}]
+        results = [
+            {"id": 1, "status": "in_process", "date_created": "2026-11-03T19:19:50.000-03:00"}
+        ]
         mock_get.return_value = _response(200, {"results": results, "paging": {"total": 1}})
 
         found = MercadoPagoClient().search_payments(
@@ -353,7 +355,7 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_search_payments_without_a_payment_answers_an_empty_list(self, mock_get, _token):
+    def test_search_payments_without_a_payment_answers_an_empty_list(self, mock_get, unused_token):
         """A checkout nobody paid is an answer, not an error"""
         mock_get.return_value = _response(200, {"results": [], "paging": {"total": 0}})
 
@@ -362,7 +364,7 @@ class TestMercadoPagoClient(TestCase):
         )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_search_payments_of_another_shape_is_a_failed_query(self, mock_get, _token):
+    def test_search_payments_of_another_shape_is_a_failed_query(self, mock_get, unused_token):
         """The root as a list, or results that are not a list: nothing is said about the
         payments, so it is an error the service reads as 'could not ask', never 'none'"""
         for body in ([{"id": 1}], {"results": "x"}, {"results": None}, {}, "text", None):
@@ -375,7 +377,7 @@ class TestMercadoPagoClient(TestCase):
                     )
 
     @patch("infrastructure.clients.mercado_pago_client.requests.get")
-    def test_search_payments_raises_when_the_gateway_fails(self, mock_get, _token):
+    def test_search_payments_raises_when_the_gateway_fails(self, mock_get, unused_token):
         """5xx surfaces as a requests error, which the service reads as 'could not ask'"""
         mock_get.return_value = _response(503)
 

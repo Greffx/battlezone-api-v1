@@ -266,7 +266,7 @@ class TestDigimonSearchFailures(TestCase):
         self.repo.list_by_name.return_value = []
 
     def test_an_answer_that_is_not_a_list_stores_nothing_and_the_next_search_asks_again(
-        self, _now
+        self, unused_now
     ):
         """The upstream said 200 with an error object: 502 card_api_unavailable, no term and no
         card saved, and the same search a moment later goes to the upstream once more"""
@@ -283,7 +283,7 @@ class TestDigimonSearchFailures(TestCase):
         self.assertEqual(self.client.search.call_count, 2)
         self.repo.save_search.assert_called_once()
 
-    def test_a_full_queue_is_a_502_too_and_stores_nothing(self, _now):
+    def test_a_full_queue_is_a_502_too_and_stores_nothing(self, unused_now):
         """QueueFull is one more way the upstream is unavailable: try again"""
         self.client.search.side_effect = QueueFull("busy")
 

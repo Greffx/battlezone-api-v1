@@ -111,7 +111,7 @@ class TestOracleNameLength(TestCase):
         """The field's own limit is the constant (`is_storable` reads the same one, in
         `test_oracle_name_limit`): both ends on one number, with no module read again"""
         self.assertEqual(
-            DecklistCardRequest.model_fields["oracle_name"].metadata,
+            DecklistCardRequest.model_fields.get("oracle_name").metadata,
             [MaxLen(MAX_ORACLE_NAME_LENGTH)],
         )
 

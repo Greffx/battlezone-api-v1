@@ -62,7 +62,9 @@ class TestLorcastOnePrintForEachName(TestCase):
         """The ids of every card yielded, lot after lot."""
         return [card.api_id for lot in self._load(mock_get, sets, cards) for card in lot]
 
-    def test_a_name_in_a_promo_and_in_a_numbered_set_is_the_numbered_one(self, mock_get, _pace):
+    def test_a_name_in_a_promo_and_in_a_numbered_set_is_the_numbered_one(
+        self, mock_get, unused_pace
+    ):
         """(a) The same release date: set 1 wins over P1 whichever the API lists first"""
         sets = [_set("P1"), _set("1")]
         cards = {"P1": [_print("P1", "1")], "1": [_print("1", "9")]}
@@ -70,7 +72,7 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_1_9"])
 
     def test_a_promo_older_than_the_numbered_set_still_loses_to_it_and_the_older_set_wins(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(b) P1 of 2023-08-18 against set 2 of 2023-11-17: the numbered one; and of two
         numbered sets, the older"""
@@ -83,21 +85,21 @@ class TestLorcastOnePrintForEachName(TestCase):
 
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_1_1", "crd_2_1"])
 
-    def test_the_older_numbered_set_wins_whatever_the_collector_number(self, mock_get, _pace):
+    def test_the_older_numbered_set_wins_whatever_the_collector_number(self, mock_get, unused_pace):
         """(c) number 188 of set 4 against number 1 of set 9: set 4, the older"""
         sets = [_set("9", "2025-08-29"), _set("4", "2024-05-17")]
         cards = {"9": [_print("9", "1")], "4": [_print("4", "188")]}
 
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_4_188"])
 
-    def test_the_base_card_comes_before_the_enchanted_one_of_its_set(self, mock_get, _pace):
+    def test_the_base_card_comes_before_the_enchanted_one_of_its_set(self, mock_get, unused_pace):
         """(d) 88 and 210 of one set, the API listing the 210 first: the 88"""
         sets = [_set("1")]
         cards = {"1": [_print("1", "210"), _print("1", "88")]}
 
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_1_88"])
 
-    def test_a_name_only_in_a_set_that_is_not_numbered_is_that_print(self, mock_get, _pace):
+    def test_a_name_only_in_a_set_that_is_not_numbered_is_that_print(self, mock_get, unused_pace):
         """(e) Promos and the like are the only print of some names (66 of them, 07/11/2026)"""
         sets = [_set("1"), _set("Coconut", "2026-07-28")]
         cards = {"1": [_print("1", "1")], "Coconut": [_print("Coconut", "3", name="Stitch")]}
@@ -105,7 +107,7 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_1_1", "crd_Coconut_3"])
 
     def test_a_print_with_a_picture_is_kept_over_one_without_it_that_came_first(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(f) The normal print has no picture, the promo has: the promo"""
         sets = [_set("1"), _set("P1")]
@@ -114,7 +116,7 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual(self._ids(mock_get, sets, cards), ["crd_P1_5"])
 
     def test_a_name_with_no_picture_anywhere_is_one_card_with_an_empty_address(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(g) The first of them by the rule, in the last lot"""
         sets = [_set("1"), _set("2", "2023-11-17")]
@@ -125,10 +127,14 @@ class TestLorcastOnePrintForEachName(TestCase):
 
         lots = self._load(mock_get, sets, cards)
 
-        self.assertEqual([[card.api_id for card in lot] for lot in lots], [["crd_1_6"], ["crd_1_5"]])
+        self.assertEqual(
+            [[card.api_id for card in lot] for lot in lots], [["crd_1_6"], ["crd_1_5"]]
+        )
         self.assertEqual(lots[-1][0].image_url, "")
 
-    def test_a_collector_number_that_is_not_a_number_goes_last_in_its_set(self, mock_get, _pace):
+    def test_a_collector_number_that_is_not_a_number_goes_last_in_its_set(
+        self, mock_get, unused_pace
+    ):
         """(h) "4a" and "25ja" after 300; the number is compared as a number (9 before 10)"""
         sets = [_set("1")]
         cards = {
@@ -147,7 +153,7 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual(ids[:2], ["crd_1_9", "crd_1_10"])
         self.assertEqual(set(ids[2:5]), {"crd_1_4a", "crd_1_25ja", "crd_1_"})
 
-    def test_no_name_comes_twice_and_no_lot_is_over_a_thousand(self, mock_get, _pace):
+    def test_no_name_comes_twice_and_no_lot_is_over_a_thousand(self, mock_get, unused_pace):
         """(i) 2,300 names in one set, each also printed in a later set and in a promo, plus a
         no-picture print waiting: every name once, lots of the size of a commit at most"""
         names = [f"Name {index:04}" for index in range(2300)]
@@ -167,7 +173,9 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual([len(lot) for lot in lots], [1000, 1000, 300])
         self.assertLessEqual(max(len(lot) for lot in lots), CATALOG_LOT_SIZE)
 
-    def test_the_cards_discarded_are_counted_in_the_first_lot_of_their_set(self, mock_get, _pace):
+    def test_the_cards_discarded_are_counted_in_the_first_lot_of_their_set(
+        self, mock_get, unused_pace
+    ):
         """A card with an address that is not https is thrown away, and `skipped` says so, so
         the ceiling of the service counts it; a set of only such cards yields an empty lot"""
         bad = _print("1", "3", name="Bad")
@@ -180,7 +188,7 @@ class TestLorcastOnePrintForEachName(TestCase):
         self.assertEqual([(len(lot), lot.skipped) for lot in lots], [(1, 1), (0, 1)])
 
     def test_sets_of_the_same_kind_and_day_keep_the_order_lorcast_listed_them(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """Two promo sets of 2024-08-09 (D23 and P2): the one Lorcast lists first holds the
         print, whichever way they are listed"""
@@ -192,7 +200,7 @@ class TestLorcastOnePrintForEachName(TestCase):
                 self.assertEqual(self._ids(mock_get, sets, cards), [f"crd_{listed[0]}_1"])
 
     def test_the_request_order_is_the_order_of_the_rule_not_the_one_of_the_api(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """The sets are asked by the rule: 1, 2, then the promos"""
         sets = [_set("P1", "2023-01-01"), _set("2", "2023-11-17"), _set("1")]
@@ -233,7 +241,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
         return [card for lot in self.load(mock_get, sets, cards) for card in lot]
 
     def test_a_print_in_another_case_is_the_same_name_and_the_first_by_the_rule_wins(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(a) `Foo Bar` in set 1 and `foo bar` in P1, in both orders of the API: the set 1 print,
         with the spelling it has"""
@@ -249,7 +257,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
 
                 self.assertEqual((card.api_id, card.name), ("crd_1_1", "Foo Bar"))
 
-    def test_the_case_is_folded_and_not_only_lowered(self, mock_get, _pace):
+    def test_the_case_is_folded_and_not_only_lowered(self, mock_get, unused_pace):
         """(a) `Straße` and `STRASSE` are one name: `casefold` and not `lower`"""
         sets = [_set("1"), _set("P1")]
         cards = {
@@ -262,7 +270,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
         self.assertEqual((card.api_id, card.name), ("crd_1_1", "Straße"))
 
     def test_two_spellings_in_one_set_leave_the_lower_collector_number_with_its_spelling(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(b) `Foo Bar` 5 and `foo bar` 3 in the same set: number 3, spelled `foo bar`"""
         sets = [_set("1")]
@@ -273,7 +281,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
         self.assertEqual((card.api_id, card.name), ("crd_1_3", "foo bar"))
 
     def test_a_print_with_no_picture_in_another_case_waits_and_does_not_enter(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(c) The picture-less `Foo Bar` of set 1 waits; the `foo bar` of P1 has a picture and is
         the card. The reverse: `foo bar` with a picture first, the picture-less one after, which
@@ -293,7 +301,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
                 )
 
     def test_a_print_that_waits_keeps_its_spelling_and_is_dropped_by_the_other_case(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(c) The waiting card is `Foo Bar`, the print with a picture is `foo bar`: it is the
         card, and the waiting one is not yielded again at the end"""
@@ -308,7 +316,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
         self.assertEqual([(card.api_id, card.name) for card in flat], [("crd_2_1", "foo bar")])
 
     def test_the_format_coconut_print_is_the_normal_card_and_does_not_enter(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """(d) `Mickey Mouse - "Brave Little Tailor"` of the Coconut and the one without quotes
         of set 1: the normal one, only"""
@@ -324,7 +332,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
             (card.api_id, card.name), ("crd_1_115", "Mickey Mouse - Brave Little Tailor")
         )
 
-    def test_the_quotes_are_taken_out_of_the_key_and_not_of_the_name(self, mock_get, _pace):
+    def test_the_quotes_are_taken_out_of_the_key_and_not_of_the_name(self, mock_get, unused_pace):
         """(e) A name with quotes and no plain twin is a card of its own, written as it is"""
         sets = [_set("Coconut", "2026-07-28")]
         cards = {"Coconut": [_spelled("Coconut", "9", "Flotsam - Ursula's \"Baby\"")]}
@@ -333,7 +341,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
 
         self.assertEqual(card.name, "Flotsam - Ursula's \"Baby\"")
 
-    def test_the_straight_and_the_curly_apostrophe_are_two_names(self, mock_get, _pace):
+    def test_the_straight_and_the_curly_apostrophe_are_two_names(self, mock_get, unused_pace):
         """(f) The apostrophe stays in the key: the real catalog has three pairs that differ only
         in it (Ursula's Lair - Eye of the Storm, We Don't Talk About Bruno, I Find 'Em), and
         both cards of each pair enter"""
@@ -359,7 +367,7 @@ class TestLorcanaNamesAreOneWhateverTheCaseAndTheQuotes(TestCase):
             ],
         )
 
-    def test_the_catalog_of_the_real_size_is_2720_names(self, mock_get, _pace):
+    def test_the_catalog_of_the_real_size_is_2720_names(self, mock_get, unused_pace):
         """The nine pairs of case and the 24 of quotes of the real catalog: 2,753 prints, 2,720
         names. A small copy of each kind"""
         sets = [_set("1"), _set("Coconut", "2026-07-28")]
@@ -392,7 +400,9 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
 
     load = staticmethod(TestLorcastOnePrintForEachName._load)  # pylint: disable=protected-access
 
-    def test_a_set_of_prints_with_no_picture_counts_them_all_in_the_skipped(self, mock_get, _pace):
+    def test_a_set_of_prints_with_no_picture_counts_them_all_in_the_skipped(
+        self, mock_get, unused_pace
+    ):
         """10 names with no picture: they wait, 10 are counted, and they are yielded at the end"""
         sets = [_set("1")]
         cards = {"1": [_spelled("1", str(i + 1), f"Name {i}", picture=False) for i in range(10)]}
@@ -402,7 +412,7 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
         self.assertEqual(sum(lot.skipped for lot in lots), 10)
         self.assertEqual(sum(len(lot) for lot in lots), 10)
 
-    def test_the_held_back_of_every_set_are_summed(self, mock_get, _pace):
+    def test_the_held_back_of_every_set_are_summed(self, mock_get, unused_pace):
         """3 in the first set, 4 in the second (other names): 7 in all, and the same name held
         twice counts once"""
         sets = [_set("1"), _set("2", "2023-11-17")]
@@ -417,7 +427,7 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
         self.assertEqual(sum(lot.skipped for lot in lots), 7)
 
     def test_a_print_that_waits_and_then_gets_a_picture_is_one_card_and_counted_twice(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """It is counted when it starts to wait and as the card it ends up: a known cost, 0 in the
         real catalog"""
@@ -433,7 +443,7 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
         self.assertEqual(sum(lot.skipped for lot in lots), 1)
 
     def test_a_set_of_only_held_back_prints_still_yields_the_lot_that_carries_the_count(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """No card of the set enters, and the count is not lost"""
         sets = [_set("1")]
@@ -443,7 +453,7 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
 
         self.assertEqual([(len(lot), lot.skipped) for lot in lots], [(0, 1), (1, 0)])
 
-    def test_the_skipped_of_a_set_are_in_its_first_lot_only(self, mock_get, _pace):
+    def test_the_skipped_of_a_set_are_in_its_first_lot_only(self, mock_get, unused_pace):
         """1,500 cards, 3 discarded: two lots, and the 3 are counted once"""
         bad = _print("1", "1", name="Bad")
         bad["image_uris"] = {"digital": {"small": "http://insecure.example/x.png"}}
@@ -459,7 +469,7 @@ class TestLorcanaPrintsHeldBackCountTowardTheCeiling(TestCase):
         self.assertEqual([len(lot) for lot in lots], [1000, 500])
 
     def test_three_sets_of_nameless_pictures_stop_at_the_ceiling_before_the_third_request(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """The service: sets of 3,000 new names with no picture. The first set counts 3,000, the
         second passes the ceiling of 5,600: the load fails there and the third set is never
@@ -504,7 +514,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
 
     load = staticmethod(TestLorcastOnePrintForEachName._load)  # pylint: disable=protected-access
 
-    def test_a_collector_number_of_thousands_of_digits_is_not_a_number(self, mock_get, _pace):
+    def test_a_collector_number_of_thousands_of_digits_is_not_a_number(self, mock_get, unused_pace):
         """5,000 and 4,300 digits go after the numbers, with the other texts, and the load runs:
         Python refuses to turn them into an int. Eighteen digits are still a number, nineteen not"""
         sets = [_set("1")]
@@ -524,7 +534,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
         self.assertEqual([card.name for card in flat], ["F", "D", "E", "C", "B", "A"])
 
     def test_a_superscript_or_circled_digit_is_not_a_number_and_does_not_stop_the_load(
-        self, mock_get, _pace
+        self, mock_get, unused_pace
     ):
         """`int("\u00b2")` raises, and `str.isdigit` is true for it: the order is by `isdecimal`.
         The load ends and the cards with such a number come after the numeric ones"""
@@ -541,7 +551,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
 
         self.assertEqual([card.name for card in flat], ["C", "A", "B"])
 
-    def test_a_set_code_with_a_superscript_digit_is_not_numbered(self, mock_get, _pace):
+    def test_a_set_code_with_a_superscript_digit_is_not_numbered(self, mock_get, unused_pace):
         """The numbered group is what `isdecimal` says: the set `\u00b2` goes with the promos,
         after set 1, though Lorcast listed it first (with `isdigit` it would come first)"""
         sets = [_set("\u00b2"), _set("1"), _set("P1")]
@@ -551,7 +561,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
 
         self.assertEqual(_order_of_requests(mock_get), ["1", quote("\u00b2", safe=""), "P1"])
 
-    def test_a_release_date_of_any_type_only_orders(self, mock_get, _pace):
+    def test_a_release_date_of_any_type_only_orders(self, mock_get, unused_pace):
         """A number, a list and a text in different sets: the load runs, in the order of the
         texts the dates make"""
         sets = [
@@ -565,7 +575,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
 
         self.assertEqual(_order_of_requests(mock_get), ["3", "1", "2"])
 
-    def test_a_set_with_no_date_comes_last_in_its_group(self, mock_get, _pace):
+    def test_a_set_with_no_date_comes_last_in_its_group(self, mock_get, unused_pace):
         """Numbered and not numbered: the set with no `released_at` after the dated one"""
         sets = [
             {"code": "2", "name": "Two", "released_at": None},
@@ -579,7 +589,7 @@ class TestLorcanaOrderDoesNotStopTheGame(TestCase):
 
         self.assertEqual(_order_of_requests(mock_get), ["1", "2", "P1", "P2"])
 
-    def test_a_set_with_no_code_stops_the_load_on_purpose(self, mock_get, _pace):
+    def test_a_set_with_no_code_stops_the_load_on_purpose(self, mock_get, unused_pace):
         """A catalog without a set must not look complete"""
         with self.assertRaises(KeyError):
             self.load(mock_get, [{"name": "No code", "released_at": "2023-01-01"}], {})

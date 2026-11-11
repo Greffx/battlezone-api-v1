@@ -129,7 +129,7 @@ class TestSyncCardCatalogsJob(TestCase):
         self.assertIn("boom", logs.output[0])
         mock_connect.return_value.close.assert_called_once()
 
-    def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused):
+    def test_the_script_runs_from_the_command_line_with_no_pythonpath(self, *unused_mocks):
         """As cron runs it: the file path, from any folder, finding the packages of
         src by itself (--help stops before the database)"""
         root = Path(__file__).resolve().parents[3]
