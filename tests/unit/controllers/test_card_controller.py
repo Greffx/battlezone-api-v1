@@ -65,6 +65,7 @@ class TestCardController(ApiTestCase):
                     "imageUrl": "https://cards.scryfall.io/normal/s1.jpg",
                     "type": "Instant",
                     "set": "Alpha",
+                    "oracleName": "shock",
                 }
             ],
         )
@@ -118,6 +119,53 @@ class TestCardController(ApiTestCase):
                 self.assertEqual(self.client.get("/cards/search", params=params).status_code, 422)
 
         service.search.assert_not_called()
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_search_cards_refuses_a_control_character_in_the_term_instead_of_a_500(
+        self, mock_service_cls
+    ):
+        """A NUL, a tab or a line break inside the term answers 422 with a message in
+        Portuguese: PostgreSQL cannot hold the NUL, and the search used to be a 500 (it fails
+        the same on main)"""
+        service = service_mock(mock_service_cls, search=[])
+
+        for query in ("%00abc", "abc%00", "ab%00c", "pika%09chu", "a%0Abc", "a%0Bbc", "dra%1f"):
+            with self.subTest(query=query):
+                response = self.client.get(f"/cards/search?game=pokemon&q={query}")
+
+                self.assertEqual(response.status_code, 422)
+                detail = response.json()["detail"][0]["msg"]
+                self.assertIn(
+                    "O termo tem tab, quebra de linha ou outro caractere de controle; "
+                    "apague e digite de novo.",
+                    detail,
+                )
+                self.assertNotIn("no meio", detail)
+                # The English phrase of `refuse_control` does not leak through.
+                self.assertNotIn("control character", detail)
+
+        service.search.assert_not_called()
+        self.assertEqual(
+            self.client.get("/cards/search", params={"game": "pokemon", "q": "abc"}).status_code,
+            200,
+        )
+
+    @patch("api.controllers.card_controller.CardsService")
+    def test_search_cards_trims_a_tab_or_a_line_break_at_the_ends(self, mock_service_cls):
+        """The ends are trimmed before the refusal, as they were on main: a pasted term with
+        a line break after it still searches"""
+        service = service_mock(mock_service_cls, search=[])
+
+        for query in ("pikachu%0A", "%09pikachu", "pikachu%09", "pikachu%0D%0A"):
+            with self.subTest(query=query):
+                response = self.client.get(f"/cards/search?game=pokemon&q={query}")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(service.search.call_args.kwargs["query"], "pikachu")
+
+        self.assertEqual(
+            self.client.get("/cards/search?game=pokemon&q=%0A%0A").status_code, 422
+        )
 
     @patch("api.controllers.card_controller.CardsService")
     def test_search_cards_at_the_length_limits(self, mock_service_cls):
@@ -239,6 +287,7 @@ class TestCardImportRoute(ApiTestCase):
                         "imageUrl": "https://cards.scryfall.io/normal/s1.jpg",
                         "section": "side",
                         "qty": 4,
+                        "oracleName": None,
                     }
                 ],
                 "notFound": [{"line": 2, "name": "Shok"}],

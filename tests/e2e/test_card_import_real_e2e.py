@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from main import app
 from utils.sql_db_utils import DbUtils
 
+from tests.e2e.catalog_support import put_aside, restore
 from tests.e2e.e2e_support import PLAYER_EMAIL, auth_header, database_available, table_exists
 
 HAS_CARD_TABLES = (
@@ -140,6 +141,9 @@ class _CacheGuard:
         self._run(work)
 
 
+CATALOG_BACKUP = "card_catalog_bak_e2e_import"
+
+
 @unittest.skipUnless(HAS_CARD_TABLES, "needs a live database with the card cache")
 class _ImportCase(TestCase):
     """The base of the suites: a client, a player, and the cache guard of the game."""
@@ -155,6 +159,10 @@ class _ImportCase(TestCase):
         guard = _CacheGuard(self.game, self.api_ids, self.terms)
         guard.take_out()
         self.addCleanup(guard.put_back)
+        # With the catalogs loaded the import answers from them and never asks the API, which is
+        # what these tests are about: no catalog rows while they run, given back at the end.
+        put_aside(CATALOG_BACKUP)
+        self.addCleanup(restore, CATALOG_BACKUP, "TRUE")
 
     def _import(self, text: str):
         """POST the list as the player."""

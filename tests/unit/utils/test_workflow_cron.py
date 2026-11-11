@@ -2,8 +2,8 @@
 @module: test_workflow_cron
 
 The step of the deploy that puts the catalog job in the crontab of the server
-(BP-61), run for real with a fake `crontab`: the text tested is the text of the
-workflow, taken out of it.
+(BP-61, the seven games since BP-74), run for real with a fake `crontab`: the text tested
+is the text of the workflow, taken out of it.
 """
 
 import os
@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import TestCase, skipIf
 
 WORKFLOW = Path(__file__).resolve().parents[3] / ".github/workflows/workflow.yml"
-STEP = "- name: Instalar o cron do catálogo de Pokémon (via EC2)"
+STEP = "- name: Instalar o cron dos catálogos de cartas (via EC2)"
 GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
 MARK = "# battlezone-pokemon-catalog"
 
@@ -64,7 +64,7 @@ def _script() -> str:
 
 @skipIf(_bash() is None, "needs bash")
 class TestCatalogCronStep(TestCase):
-    """The shell of the step 'Instalar o cron do catálogo de Pokémon'"""
+    """The shell of the step 'Instalar o cron dos catálogos de cartas'"""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="bp61-cron-"))
@@ -109,11 +109,35 @@ class TestCatalogCronStep(TestCase):
             [
                 f"{MARK}: o job sai na hora se a última carga tem menos de 15 dias",
                 f"17 4 * * * cd {app} && set -a && . ./.env && set +a && "
-                f"{app}/venv/bin/python src/jobs/sync_pokemon_catalog.py "
+                f"{app}/venv/bin/python src/jobs/sync_card_catalogs.py "
                 f">> {app}/logs/catalog.log 2>&1 {MARK}",
             ],
         )
         self.assertTrue((self.dir / "app/logs").is_dir())
+
+    def test_the_line_of_the_pokemon_only_job_is_replaced_by_the_new_one_once(self):
+        """The crontab of a server deployed before BP-74: the old line (same mark, the old job)
+        goes, the new one is there exactly once, two runs in a row give the same, and the
+        other lines stay as they were"""
+        old = [
+            f"{MARK}: o job sai na hora se a última carga tem menos de 15 dias",
+            "17 4 * * * cd /home/ubuntu/projeto/battlezone-api && set -a && . ./.env && set +a && "
+            "/home/ubuntu/projeto/battlezone-api/venv/bin/python src/jobs/sync_pokemon_catalog.py "
+            f">> /home/ubuntu/projeto/battlezone-api/logs/catalog.log 2>&1 {MARK}",
+        ]
+        lines = ["# backup", "0 2 * * * /usr/bin/backup", *old]
+        self.store.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        self.assertEqual(self._run().returncode, 0)
+        first = self._lines()
+        self.assertEqual(self._run().returncode, 0)
+
+        self.assertEqual(self._lines(), first)
+        self.assertEqual(first[:2], ["# backup", "0 2 * * * /usr/bin/backup"])
+        self.assertEqual(len(first), 4)
+        self.assertEqual(sum(MARK in line for line in first), 2)
+        self.assertFalse(any("sync_pokemon_catalog" in line for line in first))
+        self.assertEqual(sum("sync_card_catalogs.py" in line for line in first), 1)
 
     def test_a_second_run_with_only_our_lines_in_the_crontab_installs_the_same(self):
         """Every line is ours: grep -v prints nothing and exits 1, which must not stop

@@ -28,6 +28,7 @@ def to_response(card: Card) -> CardResponse:
         image_url=card.image_url,
         type=card.type,
         set_name=card.set_name,
+        oracle_name=card.oracle_name,
     )
 
 

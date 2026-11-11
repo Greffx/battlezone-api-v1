@@ -4,6 +4,7 @@
 
 import logging
 from http import HTTPStatus
+from typing import Iterator
 
 import requests
 
@@ -12,11 +13,14 @@ from application.domain.models.card import Card
 from application.domain.models.card_legality import YugiohCard
 from infrastructure.clients.card_results import (
     API_ERRORS,
+    CATALOG_TIMEOUT_SECONDS,
     HEADERS,
     REQUEST_TIMEOUT_SECONDS,
     CardList,
     Pace,
     chunks,
+    in_lots,
+    iter_json_array,
     to_cards,
 )
 
@@ -31,6 +35,8 @@ _PACE = Pace(MIN_INTERVAL_SECONDS)
 BANLIST_BATCH = 50
 # The cards one search answers; a search that fills it may have more.
 PAGE_SIZE = 60
+# The pieces the catalog file is read in.
+CHUNK_BYTES = 64 * 1024
 
 
 def _get(url: str, **kwargs) -> requests.Response:
@@ -124,6 +130,40 @@ class YgoprodeckClient:
             ),
             complete=cards.complete,
         )
+
+    def iter_catalog(self, lang: str = "en") -> Iterator[list[Card]]:
+        """Every Yu-Gi-Oh! card of a language, a lot at a time
+
+        One request: `cardinfo.php` with no filter answers the whole game (~21 MB in English,
+        ~18 MB in Portuguese), read as it downloads and never whole in memory. In Portuguese
+        each card carries its English name, which is what the search stores beside it.
+
+        Args:
+            lang (str): "en" or "pt"
+        Yields:
+            list[Card]: a lot of cards, in the order of the answer; a card with no picture
+                stays in, with an empty address
+        Raises:
+            requests.RequestException: the API is unreachable or failed
+            ValueError: the answer ends before its list of cards does
+        """
+        _PACE.wait()
+
+        with requests.get(
+            self._base_url,
+            params={} if lang == "en" else {"language": lang},
+            headers=HEADERS,
+            stream=True,
+            timeout=CATALOG_TIMEOUT_SECONDS,
+        ) as response:
+            response.raise_for_status()
+
+            # The `en` list is 20.45 MiB (97% of the 20 MiB of `capped`): it is read as a stream,
+            # bounded by lot and by item, and `capped` here would refuse the real load.
+            for lot in in_lots(
+                iter_json_array(response.iter_content(CHUNK_BYTES), "data"), weighed=True
+            ):
+                yield to_cards(CardGame.YUGIOH, lot, _translate, lang=lang, allow_no_image=True)
 
     def get_banlist(self, ids: list[str]) -> dict[str, YugiohCard]:
         """The English name and the TCG banlist status of cards, by id.
