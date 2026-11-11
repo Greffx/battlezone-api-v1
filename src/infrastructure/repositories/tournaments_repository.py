@@ -137,9 +137,9 @@ class TournamentsRepository:
     def lock_company(self, company_id: int) -> None:
         """Lock the row of a store until the transaction ends
 
-        Serializes the batches of one store, so the free tournaments they count
-        are the ones the previous batch already stored. create_batch commits
-        it, release rolls it back.
+        Serializes the free creations of one store, single or batch, so the free
+        tournaments they count are the ones the previous creation already stored.
+        create and create_batch commit it, release rolls it back.
 
         Args:
             company_id (int): store id

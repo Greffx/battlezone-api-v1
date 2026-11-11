@@ -112,6 +112,40 @@ class TestTournamentBatchE2E(E2ETestCase):
 
         return {**body, "days": days}
 
+    def _require_slots(self, low: int, high: int) -> int:
+        """Fail, saying why, unless the store has from `low` to `high` free slots left.
+
+        A race that skips proves nothing and reads as passed, so it fails instead.
+        """
+        left = free_tournament_slots_left(self.company_id)
+
+        self.assertTrue(
+            left is not None and low <= left <= high,
+            f"the race needs {low} to {high} free slots left in the seeded store, "
+            f"it has {left}: run it on a copy where the plan limits free tournaments",
+        )
+
+        return left
+
+    def _race(self, requests: list[tuple[dict, str]]) -> list:
+        """Send every (body, route) at the same instant, each on a client of its own."""
+        start = threading.Barrier(len(requests))
+        answers = []
+
+        def send(json: dict, route: str) -> None:
+            client = TestClient(app)
+            start.wait()
+            answers.append(client.post(route, json=json, headers=self.organizer))
+
+        threads = [threading.Thread(target=send, args=request) for request in requests]
+
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        return answers
+
     def _post(self, days: list[dict], headers: dict = None, **overrides):
         """Send a batch as the seeded organizer unless told otherwise."""
         return self.client.post(
@@ -270,36 +304,58 @@ class TestTournamentBatchE2E(E2ETestCase):
 
     def test_two_free_batches_at_once_do_not_pass_the_limit(self):
         """Each batch fits alone, both do not: one wins and the other is refused"""
-        left = free_tournament_slots_left(self.company_id)
+        left = self._require_slots(2, 15)
 
-        if left is None or not 2 <= left <= 15:
-            raise unittest.SkipTest("the store has no room for a free batch to race for")
-
-        start = threading.Barrier(2)
-        answers = []
-
-        def send(first: int) -> None:
-            client = TestClient(app)
-            start.wait()
-            answers.append(
-                client.post(
-                    ROUTE,
-                    json=self._body(_days(left, first=first), entryFee=0),
-                    headers=self.organizer,
-                )
-            )
-
-        threads = [threading.Thread(target=send, args=(first,)) for first in (20, 60)]
-
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        answers = self._race(
+            [(self._body(_days(left, first=first), entryFee=0), ROUTE) for first in (20, 60)]
+        )
 
         self.assertEqual(
             sorted(a.status_code for a in answers), [201, 409], [a.text for a in answers]
         )
         self.assertEqual(len(self._stored()), left)
+
+    def test_single_creations_and_a_batch_at_once_do_not_pass_the_limit(self):
+        """A free batch of 2 and 2 free single creations at once, limit 2: never more than 2
+
+        Six rounds, each one starting from an empty month of the store.
+        """
+        left = self._require_slots(2, 2)
+
+        for round_number in range(6):
+            requests = [
+                (self._body(_days(2), entryFee=0), ROUTE),
+                *(
+                    (
+                        tournament_payload(
+                            self.company_id, name=f"{self.prefix} avulso {n}", entryFee=0
+                        ),
+                        "/organizers/me/tournaments",
+                    )
+                    for n in range(2)
+                ),
+            ]
+            answers = self._race(requests)
+
+            stored = self._stored()
+            with self.subTest(round=round_number):
+                self.assertEqual(len(stored), left, [a.text for a in answers])
+                self.assertTrue(
+                    all(a.status_code in (201, 409) for a in answers),
+                    [a.text for a in answers],
+                )
+
+            self._purge_batch()
+
+    def test_a_card_format_of_another_game_is_a_422_without_a_day(self):
+        """A rule of the terms is the same on every day, so it points at none"""
+        response = self._post(_days(2), cardFormat="yugioh_advanced")
+
+        self.assertEqual(response.status_code, 422, response.text)
+        result = response.json()["resultData"]
+        self.assertEqual(result["reason"], "card_format_not_in_game")
+        self.assertNotIn("dayIndex", result["details"])
+        self.assertEqual(self._stored(), [])
 
     def test_a_store_of_another_organizer_is_a_404(self):
         """The ownership check of a single creation holds for the batch"""

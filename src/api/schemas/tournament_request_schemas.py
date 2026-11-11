@@ -185,7 +185,9 @@ class TournamentTermsRequest(ApiModel):
     allows_waitlist: bool = False
 
 
-class TournamentRequest(TournamentTermsRequest, TournamentDayRequest):
+# Pydantic takes the fields of the last base first: this order keeps the dates
+# after the terms, as the body and its 422 always listed them.
+class TournamentRequest(TournamentDayRequest, TournamentTermsRequest):
     """Body used to create a tournament. It starts as a draft."""
 
 

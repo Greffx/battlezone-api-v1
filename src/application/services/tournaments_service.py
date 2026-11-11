@@ -328,15 +328,25 @@ class TournamentsService:
         )
         self._validate(tournament, start_must_be_future=True)
 
-        if tournament.entry_fee == 0:
+        if tournament.entry_fee > 0:
+            self._payment_accounts_service.require_account(company_id=company.id)
+            logger.info("Creating tournament for company %s.", company.id)
+            return self._repo.create(tournament=tournament)
+
+        # Held from the count to the commit, as the batch does, so free creations
+        # of one store, single or batch, count one after the other.
+        self._repo.lock_company(company_id=company.id)
+
+        try:
             self._require_free_tournament_quota(
                 company_id=company.id, subscription=subscription, moment=now()
             )
-        else:
-            self._payment_accounts_service.require_account(company_id=company.id)
 
-        logger.info("Creating tournament for company %s.", company.id)
-        return self._repo.create(tournament=tournament)
+            logger.info("Creating tournament for company %s.", company.id)
+            return self._repo.create(tournament=tournament)
+        except Exception:
+            self._repo.release()
+            raise
 
     def _require_company_to_host(
         self, organizer: Organizer, company_id: int
@@ -453,10 +463,8 @@ class TournamentsService:
             seen.add(day.starts_at.date())
 
         ordered_prizes = self._ordered_prizes(prizes or [])
-        tournaments = []
-
-        for index, day in enumerate(days):
-            tournament = Tournament(
+        tournaments = [
+            Tournament(
                 company=company,
                 name=f"{name} {EN_DASH} {day.starts_at:%d/%m}",
                 description=description,
@@ -477,14 +485,18 @@ class TournamentsService:
                 registration_closes_at=day.registration_closes_at,
                 status=TournamentStatus.DRAFT,
             )
+            for day in days
+        ]
 
+        # The terms are the same on every day: checked once, their refusal points at no day.
+        self._validate_terms(tournaments[0])
+
+        for index, tournament in enumerate(tournaments):
             try:
-                self._validate(tournament, start_must_be_future=True)
+                self._validate_dates(tournament, start_must_be_future=True)
             except BaseApiException as exc:
                 exc.details = {**(exc.details or {}), "dayIndex": index}
                 raise
-
-            tournaments.append(tournament)
 
         if entry_fee > 0:
             self._payment_accounts_service.require_account(company_id=company.id)
@@ -1540,8 +1552,8 @@ class TournamentsService:
         if plan.free_tournament_limit is None:
             return
 
-        # shortcut: two creations of the same store in the same second can both
-        # take the last free slot; lock the company row if that ever happens.
+        # The creations, single and batch, call this under lock_company.
+        # shortcut: the paid-to-free edit counts without it; lock there too if it races.
         used = self._repo.count_free_by_company_in_month(company_id=company_id, moment=moment)
 
         if used + slots > plan.free_tournament_limit:
@@ -1567,6 +1579,33 @@ class TournamentsService:
             TournamentException: the first rule the tournament breaks
             UnprocessableException: the card format is not one of the game
         """
+        TournamentsService._validate_offer(tournament)
+        TournamentsService._validate_dates(tournament, start_must_be_future)
+        TournamentsService._validate_play(tournament)
+
+    @staticmethod
+    def _validate_terms(tournament: Tournament) -> None:
+        """Check every rule of _validate that is not about the dates.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: the first rule of the terms the tournament breaks
+            UnprocessableException: the card format is not one of the game
+        """
+        TournamentsService._validate_offer(tournament)
+        TournamentsService._validate_play(tournament)
+
+    @staticmethod
+    def _validate_offer(tournament: Tournament) -> None:
+        """Check that the card format is one of the game and that the prizes make sense.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: a prize breaks a rule of its own
+            UnprocessableException: the card format is not one of the game
+        """
         if tournament.card_format not in CARD_FORMATS[tournament.game]:
             raise UnprocessableException(
                 f"{tournament.card_format.value} is not a card format of {tournament.game.value}.",
@@ -1576,6 +1615,16 @@ class TournamentsService:
 
         TournamentsService._validate_prizes(tournament.prizes)
 
+    @staticmethod
+    def _validate_dates(tournament: Tournament, start_must_be_future: bool) -> None:
+        """Check that the tournament starts, ends and closes registrations in order.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+            start_must_be_future (bool): whether the start was just set
+        Raises:
+            TournamentException: the first rule of the dates the tournament breaks
+        """
         if start_must_be_future and tournament.starts_at <= now():
             raise TournamentException("The tournament must start in the future.")
 
@@ -1585,6 +1634,15 @@ class TournamentsService:
         if tournament.registration_closes_at > tournament.starts_at:
             raise TournamentException("Registrations must close before the tournament starts.")
 
+    @staticmethod
+    def _validate_play(tournament: Tournament) -> None:
+        """Check that the category and the structure make sense together.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: the first rule of the structure the tournament breaks
+        """
         if tournament.requires_decklist and tournament.category not in DECKLIST_CATEGORIES:
             raise TournamentException(
                 f"Only {", ".join(DECKLIST_CATEGORIES)} tournaments can require a decklist."

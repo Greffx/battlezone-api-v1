@@ -119,6 +119,11 @@ class TestOrganizerTournamentBatchController(ApiTestCase):
         self.assertEqual(kwargs["game"], CardGame.YUGIOH)
         self.assertEqual(kwargs["category"], TournamentCategory.PRE_RELEASE)
         self.assertEqual(kwargs["entry_fee"], 4000)
+        self.assertEqual(kwargs["max_players"], 32)
+        self.assertEqual(kwargs["structure"], TournamentStructure.SWISS)
+        self.assertEqual(kwargs["card_format"], CardFormat.YUGIOH_ADVANCED)
+        self.assertEqual(kwargs["rounds"], 4)
+        self.assertIsNone(kwargs["top_cut"])
         self.assertEqual(kwargs["prizes"][0].amount_cents, 50000)
         self.assertEqual(
             kwargs["days"],
@@ -131,6 +136,17 @@ class TestOrganizerTournamentBatchController(ApiTestCase):
                 for day in (15, 16, 17)
             ],
         )
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_the_top_cut_reaches_the_service(self, mock_service_cls):
+        """A swiss with top cut hands its cut to the service as it came"""
+        mock_service = service_mock(mock_service_cls, create_tournaments_batch=[])
+
+        self.client.post(ROUTE, json={**PAYLOAD, "structure": "swiss_top_cut", "topCut": 8})
+
+        kwargs = mock_service.create_tournaments_batch.call_args.kwargs
+        self.assertEqual(kwargs["structure"], TournamentStructure.SWISS_TOP_CUT)
+        self.assertEqual(kwargs["top_cut"], 8)
 
     @patch("api.controllers.organizer_tournament_controller.TournamentsService")
     def test_the_batch_requires_the_organizer_guard(self, mock_service_cls):

@@ -366,10 +366,10 @@ COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH = """
       AND date_trunc('month', created_at) = date_trunc('month', %(now)s::timestamp)
 """
 
-# Taken by a batch of free tournaments before it counts the quota. Two batches
-# of the same store at the same instant would both count the same free slots
-# and both fit; the second one waits here until the first commits, then counts
-# again with the first one's tournaments in it.
+# Taken by a free creation, single or batch, before it counts the quota. Two
+# creations of the same store at the same instant would both count the same
+# free slots and both fit; the second one waits here until the first commits,
+# then counts again with the first one's tournaments in it.
 LOCK_COMPANY = """
     SELECT id
     FROM company

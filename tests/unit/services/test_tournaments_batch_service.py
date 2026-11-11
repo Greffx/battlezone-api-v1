@@ -158,6 +158,26 @@ class TestCreateTournamentsBatch(TestCase):
             ["Pre-release – 05/03", "Pre-release – 31/12"],
         )
 
+    def test_the_same_day_and_month_in_different_years_repeat_the_name(self):
+        """Only `dd/mm` goes in the name, so 15/11 of two years share it, and that is accepted"""
+        days = [
+            TournamentDay(
+                starts_at=start,
+                ends_at=start + timedelta(hours=6),
+                registration_closes_at=start - timedelta(hours=1),
+            )
+            for start in (datetime(2098, 11, 15, 14), datetime(2099, 11, 15, 14))
+        ]
+
+        result = self.sut.create_tournaments_batch(
+            ORGANIZER, **_kwargs(name="Pre-release", days=days)
+        )
+
+        self.assertEqual(
+            [t.name for t in result], ["Pre-release – 15/11", "Pre-release – 15/11"]
+        )
+        self.assertEqual([t.starts_at.year for t in result], [2098, 2099])
+
     def test_a_name_of_247_characters_still_fits_the_column(self):
         """The suffix is 8 characters, which is why the request stops at 247"""
         result = self.sut.create_tournaments_batch(ORGANIZER, **_kwargs(name="N" * 247))
@@ -192,11 +212,14 @@ class TestCreateTournamentsBatch(TestCase):
             ORGANIZER,
             **_kwargs(
                 description="Lancamento", cashback=500, allows_waitlist=True, rounds=3,
-                max_players=24, entry_fee=2500,
+                max_players=24, entry_fee=2500, structure=TournamentStructure.SWISS_TOP_CUT,
+                top_cut=8,
             ),
         )
 
         for tournament in result:
+            self.assertEqual(tournament.structure, TournamentStructure.SWISS_TOP_CUT)
+            self.assertEqual(tournament.top_cut, 8)
             self.assertEqual(tournament.description, "Lancamento")
             self.assertEqual(tournament.cashback, 500)
             self.assertTrue(tournament.allows_waitlist)
@@ -208,11 +231,11 @@ class TestCreateTournamentsBatch(TestCase):
             self.assertFalse(tournament.requires_decklist)
 
     def test_a_pre_release_cannot_require_a_decklist(self):
-        """The rule of the category holds for the batch, pointing at the first day"""
+        """The rule of the category holds for the batch, pointing at no day"""
         refusal = self._refused(TournamentException, requires_decklist=True)
 
         self.assertIn("decklist", refusal.error_message)
-        self.assertEqual(refusal.details, {"dayIndex": 0})
+        self.assertIsNone(refusal.details)
 
     def test_the_batch_is_written_in_one_call(self):
         """One call to the repository, which is what keeps it in one transaction"""
@@ -333,25 +356,52 @@ class TestCreateTournamentsBatch(TestCase):
         self.assertEqual(refusal.error_message, "The tournament must start in the future.")
         self.assertEqual(refusal.details, {"dayIndex": 1})
 
-    def test_a_rule_of_the_terms_is_refused_on_the_first_day(self):
-        """A rule that is not about a date breaks on the first day, so index 0"""
+    def test_a_rule_of_the_terms_points_at_no_day(self):
+        """The terms are the same on every day, so their refusal has no dayIndex"""
         refusal = self._refused(
             TournamentException, top_cut=6, structure=TournamentStructure.SWISS_TOP_CUT
         )
 
-        self.assertEqual(refusal.details, {"dayIndex": 0})
+        self.assertEqual(refusal.status_code, 400)
+        self.assertIn("top cut", refusal.error_message)
+        self.assertIsNone(refusal.details)
+        self._assert_nothing_stored()
 
-    def test_the_details_of_a_refusal_are_kept_and_the_index_is_added(self):
-        """A card format that is not the game's keeps its own details"""
+    def test_the_terms_are_checked_once_before_any_date(self):
+        """A bad top cut and a past first day: the terms are told, without a day"""
+        refusal = self._refused(
+            TournamentException,
+            top_cut=6,
+            structure=TournamentStructure.SWISS_TOP_CUT,
+            days=[_day(-2), _day(10)],
+        )
+
+        self.assertIn("top cut", refusal.error_message)
+        self.assertIsNone(refusal.details)
+
+    def test_good_terms_and_a_bad_date_on_the_second_day_point_at_it(self):
+        """A valid top cut passes once; the date of day 2 is what carries dayIndex 1"""
+        broken = _day(11)
+        broken.ends_at = broken.starts_at
+
+        refusal = self._refused(
+            TournamentException,
+            top_cut=8,
+            structure=TournamentStructure.SWISS_TOP_CUT,
+            days=[_day(10), broken],
+        )
+
+        self.assertEqual(refusal.error_message, "The tournament must end after it starts.")
+        self.assertEqual(refusal.details, {"dayIndex": 1})
+
+    def test_a_card_format_of_another_game_keeps_its_details_without_a_day(self):
+        """A card format that is not the game's is a term: its own details, no dayIndex"""
         refusal = self._refused(
             UnprocessableException, card_format=CardFormat.MAGIC_STANDARD
         )
 
         self.assertEqual(refusal.reason, "card_format_not_in_game")
-        self.assertEqual(
-            refusal.details,
-            {"game": "yugioh", "cardFormat": "magic_standard", "dayIndex": 0},
-        )
+        self.assertEqual(refusal.details, {"game": "yugioh", "cardFormat": "magic_standard"})
 
     def test_the_same_checks_of_a_single_creation_come_first(self):
         """No company, a deactivated one, someone else's and a dead plan refuse the batch"""

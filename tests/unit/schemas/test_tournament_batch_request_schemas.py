@@ -130,3 +130,29 @@ class TestTournamentBatchRequest(TestCase):
 
         with self.assertRaises(ValidationError):
             TournamentBatchRequest(**_batch(maxPlayers=1))
+
+    def test_the_422_lists_the_fields_in_the_order_of_the_contract(self):
+        """The terms first, as a single creation lists them, then the days"""
+        with self.assertRaises(ValidationError) as refusal:
+            TournamentBatchRequest(companyId=0, name="x" * 248, maxPlayers=0, days=[])
+
+        self.assertEqual(
+            [error["loc"][0] for error in refusal.exception.errors()],
+            ["companyId", "name", "game", "category", "structure", "cardFormat",
+             "maxPlayers", "days"],
+        )
+
+    def test_a_single_creation_keeps_its_dates_after_the_terms(self):
+        """The order of main: the terms, then startsAt, endsAt and registrationClosesAt"""
+        with self.assertRaises(ValidationError) as refusal:
+            TournamentRequest(companyId=0)
+
+        self.assertEqual(
+            [error["loc"][0] for error in refusal.exception.errors()],
+            ["companyId", "name", "game", "category", "structure", "cardFormat",
+             "maxPlayers", "startsAt", "endsAt", "registrationClosesAt"],
+        )
+        self.assertEqual(
+            list(TournamentRequest.model_fields)[-3:],
+            ["starts_at", "ends_at", "registration_closes_at"],
+        )

@@ -31,6 +31,7 @@ from application.domain.models.tournament_prize import TournamentPrize
 from application.services.tournaments_service import TournamentsService
 from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
+    BaseApiException,
     ConflictException,
     ForbiddenException,
     NotFoundException,
@@ -278,6 +279,22 @@ class TestTournamentsService(TestCase):
         """A tournament cannot start before now"""
         with self.assertRaises(TournamentException):
             self.sut.create_tournament(ORGANIZER, **_create_kwargs(**_schedule(days_ahead=-1)))
+
+    def test_create_tournament_tells_the_rules_in_the_order_of_main(self):
+        """Card format, then the dates, then the category: what breaks first is told"""
+        past = _schedule(days_ahead=-1)
+        casual = {"category": TournamentCategory.CASUAL, "requires_decklist": True}
+        cases = [
+            ({**past, **casual, "card_format": CardFormat.MAGIC_STANDARD}, "is not a card format"),
+            ({**past, **casual}, "The tournament must start in the future."),
+        ]
+
+        for overrides, told in cases:
+            with self.subTest(told=told):
+                with self.assertRaises(BaseApiException) as refusal:
+                    self.sut.create_tournament(ORGANIZER, **_create_kwargs(**overrides))
+
+                self.assertIn(told, refusal.exception.error_message)
 
     def test_create_tournament_ending_before_start(self):
         """The end must come after the start"""
@@ -618,8 +635,14 @@ class TestTournamentsService(TestCase):
         """Never paid asks for the payment; without a plan asks to choose one; else renew"""
         self.repo.get_by_id.return_value = _tournament()
         cases = (
-            (SubscriptionStatus.PENDING, "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas."),
-            (SubscriptionStatus.EXPIRED, "Seu plano venceu. Renove para criar e editar torneios e lojas."),
+            (
+                SubscriptionStatus.PENDING,
+                "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas.",
+            ),
+            (
+                SubscriptionStatus.EXPIRED,
+                "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+            ),
         )
 
         for status, message in cases:
@@ -1724,6 +1747,44 @@ class TestFreeTournamentQuota(TestCase):
         kwargs = self.repo.count_free_by_company_in_month.call_args.kwargs
         self.assertEqual(kwargs["company_id"], 10)
         self.assertEqual(kwargs["moment"].month, datetime_utils.now().month)
+
+    def test_create_free_tournament_locks_the_store_before_counting(self):
+        """The count is only good under the lock of the store, as in the batch"""
+        calls = MagicMock()
+        calls.attach_mock(self.repo.lock_company, "lock")
+        calls.attach_mock(self.repo.count_free_by_company_in_month, "count")
+        calls.attach_mock(self.repo.create, "create")
+
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.assertEqual([call[0] for call in calls.mock_calls], ["lock", "count", "create"])
+        self.repo.lock_company.assert_called_once_with(company_id=10)
+        self.repo.release.assert_not_called()
+
+    def test_create_free_tournament_refused_by_the_quota_releases_the_lock(self):
+        """The refusal ends the transaction instead of holding the row of the store"""
+        self.repo.count_free_by_company_in_month.return_value = 1
+
+        with self.assertRaises(ConflictException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.repo.release.assert_called_once_with()
+
+    def test_create_free_tournament_failing_to_store_releases_the_lock(self):
+        """A failure of the write frees the store row too"""
+        self.repo.create.side_effect = RepositoryException("boom")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=0))
+
+        self.repo.release.assert_called_once_with()
+
+    def test_create_paid_tournament_takes_no_lock(self):
+        """A paid tournament counts nothing, so it holds no row of the store"""
+        self.sut.create_tournament(ORGANIZER, **_create_kwargs(entry_fee=4000))
+
+        self.repo.lock_company.assert_not_called()
+        self.repo.release.assert_not_called()
 
     def test_create_free_tournament_with_the_quota_used_up(self):
         """At the limit the refusal is a 409 the screen can read without the sentence"""
