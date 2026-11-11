@@ -115,13 +115,13 @@ class TestTournamentBatchE2E(E2ETestCase):
     def _require_slots(self, low: int, high: int) -> int:
         """Fail, saying why, unless the store has from `low` to `high` free slots left.
 
-        A race that skips proves nothing and reads as passed, so it fails instead.
+        A test that skips proves nothing and reads as passed, so it fails instead.
         """
         left = free_tournament_slots_left(self.company_id)
 
         self.assertTrue(
             left is not None and low <= left <= high,
-            f"the race needs {low} to {high} free slots left in the seeded store, "
+            f"this test needs {low} to {high} free slots left in the seeded store, "
             f"it has {left}: run it on a copy where the plan limits free tournaments",
         )
 
@@ -243,12 +243,15 @@ class TestTournamentBatchE2E(E2ETestCase):
         """The store has no Mercado Pago account: refused once, nothing stored"""
         disconnect_test_payment_account(self.company_id)
 
-        if _sql(
-            "SELECT 1 FROM company_payment_account WHERE company_id = %(id)s",
-            {"id": self.company_id},
-            fetch="one",
-        ):
-            raise unittest.SkipTest("the seeded store has a real payment account")
+        self.assertIsNone(
+            _sql(
+                "SELECT 1 FROM company_payment_account WHERE company_id = %(id)s",
+                {"id": self.company_id},
+                fetch="one",
+            ),
+            "the seeded store has a real Mercado Pago account, so a store without one "
+            "cannot be checked: run it on a copy where the store has no account",
+        )
 
         response = self._post(_days(2))
 
@@ -260,8 +263,11 @@ class TestTournamentBatchE2E(E2ETestCase):
         """Free days take no payment, so no account is asked for"""
         left = free_tournament_slots_left(self.company_id)
 
-        if left is not None and left < 2:
-            raise unittest.SkipTest("the store has no room for two free tournaments")
+        self.assertTrue(
+            left is None or left >= 2,
+            f"this test needs 2 free slots left in the seeded store, it has {left}: "
+            "run it on a copy where the store has room for two free tournaments",
+        )
 
         disconnect_test_payment_account(self.company_id)
 
@@ -273,8 +279,12 @@ class TestTournamentBatchE2E(E2ETestCase):
         """The whole batch is counted: one slot too many refuses all of it"""
         left = free_tournament_slots_left(self.company_id)
 
-        if left is None or left + 1 > 15:
-            raise unittest.SkipTest("the plan has no limit the batch can pass")
+        self.assertTrue(
+            left is not None and left + 1 <= 15,
+            f"this test needs a plan that limits free tournaments and at most 14 free "
+            f"slots left in the seeded store, it has {left}: run it on a copy where "
+            "the plan limits free tournaments",
+        )
 
         response = self._post(_days(max(left + 1, 2)), entryFee=0)
 
@@ -290,10 +300,7 @@ class TestTournamentBatchE2E(E2ETestCase):
 
     def test_a_free_batch_that_fits_exactly_is_created_and_the_next_is_refused(self):
         """The slots are used up by the batch itself"""
-        left = free_tournament_slots_left(self.company_id)
-
-        if left is None or not 2 <= left <= 15:
-            raise unittest.SkipTest("the store has no room for a free batch to fill")
+        left = self._require_slots(2, 15)
 
         created = self._post(_days(left), entryFee=0)
         refused = self._post(_days(2, first=60), entryFee=0)
