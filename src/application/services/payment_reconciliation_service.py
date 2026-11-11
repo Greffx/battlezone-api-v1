@@ -47,10 +47,10 @@ CHECK_LIMITS = {
 # integration and has no payment id, so (c) would report it every day. Change it here only.
 CHECKOUT_LIVE_SINCE = datetime(2026, 10, 28, 20, 15)
 
-# PROVISIONAL: when the refund on the spot went live (deploy of BP-70; set it to the merge time
-# when it ships). Before it a player who gave a paid seat back was not refunded, so the job only
-# refunds the seats signed up for since then, which were necessarily given back after it.
-REFUND_ON_THE_SPOT_SINCE = datetime(2026, 11, 11)
+# When the refund on the spot went live: deploy of BP-70, 11/11/2026 19:59 -03:00, rounded up.
+# Before it a player who gave a paid seat back was not refunded, so the job only refunds the
+# seats signed up for since then, which were necessarily given back after it.
+REFUND_ON_THE_SPOT_SINCE = datetime(2026, 11, 11, 20, 0)
 
 # What the gateway says about a payment that no longer pays the seat.
 _DEAD_PAYMENT_STATUSES = ("refunded", "charged_back", "cancelled")
