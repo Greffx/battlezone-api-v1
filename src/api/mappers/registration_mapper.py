@@ -4,6 +4,8 @@
 Translates the registration domain model into the player and organizer response DTOs.
 """
 
+from typing import Optional
+
 from api.mappers import tournament_mapper
 from api.schemas.registration_response_schemas import (
     MyTournamentRegistrationResponse,
@@ -39,6 +41,17 @@ def _deadline(registration: Registration):
     return registration.held_until if registration.status in DEADLINE_STATUSES else None
 
 
+def _refund_status(registration: Registration) -> Optional[str]:
+    """Whether the payment of the seat went back: `refunded`, `failed` or None.
+
+    Args:
+        registration (Registration): domain registration
+    Returns:
+        Optional[str]: the refund mark, None when there was no refund
+    """
+    return registration.refund_status.value if registration.refund_status else None
+
+
 def to_response(registration: Registration) -> RegistrationResponse:
     """Map the domain registration to the player DTO.
 
@@ -55,6 +68,7 @@ def to_response(registration: Registration) -> RegistrationResponse:
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
         payment_in_progress=registration.payment_in_progress(),
+        refund_status=_refund_status(registration),
         waitlist_position=registration.waitlist_position,
     )
 
@@ -83,6 +97,8 @@ def to_tournament_response(registration: Registration) -> TournamentRegistration
         placement=registration.placement,
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
+        total_due=registration.total_due,
+        refund_status=_refund_status(registration),
     )
 
 
@@ -130,6 +146,7 @@ def to_player_registration_response(
         registered_at=registration.registered_at,
         held_until=_deadline(registration),
         payment_in_progress=registration.payment_in_progress(),
+        refund_status=_refund_status(registration),
         placement=registration.placement,
         # What this tournament paid, read off the registration row. The
         # balance the player carries around is a different number and is not

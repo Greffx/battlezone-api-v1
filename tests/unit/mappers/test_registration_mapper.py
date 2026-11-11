@@ -23,6 +23,64 @@ from utils.datetime_utils import now
 PLAYER = Player(id=40, user_id=1, name="Gilson", email="gilson@email.com")
 
 
+class TestTotalDueOfTheOrganizerRow(TestCase):
+    """What goes back when the organizer removes a paid seat"""
+
+    def test_the_organizer_row_carries_the_total_and_it_is_published_as_total_due(self):
+        """Entry fee plus service fee, in cents; null when the read did not fill it"""
+        filled = Registration(
+            id=50,
+            player=PLAYER,
+            tournament_id=30,
+            status=RegistrationStatus.CONFIRMED,
+            registered_at=now(),
+            total_due=1070,
+        )
+        empty = filled.model_copy(update={"total_due": None})
+
+        published = to_tournament_response(filled).model_dump(by_alias=True)
+
+        self.assertEqual(published["totalDue"], 1070)
+        self.assertIsNone(to_tournament_response(empty).total_due)
+
+
+class TestRefundStatusOfTheResponses(TestCase):
+    """`refundStatus` on the reads the cancel dialogs open from"""
+
+    def test_every_read_of_a_registration_publishes_its_refund_mark(self):
+        """The player's own registration, a row of "my registrations", the organizer row and
+        the read-only view: `refunded`, `failed` or null, and nothing else of the payment"""
+        for mark, expected in (
+            (RefundStatus.FAILED, "failed"),
+            (RefundStatus.REFUNDED, "refunded"),
+            (None, None),
+        ):
+            with self.subTest(mark=mark):
+                registration = Registration(
+                    id=50,
+                    player=PLAYER,
+                    tournament_id=30,
+                    status=RegistrationStatus.CANCELLED,
+                    registered_at=now(),
+                    payment_id="111",
+                    refund_status=mark,
+                )
+                own = _player_registration(
+                    status=RegistrationStatus.CANCELLED, refund_status=mark
+                )
+
+                published = [
+                    to_response(registration).model_dump(by_alias=True),
+                    to_tournament_response(registration).model_dump(by_alias=True),
+                    to_player_registration_response(own).model_dump(by_alias=True),
+                ]
+
+                for row in published:
+                    self.assertEqual(row["refundStatus"], expected)
+                    self.assertNotIn("paymentId", row)
+                    self.assertNotIn("refundReason", row)
+
+
 class TestDeadlineOfTheResponse(TestCase):
     """The deadline the screens read"""
 

@@ -1215,6 +1215,9 @@ class FakeMercadoPago:
         # When set, a payment already refunded cannot be refunded again: the gateway refuses it,
         # as the real one does for a second notification that gets past the first.
         self.reject_repeated_refunds = False
+        # When set, a refund with a key already used answers what it answered before and
+        # refunds nothing more, as the idempotency key of the real gateway does.
+        self.idempotent_refunds = False
         self._refund_lock = threading.Lock()
         # What the search by our reference answers, per reference; and a failure to answer.
         self.searchable: dict[str, list[dict]] = {}
@@ -1256,11 +1259,13 @@ class FakeMercadoPago:
 
         return list(self.searchable.get(external_reference, []))
 
-    def put_payment(self, reference: str, status: str, created: datetime) -> None:
+    def put_payment(
+        self, reference: str, status: str, created: datetime, payment_id: Optional[str] = None
+    ) -> None:
         """Put a payment where the search of the gateway finds it."""
         self.searchable.setdefault(reference, []).append(
             {
-                "id": 700000000 + len(self.searchable),
+                "id": int(payment_id) if payment_id else 700000000 + len(self.searchable),
                 "status": status,
                 "external_reference": reference,
                 "date_created": gateway_stamp(created),
@@ -1277,6 +1282,11 @@ class FakeMercadoPago:
                 done["payment_id"] == refund["payment_id"] for done in self.refunds
             ):
                 raise requests.HTTPError("The payment was already refunded.")
+
+            if self.idempotent_refunds and any(
+                done["idempotency_key"] == refund["idempotency_key"] for done in self.refunds
+            ):
+                return {"id": len(self.refunds), "status": "approved"}
 
             self.refunds.append(refund)
 

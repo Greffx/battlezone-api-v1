@@ -1459,7 +1459,7 @@ class TestTournamentsService(TestCase):
         self.repo.update_status.assert_called_once()
 
     def test_cancel_refunds_every_paid_seat(self):
-        """Every seat paid through Mercado Pago is refunded, by its reference"""
+        """Every seat paid through Mercado Pago is refunded, with the key of its payment"""
         self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
         self.registrations_repo.list_refundable.return_value = [
             _registration(50, 40, payment_id="111", payment_reference="ref-50"),
@@ -1472,8 +1472,8 @@ class TestTournamentsService(TestCase):
         self.assertEqual(
             [call.kwargs for call in self.payment_accounts_service.refund.call_args_list],
             [
-                {"company_id": 10, "payment_id": "111", "idempotency_key": "ref-50"},
-                {"company_id": 10, "payment_id": "222", "idempotency_key": "ref-51"},
+                {"company_id": 10, "payment_id": "111", "idempotency_key": "refund-111"},
+                {"company_id": 10, "payment_id": "222", "idempotency_key": "refund-222"},
             ],
         )
         self.assertEqual(

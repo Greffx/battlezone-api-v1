@@ -136,7 +136,8 @@ class ResendClient:
                 "mesmo que a confirmação do pagamento chegue depois. "
                 "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
                 "fica reservada para você até ele ser pago ou vencer. "
-                "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+                "Se você cancelar a inscrição antes do torneio começar, o valor volta para você "
+                "pelo Mercado Pago na hora. Depois que ele começa, não dá mais para cancelar."
                 if paid
                 else "Para ficar com a vaga, basta aceitar dentro do prazo."
             ),

@@ -438,8 +438,18 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   `late_payment`, `tournament_full`, `duplicate_payment`, `tournament_cancelled`, `seat_taken` (a vaga já tinha ido
   ao próximo) e, além dos cinco do contrato, `wrong_amount` e `registration_closed`. Estorno que falhou não avisa
   como devolvido (a inscrição fica `refund_status = failed`).
+- **Estorno na hora (BP-70):** quem cancela a própria inscrição paga (`DELETE /tournaments/{id}/registrations/me`) e
+  o organizador que tira um jogador (`PATCH .../registrations/{id}` com `status: cancelled`) disparam o estorno
+  integral logo depois de gravar o cancelamento, fora de qualquer trava, com motivo `player_cancelled` ou
+  `removed_by_organizer` e a mesma chave de idempotência do webhook (`refund-{payment_id}`), que agora também é a do
+  cancelamento do torneio: dois caminhos no mesmo pagamento viram um estorno só no Mercado Pago. Falha do gateway
+  não desfaz o cancelamento nem muda a resposta (204/200): grava `refund_status = failed` e a conferência diária
+  alerta. Sem pagamento aplicado (grátis, `held`, `awaiting_payment`) ou com estorno já marcado, não chama o gateway.
+  Depois do início do torneio as duas rotas respondem 409 (BP-75), então ninguém é estornado por elas nessa fase. O
+  cancelamento do torneio estorna também quem cancelou ou foi tirado antes e ficou sem estorno.
 - **Conferência diária** (`src/jobs/reconcile_payments.py`, 06:00 de Brasília, job `RECONCILE` do `workflow.yml`
-  por `schedule`): só confere, não estorna nem altera nada. Procura, nas inscrições pagas, (a) pagamento aprovado em
+  por `schedule`): confere e só estorna dois casos, o pagamento em duplicidade e a vaga devolvida que ficou sem
+  estorno (os dois últimos itens desta lista). Procura, nas inscrições pagas, (a) pagamento aprovado em
   inscrição cancelada, sem estorno e sem pagamento aplicado (últimos 7 dias, até 200); (b) estorno marcado `failed`
   (últimos 60 dias, até 100); (c) inscrição confirmada sem pagamento aprovado ou cujo pagamento está `refunded`,
   `charged_back` ou `cancelled` no Mercado Pago (últimos 60 dias e só as feitas desde `CHECKOUT_LIVE_SINCE`, 28/10/2026
@@ -448,6 +458,29 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
   torneio, pagamento e tipo, sem token); loja sem token ou Mercado Pago fora do ar também é achado
   (`could_not_check`). Com achado, ou com um limite atingido (ERROR "cobertura parcial, N inscrições não conferidas"), sai com
   código 1 e a execução do GitHub Actions fica vermelha; sem achado sai com 0 e escreve um resumo. Rodar à mão: `python src/jobs/reconcile_payments.py`.
+- **Duplicidade pela conferência (BP-70):** o webhook estorna o duplicado na hora (caso comum). A conferência pega o
+  que ele não pegou: nas inscrições que aplicaram um pagamento (confirmada, com check-in, aguardando lista, ou
+  cancelada, estornada ou não), dos últimos 60 dias e desde `CHECKOUT_LIVE_SINCE`, até 300 por execução e as mais novas
+  primeiro, busca no Mercado Pago os pagamentos pela `external_reference` e estorna todo `approved` que não é o
+  `payment_id` gravado e sem nada devolvido, com motivo `duplicate_payment` e chave `refund-{payment_id}`; o jogador
+  é avisado. Antes de estornar relê a inscrição: se ela não segura mais pagamento, ou segura este, não estorna.
+  Estorno recusado é achado `duplicate_refund_failed` (ERROR e saída 1). O que passou do limite sai no
+  ERROR "cobertura parcial, N inscrições não conferidas", cada inscrição contada uma vez mesmo se cortada de duas
+  listas. As listas (a), (b) e (c) continuam só alertando.
+- **Vaga devolvida sem estorno pela conferência (BP-70, emenda 1):** inscrição `cancelled` com `payment_id` e sem
+  `refund_status` (o processo caiu entre o cancelamento e o gateway), feita desde `REFUND_ON_THE_SPOT_SINCE`
+  (provisório, 11/11/2026, está no serviço: trocar pela hora do deploy da BP-70), últimos 60 dias, até 100. A
+  conferência relê a linha e estorna pelo mesmo caminho do estorno na hora, chave `refund-{payment_id}`, motivo
+  `registration_cancelled` ("Sua inscrição foi cancelada.", porque a linha não diz quem cancelou) e aviso ao
+  jogador. Estorno recusado é achado `given_back_refund_failed` e a linha fica `failed` (lista b).
+- **Valor no aviso de estorno (BP-70, emenda 1):** nos motivos `player_cancelled`, `removed_by_organizer` e
+  `registration_cancelled` o sino e o e-mail dizem também "R$ 42,80 serão devolvidos na forma de pagamento usada.",
+  com o `total_due` do torneio (inscrição mais taxa, uma vez só): o pagamento da vaga foi conferido contra esse
+  total e a taxa de inscrição trava quando as inscrições abrem. Torneio grátis, ou qualquer outro motivo (o valor
+  do pagamento estornado não é conhecido), sai sem a frase do valor.
+- **Reinscrição com estorno falho (BP-70, emenda 1):** quem tem a inscrição com `refund_status = failed` recebe 409
+  (`reason: refund_pending`, "Seu estorno ainda não foi concluído. Fale com o organizador antes de se inscrever de
+  novo.") e a linha não muda: reativar apagaria a marca do estorno que falta.
 
 ### Conexões com o banco
 

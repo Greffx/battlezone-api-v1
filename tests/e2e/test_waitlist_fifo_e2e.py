@@ -2134,18 +2134,36 @@ class TestWaitlistFifoE2E(E2ETestCase):
     def test_an_old_payment_after_the_player_cancelled_the_paid_seat_is_refunded_and_told_once(
         self,
     ):
-        """The player cancels the seat A paid for; payment B of the same checkout arrives later"""
+        """The player cancels the seat A paid for, and A goes back on the spot (BP-70); payment
+        B of the same checkout arrives later and goes back too, each told once"""
         mail = self._mock_mail("send_payment_refunded_email")
         first = self._paid_and_confirmed()
         second = self.gateway.pay_last_checkout()
         self.assertIn(self._cancel_own("q1").status_code, (200, 204))
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [first])
 
         notified = notify_payment(self.client, company_id=self.company_id, payment_id=second)
 
         self.assertEqual(notified.status_code, 200, notified.text)
-        self._assert_told_once(second, "A inscrição já não estava aberta para pagamento.", mail)
+        self.assertEqual([r["payment_id"] for r in self.gateway.refunds], [first, second])
+        told = [notice["body"] for notice in self._refund_notices()]
+        self.assertEqual(len(told), 2)
+        self.assertIn("Você cancelou sua inscrição.", told[0])
+        self.assertIn("A inscrição já não estava aberta para pagamento.", told[1])
+        self.assertEqual(
+            [call.kwargs["reason_text"] for call in mail.call_args_list],
+            [
+                "Você cancelou sua inscrição. "
+                "R$ 10,70 serão devolvidos na forma de pagamento usada.",
+                "A inscrição já não estava aberta para pagamento.",
+            ],
+        )
         self.assertEqual(self._status("q1"), "cancelled")
-        self.assertEqual(self._stored_payment()["payment_id"], first)
+        stored = self._stored_payment()
+        self.assertEqual(
+            (stored["payment_id"], stored["refund_status"], stored["refund_reason"]),
+            (first, "refunded", "player_cancelled"),
+        )
 
     def test_two_notifications_of_one_duplicate_payment_at_the_same_time_tell_once(self):
         """The row never changes for a duplicate, so only the refund tells the two apart: the
@@ -2322,7 +2340,10 @@ class TestWaitlistFifoE2E(E2ETestCase):
             )
         }
 
-        return [by_id[c.registration_id] for c in listed if c.registration_id in by_id], left_out
+        return (
+            [by_id[c.registration_id] for c in listed if c.registration_id in by_id],
+            len(left_out),
+        )
 
     def test_the_list_of_cancelled_checkouts_reads_the_last_7_days_and_only_the_unpaid(self):
         """(a) Six days old is read, eight is not; a seat given back after paying, one with no
