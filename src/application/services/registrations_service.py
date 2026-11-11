@@ -90,9 +90,17 @@ DECKLIST_NOT_SENT_REASON = "decklist_not_sent"
 # says. Started or finished: the decklist refund already ran at the start.
 # Cancelled: it will not happen, and a real charge would bill for nothing.
 _STARTED_REFUSAL = "This tournament has already started and the registration was cancelled."
-_DECKLIST_CLOSED_SIGNUP = (
-    "Registrations for this tournament are closed: the decklist deadline has passed."
-)
+# The refusals of a sign-up, each with a stable identifier: the screen shows the sentence
+# next to the button and cannot be matching on prose.
+_REGISTRATION_CLOSED = "As inscrições deste torneio não estão abertas."
+REGISTRATION_CLOSED_REASON = "registration_closed"
+_DECKLIST_CLOSED_SIGNUP = "As inscrições fecharam: o prazo da decklist já passou."
+_ALREADY_REGISTERED = "Você já está inscrito neste torneio."
+ALREADY_REGISTERED_REASON = "already_registered"
+_TOURNAMENT_FULL = "O torneio lotou e não tem fila de espera."
+TOURNAMENT_FULL_REASON = "tournament_full"
+_WAITLIST_FULL = "O torneio e a fila de espera estão lotados."
+WAITLIST_FULL_REASON = "waitlist_full"
 _DECKLIST_CLOSED_REFUSAL = (
     "The decklist deadline of this tournament has passed and the registration "
     "was cancelled."
@@ -351,9 +359,12 @@ class RegistrationsService:
             ForbiddenException: the account is an organizer, and the two
                 profiles are mutually exclusive
             NotFoundException: the tournament does not exist
-            ConflictException: the tournament is not accepting registrations,
-                the user already has a live registration, the tournament and
-                its waitlist are both full, the sign-up lands in the queue
+            ConflictException: the tournament is not accepting registrations
+                (reason `registration_closed`), its decklist deadline passed (reason
+                `decklist_closed`), the user already has a live registration (reason
+                `already_registered`), the tournament is full with no waitlist
+                (reason `tournament_full`) or both are full (reason
+                `waitlist_full`), the sign-up lands in the queue
                 without the rules accepted (reason `waitlist_rules_required`), the
                 seat would await payment and the store has no usable Mercado
                 Pago account (reason `payment_account_missing` or
@@ -363,10 +374,10 @@ class RegistrationsService:
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
 
         if not tournament.accepts_registrations():
-            raise ConflictException("This tournament is not accepting registrations.")
+            raise ConflictException(_REGISTRATION_CLOSED, reason=REGISTRATION_CLOSED_REASON)
 
         if tournament.decklist_closed():
-            raise ConflictException(_DECKLIST_CLOSED_SIGNUP)
+            raise ConflictException(_DECKLIST_CLOSED_SIGNUP, reason=DECKLIST_CLOSED_REASON)
 
         # Asked before get_or_create_by_user, which would hand the organizer
         # the very player profile that keeps the two roles apart.
@@ -390,7 +401,7 @@ class RegistrationsService:
             # back as surely as a cancellation did, so it is revived the same way
             # instead of answering "already registered" for good.
             if existing and not self._gave_the_seat_back(existing, reference):
-                raise ConflictException("You are already registered for this tournament.")
+                raise ConflictException(_ALREADY_REGISTERED, reason=ALREADY_REGISTERED_REASON)
 
             if existing and existing.refund_status == RefundStatus.FAILED:
                 raise ConflictException(_REFUND_PENDING, reason=REFUND_PENDING_REASON)
@@ -2281,16 +2292,14 @@ class RegistrationsService:
             return self._paid_status(tournament)
 
         if not tournament.allows_waitlist:
-            raise ConflictException(
-                "This tournament is full and does not keep a waitlist."
-            )
+            raise ConflictException(_TOURNAMENT_FULL, reason=TOURNAMENT_FULL_REASON)
 
         # Half the seats, rounded down: a queue longer than that stops being a
         # queue and starts being a promise the tournament cannot keep.
         waitlist_limit = tournament.max_players // 2
 
         if waiting >= waitlist_limit:
-            raise ConflictException("This tournament is full and so is its waitlist.")
+            raise ConflictException(_WAITLIST_FULL, reason=WAITLIST_FULL_REASON)
 
         return RegistrationStatus.WAITLISTED
 
@@ -2536,7 +2545,12 @@ class RegistrationsService:
             body=f"A vaga em {tournament.name} é sua por 30 minutos. "
             f"Aceite até {registration.held_until:%H:%M} de {registration.held_until:%d/%m} "
             "ou ela passa para o próximo da fila.",
-            link=f"/campeonatos/{tournament.id}",
+            # A paid seat is accepted by paying: the bell opens the payment, as the email does.
+            link=(
+                f"/campeonatos/{tournament.id}/pagamento"
+                if tournament.entry_fee > 0
+                else f"/campeonatos/{tournament.id}"
+            ),
         )
         self._schedule(
             self._send_offer_email, tasks, registration=registration, tournament=tournament

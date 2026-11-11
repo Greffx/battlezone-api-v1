@@ -179,6 +179,10 @@ class TestRegistrationsE2E(TestCase):
         )
 
         self.assertEqual(again.status_code, 409, again.text)
+        self.assertEqual(again.json()["resultData"]["reason"], "already_registered")
+        self.assertEqual(
+            again.json()["resultData"]["description"], "Você já está inscrito neste torneio."
+        )
 
     def test_cancelling_frees_the_seat(self):
         """Cancelling is what lets the waitlist move"""

@@ -48,12 +48,13 @@ class TestRefundStatusOfTheResponses(TestCase):
     """`refundStatus` on the reads the cancel dialogs open from"""
 
     def test_every_read_of_a_registration_publishes_its_refund_mark(self):
-        """The player's own registration, a row of "my registrations", the organizer row and
-        the read-only view: `refunded`, `failed` or null, and nothing else of the payment"""
-        for mark, expected in (
-            (RefundStatus.FAILED, "failed"),
-            (RefundStatus.REFUNDED, "refunded"),
-            (None, None),
+        """The player's own registration, a row of "my registrations" and the organizer row:
+        `refunded`, `failed` or null; the reason only on the player's own two, the payment id
+        on none"""
+        for mark, expected, reason in (
+            (RefundStatus.FAILED, "failed", "late_payment"),
+            (RefundStatus.REFUNDED, "refunded", "seat_taken"),
+            (None, None, None),
         ):
             with self.subTest(mark=mark):
                 registration = Registration(
@@ -64,21 +65,24 @@ class TestRefundStatusOfTheResponses(TestCase):
                     registered_at=now(),
                     payment_id="111",
                     refund_status=mark,
+                    refund_reason=reason,
                 )
                 own = _player_registration(
-                    status=RegistrationStatus.CANCELLED, refund_status=mark
+                    status=RegistrationStatus.CANCELLED, refund_status=mark, refund_reason=reason
                 )
 
-                published = [
+                players = [
                     to_response(registration).model_dump(by_alias=True),
-                    to_tournament_response(registration).model_dump(by_alias=True),
                     to_player_registration_response(own).model_dump(by_alias=True),
                 ]
+                organizer = to_tournament_response(registration).model_dump(by_alias=True)
 
-                for row in published:
+                for row in [*players, organizer]:
                     self.assertEqual(row["refundStatus"], expected)
                     self.assertNotIn("paymentId", row)
-                    self.assertNotIn("refundReason", row)
+                for row in players:
+                    self.assertEqual(row["refundReason"], reason)
+                self.assertNotIn("refundReason", organizer)
 
 
 class TestDeadlineOfTheResponse(TestCase):

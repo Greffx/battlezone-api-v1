@@ -541,7 +541,11 @@ class TestThirdAmendmentE2E(E2ETestCase):
         )
 
         self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertIn("decklist deadline", refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], "decklist_closed")
+        self.assertEqual(
+            refused.json()["resultData"]["description"],
+            "As inscrições fecharam: o prazo da decklist já passou.",
+        )
 
     def test_the_terms_are_locked_once_registrations_opened(self):
         """Fee and decklist refuse a change; the same value and the rest pass"""

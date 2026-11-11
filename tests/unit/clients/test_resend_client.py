@@ -220,7 +220,8 @@ class TestResendClient(TestCase):
         self.assertNotIn("PIX", self._sent()["html"])
 
     def test_offer_email_button_is_accept_in_a_free_tournament_and_pay_in_a_paid_one(self):
-        """The button changes with the tournament, the links do not"""
+        """The button changes with the tournament; a paid seat opens the payment page, a free
+        one the tournament, and declining is the tournament page for both"""
         self._offer(paid=False)
         free = self._sent()
         self._offer(paid=True)
@@ -230,10 +231,19 @@ class TestResendClient(TestCase):
         self.assertNotIn("Pagar inscrição", free["html"])
         self.assertIn(">Pagar inscrição</a>", paid["html"])
         self.assertIn("Pagar inscrição", paid["text"])
-        for params in (free, paid):
-            self.assertEqual(params["html"].count('<a href="https://app.test/campeonatos/7" style='), 2)
-            self.assertIn('<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"])
-            self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
+        for params, link in (
+            (free, "https://app.test/campeonatos/7"),
+            (paid, "https://app.test/campeonatos/7/pagamento"),
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(params["html"].count(f'<a href="{link}" style='), 2)
+                self.assertIn(f"{link}\n", params["text"])
+                self.assertIn(
+                    '<a href="https://app.test/campeonatos/7?acao=recusar" style=', params["html"]
+                )
+                self.assertIn("https://app.test/campeonatos/7?acao=recusar", params["text"])
+        self.assertNotIn('<a href="https://app.test/campeonatos/7" style=', paid["html"])
+        self.assertNotIn("/pagamento", free["html"])
 
     def test_offer_email_text_version_has_the_links_in_full_and_the_raw_names(self):
         """The text is not HTML, so nothing is escaped there"""
