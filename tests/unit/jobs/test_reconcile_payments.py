@@ -95,7 +95,7 @@ class TestReconcilePaymentsJob(TestCase):
             code = reconcile_payments.main([])
 
         self.assertEqual(code, 0)
-        self.assertIn("3 registration(s) checked, nothing found (2 duplicate(s) refunded)", logs.output[0])
+        self.assertIn("3 registration(s) checked, nothing found (2 refund(s) made)", logs.output[0])
 
     def test_the_command_takes_no_argument(self):
         """The arguments are parsed: a stray one is refused"""

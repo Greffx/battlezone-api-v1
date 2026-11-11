@@ -124,10 +124,13 @@ class TestResendClient(TestCase):
         self.assertIn(sentence, self._sent()["html"])
         self.assertIn(sentence, self._sent()["text"])
 
-    def test_offer_email_of_a_paid_seat_says_checked_in_registrations_are_not_refunded(self):
-        """The sentence of the refunds, literal, in the html and in the text of a paid seat
-        only: a free one has no payment to refund"""
-        sentence = "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+    def test_offer_email_of_a_paid_seat_says_cancelling_before_the_start_refunds_at_once(self):
+        """The sentence of the refunds, literal and the same as the screen, in the html and in
+        the text of a paid seat only: a free one has no payment to refund"""
+        sentence = (
+            "Se você cancelar a inscrição antes do torneio começar, o valor volta para você "
+            "pelo Mercado Pago na hora. Depois que ele começa, não dá mais para cancelar."
+        )
 
         self._offer(paid=True)
         paid = self._sent()
@@ -136,8 +139,9 @@ class TestResendClient(TestCase):
 
         self.assertIn(sentence, paid["html"])
         self.assertIn(sentence, paid["text"])
-        self.assertNotIn("estornada", free["html"])
-        self.assertNotIn("estornada", free["text"])
+        self.assertNotIn("Mercado Pago", free["html"])
+        self.assertNotIn("Mercado Pago", free["text"])
+        self.assertNotIn("check-in não é estornada", paid["text"])
 
     def test_refund_email_tells_why_and_when_in_both_formats_with_the_values_escaped(self):
         """The reason and the time the money is back, literal; typed values never become markup"""

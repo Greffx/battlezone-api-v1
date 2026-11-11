@@ -403,6 +403,7 @@ class TestFinishTournamentE2E(E2ETestCase):
                 "placement",
                 "playerId",
                 "pointsAwarded",
+                "refundStatus",
                 "registeredAt",
                 "status",
                 "tournament",

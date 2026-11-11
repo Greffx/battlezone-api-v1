@@ -167,7 +167,10 @@ jobs:
               exit 1
             fi
             echo "$MARK: o job sai na hora se a última carga tem menos de 15 dias" >> "$TMP"
-            echo "17 4 * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/sync_pokemon_catalog.py >> $APP/logs/catalog.log 2>&1 $MARK" >> "$TMP"
+            # Em partes só para caber na linha: a linha do crontab sai igual.
+            LOAD="cd $APP && set -a && . ./.env && set +a"
+            JOB="$APP/venv/bin/python src/jobs/sync_pokemon_catalog.py"
+            echo "17 4 * * * $LOAD && $JOB >> $APP/logs/catalog.log 2>&1 $MARK" >> "$TMP"
             crontab "$TMP"
             rm -f "$TMP"
             crontab -l
@@ -199,16 +202,21 @@ jobs:
               exit 1
             fi
             echo "$MARK: a cada minuto, oferece a vaga ao primeiro da fila e vence a oferta de 30 minutos" >> "$TMP"
-            echo "* * * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/advance_waitlists.py >> $APP/logs/waitlists.log 2>&1 $MARK" >> "$TMP"
+            # Em partes só para caber na linha: a linha do crontab sai igual.
+            LOAD="cd $APP && set -a && . ./.env && set +a"
+            JOB="$APP/venv/bin/python src/jobs/advance_waitlists.py"
+            echo "* * * * * $LOAD && $JOB >> $APP/logs/waitlists.log 2>&1 $MARK" >> "$TMP"
             crontab "$TMP"
             rm -f "$TMP"
             crontab -l
           }
           SCRIPT
 
-  # Roda só no agendamento. O job confere e só estorna um caso, o pagamento em duplicidade que o
-  # webhook não pegou; o resto ele só acha, e sai com 1 quando acha algo ou quando um estorno falha; o passo falha, a execução fica vermelha e o dono do repositório recebe o e-mail
-  # do GitHub. O log do job (inscrição, torneio, pagamento e tipo, sem token) fica no passo.
+  # Roda só no agendamento. O job confere e só estorna dois casos: o pagamento em
+  # duplicidade que o webhook não pegou e a vaga devolvida que ficou sem estorno. O resto
+  # ele só acha. Sai com 1 quando acha algo ou quando um estorno falha; o passo falha, a
+  # execução fica vermelha e o dono do repositório recebe o e-mail do GitHub. O log do job
+  # (inscrição, torneio, pagamento e tipo, sem token) fica no passo.
   RECONCILE:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest

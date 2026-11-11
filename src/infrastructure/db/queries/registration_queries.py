@@ -452,12 +452,13 @@ REACTIVATE_REGISTRATION = """
     WHERE id = %(id)s
 """
 
-# What the daily reconciliation looks at, in a paid tournament, in four lists with a limit each
-# (newest first, and `matching` is how many the list holds before the limit): (a) a cancelled
-# registration that never applied a payment and was not refunded, (b) a refund that failed, (c) a
-# registration holding a seat that was not refunded, and (d) a registration that applied a payment
-# and may have been paid a second time. A refunded one (a cancelled tournament) is an expected
-# state and is not listed in the first three.
+# What the daily reconciliation looks at, in a paid tournament, in five lists, newest first: (a)
+# a cancelled registration that never applied a payment and was not refunded, (b) a refund that
+# failed, (c) a registration holding a seat that was not refunded, (d) a registration that
+# applied a payment and may have been paid a second time, and (e) a seat given back whose
+# payment was never refunded. A refunded one (a cancelled tournament) is an expected state and
+# is not listed in the first three. The limit of each list is applied by the repository, which
+# keeps the ids it left out: a registration of two lists is counted once.
 _PAYMENT_CHECK_HEAD = """
     SELECT
         r.id AS registration_id,
@@ -466,8 +467,7 @@ _PAYMENT_CHECK_HEAD = """
         r.status,
         r.payment_reference,
         r.payment_id,
-        r.refund_status,
-        COUNT(*) OVER () AS matching
+        r.refund_status
     FROM registration r
     JOIN tournament t
         ON t.id = r.tournament_id
@@ -476,7 +476,6 @@ _PAYMENT_CHECK_HEAD = """
 """
 _PAYMENT_CHECK_TAIL = """
     ORDER BY r.registered_at DESC, r.id DESC
-    LIMIT %(limit)s
 """
 
 LIST_CANCELLED_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
@@ -495,18 +494,42 @@ LIST_SEAT_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.refund_status IS NULL
 """ + _PAYMENT_CHECK_TAIL
 
-# A payment is applied to a seat that is held, or to one given back whose payment was never
-# refunded. A cancelled row whose payment went back, or a row that only stores a refunded
-# stray (awaiting payment), is left out: another approved payment of its reference may be
-# the one that pays the seat and the webhook is still on its way.
+# A payment is applied to a seat that is held, or to one given back, refunded or not: no other
+# approved payment of a cancelled seat pays anything. A row that only stores a refunded stray
+# (awaiting payment) is left out: another approved payment of its reference may be the one
+# that pays the seat and the webhook is still on its way.
 LIST_DUPLICATE_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.payment_id IS NOT NULL
       AND r.payment_reference IS NOT NULL
-      AND (
-        r.status IN ('confirmed', 'checked_in', 'requires_decklist')
-        OR (r.status = 'cancelled' AND r.refund_status IS NULL)
-      )
+      AND r.status IN ('confirmed', 'checked_in', 'requires_decklist', 'cancelled')
 """ + _PAYMENT_CHECK_TAIL
+
+# A seat given back whose refund never happened: the process stopped between the cancellation
+# and the call to the gateway, or a payment landed while it was being cancelled. A seat the start
+# took back for a missing decklist is left out: it keeps its payment and no refund mark, but the
+# entry fee already came back as store credit (REFUND_MISSING_DECKLISTS), never as money too.
+# One rule for the list and for the refund that reads the row again: a seat of this player in
+# this tournament that the start refunded as credit.
+_DECKLIST_CREDIT = """
+        SELECT 1
+        FROM store_credit_entry c
+        WHERE c.tournament_id = {tournament_id}
+          AND c.player_id = {player_id}
+          AND c.reason = 'decklist_refund'
+"""
+
+LIST_GIVEN_BACK_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status = 'cancelled'
+      AND r.payment_id IS NOT NULL
+      AND r.refund_status IS NULL
+      AND NOT EXISTS (""" + _DECKLIST_CREDIT.format(
+    tournament_id="r.tournament_id", player_id="r.player_id"
+) + """      )
+""" + _PAYMENT_CHECK_TAIL
+
+HAS_DECKLIST_CREDIT = "SELECT EXISTS (" + _DECKLIST_CREDIT.format(
+    tournament_id="%(tournament_id)s", player_id="%(player_id)s"
+) + ") AS found"
 
 # How the webhook finds the registration an approved payment is for.
 GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """

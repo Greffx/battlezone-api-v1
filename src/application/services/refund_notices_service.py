@@ -8,6 +8,7 @@ from typing import Optional
 from application.domain.enums.notification_type import NotificationType
 from application.domain.enums.refund_reason import RefundReason
 from application.domain.models.registration import Registration
+from application.domain.models.service_fee import total_due
 from application.domain.models.tournament import Tournament
 from application.services.notifications_service import NotificationsService
 from infrastructure.clients.resend_client import ResendClient
@@ -27,7 +28,18 @@ REFUND_REASON_TEXT = {
     RefundReason.REGISTRATION_CLOSED: "A inscrição já não estava aberta para pagamento.",
     RefundReason.PLAYER_CANCELLED: "Você cancelou sua inscrição.",
     RefundReason.REMOVED_BY_ORGANIZER: "O organizador tirou sua inscrição do torneio.",
+    RefundReason.REGISTRATION_CANCELLED: "Sua inscrição foi cancelada.",
 }
+
+# The reasons whose refund is the payment of the seat itself. That payment was checked against
+# the total due when it was applied, and the entry fee is locked once registrations open, so the
+# amount refunded is the total due of the tournament. Any other reason refunds a payment of
+# unknown amount (a duplicate, a wrong amount, a late one), and says no amount.
+SEAT_PAYMENT_REASONS = (
+    RefundReason.PLAYER_CANCELLED,
+    RefundReason.REMOVED_BY_ORGANIZER,
+    RefundReason.REGISTRATION_CANCELLED,
+)
 
 # When the money is back, said in every notice.
 REFUND_WHEN_TEXT = (
@@ -61,6 +73,10 @@ class RefundNoticesService:
             reason (RefundReason): why it was refunded
         """
         why = REFUND_REASON_TEXT[reason]
+
+        if reason in SEAT_PAYMENT_REASONS and tournament.entry_fee > 0:
+            amount = brl(total_due(tournament.entry_fee))
+            why = f"{why} {amount} serão devolvidos na forma de pagamento usada."
         player = registration.player
         # A cancelled tournament is not open to a visitor: the player lands on their registrations.
         link_path = (
@@ -95,3 +111,14 @@ class RefundNoticesService:
             )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error("Could not email player %s about the refund: %s", player.id, exc)
+
+
+def brl(cents: int) -> str:
+    """Write an amount in cents the Brazilian way: R$ 1.070,00.
+
+    Args:
+        cents (int): amount in cents, never negative
+    Returns:
+        str: the amount with its symbol, dot for thousands and comma for cents
+    """
+    return f"R$ {cents // 100:,}".replace(",", ".") + f",{cents % 100:02d}"

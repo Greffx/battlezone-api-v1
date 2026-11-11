@@ -10,9 +10,16 @@ from application.domain.enums.refund_reason import RefundReason
 from application.domain.models.player import Player
 from application.domain.models.registration import Registration
 from application.domain.models.tournament import Tournament
-from application.services.refund_notices_service import RefundNoticesService
+from application.services.refund_notices_service import RefundNoticesService, brl
 from tests.unit.services.test_registrations_service import _registration, _tournament
 
+# The default tournament charges R$ 40,00 of entry fee and R$ 2,80 of service fee.
+AMOUNT = " R$ 42,80 serão devolvidos na forma de pagamento usada."
+SEAT_REASONS = (
+    RefundReason.PLAYER_CANCELLED,
+    RefundReason.REMOVED_BY_ORGANIZER,
+    RefundReason.REGISTRATION_CANCELLED,
+)
 WHEN = "No PIX, o valor volta em instantes. No cartão, aparece conforme a sua fatura."
 TEXTS = {
     RefundReason.LATE_PAYMENT: "O pagamento foi feito depois do prazo da inscrição.",
@@ -26,6 +33,7 @@ TEXTS = {
     RefundReason.REGISTRATION_CLOSED: "A inscrição já não estava aberta para pagamento.",
     RefundReason.PLAYER_CANCELLED: "Você cancelou sua inscrição.",
     RefundReason.REMOVED_BY_ORGANIZER: "O organizador tirou sua inscrição do torneio.",
+    RefundReason.REGISTRATION_CANCELLED: "Sua inscrição foi cancelada.",
 }
 
 
@@ -47,7 +55,8 @@ class TestRefundNoticesService(TestCase):
     def test_every_reason_is_told_in_the_bell_and_by_email_with_its_literal_text(self):
         """The five reasons of the contract, and the two the back also refunds for, with when
         the money comes back"""
-        for reason, text in TEXTS.items():
+        for reason, sentence in TEXTS.items():
+            text = sentence + (AMOUNT if reason in SEAT_REASONS else "")
             with self.subTest(reason=reason):
                 self.notifications.reset_mock()
                 self.resend.reset_mock()
@@ -114,3 +123,48 @@ class TestRefundNoticesService(TestCase):
     def test_there_is_a_text_for_every_reason(self):
         """A new reason without a sentence would fail here, not in production"""
         self.assertEqual(set(TEXTS), set(RefundReason))
+
+    def test_a_seat_given_back_says_the_total_paid_that_goes_back(self):
+        """Entry fee plus service fee, counted once, in the bell and in the email"""
+        for reason in SEAT_REASONS:
+            with self.subTest(reason=reason):
+                self._tell(reason)
+
+                expected = f"{TEXTS[reason]} R$ 42,80 serão devolvidos na forma de pagamento usada."
+                self.assertIn(expected, self.notifications.notify.call_args.kwargs["body"])
+                self.assertEqual(
+                    self.resend.send_payment_refunded_email.call_args.kwargs["reason_text"],
+                    expected,
+                )
+
+    def test_no_amount_when_it_cannot_be_known(self):
+        """A free tournament, or a reason whose payment is not the one of the seat (a
+        duplicate, a wrong amount, a late one...): the sentence of the amount is left out"""
+        self.tournament = _tournament(entry_fee=0)
+        for reason in SEAT_REASONS:
+            with self.subTest(reason=reason, free=True):
+                self._tell(reason)
+
+                self.assertNotIn("R$", self.notifications.notify.call_args.kwargs["body"])
+
+        self.tournament = _tournament()
+        for reason in set(RefundReason) - set(SEAT_REASONS):
+            with self.subTest(reason=reason):
+                self._tell(reason)
+
+                self.assertNotIn("R$", self.notifications.notify.call_args.kwargs["body"])
+                self.assertNotIn(
+                    "R$", self.resend.send_payment_refunded_email.call_args.kwargs["reason_text"]
+                )
+
+    def test_the_amount_is_written_the_brazilian_way(self):
+        """Dot for thousands, comma and two digits for the cents"""
+        for cents, written in (
+            (5, "R$ 0,05"),
+            (1070, "R$ 10,70"),
+            (4280, "R$ 42,80"),
+            (107000, "R$ 1.070,00"),
+            (123456789, "R$ 1.234.567,89"),
+        ):
+            with self.subTest(cents=cents):
+                self.assertEqual(brl(cents), written)

@@ -10,12 +10,15 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
+from application.domain.enums.registration_status import RegistrationStatus
 from application.domain.models.payment_check import PaymentCheckList
 from application.services.payment_reconciliation_service import (
     CHECK_WINDOW,
     CHECKOUT_LIVE_SINCE,
     COULD_NOT_CHECK,
     DUPLICATE_REFUND_FAILED,
+    GIVEN_BACK_REFUND_FAILED,
+    REFUND_ON_THE_SPOT_SINCE,
     PaymentReconciliationService,
 )
 from tests.unit.services.test_payment_reconciliation_service import _check
@@ -44,15 +47,18 @@ class TestDuplicatePayments(TestCase):
             registrations_service=self.registrations,
         )
 
-    def _run(self, *checks, left_out: int = 0, seats: tuple = ()):
+    def _run(self, *checks, left_out: int = 0, seats: tuple = (), given_back: tuple = ()):
         """Reconcile with these registrations in the list of the duplicates, and the given
-        ones in the list of the seats."""
+        ones in the lists of the seats and of the seats given back."""
 
         def listed(*, which, since, limit):  # pylint: disable=unused-argument
             if which == PaymentCheckList.DUPLICATE:
-                return list(checks), left_out
+                return list(checks), set(range(1000, 1000 + left_out))
 
-            return (list(seats), 0) if which == PaymentCheckList.SEAT else ([], 0)
+            return {
+                PaymentCheckList.SEAT: list(seats),
+                PaymentCheckList.GIVEN_BACK: list(given_back),
+            }.get(which, []), set()
 
         self.repo.list_payment_checks.side_effect = listed
 
@@ -167,6 +173,22 @@ class TestDuplicatePayments(TestCase):
             logs.output[0],
         )
 
+    def test_a_duplicate_with_nothing_left_to_refund_is_not_a_finding(self):
+        """B1 cut it (the row holds this payment or none any more): no refusal, so no ERROR
+        line, no exit 1, and the next duplicate still runs"""
+        self.client.search_payments.return_value = [
+            {"id": 333, "status": "approved"},
+            {"id": 222, "status": "approved"},
+        ]
+        self.registrations.refund_duplicate_payment.side_effect = [None, True]
+
+        with self.assertNoLogs("application.services.payment_reconciliation_service", "ERROR"):
+            run = self._run(_check())
+
+        self.assertEqual(run.findings, [])
+        self.assertEqual(run.refunded, 1)
+        self.assertEqual(self._refunded_ids(), ["333", "222"])
+
     def test_a_registration_that_cannot_be_read_is_a_finding_too(self):
         """A lost row or a database down on one registration does not stop the run"""
         self.client.search_payments.return_value = [{"id": 222, "status": "approved"}]
@@ -206,7 +228,7 @@ class TestDuplicatePayments(TestCase):
             repo=self.repo, payment_accounts_service=self.accounts, mercado_pago_client=self.client
         )
         self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: (
-            ([_check()], 0) if which == PaymentCheckList.DUPLICATE else ([], 0)
+            ([_check()], set()) if which == PaymentCheckList.DUPLICATE else ([], set())
         )
 
         with patch(
@@ -234,6 +256,17 @@ class TestDuplicatePayments(TestCase):
 
         self.client.search_payments.assert_not_called()
         self.registrations.refund_duplicate_payment.assert_not_called()
+
+    def test_a_registration_of_the_duplicates_is_never_checked_as_a_seat(self):
+        """Only the list of the seats reads the payment: one search for the duplicates, no read
+        of the payment, nothing counted as checked"""
+        self.client.search_payments.return_value = [{"id": 111, "status": "approved"}]
+
+        run = self._run(_check())
+
+        self.client.search_payments.assert_called_once()
+        self.client.get_payment.assert_not_called()
+        self.assertEqual((run.checked, run.findings), (0, []))
 
     def test_what_the_limit_left_out_makes_the_run_partial(self):
         """300 a run, the newest first, and the rest is told"""
@@ -265,5 +298,96 @@ class TestDuplicatePayments(TestCase):
                     call.kwargs["since"]
                     for call in self.repo.list_payment_checks.call_args_list
                     if call.kwargs["which"] == PaymentCheckList.DUPLICATE
+                ]
+                self.assertEqual(since[-1], expected)
+
+
+class TestGivenBackSeats(TestCase):
+    """A seat given back whose refund never happened is refunded by the conference"""
+
+    def setUp(self):
+        self.repo = MagicMock()
+        self.client = MagicMock()
+        self.registrations = MagicMock()
+        self.registrations.refund_given_back_seat.return_value = True
+        self.client.search_payments.return_value = []
+        self.sut = PaymentReconciliationService(
+            repo=self.repo,
+            payment_accounts_service=MagicMock(),
+            mercado_pago_client=self.client,
+            registrations_service=self.registrations,
+        )
+
+    def _run(self, *given_back):
+        """Reconcile with these registrations in the list of the seats given back."""
+        self.repo.list_payment_checks.side_effect = lambda *, which, since, limit: (
+            (list(given_back), set()) if which == PaymentCheckList.GIVEN_BACK else ([], set())
+        )
+
+        return self.sut.reconcile()
+
+    @staticmethod
+    def _given_back(**overrides):
+        return _check(status=RegistrationStatus.CANCELLED, payment_id="800000000", **overrides)
+
+    def test_each_seat_given_back_is_refunded_and_counted(self):
+        """Through the service, which reads the row again; never checked as a seat"""
+        run = self._run(self._given_back(), self._given_back(registration_id=51))
+
+        self.assertEqual(
+            [c.kwargs for c in self.registrations.refund_given_back_seat.call_args_list],
+            [{"registration_id": 50}, {"registration_id": 51}],
+        )
+        self.assertEqual((run.refunded, run.findings, run.checked), (2, [], 0))
+        self.client.get_payment.assert_not_called()
+        self.client.search_payments.assert_not_called()
+
+    def test_a_row_with_nothing_left_to_refund_is_neither_counted_nor_a_finding(self):
+        """Signed up again or refunded since the list was read"""
+        self.registrations.refund_given_back_seat.return_value = None
+
+        run = self._run(self._given_back())
+
+        self.assertEqual((run.refunded, run.findings), (0, []))
+
+    def test_a_refund_that_fails_is_a_finding(self):
+        """Refused by the gateway, or a row that cannot be read: ERROR line, exit 1"""
+        for outcome in (False, NotFoundException("gone"), RepositoryException("db down")):
+            with self.subTest(outcome=outcome):
+                self.registrations.refund_given_back_seat.side_effect = (
+                    outcome if isinstance(outcome, Exception) else None
+                )
+                self.registrations.refund_given_back_seat.return_value = outcome
+
+                with self.assertLogs(
+                    "application.services.payment_reconciliation_service", "ERROR"
+                ) as logs:
+                    run = self._run(self._given_back())
+
+                self.assertEqual(
+                    [(f.kind, f.registration_id, f.payment_id) for f in run.findings],
+                    [(GIVEN_BACK_REFUND_FAILED, 50, "800000000")],
+                )
+                self.assertEqual(run.refunded, 0)
+                self.assertIn("type=given_back_refund_failed registration=50", logs.output[-1])
+
+    def test_the_seats_given_back_are_read_since_the_refund_on_the_spot_went_live(self):
+        """60 days back, and never earlier than the deploy: before it a seat given back was not
+        refunded, by the rules of then"""
+        for reference, expected in (
+            (REFUND_ON_THE_SPOT_SINCE + timedelta(days=3), REFUND_ON_THE_SPOT_SINCE),
+            (datetime(2027, 6, 1, 6), datetime(2027, 6, 1, 6) - CHECK_WINDOW),
+        ):
+            with self.subTest(reference=reference):
+                with patch(
+                    "application.services.payment_reconciliation_service.now",
+                    return_value=reference,
+                ):
+                    self._run()
+
+                since = [
+                    call.kwargs["since"]
+                    for call in self.repo.list_payment_checks.call_args_list
+                    if call.kwargs["which"] == PaymentCheckList.GIVEN_BACK
                 ]
                 self.assertEqual(since[-1], expected)

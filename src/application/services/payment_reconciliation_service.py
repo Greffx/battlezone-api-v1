@@ -5,7 +5,7 @@
 import logging
 from datetime import datetime, timedelta
 from http import HTTPStatus
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import requests
 
@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 # number of calls to the gateway and a crowded list cannot hide another. (b) a failed refund and
 # (c) a seat are checked for 60 days; (a) a cancelled checkout, which piles up with every
 # abandoned one, for 7. The fourth list, the seats that may have been paid twice, has the window
-# of (c) and a limit of 300: each one is a search at the gateway.
+# of (c) and a limit of 300: each one is a search at the gateway. The fifth, the seats given back
+# and never refunded, has the window of (b) and a limit of 100: each one is a refund.
 CHECK_WINDOW = timedelta(days=60)
 CANCELLED_CHECK_WINDOW = timedelta(days=7)
 CHECK_LIMITS = {
@@ -38,12 +39,18 @@ CHECK_LIMITS = {
     PaymentCheckList.FAILED_REFUND: 100,
     PaymentCheckList.SEAT: 300,
     PaymentCheckList.DUPLICATE: 300,
+    PaymentCheckList.GIVEN_BACK: 100,
 }
 
 # PROVISIONAL: when the checkout went live in production (merge of BP-55, 28/10/2026 20:15
 # -03:00). A seat confirmed before it was paid at the counter or before the Mercado Pago
 # integration and has no payment id, so (c) would report it every day. Change it here only.
 CHECKOUT_LIVE_SINCE = datetime(2026, 10, 28, 20, 15)
+
+# PROVISIONAL: when the refund on the spot went live (deploy of BP-70; set it to the merge time
+# when it ships). Before it a player who gave a paid seat back was not refunded, so the job only
+# refunds the seats signed up for since then, which were necessarily given back after it.
+REFUND_ON_THE_SPOT_SINCE = datetime(2026, 11, 11)
 
 # What the gateway says about a payment that no longer pays the seat.
 _DEAD_PAYMENT_STATUSES = ("refunded", "charged_back", "cancelled")
@@ -54,6 +61,7 @@ CONFIRMED_WITHOUT_PAYMENT = "confirmed_without_payment"
 PAYMENT_NOT_APPROVED = "payment_not_approved"
 COULD_NOT_CHECK = "could_not_check"
 DUPLICATE_REFUND_FAILED = "duplicate_refund_failed"
+GIVEN_BACK_REFUND_FAILED = "given_back_refund_failed"
 
 
 class Finding(NamedTuple):
@@ -82,10 +90,11 @@ class Reconciliation(NamedTuple):
 class PaymentReconciliationService:
     """Compares the paid registrations of the platform with what Mercado Pago says
 
-    It reads, and changes one thing: a second approved payment of a seat that the webhook did
-    not refund is refunded here, as a duplicate. Everything else is only reported. The gateway
-    is asked with the token of each store, outside any lock, and the limit of a run bounds the
-    calls.
+    It reads, and changes two things: a second approved payment of a seat that the webhook did
+    not refund is refunded here, as a duplicate, and a seat given back whose refund never
+    happened is refunded as the cancellation would have. Everything else is only reported. The
+    gateway is asked with the token of each store, outside any lock, and the limit of a run
+    bounds the calls.
     """
 
     def __init__(
@@ -98,7 +107,7 @@ class PaymentReconciliationService:
         self._repo = repo or RegistrationsRepository()
         self._payment_accounts_service = payment_accounts_service or PaymentAccountsService()
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
-        # Opened on first use: only a duplicate that has to be refunded needs it.
+        # Opened on first use: only a refund needs it.
         self._registrations_service = registrations_service
 
     def reconcile(self, *, limit: Optional[int] = None) -> Reconciliation:
@@ -111,8 +120,8 @@ class PaymentReconciliationService:
             limit (Optional[int]): how many registrations at most per list, CHECK_LIMITS when
                 None
         Returns:
-            Reconciliation: how many were checked, what was found, how many the limits
-                left out and how many duplicate payments were refunded
+            Reconciliation: how many were checked, what was found, how many registrations the
+                limits left out (each once) and how many refunds were made
         Raises:
             RepositoryException: when the registrations cannot be listed
         """
@@ -122,18 +131,25 @@ class PaymentReconciliationService:
             PaymentCheckList.FAILED_REFUND: reference - CHECK_WINDOW,
             PaymentCheckList.SEAT: max(reference - CHECK_WINDOW, CHECKOUT_LIVE_SINCE),
             PaymentCheckList.DUPLICATE: max(reference - CHECK_WINDOW, CHECKOUT_LIVE_SINCE),
+            PaymentCheckList.GIVEN_BACK: max(reference - CHECK_WINDOW, REFUND_ON_THE_SPOT_SINCE),
         }
-        checks = []
-        paid = []
-        unchecked = 0
+        # The lists that refund are not checked: each one asks the gateway only what it needs.
+        lists: dict[PaymentCheckList, list[PaymentCheck]] = {}
+        left_out: set[int] = set()
 
         for which, since in windows.items():
-            listed, left_out = self._repo.list_payment_checks(
+            listed, cut = self._repo.list_payment_checks(
                 which=which, since=since, limit=limit or CHECK_LIMITS[which]
             )
-            (paid if which == PaymentCheckList.DUPLICATE else checks).extend(listed)
-            unchecked += left_out
+            lists[which] = listed
+            left_out |= cut
 
+        checks = [
+            check
+            for which, listed in lists.items()
+            if which not in (PaymentCheckList.DUPLICATE, PaymentCheckList.GIVEN_BACK)
+            for check in listed
+        ]
         tokens: dict[int, Optional[str]] = {}
         findings = []
 
@@ -148,11 +164,26 @@ class PaymentReconciliationService:
 
         refunded = 0
 
-        for check in paid:
+        # Given back first: a duplicate search of the same row then skips the payment it holds.
+        for check in lists[PaymentCheckList.GIVEN_BACK]:
+            refunded += self._refund(
+                lambda c=check: self._registrations().refund_given_back_seat(
+                    registration_id=c.registration_id
+                ),
+                Finding(
+                    GIVEN_BACK_REFUND_FAILED,
+                    check.registration_id,
+                    check.tournament_id,
+                    check.payment_id,
+                ),
+                findings,
+            )
+
+        for check in lists[PaymentCheckList.DUPLICATE]:
             refunded += self._refund_duplicates(check, tokens, findings)
 
         return Reconciliation(
-            checked=len(checks), findings=findings, unchecked=unchecked, refunded=refunded
+            checked=len(checks), findings=findings, unchecked=len(left_out), refunded=refunded
         )
 
     def _refund_duplicates(self, check: PaymentCheck, tokens: dict, findings: list) -> int:
@@ -189,35 +220,53 @@ class PaymentReconciliationService:
                 continue
 
             payment_id = str(payment["id"])
-
-            try:
-                done = self._registrations().refund_duplicate_payment(
-                    registration_id=check.registration_id, payment_id=payment_id
-                )
-            except (NotFoundException, RepositoryException) as exc:
-                logger.warning("Registration %s: %s", check.registration_id, exc)
-                done = False
-
-            if done:
-                refunded += 1
-                logger.warning(
-                    "Duplicate payment refunded: registration=%s tournament=%s payment=%s",
-                    check.registration_id,
-                    check.tournament_id,
-                    payment_id,
-                )
-            else:
-                self._report(
-                    Finding(
-                        DUPLICATE_REFUND_FAILED,
-                        check.registration_id,
-                        check.tournament_id,
-                        payment_id,
-                    ),
-                    findings,
-                )
+            refunded += self._refund(
+                lambda p=payment_id: self._registrations().refund_duplicate_payment(
+                    registration_id=check.registration_id, payment_id=p
+                ),
+                Finding(
+                    DUPLICATE_REFUND_FAILED, check.registration_id, check.tournament_id, payment_id
+                ),
+                findings,
+            )
 
         return refunded
+
+    def _refund(
+        self, refund: Callable[[], Optional[bool]], failed: Finding, findings: list
+    ) -> int:
+        """Make one refund through the registrations service, and count it or report it.
+
+        Args:
+            refund (Callable[[], Optional[bool]]): the call, True when the gateway accepted it,
+                None when there was nothing left to refund
+            failed (Finding): what to report when it fails or the row cannot be read
+            findings (list): findings of the run, filled here
+        Returns:
+            int: 1 when a refund was made, 0 otherwise
+        """
+        try:
+            done = refund()
+        except (NotFoundException, RepositoryException) as exc:
+            logger.warning("Registration %s: %s", failed.registration_id, exc)
+            done = False
+
+        if done is None:
+            return 0
+
+        if not done:
+            self._report(failed, findings)
+
+            return 0
+
+        logger.warning(
+            "Refunded by the reconciliation: registration=%s tournament=%s payment=%s",
+            failed.registration_id,
+            failed.tournament_id,
+            failed.payment_id or "-",
+        )
+
+        return 1
 
     def _search(self, check: PaymentCheck, tokens: dict) -> Optional[list]:
         """Ask the gateway for the payments of the reference of a registration.

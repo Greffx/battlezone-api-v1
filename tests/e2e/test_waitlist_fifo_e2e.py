@@ -2152,7 +2152,11 @@ class TestWaitlistFifoE2E(E2ETestCase):
         self.assertIn("A inscrição já não estava aberta para pagamento.", told[1])
         self.assertEqual(
             [call.kwargs["reason_text"] for call in mail.call_args_list],
-            ["Você cancelou sua inscrição.", "A inscrição já não estava aberta para pagamento."],
+            [
+                "Você cancelou sua inscrição. "
+                "R$ 10,70 serão devolvidos na forma de pagamento usada.",
+                "A inscrição já não estava aberta para pagamento.",
+            ],
         )
         self.assertEqual(self._status("q1"), "cancelled")
         stored = self._stored_payment()
@@ -2336,7 +2340,10 @@ class TestWaitlistFifoE2E(E2ETestCase):
             )
         }
 
-        return [by_id[c.registration_id] for c in listed if c.registration_id in by_id], left_out
+        return (
+            [by_id[c.registration_id] for c in listed if c.registration_id in by_id],
+            len(left_out),
+        )
 
     def test_the_list_of_cancelled_checkouts_reads_the_last_7_days_and_only_the_unpaid(self):
         """(a) Six days old is read, eight is not; a seat given back after paying, one with no
