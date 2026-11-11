@@ -3,6 +3,7 @@
 """
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
@@ -337,7 +338,7 @@ class TestCustomizationRoutes(ApiTestCase):
         service_mock(mock_service_cls, update_my_customization=self._view())
         family = chr(0x1F469) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467)
 
-        for name in ("João", "Ana Lú", family):
+        for name in ("João", "Ana Lú", "Ana " + family):
             with self.subTest(name=name):
                 self.assertEqual(self.client.patch(self.URL, json={"name": name}).status_code, 200)
 
@@ -423,7 +424,7 @@ class TestAvatarRoutes(ApiTestCase):
 
         self.client.put(
             "/players/me/avatar",
-            files={"file": ("me.png", PNG + b"0" * (3 * 1024 * 1024), "image/png")},
+            files={"file": ("me.png", PNG + b"0" * (2 * 1024 * 1024 + 1000), "image/png")},
         )
 
         self.assertEqual(len(service.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)
@@ -459,17 +460,21 @@ class TestAvatarRoutes(ApiTestCase):
     @patch(AVATAR)
     def test_get_is_public_and_serves_the_file_with_its_type(self, mock_service_cls):
         app.dependency_overrides.clear()
-        path = Path(__file__)
-        service_mock(mock_service_cls, find=(path, "image/png"))
+        folder = TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "40.png"
+        path.write_bytes(PNG)
+        service_mock(mock_service_cls, read=(open(path, "rb"), "image/png"))  # pylint: disable=consider-using-with
 
         response = self.client.get("/players/40/avatar")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "image/png")
+        self.assertEqual(response.content, PNG)
 
     @patch(AVATAR)
     def test_get_of_a_player_without_a_photo_is_404(self, mock_service_cls):
         app.dependency_overrides.clear()
-        service_mock(mock_service_cls, find=NotFoundException("Photo not found."))
+        service_mock(mock_service_cls, read=NotFoundException("Photo not found."))
 
         self.assertEqual(self.client.get("/players/40/avatar").status_code, 404)

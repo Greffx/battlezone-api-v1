@@ -1,11 +1,11 @@
 """
 @module: user request
 """
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import Field, BaseModel, EmailStr
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, PUBLIC_NAME
 from application.domain.enums.account_type import AccountType
 
 
@@ -22,7 +22,7 @@ class UserRequest(ApiModel):
     the two profiles are mutually exclusive.
     """
 
-    username: str = Field(min_length=5, max_length=100)
+    username: Annotated[str, PUBLIC_NAME] = Field(min_length=5, max_length=100)
     password: str = Field(min_length=8)
     phone: str = Field(min_length=8)
     email: EmailStr

@@ -4,59 +4,26 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from application.domain.models.user import User
+from application.services.image_moderation_service import ImageModerationService
 from application.services.organizers_service import OrganizersService
+from application.services.public_image_storage import (
+    MEDIA_TYPES,
+    READ_ATTEMPTS,
+    open_busy,
+    place_lock,
+    prepare_public_image,
+    remove_public_images,
+    store_public_image,
+)
 from infrastructure.repositories.customization_repository import CustomizationRepository
 from infrastructure.repositories.players_repository import PlayersRepository
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import (
-    ForbiddenException,
-    NotFoundException,
-    PayloadTooLargeException,
-    UnsupportedMediaTypeException,
-)
+from utils.exceptions.common_exceptions import ForbiddenException, NotFoundException
 
 logger = logging.getLogger(__name__)
-
-TOO_LARGE_REASON = "too_large"
-INVALID_FORMAT_REASON = "invalid_format"
-
-# The extension comes from the content type, never from the uploaded name: a name is
-# attacker controlled and could carry a path or overwrite another file.
-ALLOWED_TYPES = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-}
-
-MEDIA_TYPES = {extension: content_type for content_type, extension in ALLOWED_TYPES.items()}
-
-MAX_BYTES = 2 * 1024 * 1024
-
-
-def matches_signature(content_type: str, content: bytes) -> bool:
-    """Whether the first bytes of a file are the ones of the type it declares.
-
-    JPEG starts with FF D8 FF, PNG with 89 50 4E 47 and WEBP is `RIFF....WEBP`.
-
-    Args:
-        content_type (str): mime type sent by the client
-        content (bytes): file content
-    Returns:
-        bool: True when the bytes agree with the type
-    """
-    if content_type == "image/jpeg":
-        return content[:3] == b"\xff\xd8\xff"
-
-    if content_type == "image/png":
-        return content[:4] == b"\x89PNG"
-
-    if content_type == "image/webp":
-        return content[:4] == b"RIFF" and content[8:12] == b"WEBP"
-
-    return False
 
 
 class PlayerAvatarService:
@@ -75,11 +42,13 @@ class PlayerAvatarService:
         players_repo: Optional[PlayersRepository] = None,
         organizers_service: Optional[OrganizersService] = None,
         media_dir: Optional[str] = None,
+        moderation: Optional[ImageModerationService] = None,
     ):
         self._repo = repo or CustomizationRepository()
         self._players_repo = players_repo or PlayersRepository()
         self._organizers_service = organizers_service or OrganizersService()
         self._folder = Path(media_dir or ApiConfig.media_dir()) / "players"
+        self._moderation = moderation or ImageModerationService()
 
     def save(self, user: User, content: bytes, content_type: str) -> None:
         """Store the photo of the logged-in player, replacing the previous one
@@ -93,38 +62,35 @@ class PlayerAvatarService:
             PayloadTooLargeException: the file is larger than the limit (`too_large`)
             UnsupportedMediaTypeException: the type is not accepted, or the first bytes do
                 not match it (`invalid_format`)
+            UnprocessableException: the photo looks like adult content (`unsafe_image`)
+            ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
-        if len(content) > MAX_BYTES:
-            raise PayloadTooLargeException(
-                "The photo must be 2 MB or smaller.", reason=TOO_LARGE_REASON
-            )
-
-        extension = ALLOWED_TYPES.get(content_type)
-
-        if not extension or not matches_signature(content_type, content):
-            raise UnsupportedMediaTypeException(
-                "The photo must be a jpeg, png or webp image.", reason=INVALID_FORMAT_REASON
-            )
-
+        # Before the player is created or any file is written: a refused photo leaves nothing.
+        extension, cleaned = prepare_public_image(
+            content, content_type, self._moderation, "photo"
+        )
         player = self._player(user, create=True)
 
-        self._folder.mkdir(parents=True, exist_ok=True)
-        (self._folder / f"{player.id}.{extension}").write_bytes(content)
+        # The lock of the place is held from the file to the row and to the removal of the others:
+        # two uploads of the same player in two formats at once would otherwise each remove the
+        # file of the other, and the row would point at a file that is not there.
+        with place_lock(self._folder, str(player.id)):
+            store_public_image(
+                self._folder, str(player.id), extension, cleaned, remove_others=False
+            )
 
-        try:
-            # The same order as the purchase and the save of the profile: the row of the
-            # player first, then the row of customization. The other way round, a new
-            # player with the three at once would deadlock.
-            self._repo.lock_player(player.id)
-            self._repo.save_avatar_ext(player.id, extension)
-            self._repo.commit()
-        except Exception:
-            self._repo.release()
-            raise
+            try:
+                # The same order as the purchase and the save of the profile: the row of the
+                # player first, then the row of customization. The other way round, a new
+                # player with the three at once would deadlock.
+                self._repo.lock_player(player.id)
+                self._repo.save_avatar_ext(player.id, extension)
+                self._repo.commit()
+            except Exception:
+                self._repo.release()
+                raise
 
-        # Only one photo per player: a new upload in another format would otherwise
-        # leave the old file behind. Removed after the row points at the new one.
-        self._remove(player.id, keep=extension)
+            self._remove_stale(player.id)
 
         logger.info("Photo stored for player %s.", player.id)
 
@@ -141,40 +107,69 @@ class PlayerAvatarService:
         if player is None:
             return
 
-        try:
-            # Same lock order as the upload.
-            self._repo.lock_player(player.id)
-            self._repo.save_avatar_ext(player.id, None)
-            self._repo.commit()
-        except Exception:
-            self._repo.release()
-            raise
+        with place_lock(self._folder, str(player.id)):
+            try:
+                # Same lock order as the upload.
+                self._repo.lock_player(player.id)
+                self._repo.save_avatar_ext(player.id, None)
+                self._repo.commit()
+            except Exception:
+                self._repo.release()
+                raise
 
-        self._remove(player.id)
+            self._remove_stale(player.id)
 
         logger.info("Photo removed for player %s.", player.id)
 
-    def find(self, player_id: int) -> tuple[Path, str]:
-        """Locate the photo of a player on disk
+    def read(self, player_id: int) -> tuple[BinaryIO, str]:
+        """Open the photo of a player: the file and its media type
+
+        The file is opened here and not by a response that opens it after the handler returned, so
+        a new upload cannot take it from under the answer. If the file of the extension the row
+        says is not there (an upload swapping it), the row is read again; a file in use (Windows)
+        is tried again for a moment.
 
         Args:
             player_id (int): player id
         Returns:
-            tuple[Path, str]: the file and its media type
+            tuple[BinaryIO, str]: the open file, which the caller closes, and its media type
         Raises:
             NotFoundException: the player does not exist or has no photo
         """
-        customization = self._repo.get_customization(player_id)
+        for _ in range(READ_ATTEMPTS):
+            customization = self._repo.get_customization(player_id)
 
-        if customization is None or customization.avatar_ext not in MEDIA_TYPES:
-            raise NotFoundException("Photo not found.")
+            if customization is None or customization.avatar_ext not in MEDIA_TYPES:
+                break
 
-        path = self._folder / f"{player_id}.{customization.avatar_ext}"
+            try:
+                path = self._folder / f"{player_id}.{customization.avatar_ext}"
 
-        if not path.is_file():
-            raise NotFoundException("Photo not found.")
+                handle = open_busy(path)
 
-        return path, MEDIA_TYPES[customization.avatar_ext]
+                return handle, MEDIA_TYPES[customization.avatar_ext]
+            except FileNotFoundError:
+                continue
+
+        raise NotFoundException("Photo not found.")
+
+    def _remove_stale(self, player_id: int) -> None:
+        """Remove the files of the formats the row does not point at.
+
+        The extension is the one the row has after the commit, read under the lock of the row:
+        the one this request wrote may be no longer the one the row points at, and with more than
+        one process of the server the lock of the place does not reach the other ones.
+
+        Args:
+            player_id (int): player id
+        """
+        try:
+            self._repo.lock_player(player_id)
+            customization = self._repo.get_customization(player_id)
+            current = customization.avatar_ext if customization else None
+            remove_public_images(self._folder, str(player_id), keep=current)
+        finally:
+            self._repo.release()
 
     def _player(self, user: User, *, create: bool):
         """The player of the user.
@@ -194,14 +189,3 @@ class PlayerAvatarService:
             return self._players_repo.get_or_create_by_user(user=user)
 
         return self._players_repo.get_by_user_id(user_id=user.id)
-
-    def _remove(self, player_id: int, *, keep: Optional[str] = None) -> None:
-        """Delete the photo files of a player, except the one with the extension to keep.
-
-        Args:
-            player_id (int): player id
-            keep (Optional[str]): extension to leave alone
-        """
-        for extension in ALLOWED_TYPES.values():
-            if extension != keep:
-                (self._folder / f"{player_id}.{extension}").unlink(missing_ok=True)

@@ -54,9 +54,26 @@ class TestPaymentAccountRoutes(ApiTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json(), {"connected": True, "connectedAt": "2026-10-01T10:00:00"}
+            response.json(),
+            {"connected": True, "connectedAt": "2026-10-01T10:00:00", "needsReconnect": False},
         )
         service.get_account.assert_called_once_with(ORGANIZER, company_id=10)
+
+    def test_get_status_of_a_lost_connection_still_says_connected_and_asks_to_reconnect(
+        self, service_class
+    ):
+        """The row is there (connected), but the gateway turned it down: needsReconnect"""
+        service_mock(
+            service_class,
+            get_account=_account().model_copy(update={"reconnect_required_at": CONNECTED_AT}),
+        )
+
+        response = self.client.get(STATUS_URL)
+
+        self.assertEqual(
+            response.json(),
+            {"connected": True, "connectedAt": "2026-10-01T10:00:00", "needsReconnect": True},
+        )
 
     def test_get_status_not_connected(self, service_class):
         """A store that never connected answers connected false"""
@@ -65,7 +82,9 @@ class TestPaymentAccountRoutes(ApiTestCase):
         response = self.client.get(STATUS_URL)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"connected": False, "connectedAt": None})
+        self.assertEqual(
+            response.json(), {"connected": False, "connectedAt": None, "needsReconnect": False}
+        )
 
     def test_get_status_of_another_organizer_answers_404(self, service_class):
         """A store of somebody else is not found"""

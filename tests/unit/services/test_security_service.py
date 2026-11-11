@@ -128,8 +128,13 @@ class TestPasswordResetToken(TestCase):
         )
 
         for token in (expired, foreign, "not-a-token"):
-            with self.assertRaises(InvalidEmailException):
+            with self.assertRaises(InvalidEmailException) as caught:
                 self.sut.decode_password_reset_token(token)
+
+            # a link that is invalid or expired has no `reason`: only the signup of a taken
+            # e-mail carries `email_in_use`
+            self.assertIsNone(caught.exception.reason)
+            self.assertEqual(caught.exception.status_code, 400)
 
     def test_any_purpose_is_refused_as_a_login_token(self, unused_secret):
         """Not only password_reset: a token with purpose "foo" is not a session either"""

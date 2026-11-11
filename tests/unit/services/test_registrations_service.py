@@ -26,6 +26,7 @@ from application.domain.models.player_registration import (
     PlayerRegistration,
     TournamentSummary,
 )
+from application.domain.models.registered_tournament import TournamentStanding
 from application.domain.models.registration import Registration
 from application.domain.models.tournament import Tournament
 from application.domain.models.user import User
@@ -229,6 +230,8 @@ class TestRegistrationsService(TestCase):
         self.resend_client.send_waitlist_expired_email.return_value = "resend-id"
         self.payment_accounts_service.require_access_token.return_value = "STORE-token"
         self.payment_accounts_service.refund.return_value = True
+        # An error that is not a refusal of the store's token marks nothing.
+        self.payment_accounts_service.disconnect_on_refusal.return_value = None
         self.mercado_pago_client.create_registration_preference.return_value = {
             "init_point": "https://mercadopago.test/checkout"
         }
@@ -303,6 +306,56 @@ class TestRegistrationsService(TestCase):
         self.players_repo.get_or_create_by_user.assert_called_once_with(user=USER)
         self.repo.create.assert_called_once()
 
+    def test_register_checks_the_store_account_in_the_database_for_a_seat_to_pay(self):
+        """A seat that awaits payment asks the account of the store, and only the database"""
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.payment_accounts_service.require_account_for_player.assert_called_once_with(
+            company_id=10
+        )
+        self.payment_accounts_service.require_access_token.assert_not_called()
+        self.mercado_pago_client.search_payments.assert_not_called()
+
+    def test_register_refuses_a_seat_to_pay_when_the_store_has_no_usable_account(self):
+        """Missing or lost, the sign-up answers its 409 and writes nothing"""
+        for reason in ("payment_account_missing", "payment_account_disconnected"):
+            with self.subTest(reason=reason):
+                self.repo.reset_mock()
+                self.payment_accounts_service.require_account_for_player.side_effect = (
+                    ConflictException("unavailable", reason=reason)
+                )
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+                self.assertEqual(refusal.exception.reason, reason)
+                self.repo.create.assert_not_called()
+                self.repo.reactivate.assert_not_called()
+                self.assertEqual(self._calls_of_the_repo()[-1], "release")
+
+    def test_register_in_the_queue_never_asks_the_account(self):
+        """The seat is charged only when offered, so a lost connection does not close the queue"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            allows_waitlist=True
+        )
+        self.repo.count_occupied_seats.return_value = MAX_PLAYERS
+        self.payment_accounts_service.require_account_for_player.side_effect = ConflictException(
+            "unavailable", reason="payment_account_disconnected"
+        )
+
+        result = self.sut.register(USER, tournament_id=TOURNAMENT_ID, accept_waitlist_rules=True)
+
+        self.assertEqual(result.status, RegistrationStatus.WAITLISTED)
+        self.payment_accounts_service.require_account_for_player.assert_not_called()
+
+    def test_register_in_a_free_tournament_never_asks_the_account(self):
+        """A free tournament takes no payment, so the account is none of its business"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+
+        self.sut.register(USER, tournament_id=TOURNAMENT_ID)
+
+        self.payment_accounts_service.require_account_for_player.assert_not_called()
+
     def test_register_in_a_paid_tournament_that_demands_a_decklist(self):
         """The decklist is asked after the payment, so the sign-up still pays first"""
         self.tournaments_service.require_tournament.return_value = _tournament(
@@ -339,9 +392,12 @@ class TestRegistrationsService(TestCase):
             status=TournamentStatus.DRAFT
         )
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "registration_closed", "As inscrições deste torneio não estão abertas."
+        )
         self.players_repo.get_or_create_by_user.assert_not_called()
         self.repo.create.assert_not_called()
 
@@ -358,9 +414,12 @@ class TestRegistrationsService(TestCase):
         """A full tournament that keeps no queue answers 409"""
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "tournament_full", "O torneio lotou e não tem fila de espera."
+        )
         self.repo.create.assert_not_called()
 
     def test_register_when_full_with_a_waitlist(self):
@@ -383,9 +442,12 @@ class TestRegistrationsService(TestCase):
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
         self.repo.count_waitlisted.return_value = MAX_PLAYERS // 2
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "waitlist_full", "O torneio e a fila de espera estão lotados."
+        )
         self.repo.create.assert_not_called()
 
     def test_register_with_the_last_place_of_the_waitlist(self):
@@ -510,7 +572,11 @@ class TestRegistrationsService(TestCase):
         with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
-        self.assertIn("decklist deadline", str(refusal.exception.error_message))
+        self.assertEqual(
+            refusal.exception.error_message,
+            "As inscrições fecharam: o prazo da decklist já passou.",
+        )
+        self.assertEqual(refusal.exception.reason, "decklist_closed")
         self.repo.create.assert_not_called()
         self.repo.reactivate.assert_not_called()
 
@@ -530,11 +596,19 @@ class TestRegistrationsService(TestCase):
         """A live registration answers 409 instead of a second row"""
         self.repo.get_by_player_and_tournament.return_value = _registration()
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "already_registered", "Você já está inscrito neste torneio."
+        )
         self.repo.create.assert_not_called()
         self.repo.reactivate.assert_not_called()
+
+    def _assert_refusal(self, refusal, reason: str, message: str) -> None:
+        """The 409 of a sign-up carries its stable reason and its exact sentence"""
+        self.assertEqual(refusal.exception.reason, reason)
+        self.assertEqual(refusal.exception.error_message, message)
 
     def test_register_refuses_an_organizer(self):
         """An organizer answers 403 and never gets a player profile"""
@@ -572,6 +646,94 @@ class TestRegistrationsService(TestCase):
         with self.assertRaises(NotFoundException):
             self.sut.get_my_registration(USER, tournament_id=TOURNAMENT_ID)
 
+        self.repo.get_by_player_and_tournament.assert_not_called()
+
+    def _ended_tournament(self, status: TournamentStatus):
+        """Have the repository answer a tournament in this status, with a final table."""
+        self.tournaments_service.require_tournament.return_value = _tournament(status=status)
+        self.repo.get_by_player_and_tournament.return_value = _registration(placement=1)
+        self.repo.list_standings.return_value = [
+            TournamentStanding(placement=1, player_id=40, name="Gilson", points_awarded=200)
+        ]
+
+    def test_get_my_tournament_of_a_finished_one_brings_the_standings(self):
+        """A finished tournament comes with its own registration and the final table"""
+        self._ended_tournament(TournamentStatus.FINISHED)
+
+        result = self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+        self.assertEqual(result.tournament.status, TournamentStatus.FINISHED)
+        self.assertEqual(result.registration.placement, 1)
+        self.assertEqual([line.name for line in result.standings], ["Gilson"])
+        self.repo.list_standings.assert_called_once_with(tournament_id=TOURNAMENT_ID)
+        self.repo.get_by_player_and_tournament.assert_called_once_with(
+            player_id=PLAYER.id, tournament_id=TOURNAMENT_ID
+        )
+
+    def test_get_my_tournament_not_finished_has_no_standings_and_reads_none(self):
+        """Open, under way or cancelled: no table, and the query is not even made"""
+        for status in (
+            TournamentStatus.OPEN,
+            TournamentStatus.CLOSED,
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self._ended_tournament(status)
+                self.repo.list_standings.reset_mock()
+
+                result = self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+                self.assertEqual(result.standings, [])
+                self.assertEqual(result.tournament.status, status)
+                self.repo.list_standings.assert_not_called()
+
+    def test_get_my_tournament_without_a_registration_is_not_found(self):
+        """Not signed up, in any state: 404, and the tournament is not even loaded"""
+        self.repo.get_by_player_and_tournament.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+        self.tournaments_service.require_tournament.assert_not_called()
+        self.repo.list_standings.assert_not_called()
+
+    def test_get_my_tournament_of_an_account_that_never_played_is_not_found(self):
+        """No player profile, no registration: 404"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.get_by_player_and_tournament.assert_not_called()
+
+    def test_get_my_tournament_of_a_missing_tournament_is_not_found(self):
+        """A registration that points at nothing is the same 404"""
+        self.repo.get_by_player_and_tournament.return_value = _registration()
+        self.tournaments_service.require_tournament.side_effect = NotFoundException(
+            "Tournament not found."
+        )
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+    def test_get_my_tournament_of_a_draft_is_not_found(self):
+        """A draft is nobody's to see, a registration in it or not"""
+        self._ended_tournament(TournamentStatus.DRAFT)
+
+        with self.assertRaises(NotFoundException):
+            self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+        self.repo.list_standings.assert_not_called()
+
+    def test_get_my_tournament_refuses_an_organizer(self):
+        """An organizer account has no registrations: 403, and nothing is read"""
+        self.organizers_service.get_profile.return_value = ORGANIZER
+
+        with self.assertRaises(ForbiddenException):
+            self.sut.get_my_tournament(USER, tournament_id=TOURNAMENT_ID)
+
+        self.players_repo.get_by_user_id.assert_not_called()
         self.repo.get_by_player_and_tournament.assert_not_called()
 
     def test_list_my_registrations(self):
@@ -644,7 +806,8 @@ class TestRegistrationsService(TestCase):
         told = self.notifications_service.notify.call_args.kwargs
         self.assertEqual(told["user_id"], 41)
         self.assertEqual(told["notification_type"], NotificationType.WAITLIST_SEAT_OPEN)
-        self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
+        # The tournament is paid, so the bell opens the payment.
+        self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}/pagamento")
         self.assertIn("é sua por 30 minutos", told["body"])
         self.assertIn("Cup do Bairro", told["body"])
         self.assertRegex(
@@ -708,6 +871,19 @@ class TestRegistrationsService(TestCase):
         queued.args[0](**queued.kwargs)
 
         self.assertFalse(self.resend_client.send_waitlist_offer_email.call_args.kwargs["paid"])
+
+    def test_the_bell_of_a_free_offer_opens_the_tournament(self):
+        """No payment to make: the bell keeps opening the tournament page"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._free_seats(1)
+        self._offered(41)
+
+        self._cancel()
+
+        self.assertEqual(
+            self.notifications_service.notify.call_args.kwargs["link"],
+            f"/campeonatos/{TOURNAMENT_ID}",
+        )
 
     def test_the_job_has_no_response_so_the_email_leaves_at_once(self):
         """Without a scheduler (the job) the email is sent right away"""
@@ -958,6 +1134,64 @@ class TestRegistrationsService(TestCase):
             self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
 
         self.repo.update_status.assert_not_called()
+
+    def test_cancel_own_registration_once_the_tournament_started_ended_or_was_cancelled(self):
+        """Under way, finished or cancelled answers 409 and touches nothing: the
+        seat was played, and giving it back would take it out of the standings"""
+        for status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.repo.lock_tournament.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    status=status
+                )
+                self.repo.get_by_player_and_tournament.return_value = _registration()
+
+                with patch.object(self.sut, "_offer_quietly") as offer:
+                    with self.assertRaises(ConflictException) as ctx:
+                        self.sut.cancel_own_registration(
+                            USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks
+                        )
+
+                self.assertIn("can no longer be given back", str(ctx.exception))
+                self.repo.update_status.assert_not_called()
+                offer.assert_not_called()
+                self.repo.lock_tournament.assert_not_called()
+
+    def test_cancel_own_registration_of_a_stranger_to_a_finished_tournament_is_not_found(self):
+        """Who never signed up gets 404 before the 409, so the answer does not
+        tell a stranger the tournament already started"""
+        self.tournaments_service.require_tournament.return_value = _tournament(
+            status=TournamentStatus.FINISHED
+        )
+        self.repo.get_by_player_and_tournament.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.cancel_own_registration(USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks)
+
+    def test_cancel_own_registration_after_the_registrations_closed_still_cancels(self):
+        """Open, and open with the registrations already closed by the clock, give
+        the seat back: closed is not started, and the front offers the button"""
+        for closes_at in (datetime(2099, 10, 3, 23, 59), datetime(2000, 1, 1)):
+            with self.subTest(closes_at=closes_at):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.require_tournament.return_value = _tournament(
+                    registration_closes_at=closes_at
+                )
+                self.repo.get_by_player_and_tournament.return_value = _registration()
+
+                self.sut.cancel_own_registration(
+                    USER, tournament_id=TOURNAMENT_ID, tasks=self.tasks
+                )
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
 
     def test_cancel_own_registration_of_somebody_who_never_signed_up(self):
         """A user without a player profile answers 404"""
@@ -2881,6 +3115,26 @@ class TestRegistrationsService(TestCase):
         with self.assertRaises(ExternalServiceException):
             self._checkout()
 
+        self.payment_accounts_service.disconnect_on_refusal.assert_called_once()
+
+    def test_checkout_refused_by_the_store_token_answers_the_account_refusal(self):
+        """A 401 or 403 of the preference is the lost connection: the player gets its 409"""
+        self.repo.get_by_player_and_tournament.return_value = _registration(
+            status=RegistrationStatus.HELD, held_until=now() + timedelta(minutes=5)
+        )
+        error = requests.HTTPError("401")
+        self.mercado_pago_client.create_registration_preference.side_effect = error
+        refusal = ConflictException("unavailable", reason="payment_account_disconnected")
+        self.payment_accounts_service.disconnect_on_refusal.return_value = refusal
+
+        with self.assertRaises(ConflictException) as raised:
+            self._checkout()
+
+        self.assertIs(raised.exception, refusal)
+        self.payment_accounts_service.disconnect_on_refusal.assert_called_once_with(
+            company_id=10, error=error, access_token="STORE-token"
+        )
+
     def test_confirm_after_the_hold_expired(self):
         """An expired offer answers 409 and the player leaves the queue"""
         self.repo.get_by_player_and_tournament.return_value = _registration(
@@ -3138,6 +3392,72 @@ class TestRegistrationsService(TestCase):
 
         with self.assertRaises(ConflictException):
             self._update(RegistrationStatus.CANCELLED)
+
+    def test_update_registration_cannot_remove_once_the_tournament_started_ended_or_was_cancelled(
+        self,
+    ):
+        """Under way, finished or cancelled answers 409 and touches nothing: the
+        seat was played, and removing it would take it out of the standings"""
+        for status in (
+            TournamentStatus.IN_PROGRESS,
+            TournamentStatus.FINISHED,
+            TournamentStatus.CANCELLED,
+        ):
+            with self.subTest(status=status):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.get_my_tournament.return_value = _tournament(
+                    status=status
+                )
+                self.repo.get_by_id.return_value = _registration()
+
+                with patch.object(self.sut, "_offer_quietly") as offer:
+                    with self.assertRaises(ConflictException) as ctx:
+                        self._update(RegistrationStatus.CANCELLED)
+
+                self.assertIn("a player can no longer be removed", str(ctx.exception))
+                self.repo.update_status.assert_not_called()
+                offer.assert_not_called()
+
+    def test_update_registration_removes_while_registrations_closed_and_nobody_started(self):
+        """Open, and open with the registrations already closed by the clock, still
+        remove: the guard reads the column, as the guard of the player does"""
+        for closes_at in (datetime(2099, 10, 3, 23, 59), datetime(2000, 1, 1)):
+            with self.subTest(closes_at=closes_at):
+                self.repo.update_status.reset_mock()
+                self.tournaments_service.get_my_tournament.return_value = _tournament(
+                    registration_closes_at=closes_at
+                )
+                self.repo.get_by_id.return_value = _registration()
+
+                self._update(RegistrationStatus.CANCELLED)
+
+                self.assertEqual(
+                    self.repo.update_status.call_args.kwargs["status"],
+                    RegistrationStatus.CANCELLED,
+                )
+
+    def test_update_registration_check_in_keeps_working_under_way(self):
+        """Only the removal is refused: the organizer still waves a player in"""
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            status=TournamentStatus.IN_PROGRESS
+        )
+        self.repo.get_by_id.return_value = _registration()
+
+        result = self._update(RegistrationStatus.CHECKED_IN)
+
+        self.assertEqual(result.status, RegistrationStatus.CHECKED_IN)
+
+    def test_update_registration_of_another_tournament_in_a_finished_one_is_not_found(self):
+        """A registration outside this tournament answers 404 before the 409"""
+        self.tournaments_service.get_my_tournament.return_value = _tournament(
+            status=TournamentStatus.FINISHED
+        )
+        self.repo.get_by_id.return_value = _registration(tournament_id=999)
+
+        with self.assertRaises(NotFoundException):
+            self._update(RegistrationStatus.CANCELLED)
+
+        self.repo.update_status.assert_not_called()
 
     def test_update_registration_of_another_tournament(self):
         """A registration of another tournament answers 404"""

@@ -88,6 +88,10 @@ class Registration(BaseModel):
     # When the decklist of this registration was sent, None while it was not.
     # Only the reads that join the decklist fill it; the rest leave it None.
     decklist_submitted_at: Optional[datetime] = None
+    # What a paid seat of the tournament costs the player, entry fee plus service fee, in
+    # cents: the amount that goes back when the seat is given back. Not stored: the organizer
+    # reads fill it from the fee of the tournament, the rest leave it None.
+    total_due: Optional[int] = None
     # Place in the queue, 1 for the next to be offered a seat. Only the reads
     # that go through REGISTRATION_WITH_PLAYER fill it, and only for a
     # waitlisted registration; None for everybody else.

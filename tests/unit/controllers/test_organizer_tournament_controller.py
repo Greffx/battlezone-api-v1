@@ -23,11 +23,14 @@ from main import app
 from utils import datetime_utils
 from utils.exceptions.common_exceptions import (
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     SubscriptionInactiveException,
     NotFoundException,
+    PayloadTooLargeException,
     TournamentException,
     UnprocessableException,
+    UnsupportedMediaTypeException,
 )
 
 from tests.helpers import service_mock
@@ -1040,3 +1043,80 @@ class TestStartTournamentRoute(ApiTestCase):
 
         self.assertEqual(result["reason"], "tournament_already_started")
         self.assertNotIn("details", result)
+
+
+class TestTournamentImageController(ApiTestCase):
+    """Uploading the art of a tournament"""
+
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
+    IMAGES = "api.controllers.organizer_tournament_controller.TournamentImagesService"
+    TOURNAMENTS = "api.controllers.organizer_tournament_controller.TournamentsService"
+
+    def _put(self, content: bytes = b"\x89PNG\r\n\x1a\n"):
+        return self.client.put(
+            "/organizers/me/tournaments/5/image",
+            files={"file": ("arte.png", content, "image/png")},
+        )
+
+    @patch(IMAGES)
+    @patch(TOURNAMENTS)
+    def test_put_stores_the_file_of_the_tournament_the_guard_resolved(
+        self, tournaments_class, images_class
+    ):
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
+        images = service_mock(images_class)
+
+        response = self._put()
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(images.save.call_args.kwargs["tournament_id"], 5)
+        self.assertEqual(images.save.call_args.kwargs["content_type"], "image/png")
+
+    @patch(IMAGES)
+    @patch(TOURNAMENTS)
+    def test_put_reads_one_byte_past_the_limit_and_no_more(self, tournaments_class, images_class):
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
+        images = service_mock(images_class)
+
+        self._put(b"\x89PNG" + b"0" * (2 * 1024 * 1024 + 1000))
+
+        self.assertEqual(len(images.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)
+
+    @patch(IMAGES)
+    @patch(TOURNAMENTS)
+    def test_put_answers_each_refusal_of_the_service_with_its_status_and_reason(
+        self, tournaments_class, images_class
+    ):
+        refusals = [
+            (UnsupportedMediaTypeException("x", reason="invalid_format"), 415, "invalid_format"),
+            (PayloadTooLargeException("x", reason="too_large"), 413, "too_large"),
+            (UnprocessableException("x", reason="unsafe_image"), 422, "unsafe_image"),
+            (
+                ExternalServiceException("x", reason="moderation_unavailable"),
+                503,
+                "moderation_unavailable",
+            ),
+        ]
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
+
+        for refusal, status, reason in refusals:
+            with self.subTest(reason):
+                service_mock(images_class, save=refusal)
+
+                response = self._put()
+
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json()["resultData"]["reason"], reason)
+
+    @patch(IMAGES)
+    @patch(TOURNAMENTS)
+    def test_put_of_a_tournament_that_is_not_mine_answers_404_and_stores_nothing(
+        self, tournaments_class, images_class
+    ):
+        service_mock(
+            tournaments_class,
+            require_editable_tournament=NotFoundException("Tournament not found."),
+        )
+
+        self.assertEqual(self._put().status_code, 404)
+        images_class.return_value.save.assert_not_called()

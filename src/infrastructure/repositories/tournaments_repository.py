@@ -32,6 +32,7 @@ from infrastructure.db.queries.tournament_queries import (
     LIST_PRIZES_BY_TOURNAMENT,
     LIST_PRIZES_BY_TOURNAMENTS,
     LIST_TOURNAMENTS_BY_ORGANIZER,
+    LOCK_COMPANY,
     LOCK_TOURNAMENT,
     REFUND_MISSING_DECKLISTS,
     START_TOURNAMENT,
@@ -89,6 +90,69 @@ class TournamentsRepository:
             self._conn.rollback()
             logger.exception(exc)
             raise RepositoryException(f"Error while creating tournament: {exc}") from exc
+
+    def create_batch(self, tournaments: list[Tournament]) -> list[Tournament]:
+        """Create several tournaments with their prizes in one transaction
+
+        Nothing is stored unless every tournament is: one commit at the end,
+        and a failure anywhere rolls all of them back. It also ends the lock
+        taken by lock_company, if there is one.
+
+        Args:
+            tournaments (list[Tournament]): tournaments to persist, in the
+                order they are written
+        Returns:
+            list[Tournament]: tournaments as stored, in the same order
+        Raises:
+            RepositoryException: when an insert fails
+        """
+        try:
+            stored = []
+
+            with self._conn.cursor() as cur:
+                for tournament in tournaments:
+                    cur.execute(
+                        CREATE_TOURNAMENT,
+                        {**self._editable_fields(tournament), "status": tournament.status.value},
+                    )
+                    tournament_id = cur.fetchone()["id"]
+
+                    self._insert_prizes(
+                        cur, tournament_id=tournament_id, prizes=tournament.prizes
+                    )
+
+                    cur.execute(GET_TOURNAMENT_BY_ID, {"id": tournament_id})
+                    row = cur.fetchone()
+                    prizes = self._read_prizes(cur, tournament_id=tournament_id)
+                    stored.append(self._build_tournament(row=row, prizes=prizes))
+
+                self._conn.commit()
+
+            return stored
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while creating tournaments: {exc}") from exc
+
+    def lock_company(self, company_id: int) -> None:
+        """Lock the row of a store until the transaction ends
+
+        Serializes the free creations of one store, single or batch, so the free
+        tournaments they count are the ones the previous creation already stored.
+        create and create_batch commit it, release rolls it back.
+
+        Args:
+            company_id (int): store id
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(LOCK_COMPANY, {"id": company_id})
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(f"Error while locking a company: {exc}") from exc
 
     def count_free_by_company_in_month(self, company_id: int, moment: datetime) -> int:
         """Count the free tournaments of a store created in the month of a moment

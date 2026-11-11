@@ -3,19 +3,28 @@
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import Field, field_validator, model_validator
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import PUBLIC_NAME, PUBLIC_TEXT, ApiModel
 from application.domain.enums.card_format import CardFormat
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.tournament_category import TournamentCategory
 from application.domain.enums.tournament_structure import TournamentStructure
+from application.domain.models.ranking_points import MAX_PLACEMENT
 from utils.datetime_utils import APP_TIMEZONE
 
+# The description of a tournament: a paragraph or two. The column is TEXT, the limit is only here.
+MAX_DESCRIPTION_LENGTH = 1000
+Description = Annotated[str, Field(max_length=MAX_DESCRIPTION_LENGTH), PUBLIC_TEXT]
 DATE_FIELDS = ("starts_at", "ends_at", "registration_closes_at")
+
+MIN_BATCH_DAYS = 2
+MAX_BATCH_DAYS = 15
+# The column holds 255 and the service appends " – DD/MM", eight characters.
+MAX_BATCH_NAME_LENGTH = 247
 
 # A city is a short drive across, so this covers a player willing to travel
 # without having to say so.
@@ -106,7 +115,7 @@ class TournamentPrizeRequest(ApiModel):
     kind: PrizeKind
     # Money in cents, the same unit as the entry fee.
     amount_cents: Optional[int] = None
-    description: Optional[str] = Field(default=None, max_length=255)
+    description: Optional[Annotated[str, Field(max_length=255), PUBLIC_TEXT]] = None
 
 
 class RegistrationPlacementRequest(ApiModel):
@@ -137,12 +146,30 @@ class TournamentFinishRequest(ApiModel):
     placements: list[RegistrationPlacementRequest] = []
 
 
-class TournamentRequest(ApiModel):
-    """Body used to create a tournament. It starts as a draft."""
+class TournamentDayRequest(ApiModel):
+    """When one tournament happens: the three dates of a day."""
+
+    starts_at: datetime
+    ends_at: datetime
+    registration_closes_at: datetime
+
+    @field_validator(*DATE_FIELDS)
+    @classmethod
+    def local_naive_dates(cls, value: datetime) -> datetime:
+        """Keep every date comparable with the stored ones."""
+        return _to_local_naive(value)
+
+
+class TournamentTermsRequest(ApiModel):
+    """Everything a tournament is made of except its dates.
+
+    What a single creation and a batch of days have in common: every day of a
+    batch is a tournament with these same terms.
+    """
 
     company_id: int = Field(gt=0)
-    name: str = Field(min_length=3, max_length=255)
-    description: Optional[str] = Field(default=None, max_length=2000)
+    name: Annotated[str, PUBLIC_NAME] = Field(min_length=3, max_length=255)
+    description: Optional[Description] = None
     game: CardGame
     category: TournamentCategory
     structure: TournamentStructure
@@ -157,18 +184,27 @@ class TournamentRequest(ApiModel):
     cashback: int = Field(default=0, ge=0)
     # What the top placements take home, in any order. A placement with no
     # prize is simply not in the list, and no list at all means no prizes.
-    prizes: Optional[list[TournamentPrizeRequest]] = None
+    # Only the placements 1 to 5 exist; a longer list is refused before any of its texts is read.
+    prizes: Optional[list[TournamentPrizeRequest]] = Field(default=None, max_length=MAX_PLACEMENT)
     requires_decklist: bool = False
     allows_waitlist: bool = False
-    starts_at: datetime
-    ends_at: datetime
-    registration_closes_at: datetime
 
-    @field_validator(*DATE_FIELDS)
-    @classmethod
-    def local_naive_dates(cls, value: datetime) -> datetime:
-        """Keep every date comparable with the stored ones."""
-        return _to_local_naive(value)
+
+# Pydantic takes the fields of the last base first: this order keeps the dates
+# after the terms, as the body and its 422 always listed them.
+class TournamentRequest(TournamentDayRequest, TournamentTermsRequest):
+    """Body used to create a tournament. It starts as a draft."""
+
+
+class TournamentBatchRequest(TournamentTermsRequest):
+    """Body used to create the same tournament on several days, all or none.
+
+    One day alone has a route of its own, which is why the list starts at two.
+    The name leaves eight characters free for the date the service appends.
+    """
+
+    name: str = Field(min_length=3, max_length=MAX_BATCH_NAME_LENGTH)
+    days: list[TournamentDayRequest] = Field(min_length=MIN_BATCH_DAYS, max_length=MAX_BATCH_DAYS)
 
 
 class TournamentUpdateRequest(ApiModel):
@@ -178,8 +214,8 @@ class TournamentUpdateRequest(ApiModel):
     TournamentsService.update_tournament.
     """
 
-    name: Optional[str] = Field(default=None, min_length=3, max_length=255)
-    description: Optional[str] = Field(default=None, max_length=2000)
+    name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
+    description: Optional[Description] = None
     game: Optional[CardGame] = None
     category: Optional[TournamentCategory] = None
     structure: Optional[TournamentStructure] = None
@@ -193,7 +229,7 @@ class TournamentUpdateRequest(ApiModel):
     cashback: Optional[int] = Field(default=None, ge=0)
     # The list that arrives replaces the stored one as a whole, so an empty
     # list clears the prizes. Omitting the field keeps what is stored.
-    prizes: Optional[list[TournamentPrizeRequest]] = None
+    prizes: Optional[list[TournamentPrizeRequest]] = Field(default=None, max_length=MAX_PLACEMENT)
     requires_decklist: Optional[bool] = None
     allows_waitlist: Optional[bool] = None
     starts_at: Optional[datetime] = None

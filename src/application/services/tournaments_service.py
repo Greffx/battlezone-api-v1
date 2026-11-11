@@ -3,7 +3,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from application.domain.enums.card_format import CardFormat
@@ -17,6 +17,7 @@ from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.enums.tournament_structure import TournamentStructure
 from application.domain.enums.prize_kind import PrizeKind
 from application.domain.enums.store_credit_reason import StoreCreditReason
+from application.domain.models.company import Company
 from application.domain.models.deck_rules import CARD_FORMATS, default_card_format
 from application.domain.models.organizer import Organizer
 from application.domain.models.ranking_points import (
@@ -34,6 +35,7 @@ from application.domain.models.store_credit import StoreCreditEntry
 from application.domain.models.subscription import Subscription
 from application.domain.models.tournament import Tournament
 from application.domain.models.tournament_coins import coins_for
+from application.domain.models.tournament_day import TournamentDay
 from application.domain.models.tournament_prize import TournamentPrize
 from application.services.achievements_service import AchievementsService
 from application.services.companies_service import CompaniesService
@@ -44,6 +46,7 @@ from infrastructure.repositories.registrations_repository import RegistrationsRe
 from infrastructure.repositories.tournaments_repository import TournamentsRepository
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
+    BaseApiException,
     ConflictException,
     NotFoundException,
     RepositoryException,
@@ -55,6 +58,9 @@ from utils.exceptions.common_exceptions import (
 logger = logging.getLogger(__name__)
 
 TOP_CUT_SIZES = (2, 4, 8, 16, 32, 64)
+
+# Between the name of a batch and the date of the day, as the screens write it: U+2013.
+EN_DASH = "–"
 
 # Only the competitive categories play by a format with a legal deck, so only
 # they can demand the list. A casual night would just be turning players away.
@@ -288,26 +294,16 @@ class TournamentsService:
                 chosen company is deactivated, the tournament is free and
                 the store already used the free tournaments of the month, or
                 it is paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
             UnprocessableException: the card format is not one of the game
                 (reason `card_format_not_in_game`)
         """
-        # Checked before the ownership lookup so an organizer with no company
-        # reads "register a company" instead of a misleading "not found".
-        if not self._companies_service.has_active_company(organizer=organizer):
-            raise ConflictException("Register a company before creating a tournament.")
-
-        company = self._companies_service.require_own_company(
+        company, subscription = self._require_company_to_host(
             organizer=organizer, company_id=company_id
         )
-
-        if not company.active:
-            raise ConflictException("This company is deactivated.")
-
-        subscription = self._require_active_subscription(organizer_id=company.organizer_id)
 
         tournament = Tournament(
             company=company,
@@ -332,15 +328,210 @@ class TournamentsService:
         )
         self._validate(tournament, start_must_be_future=True)
 
-        if tournament.entry_fee == 0:
+        if tournament.entry_fee > 0:
+            self._payment_accounts_service.require_account(company_id=company.id)
+            logger.info("Creating tournament for company %s.", company.id)
+            return self._repo.create(tournament=tournament)
+
+        # Held from the count to the commit, as the batch does, so free creations
+        # of one store, single or batch, count one after the other.
+        self._repo.lock_company(company_id=company.id)
+
+        try:
             self._require_free_tournament_quota(
                 company_id=company.id, subscription=subscription, moment=now()
             )
-        else:
-            self._payment_accounts_service.require_account(company_id=company.id)
 
-        logger.info("Creating tournament for company %s.", company.id)
-        return self._repo.create(tournament=tournament)
+            logger.info("Creating tournament for company %s.", company.id)
+            return self._repo.create(tournament=tournament)
+        except Exception:
+            self._repo.release()
+            raise
+
+    def _require_company_to_host(
+        self, organizer: Organizer, company_id: int
+    ) -> tuple[Company, Subscription]:
+        """Check that the organizer can create tournaments for a company
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            company_id (int): company hosting the tournaments
+        Returns:
+            tuple[Company, Subscription]: the company and the subscription of its owner
+        Raises:
+            ConflictException: the organizer has no active company, or the chosen one is
+                deactivated
+            NotFoundException: the company does not exist or belongs to someone else
+            SubscriptionInactiveException: the subscription is inactive
+        """
+        # Checked before the ownership lookup so an organizer with no company
+        # reads "register a company" instead of a misleading "not found".
+        if not self._companies_service.has_active_company(organizer=organizer):
+            raise ConflictException("Register a company before creating a tournament.")
+
+        company = self._companies_service.require_own_company(
+            organizer=organizer, company_id=company_id
+        )
+
+        if not company.active:
+            raise ConflictException("This company is deactivated.")
+
+        return company, self._require_active_subscription(organizer_id=company.organizer_id)
+
+    def create_tournaments_batch(
+        self,
+        organizer: Organizer,
+        *,
+        company_id: int,
+        name: str,
+        description: Optional[str] = None,
+        game: CardGame,
+        category: TournamentCategory,
+        structure: TournamentStructure,
+        card_format: CardFormat,
+        rounds: Optional[int] = None,
+        top_cut: Optional[int] = None,
+        max_players: int,
+        entry_fee: int = 0,
+        cashback: int = 0,
+        prizes: Optional[list[TournamentPrize]] = None,
+        requires_decklist: bool = False,
+        allows_waitlist: bool = False,
+        days: list[TournamentDay],
+    ) -> list[Tournament]:
+        """Create the same pre-release on several days, all or none
+
+        Every day becomes a tournament of its own, a draft named after the date
+        it starts, with the rules and the free quota of a single creation. If
+        any day is refused nothing is stored, and the refusal says which one:
+        what a day causes carries `details.dayIndex`, its position in `days`
+        counted from 0.
+
+        Args:
+            organizer (Organizer): logged-in organizer
+            company_id (int): company hosting the tournaments
+            name (str): name shared by the days, without the date
+            days (list[TournamentDay]): the dates of each tournament, in the
+                order the client sent them
+            description (Optional[str]): as in create_tournament
+            game (CardGame): as in create_tournament
+            category (TournamentCategory): must be pre-release
+            structure (TournamentStructure): as in create_tournament
+            card_format (CardFormat): as in create_tournament
+            rounds (Optional[int]): as in create_tournament
+            top_cut (Optional[int]): as in create_tournament
+            max_players (int): as in create_tournament
+            entry_fee (int): as in create_tournament
+            cashback (int): as in create_tournament
+            prizes (Optional[list[TournamentPrize]]): as in create_tournament
+            requires_decklist (bool): as in create_tournament
+            allows_waitlist (bool): as in create_tournament
+        Returns:
+            list[Tournament]: created tournaments, earliest start first
+        Raises:
+            ForbiddenException: the subscription is inactive
+            NotFoundException: the company does not exist or belongs to someone else
+            ConflictException: the organizer has no active company, the company is
+                deactivated, the tournaments are free and the quota of the month
+                does not fit all of them, or they are paid and the store has no
+                Mercado Pago account
+            UnprocessableException: the category is not pre-release (reason
+                `batch_only_for_pre_release`), two days fall on the same date
+                (`batch_duplicate_day`), or the card format is not one of the game
+            TournamentException: a day breaks a rule of a single creation
+        """
+        company, subscription = self._require_company_to_host(
+            organizer=organizer, company_id=company_id
+        )
+
+        if category != TournamentCategory.PRE_RELEASE:
+            raise UnprocessableException(
+                "Only pre-release tournaments can be created on several days at once.",
+                reason="batch_only_for_pre_release",
+            )
+
+        seen: set[date] = set()
+
+        for index, day in enumerate(days):
+            if day.starts_at.date() in seen:
+                raise UnprocessableException(
+                    "Two of the days fall on the same date.",
+                    reason="batch_duplicate_day",
+                    details={"dayIndex": index},
+                )
+
+            seen.add(day.starts_at.date())
+
+        ordered_prizes = self._ordered_prizes(prizes or [])
+        tournaments = [
+            Tournament(
+                company=company,
+                name=f"{name} {EN_DASH} {day.starts_at:%d/%m}",
+                description=description,
+                game=game,
+                category=category,
+                structure=structure,
+                card_format=card_format,
+                rounds=rounds,
+                top_cut=top_cut,
+                max_players=max_players,
+                entry_fee=entry_fee,
+                cashback=cashback,
+                prizes=ordered_prizes,
+                requires_decklist=requires_decklist,
+                allows_waitlist=allows_waitlist,
+                starts_at=day.starts_at,
+                ends_at=day.ends_at,
+                registration_closes_at=day.registration_closes_at,
+                status=TournamentStatus.DRAFT,
+            )
+            for day in days
+        ]
+
+        # The terms are the same on every day: checked once, their refusal points at no day.
+        self._validate_terms(tournaments[0])
+
+        for index, tournament in enumerate(tournaments):
+            try:
+                self._validate_dates(tournament, start_must_be_future=True)
+            except BaseApiException as exc:
+                exc.details = {**(exc.details or {}), "dayIndex": index}
+                raise
+
+        if entry_fee > 0:
+            self._payment_accounts_service.require_account(company_id=company.id)
+            return self._store_batch(tournaments)
+
+        # The row of the store is held from the count to the commit, so a second
+        # batch of the same store counts after this one is stored, not beside it.
+        self._repo.lock_company(company_id=company.id)
+
+        try:
+            self._require_free_tournament_quota(
+                company_id=company.id,
+                subscription=subscription,
+                moment=now(),
+                slots=len(days),
+            )
+
+            return self._store_batch(tournaments)
+        except Exception:
+            self._repo.release()
+            raise
+
+    def _store_batch(self, tournaments: list[Tournament]) -> list[Tournament]:
+        """Write a batch in one transaction and hand it back earliest start first.
+
+        Args:
+            tournaments (list[Tournament]): validated drafts of one company
+        Returns:
+            list[Tournament]: the stored tournaments, earliest start first
+        """
+        logger.info("Creating %s tournaments for company %s.", len(tournaments),
+                    tournaments[0].company.id)
+        stored = self._repo.create_batch(tournaments=tournaments)
+
+        return sorted(stored, key=lambda tournament: tournament.starts_at)
 
     def list_my_tournaments(
         self,
@@ -471,7 +662,8 @@ class TournamentsService:
                 registrations opened, the card format changes after a decklist
                 was sent, it goes from paid to free and the store already used
                 the free tournaments of the month, or it is paid and the store
-                has no Mercado Pago account (reason `payment_account_missing`)
+                has no Mercado Pago account (reason `payment_account_missing`) or its
+                connection fell (reason `payment_account_disconnected`)
             TournamentException: the dates or the structure are inconsistent,
                 the category cannot require a decklist, or a prize breaks a
                 rule of its own
@@ -585,7 +777,7 @@ class TournamentsService:
             ConflictException: the tournament is not a draft, its company is
                 deactivated, the registration deadline has passed, or it is
                 paid and the store has no Mercado Pago account (reason
-                `payment_account_missing`)
+                `payment_account_missing`, or `payment_account_disconnected`)
         """
         tournament = self._require_own_tournament(organizer=organizer, tournament_id=tournament_id)
 
@@ -777,8 +969,9 @@ class TournamentsService:
         """Cancel a tournament of the logged-in organizer
 
         The record is kept, so the history stays readable. Every seat paid
-        through Mercado Pago and still held is then refunded in full, service
-        fee included; a player who gave their paid seat back gets nothing.
+        through Mercado Pago and not refunded yet is then refunded in full, service
+        fee included: that includes a seat given back or taken away before the player
+        was refunded for it. The key of the refund is the one of every other path.
         A refund that fails marks its registration to be resolved by hand and
         neither stops the others nor undoes the cancellation. Each player whose
         payment went back is told, in the bell and by email.
@@ -803,7 +996,7 @@ class TournamentsService:
             refunded = self._payment_accounts_service.refund(
                 company_id=tournament.company.id,
                 payment_id=registration.payment_id,
-                idempotency_key=registration.payment_reference,
+                idempotency_key=f"refund-{registration.payment_id}",
             )
 
             # The cancellation is stored already: a failed write here must
@@ -1340,7 +1533,7 @@ class TournamentsService:
         return subscription
 
     def _require_free_tournament_quota(
-        self, company_id: int, subscription: Subscription, moment: datetime
+        self, company_id: int, subscription: Subscription, moment: datetime, slots: int = 1
     ) -> None:
         """Refuse one more free tournament when the store used the ones of the month.
 
@@ -1352,6 +1545,7 @@ class TournamentsService:
             company_id (int): store hosting the free tournament
             subscription (Subscription): subscription of the owner of the store
             moment (datetime): any moment of the month the tournament counts in
+            slots (int): how many free tournaments are about to be created
         Raises:
             ConflictException: the free tournaments of the month are used up
         """
@@ -1360,11 +1554,11 @@ class TournamentsService:
         if plan.free_tournament_limit is None:
             return
 
-        # shortcut: two creations of the same store in the same second can both
-        # take the last free slot; lock the company row if that ever happens.
+        # The creations, single and batch, call this under lock_company.
+        # shortcut: the paid-to-free edit counts without it; lock there too if it races.
         used = self._repo.count_free_by_company_in_month(company_id=company_id, moment=moment)
 
-        if used >= plan.free_tournament_limit:
+        if used + slots > plan.free_tournament_limit:
             raise ConflictException(
                 f"The {plan.name} plan allows {plan.free_tournament_limit} free "
                 "tournament(s) per store each month. Cancel a free tournament, "
@@ -1387,6 +1581,33 @@ class TournamentsService:
             TournamentException: the first rule the tournament breaks
             UnprocessableException: the card format is not one of the game
         """
+        TournamentsService._validate_offer(tournament)
+        TournamentsService._validate_dates(tournament, start_must_be_future)
+        TournamentsService._validate_play(tournament)
+
+    @staticmethod
+    def _validate_terms(tournament: Tournament) -> None:
+        """Check every rule of _validate that is not about the dates.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: the first rule of the terms the tournament breaks
+            UnprocessableException: the card format is not one of the game
+        """
+        TournamentsService._validate_offer(tournament)
+        TournamentsService._validate_play(tournament)
+
+    @staticmethod
+    def _validate_offer(tournament: Tournament) -> None:
+        """Check that the card format is one of the game and that the prizes make sense.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: a prize breaks a rule of its own
+            UnprocessableException: the card format is not one of the game
+        """
         if tournament.card_format not in CARD_FORMATS[tournament.game]:
             raise UnprocessableException(
                 f"{tournament.card_format.value} is not a card format of {tournament.game.value}.",
@@ -1396,6 +1617,16 @@ class TournamentsService:
 
         TournamentsService._validate_prizes(tournament.prizes)
 
+    @staticmethod
+    def _validate_dates(tournament: Tournament, start_must_be_future: bool) -> None:
+        """Check that the tournament starts, ends and closes registrations in order.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+            start_must_be_future (bool): whether the start was just set
+        Raises:
+            TournamentException: the first rule of the dates the tournament breaks
+        """
         if start_must_be_future and tournament.starts_at <= now():
             raise TournamentException("The tournament must start in the future.")
 
@@ -1405,6 +1636,15 @@ class TournamentsService:
         if tournament.registration_closes_at > tournament.starts_at:
             raise TournamentException("Registrations must close before the tournament starts.")
 
+    @staticmethod
+    def _validate_play(tournament: Tournament) -> None:
+        """Check that the category and the structure make sense together.
+
+        Args:
+            tournament (Tournament): tournament about to be stored
+        Raises:
+            TournamentException: the first rule of the structure the tournament breaks
+        """
         if tournament.requires_decklist and tournament.category not in DECKLIST_CATEGORIES:
             raise TournamentException(
                 f"Only {", ".join(DECKLIST_CATEGORIES)} tournaments can require a decklist."

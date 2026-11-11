@@ -17,7 +17,10 @@ from api.schemas.player_response_schemas import (
     PlayerStandingResponse,
     RankingResponse,
 )
-from api.schemas.registration_response_schemas import PlayerRegistrationListResponse
+from api.schemas.registration_response_schemas import (
+    MyTournamentResponse,
+    PlayerRegistrationListResponse,
+)
 from api.schemas.store_credit_response_schemas import (
     StoreCreditBalanceResponse,
     StoreCreditEntryResponse,
@@ -52,6 +55,40 @@ def get_my_registrations(
 
     return registration_mapper.to_player_registration_list_response(
         service.list_my_registrations(user)
+    )
+
+
+@player_controller.get(
+    "/me/registrations/{tournament_id}", response_model=MyTournamentResponse
+)
+def get_my_registered_tournament(
+    tournament_id: int,
+    user: User = Depends(get_current_user),
+) -> MyTournamentResponse:
+    """Read, without acting, a tournament the logged-in player signed up for
+
+    The public detail only answers for open tournaments, so a player could not
+    look back at one that is under way, ended or cancelled. This answers for
+    any of them, to the players who have a registration in it, whatever the
+    state of that registration.
+
+    The final standings come only when the tournament is finished, with the
+    public name of each player and the points they took, like the ranking.
+
+    Args:
+        tournament_id (int): tournament id
+        user (User): logged-in user, resolved from the bearer token
+    Returns:
+        MyTournamentResponse: tournament, own registration and standings
+    Raises:
+        ForbiddenException: 403 when the account is an organizer
+        NotFoundException: 404 when the player has no registration in the
+            tournament, when it does not exist, and while it is a draft
+    """
+    service = RegistrationsService()
+
+    return registration_mapper.to_my_tournament_response(
+        service.get_my_tournament(user, tournament_id=tournament_id)
     )
 
 

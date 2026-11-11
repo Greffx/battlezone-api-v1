@@ -17,11 +17,12 @@ def to_response(account: Optional[PaymentAccount]) -> PaymentAccountResponse:
     Args:
         account (Optional[PaymentAccount]): the account, None when there is none
     Returns:
-        PaymentAccountResponse: whether it is connected and since when
+        PaymentAccountResponse: whether it is connected, since when, and whether it fell
     """
     return PaymentAccountResponse(
         connected=account is not None,
         connected_at=account.created_at if account else None,
+        needs_reconnect=account.needs_reconnect if account else False,
     )
 
 

@@ -126,7 +126,8 @@ class ResendClient:
             tournament_name=tournament_name,
             subject_prefix="A vaga é sua em",
             template="email-vaga-liberada",
-            link=link,
+            # A paid seat is accepted by paying; declining stays on the tournament page.
+            link=f"{link}/pagamento" if paid else link,
             link_recusar=f"{link}?acao=recusar",
             nome=player_name,
             prazo=f"até {held_until:%H:%M} de {held_until:%d/%m}",
@@ -136,7 +137,8 @@ class ResendClient:
                 "mesmo que a confirmação do pagamento chegue depois. "
                 "O PIX gerado dentro desse prazo vale por pelo menos 30 minutos, e a vaga "
                 "fica reservada para você até ele ser pago ou vencer. "
-                "Depois que o torneio começa, a inscrição de quem fez check-in não é estornada."
+                "Se você cancelar a inscrição antes do torneio começar, o valor volta para você "
+                "pelo Mercado Pago na hora. Depois que ele começa, não dá mais para cancelar."
                 if paid
                 else "Para ficar com a vaga, basta aceitar dentro do prazo."
             ),
@@ -196,6 +198,30 @@ class ResendClient:
             nome=player_name,
             motivo=reason_text,
             devolucao=when_text,
+        )
+
+    @staticmethod
+    def send_payment_connection_lost_email(
+        email: str, organizer_name: str, company_name: str
+    ) -> Optional[str]:
+        """Tell an organizer that the Mercado Pago connection of a store fell
+
+        The template takes the name of the store in the marker of the tournament.
+
+        Args:
+            email (str): email of the organizer
+            organizer_name (str): name of the organizer, used in the greeting
+            company_name (str): name of the store
+        Returns:
+            Optional[str]: id of the email at the provider, when it answers with one
+        """
+        return ResendClient._send_waitlist_email(
+            email=email,
+            tournament_name=company_name,
+            subject_prefix="A conexão com o Mercado Pago caiu na loja",
+            template="email-conexao-perdida",
+            link=f"{ApiConfig.app_link()}/organizador/lojas",
+            nome=organizer_name,
         )
 
     @staticmethod

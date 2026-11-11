@@ -366,6 +366,17 @@ COUNT_FREE_TOURNAMENTS_BY_COMPANY_IN_MONTH = """
       AND date_trunc('month', created_at) = date_trunc('month', %(now)s::timestamp)
 """
 
+# Taken by a free creation, single or batch, before it counts the quota. Two
+# creations of the same store at the same instant would both count the same
+# free slots and both fit; the second one waits here until the first commits,
+# then counts again with the first one's tournaments in it.
+LOCK_COMPANY = """
+    SELECT id
+    FROM company
+    WHERE id = %(id)s
+    FOR UPDATE
+"""
+
 # Taken inside the transaction that hands out the seats. Two runs (the job and
 # a cancellation) at the same instant both count the seats, and without
 # serializing them both would read the same free seat and offer it twice.

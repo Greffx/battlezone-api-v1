@@ -10,6 +10,7 @@ from infrastructure.db.queries.company_payment_account_queries import (
     CREATE_COMPANY_PAYMENT_ACCOUNT,
     GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID,
     GET_COMPANY_PAYMENT_ACCOUNT_BY_ID,
+    MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT,
     UPDATE_COMPANY_PAYMENT_ACCOUNT_TOKENS,
 )
 from utils import token_cipher
@@ -126,6 +127,46 @@ class CompanyPaymentAccountsRepository:
             logger.exception(exc)
             raise RepositoryException(
                 f"Error while searching payment account by company: {exc}"
+            ) from exc
+
+    def mark_reconnect_required(self, company_id: int, access_token: Optional[str]) -> bool:
+        """Mark the connection of a store as lost, unless it already is
+
+        Args:
+            company_id (int): company id
+            access_token (Optional[str]): plain token the gateway refused; an account that
+                holds another one (the store connected again) is not marked
+        Returns:
+            bool: True when this call made the mark, False when the store has no
+                account, it was marked before or it holds another token
+        Raises:
+            RepositoryException: when the update fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID, {"company_id": company_id}
+                )
+                row = cur.fetchone()
+                marked = False
+
+                # Encryption is not deterministic: the token is compared in plain here, and
+                # the update matches the stored text, so a reconnect in between marks nothing.
+                if row and token_cipher.decrypt(row["access_token"]) == access_token:
+                    cur.execute(
+                        MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT,
+                        {"company_id": company_id, "access_token": row["access_token"]},
+                    )
+                    marked = cur.fetchone() is not None
+
+                self._conn.commit()
+
+                return marked
+        except Exception as exc:
+            self._conn.rollback()
+            logger.exception(exc)
+            raise RepositoryException(
+                f"Error while marking payment account as lost: {exc}"
             ) from exc
 
     def release(self) -> None:

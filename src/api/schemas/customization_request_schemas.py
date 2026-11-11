@@ -2,14 +2,24 @@
 @module: customization request schemas
 """
 
+import re
 import unicodedata
 from typing import Annotated, Optional
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, field_validator
+from pydantic_core import PydanticCustomError
 
-from api.schemas.common_schemas import ApiModel
-from api.schemas.decklist_request_schemas import refuse_control
+from api.schemas.common_schemas import (
+    ApiModel,
+    hidden_characters_error,
+    no_visible_letter_error,
+    refuse_name_without_letter,
+    refuse_offensive_name,
+    refuse_hidden_text,
+    refuse_offensive_text,
+)
 from application.domain.enums.profile_motion import ProfileMotion
+from application.domain.moderation.invisible_characters import FILLERS, has_hidden_character
 from application.domain.models.player_customization import (
     MAX_ACCENT,
     MAX_BIO_LENGTH,
@@ -18,18 +28,18 @@ from application.domain.models.player_customization import (
     MIN_NAME_LENGTH,
 )
 
-# What prints as nothing or bends the text around it is found by the Unicode category, not by a
-# list of ranges: Cc (controls, the C1 ones too), Cf (zero width, soft hyphen, bidi, BOM, the
-# tags), Zl and Zp (line and paragraph separators). The zero width joiner is a Cf as well, but
-# the compound emojis are built with it, so it is the one exception.
-HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
-ZERO_WIDTH_JOINER = chr(0x200D)
-# A character counts as visible when it is a letter, a number, a punctuation or a symbol. These
-# are letters that print as blank (the Hangul and Khmer fillers) or a symbol that is all dots
-# off (the braille blank), so they do not count.
+# A character counts as visible when it is a letter, a number, a punctuation or a symbol. The
+# letters that print as blank (the Hangul and Khmer fillers) and the symbol that is all dots off
+# (the braille blank) are `FILLERS`: they do not count. What counts as hidden text, and so is
+# refused, is defined with them in `invisible_characters`.
 VISIBLE_CATEGORIES = frozenset({"L", "N", "P", "S"})
-FILLERS = frozenset(chr(code) for code in (0x3164, 0xFFA0, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800))
 MIN_BIO_VISIBLE = 1
+# A bio is one line on the screen: a tab, a line break, a carriage return or a line or paragraph
+# separator (and a run of them) is one space, and it is counted so.
+BIO_LINE_BREAKS = re.compile("[\t\n\r\u2028\u2029]+")
+# A text past this many times the limit is not a bio with a few line breaks: it is refused before
+# anything is done to it, so that the time of the check never depends on the size sent.
+MAX_BIO_RAW_FACTOR = 8
 
 
 def refuse_hidden(value: object) -> object:
@@ -47,16 +57,59 @@ def refuse_hidden(value: object) -> object:
     Returns:
         object: the same value
     Raises:
-        ValueError: the text has a character of the category Cc, Cf (but the joiner), Zl or Zp
+        PydanticCustomError: `hidden_characters`, the text has a character of the category Cc,
+            Cf (but the joiner), Zl or Zp
     """
     if not isinstance(value, str):
         return value
 
-    for char in value:
-        if char != ZERO_WIDTH_JOINER and unicodedata.category(char) in HIDDEN_CATEGORIES:
-            raise ValueError("The text has an invisible or text-direction character.")
+    if has_hidden_character(value):
+        raise hidden_characters_error()
 
     return value
+
+
+def refuse_swearing_then_hidden(value: object) -> object:
+    """Refuse a name that has a swear word, then one that has a hidden character.
+
+    In this order so that "Maria" + a line separator + "Puta" answers with the sentence of the
+    swear word, not with the one of the invisible character that hid it.
+
+    A name past the limit is answered `string_too_long` before any of it is read, so the time of
+    this check never depends on how long the name sent is. (It is answered here and not by the
+    `StringConstraints` below because a validator that runs before them turns their refusal into
+    a generic `too_long`, which is not the type the screen reads.)
+
+    Args:
+        value (object): the value of the field; anything that is not text is left to the type
+    Returns:
+        object: the name without the blanks at its ends, which the `StringConstraints` would
+            otherwise count (a name of 30 and three spaces is a name of 30)
+    Raises:
+        PydanticCustomError: `string_too_long`, `offensive_name` or `hidden_characters`
+    """
+    if not isinstance(value, str):
+        return value
+
+    if len(value.strip()) > MAX_NAME_LENGTH:
+        raise PydanticCustomError(
+            "string_too_long",
+            "O nome passa de {max_length} caracteres.",
+            {"max_length": MAX_NAME_LENGTH},
+        )
+
+    refuse_offensive_name(value)
+
+    return refuse_hidden(value).strip()
+
+
+def bio_too_long() -> PydanticCustomError:
+    """The refusal of a bio past the limit: the type the screen reads, with the limit."""
+    return PydanticCustomError(
+        "string_too_long",
+        "A bio passa de {max_length} caracteres.",
+        {"max_length": MAX_BIO_LENGTH},
+    )
 
 
 def count_visible(value: str) -> int:
@@ -85,23 +138,25 @@ def refuse_empty_name(value: str) -> str:
     Returns:
         str: the same name
     Raises:
-        ValueError: the name has fewer than MIN_NAME_LENGTH visible characters
+        PydanticCustomError: `no_visible_letter`, the name has fewer than MIN_NAME_LENGTH visible
+            characters
     """
     if count_visible(value) < MIN_NAME_LENGTH:
-        raise ValueError(f"The name must have at least {MIN_NAME_LENGTH} visible characters.")
+        raise no_visible_letter_error()
 
     return value
 
 
-# Trimmed first, then measured: "  " is not a name.
+# Trimmed first, then measured: "  " is not a name. The swear word and the hidden character are
+# looked for in the text as it came (see `refuse_hidden`).
 PlayerName = Annotated[
     str,
-    BeforeValidator(refuse_hidden),
+    BeforeValidator(refuse_swearing_then_hidden),
     StringConstraints(
         strip_whitespace=True, min_length=MIN_NAME_LENGTH, max_length=MAX_NAME_LENGTH
     ),
-    AfterValidator(refuse_control),
     AfterValidator(refuse_empty_name),
+    AfterValidator(refuse_name_without_letter),
 ]
 
 
@@ -141,23 +196,35 @@ class CustomizationUpdateRequest(ApiModel):
     def trim_bio(cls, value: Optional[str]) -> Optional[str]:
         """Trim the bio, then hold it to its limit; a blank one becomes None.
 
+        The size comes first, so that the time of what follows never depends on how long the text
+        sent is: a text of more than eight times the limit before anything is done to it, then the
+        limit itself, on the bio with its line breaks turned into spaces and without the blanks at
+        its ends. After that the swear word, then the character that cannot be there (the rule of
+        the long texts: a bio may have the direction marks and the joiner of a name in Hebrew or an
+        emoji, and a NUL, a bidi override or a row of tags is refused).
+
         Args:
             value (Optional[str]): bio as it came
         Returns:
             Optional[str]: the trimmed text, None when it is blank
         Raises:
-            ValueError: the trimmed text is longer than the limit, or has no visible character
+            PydanticCustomError: `string_too_long`, `offensive_name` or `hidden_characters`
+            ValueError: the text has no visible character
         """
         if value is None:
             return None
 
-        refuse_hidden(value)
+        if len(value) > MAX_BIO_RAW_FACTOR * MAX_BIO_LENGTH:
+            raise bio_too_long()
+
+        value = BIO_LINE_BREAKS.sub(" ", value)
+
+        if len(value.strip()) > MAX_BIO_LENGTH:
+            raise bio_too_long()
+
+        refuse_offensive_text(value)
+        refuse_hidden_text(value)
         value = value.strip()
-
-        if len(value) > MAX_BIO_LENGTH:
-            raise ValueError(f"The bio must have at most {MAX_BIO_LENGTH} characters.")
-
-        value = refuse_control(value)
 
         if value and count_visible(value) < MIN_BIO_VISIBLE:
             raise ValueError("The bio must have a visible character, or be empty.")

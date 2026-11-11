@@ -2,8 +2,7 @@
 @module: test_company_controller
 """
 from pathlib import Path
-import shutil
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from api.validation.user_auth import get_current_user
@@ -197,8 +196,8 @@ class TestGetCompanyImage(ApiTestCase):
 
     def setUp(self):
         super().setUp()
-        self._folder = mkdtemp()
-        self.addCleanup(shutil.rmtree, self._folder, ignore_errors=True)
+        self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(self._folder.cleanup)
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_the_picture_needs_no_token(self, images_class):
@@ -207,19 +206,22 @@ class TestGetCompanyImage(ApiTestCase):
         A picture served at all also pins the route order: /companies/{company_id}
         sits above this route and must not swallow it.
         """
-        picture = Path(self._folder) / "10.png"
-        picture.write_bytes(b"\x89PNG\r\n\x1a\n")
-        images_class.return_value.find.return_value = picture
+        path = Path(self._folder.name) / "10.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        images_class.return_value.read.return_value = (open(path, "rb"), "image/png")  # pylint: disable=consider-using-with
 
         response = self.client.get("/companies/10/image")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(response.headers["content-type"], "image/png")
+        # The browser must take the declared type, never guess one from the bytes.
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 
     @patch("api.controllers.company_controller.CompanyImagesService")
     def test_a_store_with_no_picture_answers_404(self, images_class):
         """Not an empty file, which the client would draw as a broken image"""
-        images_class.return_value.find.side_effect = NotFoundException(
+        images_class.return_value.read.side_effect = NotFoundException(
             "Company picture not found."
         )
 

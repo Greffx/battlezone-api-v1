@@ -3,9 +3,9 @@
 """
 
 from http import HTTPStatus
+from typing import Optional
 
-from fastapi import APIRouter, Depends, Response
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Header, Response
 
 from api.validation.user_auth import get_current_user
 from api.mappers import company_mapper
@@ -14,6 +14,7 @@ from api.schemas.company_response_schemas import CompanyResponse
 from application.domain.models.user import User
 from application.services.companies_service import CompaniesService
 from application.services.company_images_service import CompanyImagesService
+from utils.image_response import image_response
 
 company_controller = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -88,7 +89,9 @@ def get_company(
 
 
 @company_controller.get("/{company_id}/image")
-def get_company_image(company_id: int) -> FileResponse:
+def get_company_image(
+    company_id: int, if_none_match: Optional[str] = Header(default=None)
+) -> Response:
     """Serve the picture of a store
 
     Public, like the art of a tournament and for the same reason: it is drawn
@@ -99,12 +102,15 @@ def get_company_image(company_id: int) -> FileResponse:
 
     Args:
         company_id (int): company id
+        if_none_match (Optional[str]): the tag of the picture the client already has
     Returns:
-        FileResponse: the image file
+        Response: the image streamed from the open file, or 304 when the client has this one
     Raises:
         NotFoundException: 404 when the store has no picture
     """
-    return FileResponse(CompanyImagesService().find(company_id=company_id))
+    handle, media_type = CompanyImagesService().read(company_id=company_id)
+
+    return image_response(handle, media_type, if_none_match)
 
 
 @company_controller.put("/{company_id}", response_model=CompanyResponse)

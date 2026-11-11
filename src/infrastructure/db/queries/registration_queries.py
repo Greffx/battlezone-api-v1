@@ -163,6 +163,32 @@ LIST_REGISTRATIONS_BY_TOURNAMENT = (
 """
 )
 
+# The final standings of a tournament, read by every player who sat in it. Only
+# what a table of results prints: the place, the public name and the points,
+# the same name the ranking shows. Nothing of the account (e-mail, phone) and
+# no coins. A registration with no placement did not place; it is not a line.
+# Only the active statuses count, the rule of the ranking and of the public
+# history, so the three tell the same afternoon. The places are not renumbered:
+# a seat cancelled after the closing leaves a gap (1st, 3rd), because a new
+# number would be a placement the closing never stored nor paid.
+LIST_STANDINGS_BY_TOURNAMENT = f"""
+    SELECT
+        r.placement,
+        p.id AS player_id,
+        p.name,
+        r.points_awarded
+
+    FROM registration r
+
+    JOIN player p
+        ON p.id = r.player_id
+
+    WHERE r.tournament_id = %(tournament_id)s
+      AND r.placement IS NOT NULL
+      AND r.status IN {ACTIVE_REGISTRATION_STATUSES}
+    ORDER BY r.placement, r.id
+"""
+
 # What the "my registrations" screen prints about each tournament. It rides
 # along with the registration instead of costing one request per row, and it
 # stays a summary: a player scanning the list wants the name, when it starts
@@ -426,12 +452,13 @@ REACTIVATE_REGISTRATION = """
     WHERE id = %(id)s
 """
 
-# What the daily reconciliation looks at, in a paid tournament, in three lists with a limit each
-# (newest first, and `matching` is how many the list holds before the limit): (a) a cancelled
-# registration that never applied a payment and was not refunded, (b) a refund that failed, and
-# (c) a registration holding a seat that was not refunded. A refunded one (a cancelled tournament)
-# and a player who gave a paid seat back (payment_id set, cancelled) are expected states and are
-# not listed.
+# What the daily reconciliation looks at, in a paid tournament, in five lists, newest first: (a)
+# a cancelled registration that never applied a payment and was not refunded, (b) a refund that
+# failed, (c) a registration holding a seat that was not refunded, (d) a registration that
+# applied a payment and may have been paid a second time, and (e) a seat given back whose
+# payment was never refunded. A refunded one (a cancelled tournament) is an expected state and
+# is not listed in the first three. The limit of each list is applied by the repository, which
+# keeps the ids it left out: a registration of two lists is counted once.
 _PAYMENT_CHECK_HEAD = """
     SELECT
         r.id AS registration_id,
@@ -440,8 +467,7 @@ _PAYMENT_CHECK_HEAD = """
         r.status,
         r.payment_reference,
         r.payment_id,
-        r.refund_status,
-        COUNT(*) OVER () AS matching
+        r.refund_status
     FROM registration r
     JOIN tournament t
         ON t.id = r.tournament_id
@@ -450,7 +476,6 @@ _PAYMENT_CHECK_HEAD = """
 """
 _PAYMENT_CHECK_TAIL = """
     ORDER BY r.registered_at DESC, r.id DESC
-    LIMIT %(limit)s
 """
 
 LIST_CANCELLED_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
@@ -468,6 +493,43 @@ LIST_SEAT_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
       AND r.status IN ('confirmed', 'checked_in', 'requires_decklist')
       AND r.refund_status IS NULL
 """ + _PAYMENT_CHECK_TAIL
+
+# A payment is applied to a seat that is held, or to one given back, refunded or not: no other
+# approved payment of a cancelled seat pays anything. A row that only stores a refunded stray
+# (awaiting payment) is left out: another approved payment of its reference may be the one
+# that pays the seat and the webhook is still on its way.
+LIST_DUPLICATE_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.payment_id IS NOT NULL
+      AND r.payment_reference IS NOT NULL
+      AND r.status IN ('confirmed', 'checked_in', 'requires_decklist', 'cancelled')
+""" + _PAYMENT_CHECK_TAIL
+
+# A seat given back whose refund never happened: the process stopped between the cancellation
+# and the call to the gateway, or a payment landed while it was being cancelled. A seat the start
+# took back for a missing decklist is left out: it keeps its payment and no refund mark, but the
+# entry fee already came back as store credit (REFUND_MISSING_DECKLISTS), never as money too.
+# One rule for the list and for the refund that reads the row again: a seat of this player in
+# this tournament that the start refunded as credit.
+_DECKLIST_CREDIT = """
+        SELECT 1
+        FROM store_credit_entry c
+        WHERE c.tournament_id = {tournament_id}
+          AND c.player_id = {player_id}
+          AND c.reason = 'decklist_refund'
+"""
+
+LIST_GIVEN_BACK_PAYMENT_CHECKS = _PAYMENT_CHECK_HEAD + """
+      AND r.status = 'cancelled'
+      AND r.payment_id IS NOT NULL
+      AND r.refund_status IS NULL
+      AND NOT EXISTS (""" + _DECKLIST_CREDIT.format(
+    tournament_id="r.tournament_id", player_id="r.player_id"
+) + """      )
+""" + _PAYMENT_CHECK_TAIL
+
+HAS_DECKLIST_CREDIT = "SELECT EXISTS (" + _DECKLIST_CREDIT.format(
+    tournament_id="%(tournament_id)s", player_id="%(player_id)s"
+) + ") AS found"
 
 # How the webhook finds the registration an approved payment is for.
 GET_REGISTRATION_BY_PAYMENT_REFERENCE = REGISTRATION_WITH_PLAYER + """
@@ -527,15 +589,13 @@ SET_REGISTRATION_REFUND = """
       AND refund_status IS DISTINCT FROM 'refunded'
 """
 
-# What cancelling a tournament still owes back: paid, not refunded yet, and
-# still holding the seat. A player who cancelled their own paid seat gets
-# nothing back, and cancelling the tournament touches no registration status,
-# so the status read here is the one the player left.
-LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + f"""
+# What cancelling a tournament still owes back: paid and not refunded yet, whatever the
+# status. A seat given back or taken away is refunded on the spot now; the ones that
+# were cancelled before that, and never refunded, are paid back here.
+LIST_REFUNDABLE_REGISTRATIONS_BY_TOURNAMENT = REGISTRATION_WITH_PLAYER + """
     WHERE r.tournament_id = %(tournament_id)s
       AND r.payment_id IS NOT NULL
       AND r.refund_status IS NULL
-      AND (r.status IN {ACTIVE_REGISTRATION_STATUSES} OR r.status = 'requires_decklist')
     ORDER BY r.registered_at, r.id
 """
 
