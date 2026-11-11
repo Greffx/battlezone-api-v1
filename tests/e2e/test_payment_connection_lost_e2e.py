@@ -9,6 +9,7 @@ Real app, real database; the only fake is the Mercado Pago gateway. Skips when t
 Postgres.
 """
 
+import threading
 import unittest
 from datetime import timedelta
 from unittest.mock import patch
@@ -286,3 +287,97 @@ class TestPaymentConnectionLostE2E(E2ETestCase):
         self.assertEqual(stored[0]["refund_status"], "failed")
         self.assertEqual(self._status()["needsReconnect"], True)
         self.assertEqual(len(self._notices()), 1)
+
+    def _marked_at(self):
+        """When the connection of the seeded store was marked, None when it is good."""
+        return _run(
+            "SELECT reconnect_required_at FROM company_payment_account "
+            "WHERE company_id = %(id)s",
+            {"id": self.company_id},
+            fetch=True,
+        )[0]["reconnect_required_at"]
+
+    def test_two_checkouts_renewing_at_once_do_not_mark_a_good_connection(self):
+        """The refresh token is single use: one renewal wins, the other is refused with the
+        token already spent. The loser reads the account again and pays with the new token"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        self.assertEqual(self._register().status_code, 201)
+        self.addCleanup(
+            _run,
+            "UPDATE company_payment_account SET expires_at = now() + interval '180 days' "
+            "WHERE company_id = %(id)s",
+            {"id": self.company_id},
+        )
+        _run(
+            "UPDATE company_payment_account SET expires_at = now() + interval '1 day' "
+            "WHERE company_id = %(id)s",
+            {"id": self.company_id},
+        )
+        both_in = threading.Barrier(2, timeout=20)
+        calls = []
+        lock = threading.Lock()
+
+        def renew(unused_client, *, refresh_token):
+            with lock:
+                calls.append(refresh_token)
+                first = len(calls) == 1
+            both_in.wait()
+
+            if first:
+                return {
+                    "access_token": "E2E-renewed-access", "refresh_token": "E2E-renewed-refresh",
+                    "expires_in": 15552000, "user_id": E2E_MP_USER_ID,
+                }
+
+            raise _refusal(400)
+
+        statuses = []
+
+        def checkout():
+            statuses.append(self._checkout().status_code)
+
+        with patch.object(MercadoPagoClient, "refresh_token", renew):
+            threads = [threading.Thread(target=checkout) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(calls), 2, "both requests renewed with the same refresh token")
+        self.assertEqual(sorted(statuses), [200, 200])
+        self.assertIsNone(self._marked_at())
+        self.assertEqual(self._notices(), [])
+        self.mail.assert_not_called()
+
+    def test_a_late_refusal_of_the_old_token_does_not_mark_the_new_connection(self):
+        """The organizer connects again while a checkout with the old token is on its way;
+        the 401 of the old token leaves the new connection good and tells nobody"""
+        self.tournament_id = self.open_tournament(entryFee=ENTRY_FEE)
+        self.assertEqual(self._register().status_code, 201)
+
+        def reconnect_then_refuse(unused_client, **_):
+            moment = datetime_utils.now()
+            CompanyPaymentAccountsRepository().save(
+                PaymentAccount(
+                    company_id=self.company_id,
+                    mp_user_id=E2E_MP_USER_ID,
+                    access_token="E2E-brand-new-access",
+                    refresh_token="E2E-brand-new-refresh",
+                    expires_at=moment + timedelta(days=180),
+                    created_at=moment,
+                    updated_at=moment,
+                )
+            )
+            raise _refusal(401)
+
+        with patch.object(
+            MercadoPagoClient, "create_registration_preference", reconnect_then_refuse
+        ):
+            refused = self._checkout()
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], LOST)
+        self.assertIsNone(self._marked_at())
+        self.assertEqual(self._status()["needsReconnect"], False)
+        self.assertEqual(self._notices(), [])
+        self.mail.assert_not_called()

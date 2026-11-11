@@ -734,7 +734,7 @@ class RegistrationsService:
             logger.error("Mercado Pago checkout failed: %s", exc)
             # A 401 or a 403 means the store took the platform's access back.
             refusal = self._payment_accounts_service.disconnect_on_refusal(
-                company_id=tournament.company.id, error=exc
+                company_id=tournament.company.id, error=exc, access_token=access_token
             )
 
             if refusal:

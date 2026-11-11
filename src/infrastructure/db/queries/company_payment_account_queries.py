@@ -68,11 +68,13 @@ UPDATE_COMPANY_PAYMENT_ACCOUNT_TOKENS = """
 """
 
 # Only the first mark counts: a row already marked is not touched, so the caller knows
-# whether this call is the one that took the connection down.
+# whether this call is the one that took the connection down. Only the row still holding the
+# refused token (as stored, encrypted) is marked: a store that connected again has another.
 MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT = """
     UPDATE company_payment_account
     SET reconnect_required_at = LOCALTIMESTAMP
     WHERE company_id = %(company_id)s
       AND reconnect_required_at IS NULL
+      AND access_token = %(access_token)s
     RETURNING id
 """

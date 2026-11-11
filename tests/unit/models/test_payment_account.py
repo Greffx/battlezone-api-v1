@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from application.domain.enums.notification_type import NotificationType
 from application.domain.models.payment_account import PaymentAccount
 from utils import token_cipher
 
@@ -82,3 +83,11 @@ class TestTokenCipher(TestCase):
         ):
             with self.assertRaises(InvalidToken):
                 token_cipher.decrypt(encrypted)
+
+
+class TestPaymentConnectionLostType(TestCase):
+    """Test the notification type of a lost connection"""
+
+    def test_the_stored_value_is_stable(self):
+        """The bell of the front filters on this exact text"""
+        self.assertEqual(NotificationType.PAYMENT_CONNECTION_LOST.value, "payment_connection_lost")

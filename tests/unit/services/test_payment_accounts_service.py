@@ -114,6 +114,9 @@ class TestPaymentAccountsService(TestCase):
         self.repo.update_tokens.side_effect = lambda account: account
         self.client.exchange_code.return_value = TOKENS
         self.client.refresh_token.return_value = TOKENS
+        sleeper = patch("application.services.payment_accounts_service.time.sleep")
+        self.sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
 
         self.sut = PaymentAccountsService(
             repo=self.repo,
@@ -311,7 +314,9 @@ class TestPaymentAccountsService(TestCase):
 
         self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
         self.assertEqual(refusal.exception.error_message, PLAYER_MESSAGE)
-        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
         self.repo.update_tokens.assert_not_called()
 
     def test_require_access_token_renewal_gateway_down(self, _config):
@@ -502,7 +507,9 @@ class TestPaymentAccountsService(TestCase):
         with self.assertRaises(ConflictException):
             self.sut.require_access_token(company_id=10)
 
-        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
         self.notifications.notify.assert_not_called()
         self.resend.send_payment_connection_lost_email.assert_not_called()
 
@@ -518,7 +525,9 @@ class TestPaymentAccountsService(TestCase):
                 self.sut.require_access_token(company_id=10)
 
         self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
-        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
         self.resend.send_payment_connection_lost_email.assert_called_once()
         self.assertTrue(any("bell down" in line for line in logs.output))
         self.assertTrue(any("mail down" in line for line in logs.output))
@@ -550,6 +559,111 @@ class TestPaymentAccountsService(TestCase):
         self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
         self.notifications.notify.assert_not_called()
 
+    def test_the_reason_of_a_lost_connection_is_stable(self, _config):
+        """The front reads this exact text, so it never changes with the constant"""
+        self.assertEqual(PAYMENT_ACCOUNT_DISCONNECTED_REASON, "payment_account_disconnected")
+
+    def test_the_organizer_told_is_the_one_of_the_store(self, _config):
+        """The organizer is looked up by the store's organizer_id, never by the store id"""
+        self.companies_repo.get_by_id.return_value = _company(id=10, organizer_id=70)
+        self.organizers_repo.get_by_id.side_effect = lambda organizer_id: (
+            ORGANIZER if organizer_id == 70 else Organizer(
+                id=organizer_id, user_id=99, name="Outro", email="outro@example.com"
+            )
+        )
+
+        self.sut.disconnect_on_refusal(
+            company_id=10, error=_http_error(401), access_token="APP_USR-old"
+        )
+
+        self.organizers_repo.get_by_id.assert_called_once_with(organizer_id=70)
+        self.assertEqual(self.notifications.notify.call_args.kwargs["user_id"], 1)
+        self.resend.send_payment_connection_lost_email.assert_called_once_with(
+            email="matheus@example.com", organizer_name="Matheus", company_name="Loja Ferro"
+        )
+
+    def test_a_refused_renewal_after_another_request_renewed_marks_nothing(self, _config):
+        """The refresh token is single use: when the account read again holds another one,
+        a concurrent request renewed it, so its new token is used and nothing is marked"""
+        self.repo.get_by_company_id.side_effect = [
+            _account(expires_at=now()),
+            _account(expires_at=now()),
+            _account(access_token="APP_USR-renewed", refresh_token="TG-renewed"),
+        ]
+        self.client.refresh_token.side_effect = _http_error()
+
+        self.assertEqual(self.sut.require_access_token(company_id=10), "APP_USR-renewed")
+
+        # The renewal that won was still writing at the first read: found on the second.
+        self.assertEqual(self.sleep.call_count, 2)
+        self.repo.mark_reconnect_required.assert_not_called()
+        self.repo.update_tokens.assert_not_called()
+        self.notifications.notify.assert_not_called()
+        self.resend.send_payment_connection_lost_email.assert_not_called()
+
+    def test_a_refused_renewal_with_the_same_refresh_token_marks(self, _config):
+        """Read again with the token that was refused: the connection is lost, marked with
+        the access token of the account read"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        # Read once to renew, then again after each pause, giving a concurrent renewal 1.5 s.
+        self.assertEqual(self.repo.get_by_company_id.call_count, 5)
+        self.assertEqual(
+            [pause.args[0] for pause in self.sleep.call_args_list], [0, 0.25, 0.5, 0.75]
+        )
+        self.repo.get_by_company_id.assert_called_with(company_id=10)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
+
+    def test_a_refused_renewal_of_an_account_gone_meanwhile_still_marks(self, _config):
+        """The account disappearing between the reads is no renewal: the mark is tried"""
+        self.repo.get_by_company_id.side_effect = [_account(expires_at=now())] + [None] * 4
+        self.client.refresh_token.side_effect = _http_error()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
+
+    def test_a_refused_renewal_after_a_renewal_that_was_then_marked_is_refused(self, _config):
+        """Another refresh token, but the account read again is marked: it is not used"""
+        self.repo.get_by_company_id.side_effect = [
+            _account(expires_at=now()),
+            _account(refresh_token="TG-renewed", reconnect_required_at=now()),
+        ]
+        self.client.refresh_token.side_effect = _http_error()
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.repo.mark_reconnect_required.assert_not_called()
+
+    def test_a_refusal_of_a_token_the_store_no_longer_holds_tells_nobody(self, _config):
+        """The token that failed goes down to the mark; a store that connected again since
+        holds another one, no row changes and nobody is told"""
+        self.repo.mark_reconnect_required.return_value = False
+
+        refusal = self.sut.disconnect_on_refusal(
+            company_id=10, error=_http_error(401), access_token="APP_USR-stale"
+        )
+
+        self.assertIsInstance(refusal, ConflictException)
+        self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-stale"
+        )
+        self.notifications.notify.assert_not_called()
+        self.resend.send_payment_connection_lost_email.assert_not_called()
+
     def test_a_failing_gateway_on_the_renewal_marks_nothing(self, _config):
         """A 500 or a 429 on the renewal says nothing about the token: 503, no mark"""
         self.repo.get_by_company_id.return_value = _account(expires_at=now())
@@ -576,7 +690,9 @@ class TestPaymentAccountsService(TestCase):
                 with self.assertRaises(ConflictException):
                     self.sut.require_access_token(company_id=10)
 
-                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+                self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
 
     def test_a_network_error_on_the_renewal_marks_nothing(self, _config):
         """The gateway out of reach is not a refusal"""
@@ -594,12 +710,16 @@ class TestPaymentAccountsService(TestCase):
             with self.subTest(status=status):
                 self.repo.mark_reconnect_required.reset_mock()
 
-                refusal = self.sut.disconnect_on_refusal(company_id=10, error=_http_error(status))
+                refusal = self.sut.disconnect_on_refusal(
+                    company_id=10, error=_http_error(status), access_token="APP_USR-old"
+                )
 
                 self.assertIsInstance(refusal, ConflictException)
                 self.assertEqual(refusal.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
                 self.assertEqual(refusal.error_message, PLAYER_MESSAGE)
-                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+                self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
 
     def test_disconnect_on_refusal_ignores_what_is_not_a_refusal_of_the_token(self, _config):
         """5xx, 429, 400, 404, a network error and an error with no answer mark nothing"""
@@ -613,7 +733,9 @@ class TestPaymentAccountsService(TestCase):
 
         for error in errors:
             with self.subTest(error=repr(error)):
-                self.assertIsNone(self.sut.disconnect_on_refusal(company_id=10, error=error))
+                self.assertIsNone(self.sut.disconnect_on_refusal(
+                    company_id=10, error=error, access_token="APP_USR-old"
+                ))
 
         self.repo.mark_reconnect_required.assert_not_called()
         self.notifications.notify.assert_not_called()
@@ -630,7 +752,9 @@ class TestPaymentAccountsService(TestCase):
                     self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
                 )
 
-                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+                self.repo.mark_reconnect_required.assert_called_once_with(
+            company_id=10, access_token="APP_USR-old"
+        )
                 self.notifications.notify.assert_called_once()
 
     def test_refund_failing_for_another_reason_marks_nothing(self, _config):
@@ -662,7 +786,7 @@ class TestPaymentAccountsService(TestCase):
         short write and never commits what the caller had pending"""
         calls = []
         self.repo.release.side_effect = lambda: calls.append("release")
-        self.repo.mark_reconnect_required.side_effect = lambda company_id: calls.append("mark")
+        self.repo.mark_reconnect_required.side_effect = lambda **_: calls.append("mark")
         self.client.refund_payment.side_effect = _http_error(401)
 
         self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")

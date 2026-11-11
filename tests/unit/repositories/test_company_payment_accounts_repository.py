@@ -102,19 +102,62 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         self.assertIn("reconnect_required_at", GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID)
 
     def test_mark_reconnect_required_answers_true_for_the_first_mark_and_commits(self, _key):
-        """The row that changed is the one that was not marked yet"""
-        self._cursor_mock.fetchone.return_value = {"id": 1}
+        """The row that changed is the one that was not marked yet, matched by the stored
+        (encrypted) text of the token that was refused"""
+        row = self._row()
+        self._cursor_mock.fetchone.side_effect = [row, {"id": 1}]
 
-        self.assertTrue(self.sut.mark_reconnect_required(company_id=10))
+        self.assertTrue(
+            self.sut.mark_reconnect_required(company_id=10, access_token="APP_USR-plain")
+        )
 
-        self.assertEqual(self._executed(MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT), [{"company_id": 10}])
+        self.assertEqual(
+            self._queries(),
+            [GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID, MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT],
+        )
+        self.assertEqual(
+            self._executed(MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT),
+            [{"company_id": 10, "access_token": row["access_token"]}],
+        )
         self._conn_mock.commit.assert_called_once()
 
     def test_mark_reconnect_required_answers_false_when_nothing_changed(self, _key):
-        """A store already marked, or with no account, changes no row: nobody is told twice"""
+        """A store already marked changes no row: nobody is told twice"""
+        self._cursor_mock.fetchone.side_effect = [self._row(), None]
+
+        self.assertFalse(
+            self.sut.mark_reconnect_required(company_id=10, access_token="APP_USR-plain")
+        )
+
+    def test_mark_reconnect_required_without_an_account_changes_nothing(self, _key):
+        """A store with no account has nothing to mark"""
         self._cursor_mock.fetchone.return_value = None
 
-        self.assertFalse(self.sut.mark_reconnect_required(company_id=10))
+        self.assertFalse(
+            self.sut.mark_reconnect_required(company_id=10, access_token="APP_USR-plain")
+        )
+
+        self.assertEqual(self._queries(), [GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID])
+
+    def test_mark_reconnect_required_ignores_a_token_the_store_no_longer_holds(self, _key):
+        """A late refusal of an old token, after the store connected again: no row changes"""
+        self._cursor_mock.fetchone.return_value = self._row(
+            access_token=token_cipher.encrypt("BRAND-NEW")
+        )
+
+        self.assertFalse(
+            self.sut.mark_reconnect_required(company_id=10, access_token="APP_USR-plain")
+        )
+
+        self.assertEqual(self._executed(MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT), [])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_the_mark_is_made_on_the_row_of_the_store_holding_the_refused_token(self, _key):
+        """Filtered by company_id (not by the row id) and by the token as stored, so another
+        store and a reconnected account are never marked"""
+        self.assertIn("WHERE company_id = %(company_id)s", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
+        self.assertIn("AND access_token = %(access_token)s", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
+        self.assertNotIn("WHERE id =", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
 
     def test_the_mark_only_touches_a_row_that_is_not_marked(self, _key):
         """The guard is in the SQL, so two refusals at once mark (and tell) only once"""
@@ -127,7 +170,7 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
         self._cursor_mock.execute.side_effect = Exception("db down")
 
         with self.assertRaises(RepositoryException):
-            self.sut.mark_reconnect_required(company_id=10)
+            self.sut.mark_reconnect_required(company_id=10, access_token="APP_USR-plain")
 
         self._conn_mock.rollback.assert_called_once()
         self._conn_mock.commit.assert_not_called()

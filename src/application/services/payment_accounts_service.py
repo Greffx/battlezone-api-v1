@@ -3,6 +3,7 @@
 """
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
@@ -52,6 +53,12 @@ ORGANIZER_PAYMENT_DISCONNECTED = (
 
 # The answers of the gateway that say the token of the store is no longer good.
 _TOKEN_REFUSED_STATUSES = (401, 403)
+
+# Seconds to wait before each read of the account after a refused renewal: a concurrent
+# renewal that won the single-use refresh token is still writing it when the refusal arrives.
+# shortcut: a winner slower than 1.5 s still has the store marked; serialize the renewal
+# under a lock if that ever shows up.
+_RENEWAL_REREAD_PAUSES = (0, 0.25, 0.5, 0.75)
 
 _CONNECTION_LOST_TITLE = "Conexão com o Mercado Pago perdida"
 _CONNECTION_LOST_BODY = (
@@ -279,7 +286,17 @@ class PaymentAccountsService:
                     "The payment gateway is unavailable. Try again later."
                 ) from exc
 
-            self._mark_as_lost(company_id=company_id)
+            # The refresh token is single use: another request may have just spent it on a
+            # renewal of its own, and then the connection is good.
+            fresh = self._renewed_meanwhile(account)
+
+            if fresh:
+                if fresh.needs_reconnect:
+                    raise self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE) from exc
+
+                return fresh.access_token
+
+            self._mark_as_lost(company_id=company_id, access_token=account.access_token)
             raise self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE) from exc
         except requests.RequestException as exc:
             logger.error("Mercado Pago token of company %s could not be renewed: %s",
@@ -303,7 +320,7 @@ class PaymentAccountsService:
         return renewed.access_token
 
     def disconnect_on_refusal(
-        self, *, company_id: int, error: Exception
+        self, *, company_id: int, error: Exception, access_token: Optional[str]
     ) -> Optional[ConflictException]:
         """Mark the connection as lost when the gateway refused the token of the store
 
@@ -313,6 +330,8 @@ class PaymentAccountsService:
         Args:
             company_id (int): store whose token made the call
             error (Exception): what the call raised
+            access_token (Optional[str]): token the call was made with; a store that
+                connected again since then has another one and is not marked
         Returns:
             Optional[ConflictException]: the refusal to answer the player with when the
                 connection was marked, None when the error is not a refusal of the token
@@ -322,7 +341,7 @@ class PaymentAccountsService:
         if response is None or response.status_code not in _TOKEN_REFUSED_STATUSES:
             return None
 
-        self._mark_as_lost(company_id=company_id)
+        self._mark_as_lost(company_id=company_id, access_token=access_token)
 
         return self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE)
 
@@ -339,6 +358,8 @@ class PaymentAccountsService:
         Returns:
             bool: True when the gateway accepted the refund
         """
+        access_token = None
+
         try:
             access_token = self.require_access_token(company_id=company_id)
             self._mercado_pago_client.refund_payment(
@@ -356,13 +377,33 @@ class PaymentAccountsService:
             # A failed read of the account leaves the shared transaction aborted, and the
             # caller writes the refund mark right after this.
             self._repo.release()
-            self.disconnect_on_refusal(company_id=company_id, error=exc)
+            self.disconnect_on_refusal(
+                company_id=company_id, error=exc, access_token=access_token
+            )
             return False
 
         logger.info("Payment %s of company %s refunded.", payment_id, company_id)
         return True
 
-    def _mark_as_lost(self, *, company_id: int) -> None:
+    def _renewed_meanwhile(self, account: PaymentAccount) -> Optional[PaymentAccount]:
+        """The account read again, when another request renewed it after it was read
+
+        Args:
+            account (PaymentAccount): account whose renewal the gateway refused
+        Returns:
+            Optional[PaymentAccount]: the account holding another refresh token, None when
+                it still holds the refused one
+        """
+        for pause in _RENEWAL_REREAD_PAUSES:
+            time.sleep(pause)
+            fresh = self._repo.get_by_company_id(company_id=account.company_id)
+
+            if fresh and fresh.refresh_token != account.refresh_token:
+                return fresh
+
+        return None
+
+    def _mark_as_lost(self, *, company_id: int, access_token: Optional[str]) -> None:
         """Mark the connection of a store as lost and tell its organizer, once per drop.
 
         A short write of its own, committed here. It never raises: the caller is already
@@ -370,9 +411,13 @@ class PaymentAccountsService:
 
         Args:
             company_id (int): company id
+            access_token (Optional[str]): token the gateway refused; only the account
+                still holding it is marked
         """
         try:
-            first = self._repo.mark_reconnect_required(company_id=company_id)
+            first = self._repo.mark_reconnect_required(
+                company_id=company_id, access_token=access_token
+            )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error("Could not mark the connection of company %s as lost: %s",
                          company_id, exc)

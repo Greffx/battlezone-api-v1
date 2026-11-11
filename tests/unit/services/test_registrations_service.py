@@ -3070,7 +3070,7 @@ class TestRegistrationsService(TestCase):
 
         self.assertIs(raised.exception, refusal)
         self.payment_accounts_service.disconnect_on_refusal.assert_called_once_with(
-            company_id=10, error=error
+            company_id=10, error=error, access_token="STORE-token"
         )
 
     def test_confirm_after_the_hold_expired(self):
