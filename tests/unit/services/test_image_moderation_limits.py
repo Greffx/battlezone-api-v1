@@ -1403,9 +1403,27 @@ class TestAJpegHasAtMostOneHundredScans(TestCase):
 
         decode.assert_called_once()
 
-        refusal = refused_before_the_decoder(self, jpeg_of_scans(101), "image/jpeg", "invalid_format")
+        refusal = refused_before_the_decoder(
+            self, jpeg_of_scans(101), "image/jpeg", "invalid_format"
+        )
 
         self.assertEqual(refusal.error_message, TOO_MANY_SCANS_MESSAGE)
+
+    def test_the_101st_scan_past_64_kibibytes_is_refused(self):
+        content = jpeg_of_scans(101, bytes(650))
+
+        self.assertGreater(content.rindex(b"\xff\xda"), 64 * 1024)
+        refusal = refused_before_the_decoder(self, content, "image/jpeg", "invalid_format")
+
+        self.assertEqual(refusal.error_message, TOO_MANY_SCANS_MESSAGE)
+
+    def test_100_scans_of_the_same_size_reach_the_decoder(self):
+        with patch.object(
+            ImageModerationService, "_decode", return_value=numpy.zeros((16, 16, 3), numpy.uint8)
+        ) as decode:
+            service().clean(jpeg_of_scans(100, bytes(650)), "image/jpeg")
+
+        decode.assert_called_once()
 
     def test_a_file_of_2_mebibytes_of_scans_is_refused_in_less_than_half_a_second(self):
         for count, data in ((70_936, bytes(19)), (10_000, b"")):
