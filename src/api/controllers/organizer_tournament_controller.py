@@ -19,6 +19,7 @@ from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
 from application.domain.models.tournament_day import TournamentDay
+from application.services.public_image_storage import MAX_BYTES
 from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
