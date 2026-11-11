@@ -477,6 +477,7 @@ class PaymentAccountsService:
             raise NotFoundException("Company not found.")
 
         return company
+
     @staticmethod
     def _missing_account(message: str) -> ConflictException:
         """The refusal of a store that never connected a Mercado Pago account.

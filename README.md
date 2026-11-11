@@ -227,6 +227,17 @@ Regras da fila (Código de Defesa do Consumidor, informação clara e prévia):
 - **Reinscrição com estorno falho (BP-70, emenda 1):** quem tem a inscrição com `refund_status = failed` recebe 409
   (`reason: refund_pending`, "Seu estorno ainda não foi concluído. Fale com o organizador antes de se inscrever de
   novo.") e a linha não muda: reativar apagaria a marca do estorno que falta.
+- **Conexão perdida com o Mercado Pago (BP-71):** quando o Mercado Pago recusa o token da loja (401 ou 403 no
+  checkout ou no estorno, ou a renovação do token recusada), o back grava `reconnect_required_at` na conta
+  (`company_payment_account`), numa escrita curta própria e fora da trava da inscrição; 5xx, 429 e erro de rede não
+  marcam nada e seguem como 503. Só a conta que ainda guarda o token recusado é marcada. Com a marca, a inscrição
+  paga (`POST /tournaments/{id}/registrations`, quando a vaga seria cobrada) e o checkout
+  (`POST .../me/checkout`) respondem 409 `reason: "payment_account_disconnected"` ("O pagamento online desta loja
+  está indisponível no momento. Tente mais tarde ou fale com o organizador.") sem consultar o Mercado Pago, e criar, editar ou abrir torneio pago responde o mesmo 409 ao organizador ("A conexão da loja com o
+  Mercado Pago caiu. Reconecte em Minhas lojas."). `GET /organizers/me/companies/{id}/mercado-pago` ganha
+  `needsReconnect`. Só a primeira marca de cada queda avisa o organizador, uma vez, no sino (tipo
+  `payment_connection_lost`, link para Minhas lojas) e por e-mail. Reconectar pelo OAuth grava os tokens novos e
+  limpa a marca.
 
 ### Conexões com o banco
 
