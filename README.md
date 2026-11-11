@@ -256,7 +256,7 @@ palavra); "Naz!" e "Pak!" não estão nela, por decisão do dono da lista (nazis
 dígitos tragam 14, 18 ou 88 ("Hei88", "Hei1488", "Hei2018": `HATE_NUMBERS`, só em nome; em texto longo os números-código
 não contam); "Hei1l" e qualquer letra entre os dígitos seguem recusados. A frase
 real de duas palavras curtas "via do" (`UNJOINED_PHRASES`) não é colada pela cola de peças; a mesma frase sem espaço
-("Viado") ou soletrada ("Via d o") continua caindo. Um dígito ou símbolo que fica sozinho ("5 hit", "Shi 7") não é peça.
+ou soletrada letra a letra continua caindo. Um dígito ou símbolo que fica sozinho ("5 hit", "Shi 7") não é peça.
 O texto lido tem no máximo 2000 caracteres (`MAX_SEARCHED`): acima disso o filtro levanta `ValueError`, e os esquemas
 seguram o tamanho (30, 160, 255, 1000) antes de chamá-lo, para o custo nunca depender do que foi enviado. Todo nome precisa de ao menos uma letra ou um número (`EMOJI_ONLY_NAMES_ALLOWED = False` em
 `common_schemas.py`; ponha `True` para aceitar nome só de emoji). Nome que não deve ser recusado entra em `COMMON` de
@@ -269,7 +269,8 @@ trecho, de um dezesseis avos do texto) e `end`. Tab, quebra de linha e `\r` cont
 parágrafo); a bio os troca por um espaço, uma corrida de cada vez (tab, `\n`, `\r`, U+2028 e U+2029), e os 160
 caracteres contam sobre o texto aparado. Mais de 1.280 caracteres (8 x 160) é `string_too_long` antes de qualquer troca:
 quem manda tanto não está mandando uma bio, e o custo não depende do que foi enviado. A bio segue a regra dos textos
-longos e não a dos nomes: LRM e RLM (U+200E, U+200F) e o ZWJ passam ("x" + LRM + "y" é aceito). NUL e os outros
+longos e não a dos nomes: LRM e RLM (U+200E, U+200F) e o ZWJ passam ("x" + LRM + "y" é aceito), e também o que um nome recusa
+e um texto longo aceita: U+2060, U+FEFF, U+061C, U+2061, U+206A, U+180E e dois ZWSP seguidos voltam como foram enviados. NUL e os outros
 controles, surrogate solto, não-caracteres e os bidi de embutir, sobrepor e isolar são recusados (`hidden_characters`)
 depois do palavrão. Tag (U+E0000 a U+E007F) só vale como parte das três bandeiras que existem como emoji (Inglaterra,
 Escócia e País de Gales: a bandeira preta, as tags `gbeng`, `gbsct` ou `gbwls` e o cancelar), nos nomes e nos textos;
@@ -366,7 +367,9 @@ Nenhum 504, nenhuma pasta com arquivo acima de 4 MiB, e o `GET /tournaments` de 
 máximo 1,5 s durante as rajadas. O maior pico das rajadas de 45 foi 425 MB, abaixo do alvo de 450 e dos 480. A banca, na 11ª rodada, mediu o
 mesmo: rajada de 45 com pior pico 428 MB (PNG de gradiente de 1,83 MB) e resposta mais lenta 25,5 s (2 WebP na qualidade 40
 + 43 PNG); 100 envios, 474 MB (8 aceitos, 92 recusados); os 415 sem custo (WebP com alfa de 2237x2237, 0,15 s e +40 MB; de
-2828x2828, +66; progressivo de 4001x4000, +0). **O que a conta
+2828x2828, +66; progressivo de 4001x4000, +0). "Sem custo" é de memória: um JPEG de 2 MiB com muitos segmentos
+pequenos antes do `SOS` gasta de 0,2 a 0,3 s de CPU lendo os cabeçalhos antes da vaga, sem decodificar, abaixo do teto
+de 0,5 s. **O que a conta
 não cobre:** mais de 45 envios ao mesmo tempo. **100 envios de 2 MB chegaram a 494 MB (10 aceitos, 90 recusados com 503):
 a conta cobre até 45, e acima disso o que limita é o `limit_conn` do nginx, por IP** (cada requisição enfileirada a mais guarda até 1 MiB no
 arquivo temporário em memória do Starlette, que lê o corpo antes de qualquer dependência; um teto de requisições em

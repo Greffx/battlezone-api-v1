@@ -180,7 +180,7 @@ server {
 
     # A API aceita 2 MB de imagem + formulário: MAX_REQUEST_BYTES em main.py (o padrão do nginx é 1 MB).
     client_max_body_size 3m;
-    # `proxy_read_timeout` fica no padrão do nginx (60 s): o pior caso da API é de 30 s (README, imagens).
+    # `proxy_read_timeout` fica no padrão do nginx (60 s): o alvo da API é 30 s (pior caso medido, ~25 s; README, imagens).
     # Até 4 envios de imagem ao mesmo tempo por IP: a conta de memória da API cobre 45 envios
     # simultâneos (README, "A conta da memória"); acima disso o que limita é este `limit_conn`, por IP.
     location ~ ^/(organizers/me/(companies|tournaments)/[0-9]+/image|players/me/avatar)$ {

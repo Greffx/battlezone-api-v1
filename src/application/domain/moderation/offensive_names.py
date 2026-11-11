@@ -413,9 +413,9 @@ def _build_terms() -> tuple[list, list]:
     Returns:
         tuple: the terms that count inside a word and the whole-word terms, each as (pattern,
             category, term, required letters, pairs of letters). A term may repeat its own letters
-            ("niggger"), never fewer, so "Niger" is not "nigger". A whole-word term ends where no
-            letter follows: a one that closes the name is a number ("Puta1"), a one before a
-            letter is part of a word ("Ass1stant").
+            ("Puuta"), never fewer, so "Niger" is not the six-letter slur. A whole-word term
+            ends where no letter follows: a one that closes the name is a number ("Puta1"), a one
+            before a letter is part of a word ("Ass1stant").
     """
     contained = [
         (re.compile(_behind(term) + _body(term)), category, term, _required(term), _pairs(term))
@@ -570,7 +570,7 @@ def find_offense(name: str, numbers: bool = True) -> Optional[Offense]:
 
     A term is a whole word of the name; a short list of terms (`CONTAINED_TERMS`) counts inside
     a word too. A letter of a term may be repeated ("Puuta") but never missing, so "Niger" (the
-    country) is not "nigger" and "Hannigan" is not "nigga".
+    country) is not the six-letter slur and "Hannigan" is not its five-letter form.
 
     shortcut: the letters of other alphabets that look like a Latin one are read only inside a
     word that has a Latin letter (`SCRIPT_LOOKALIKES`), and the circled, squared and small-capital

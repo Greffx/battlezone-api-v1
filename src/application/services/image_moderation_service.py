@@ -14,6 +14,7 @@ from utils.exceptions.common_exceptions import (
     UnsupportedMediaTypeException,
 )
 from utils.image_dimensions import (
+    JPEG_SIGNATURE,
     is_animated_png,
     keeps_whole_picture,
     read_bit_depth,
@@ -120,7 +121,6 @@ ENCODERS = {
     "image/png": (".png", "IMWRITE_PNG_COMPRESSION", PNG_COMPRESSIONS),
     "image/webp": (".webp", "IMWRITE_WEBP_QUALITY", WEBP_QUALITIES),
 }
-JPEG_SIGNATURE = b"\xff\xd8\xff"
 
 
 # A detection of the model that makes a picture unsafe: its class and its score.

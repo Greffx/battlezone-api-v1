@@ -237,19 +237,12 @@ def _webp(content: bytes) -> Optional[tuple[int, int]]:
 
 
 def _jpeg(content: bytes) -> Optional[tuple[int, int]]:
-    """Size in the first frame header of a jpeg."""
-    frame = _jpeg_frame(content)
-
-    return None if frame is None else frame[1:]
-
-
-def _jpeg_frame(content: bytes) -> Optional[tuple[int, int, int]]:
-    """Marker, width and height of the first frame header of a jpeg (none after the first scan)."""
+    """Size in the first frame header of a jpeg (none after the first scan)."""
     for marker, position in _jpeg_segments(content):
         if marker in JPEG_FRAMES:
             height, width = struct.unpack(">HH", content[position + 5 : position + 9])
 
-            return marker, width, height
+            return width, height
 
     return None
 

@@ -20,6 +20,7 @@ from utils.exceptions.common_exceptions import (
     PayloadTooLargeException,
     UnsupportedMediaTypeException,
 )
+from utils.image_dimensions import JPEG_SIGNATURE
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ def matches_signature(content_type: str, content: bytes) -> bool:
         bool: True when the bytes agree with the type
     """
     if content_type == "image/jpeg":
-        return content[:3] == b"\xff\xd8\xff"
+        return content[:3] == JPEG_SIGNATURE
 
     if content_type == "image/png":
         return content[:4] == b"\x89PNG"

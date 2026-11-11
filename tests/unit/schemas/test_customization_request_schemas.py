@@ -161,6 +161,24 @@ class TestNameAndBio(TestCase):
 
                 self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": text}).bio, text)
 
+    def test_the_bio_takes_the_formats_a_name_refuses(self):
+        """The rule of the long texts: the word joiner, the byte order mark, the arabic letter
+        mark, the invisible operators, the deprecated formats, the mongolian vowel separator and a
+        run of zero width spaces are refused in a name and taken, as sent, in a bio."""
+        for label in (
+            "word joiner",
+            "byte order mark",
+            "arabic letter mark",
+            "invisible times",
+            "deprecated format",
+            "mongolian vowel separator",
+            "two zero width spaces",
+        ):
+            with self.subTest(label):
+                text = "oi " + INVISIBLE_TEXTS[label]
+
+                self.assertEqual(CustomizationUpdateRequest.model_validate({"bio": text}).bio, text)
+
     def test_the_line_and_the_paragraph_separators_are_a_space_in_a_bio(self):
         for text, expected in (
             ("x" + chr(0x2028) + "y", "x y"),
