@@ -2,24 +2,25 @@
 @module: test_player_avatar_service
 """
 
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_customization import PlayerCustomization
 from application.domain.models.user import User
-from application.services.player_avatar_service import (
-    MAX_BYTES,
-    PlayerAvatarService,
-    matches_signature,
-)
+from application.services.player_avatar_service import PlayerAvatarService
+from application.services.public_image_storage import BUSY_WAIT, MAX_BYTES
+from tests.unit.image_support import fresh_place_locks
 from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
+    ExternalServiceException,
     PayloadTooLargeException,
+    UnprocessableException,
     UnsupportedMediaTypeException,
 )
 
@@ -30,55 +31,33 @@ JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"0" * 64
 
 
-class TestSignatures(TestCase):
-    """The first bytes must be the ones of the declared type"""
-
-    def test_each_type_accepts_its_own_bytes_only(self):
-        self.assertTrue(matches_signature("image/png", PNG))
-        self.assertTrue(matches_signature("image/jpeg", JPEG))
-        self.assertTrue(matches_signature("image/webp", WEBP))
-        self.assertFalse(matches_signature("image/png", JPEG))
-        self.assertFalse(matches_signature("image/jpeg", WEBP))
-        self.assertFalse(matches_signature("image/webp", b"RIFF\x00\x00\x00\x00WAVEfmt "))
-        self.assertFalse(matches_signature("image/gif", b"GIF89a"))
-
-    def test_the_whole_signature_counts_not_its_first_bytes(self):
-        """FF D8 without the third byte is not a JPEG, 89 50 4E without the G is not a PNG"""
-        self.assertTrue(matches_signature("image/jpeg", b"\xff\xd8\xff"))
-        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8\x00"))
-        self.assertFalse(matches_signature("image/jpeg", b"\xff\xd8"))
-        self.assertTrue(matches_signature("image/png", b"\x89PNG"))
-        self.assertFalse(matches_signature("image/png", b"\x89PN\x00"))
-        self.assertFalse(matches_signature("image/png", b"\x89PN"))
-
-    def test_text_is_not_an_image(self):
-        for content_type in ("image/png", "image/jpeg", "image/webp"):
-            with self.subTest(content_type):
-                self.assertFalse(matches_signature(content_type, b"just some text"))
-
-    def test_a_file_shorter_than_its_signature_is_not_an_image(self):
-        self.assertFalse(matches_signature("image/webp", b"RIFF"))
-        self.assertFalse(matches_signature("image/png", b""))
-
-
 class TestPlayerAvatarService(TestCase):
     """Photo on disk, extension in the row"""
 
     def setUp(self):
+        fresh_place_locks(self)
         self._folder = TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self._folder.cleanup)
         self.players = Path(self._folder.name) / "players"
+        self.row = {"ext": None}
         self.repo = MagicMock()
+        self.repo.save_avatar_ext.side_effect = lambda player_id, ext: self.row.update(ext=ext)
+        self.repo.get_customization.side_effect = lambda player_id: PlayerCustomization(
+            player_id=player_id, avatar_ext=self.row["ext"]
+        )
         self.players_repo = MagicMock()
         self.players_repo.get_or_create_by_user.return_value = PLAYER
         self.players_repo.get_by_user_id.return_value = PLAYER
         self.organizers_service = MagicMock()
         self.organizers_service.get_profile.return_value = None
+        self.moderation = MagicMock()
+        self.moderation.clean.side_effect = lambda content, content_type: content
         self.sut = PlayerAvatarService(
             repo=self.repo,
             players_repo=self.players_repo,
             organizers_service=self.organizers_service,
             media_dir=self._folder.name,
+            moderation=self.moderation,
         )
 
     def test_save_names_the_file_after_the_player_and_records_the_extension(self):
@@ -115,6 +94,32 @@ class TestPlayerAvatarService(TestCase):
         self.assertFalse(self.players.exists())
         self.repo.save_avatar_ext.assert_not_called()
 
+    def test_the_photo_goes_through_the_moderation_before_the_player_or_the_disk(self):
+        self.sut.save(USER, PNG, "image/png")
+
+        self.moderation.clean.assert_called_once_with(PNG, "image/png")
+
+    def test_a_refused_photo_creates_no_player_writes_no_file_and_keeps_the_previous_one(self):
+        """Adult content (422) and a moderation that is down (503) both stop at the door"""
+        self.sut.save(USER, PNG, "image/png")
+        self.players_repo.get_or_create_by_user.reset_mock()
+        self.repo.save_avatar_ext.reset_mock()
+
+        for refusal in (
+            UnprocessableException("x", reason="unsafe_image"),
+            ExternalServiceException("x", reason="moderation_unavailable"),
+        ):
+            with self.subTest(refusal.reason):
+                self.moderation.clean.side_effect = refusal
+
+                with self.assertRaises(type(refusal)):
+                    self.sut.save(USER, WEBP, "image/webp")
+
+                self.assertEqual((self.players / "40.png").read_bytes(), PNG)
+                self.assertFalse((self.players / "40.webp").exists())
+                self.players_repo.get_or_create_by_user.assert_not_called()
+                self.repo.save_avatar_ext.assert_not_called()
+
     def test_the_bytes_of_one_type_under_the_name_of_another_are_refused(self):
         with self.assertRaises(UnsupportedMediaTypeException):
             self.sut.save(USER, JPEG, "image/png")
@@ -124,6 +129,9 @@ class TestPlayerAvatarService(TestCase):
             self.sut.save(USER, b"GIF89a" + b"0" * 64, "image/gif")
 
         self.assertEqual(caught.exception.reason, "invalid_format")
+        self.assertEqual(
+            caught.exception.error_message, "The photo must be a jpeg, png or webp image."
+        )
 
     def test_exactly_two_megabytes_are_accepted_and_one_more_byte_is_not(self):
         self.sut.save(USER, PNG + b"0" * (MAX_BYTES - len(PNG)), "image/png")
@@ -132,6 +140,7 @@ class TestPlayerAvatarService(TestCase):
             self.sut.save(USER, PNG + b"0" * (MAX_BYTES - len(PNG) + 1), "image/png")
 
         self.assertEqual(caught.exception.reason, "too_large")
+        self.assertEqual(caught.exception.error_message, "The photo must be 2 MB or smaller.")
 
     def test_the_row_of_the_player_is_locked_before_the_photo_is_recorded(self):
         """The order of the purchase and of the save of the profile; the other way round, a new
@@ -140,11 +149,23 @@ class TestPlayerAvatarService(TestCase):
         self.sut.delete(USER)
 
         names = [call[0] for call in self.repo.method_calls]
+        # The row first, the extension, the commit; then the row again, read under its lock, to
+        # tell which files are stale (and released, with nothing to write)
         self.assertEqual(
             names,
             [
-                "lock_player", "save_avatar_ext", "commit",
-                "lock_player", "save_avatar_ext", "commit",
+                "lock_player",
+                "save_avatar_ext",
+                "commit",
+                "lock_player",
+                "get_customization",
+                "release",
+                "lock_player",
+                "save_avatar_ext",
+                "commit",
+                "lock_player",
+                "get_customization",
+                "release",
             ],
         )
         self.repo.lock_player.assert_called_with(40)
@@ -184,24 +205,197 @@ class TestPlayerAvatarService(TestCase):
 
         self.repo.commit.assert_called_once()
 
-    def test_find_answers_the_file_and_its_type(self):
+    def _read(self, player_id=40):
+        """The photo as the controller gets it: the open file and its type, closed at the end."""
+        handle, media_type = self.sut.read(player_id)
+
+        with handle:
+            return handle.read(), media_type
+
+    def test_read_answers_the_open_file_and_the_type(self):
         self.sut.save(USER, WEBP, "image/webp")
-        self.repo.get_customization.return_value = PlayerCustomization(
-            player_id=40, avatar_ext="webp"
-        )
 
-        path, media_type = self.sut.find(40)
+        handle, media_type = self.sut.read(40)
+        self.addCleanup(handle.close)
 
-        self.assertEqual((path, media_type), (self.players / "40.webp", "image/webp"))
+        self.assertEqual((handle.read(), media_type), (WEBP, "image/webp"))
+        self.assertEqual(handle.mode, "rb")
 
-    def test_find_is_a_404_without_a_row_without_a_photo_or_without_the_file(self):
+    def test_read_answers_each_format_with_its_own_type(self):
+        for content, content_type in (
+            (JPEG, "image/jpeg"),
+            (PNG, "image/png"),
+            (WEBP, "image/webp"),
+        ):
+            with self.subTest(content_type):
+                self.sut.save(USER, content, content_type)
+
+                self.assertEqual(self._read(), (content, content_type))
+
+    def test_read_is_a_404_without_a_row_without_a_photo_or_without_the_file(self):
         for custom in (
             None,
             PlayerCustomization(player_id=40),
             PlayerCustomization(player_id=40, avatar_ext="png"),
         ):
             with self.subTest(custom=custom):
+                self.repo.get_customization.side_effect = None
                 self.repo.get_customization.return_value = custom
 
                 with self.assertRaises(NotFoundException):
-                    self.sut.find(40)
+                    self.sut.read(40)
+
+    def test_read_does_not_open_a_file_for_an_extension_that_is_not_a_picture_format(self):
+        """The row is trusted only as far as the three formats: a stray value opens nothing"""
+        self.players.mkdir(parents=True)
+        (self.players / "40.gif").write_bytes(b"GIF")
+
+        for extension in ("gif", "../x", ""):
+            self.repo.get_customization.side_effect = None
+            self.repo.get_customization.return_value = PlayerCustomization(
+                player_id=40, avatar_ext=extension
+            )
+
+            with self.subTest(extension):
+                with patch("application.services.public_image_storage.open", create=True) as opened:
+                    with self.assertRaises(NotFoundException):
+                        self.sut.read(40)
+
+                opened.assert_not_called()
+
+    def test_read_asks_the_row_again_when_the_file_was_swapped_under_it(self):
+        """The row says png, an upload swaps it for a jpg between the row and the file"""
+        self.sut.save(USER, PNG, "image/png")
+        answers = iter(["png", "jpg"])
+        (self.players / "40.jpg").write_bytes(JPEG)
+        (self.players / "40.png").unlink()
+        self.repo.get_customization.side_effect = lambda player_id: PlayerCustomization(
+            player_id=player_id, avatar_ext=next(answers)
+        )
+
+        self.assertEqual(self._read(), (JPEG, "image/jpeg"))
+
+    def test_read_waits_for_a_photo_in_use_and_opens_it(self):
+        """On Windows a file being replaced is refused for a moment: four refusals, then it opens"""
+        self.sut.save(USER, PNG, "image/png")
+        real_open = open
+        attempts = []
+
+        def busy_four_times(path, mode="r"):
+            attempts.append(1)
+
+            if len(attempts) < 5:
+                raise PermissionError("in use")
+
+            return real_open(path, mode)
+
+        with patch("application.services.public_image_storage.open", busy_four_times, create=True):
+            with patch("application.services.public_image_storage.IS_WINDOWS", True):
+                with patch("application.services.public_image_storage.time.sleep") as sleep:
+                    self.assertEqual(self._read(), (PNG, "image/png"))
+
+        self.assertEqual(len(attempts), 5)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(BUSY_WAIT,)] * 4)
+
+    def test_read_gives_up_after_three_tries(self):
+        self.repo.get_customization.side_effect = lambda player_id: PlayerCustomization(
+            player_id=player_id, avatar_ext="png"
+        )
+
+        with self.assertRaises(NotFoundException):
+            self.sut.read(40)
+
+        self.assertEqual(self.repo.get_customization.call_count, 3)
+
+    def test_the_photo_is_stored_encoded_again_and_not_as_it_came(self):
+        """The moderation gives back the picture without its metadata: that is what is written"""
+        self.moderation.clean.side_effect = lambda content, content_type: b"CLEAN"
+
+        self.sut.save(USER, PNG, "image/png")
+
+        self.assertEqual((self.players / "40.png").read_bytes(), b"CLEAN")
+
+    def test_the_extension_of_the_row_after_the_commit_is_the_one_that_stays(self):
+        """Another request wrote a jpg while this one wrote a png: the row says jpg, the png goes"""
+        (self.players).mkdir(parents=True)
+        (self.players / "40.jpg").write_bytes(JPEG)
+
+        def commit_after_another_upload():
+            self.row["ext"] = "jpg"
+
+        self.repo.commit.side_effect = commit_after_another_upload
+        self.sut.save(USER, PNG, "image/png")
+
+        self.assertEqual(sorted(path.name for path in self.players.iterdir()), ["40.jpg"])
+
+    def test_two_uploads_in_two_formats_at_once_leave_the_file_the_row_points_at(self):
+        """The first upload is held in its commit while the second one starts: the second waits
+        for the place, so neither removes the file of the other and the row stays truthful"""
+        in_commit = threading.Event()
+        let_go = threading.Event()
+        second_started = threading.Event()
+        first_commit = {"done": False}
+
+        def commit():
+            if not first_commit["done"]:
+                first_commit["done"] = True
+                in_commit.set()
+                let_go.wait(timeout=10)
+
+        self.repo.commit.side_effect = commit
+        errors = []
+
+        def upload(content, content_type, started=None):
+            try:
+                if started:
+                    started.set()
+
+                self.sut.save(USER, content, content_type)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                errors.append(exc)
+
+        first = threading.Thread(daemon=True, target=upload, args=(JPEG, "image/jpeg"))
+        second = threading.Thread(
+            daemon=True, target=upload, args=(PNG, "image/png", second_started)
+        )
+        first.start()
+        self.assertTrue(in_commit.wait(timeout=10))
+        second.start()
+        self.assertTrue(second_started.wait(timeout=10))
+        # The second one has no place to write while the first holds it: nothing of it is on disk
+        # (a moment is given to it to write, as it would without the lock)
+        threading.Event().wait(0.2)
+        self.assertEqual(sorted(path.name for path in self.players.iterdir()), ["40.jpg"])
+        let_go.set()
+        first.join(timeout=20)
+        self.assertFalse(first.is_alive())
+        second.join(timeout=20)
+        self.assertFalse(second.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(self.row["ext"], "png")
+        self.assertEqual(sorted(path.name for path in self.players.iterdir()), ["40.png"])
+
+    def test_the_lock_of_the_place_is_held_while_the_file_the_row_and_the_removal_are_done(self):
+        storage = __import__("application.services.public_image_storage", fromlist=["x"])
+        held = []
+
+        def held_now():
+            return any(lock._is_owned() for lock in storage.PLACE_LOCKS)  # pylint: disable=W0212
+
+        def spy_row(unused_player_id, ext):
+            held.append(("row", held_now()))
+            self.row["ext"] = ext
+
+        def spy_remove(folder, stem, keep=None):
+            held.append(("remove", held_now()))
+            return real_remove(folder, stem, keep=keep)
+
+        real_remove = storage.remove_public_images
+        self.repo.save_avatar_ext.side_effect = spy_row
+
+        with patch("application.services.player_avatar_service.remove_public_images", spy_remove):
+            self.sut.save(USER, PNG, "image/png")
+            self.sut.delete(USER)
+
+        self.assertEqual(held, [("row", True), ("remove", True), ("row", True), ("remove", True)])

@@ -445,11 +445,61 @@ class TestSignupInfo(SocialLoginTestCase):
             "日本語": "jogador",
             "x" * 150: "x" * 100,
             "a b": "ab123",
+            # A name the signup would refuse is not suggested.
+            "Hitler Oficial": "jogador",
+            "h i t l e r": "jogador",
+            "Cássio Pinto": "CassioPinto",
+            # The name of the provider is refused where the suggestion made of it would not be...
+            "卐 Loja": "jogador",
+            # ...and the suggestion is refused where the name of the provider would not be.
+            "Hit日ler": "jogador",
         }
 
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(SocialLoginService.suggest_username(name), expected)
+
+    def test_the_filter_reads_at_most_255_characters_of_the_name_of_the_provider(self):
+        with patch("application.services.social_login_service.find_offense") as find:
+            find.return_value = None
+
+            SocialLoginService.suggest_username("a" * 300)
+
+        for call in find.call_args_list:
+            self.assertLessEqual(len(call.args[0]), 255)
+
+        self.assertEqual(find.call_args_list[0].args[0], "a" * 255)
+
+    def test_the_cut_of_the_name_of_the_provider_is_at_255_exactly(self):
+        """A term that ends at the 255th character is read; one that starts at the 256th is not"""
+        self.assertEqual(SocialLoginService.suggest_username("x" * 250 + " puta"), "jogador")
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 255 + " puta"), "x" * 100
+        )
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 254 + " puta"), "x" * 100
+        )
+
+    def test_a_name_of_thousands_of_characters_is_cut_before_anything_reads_it(self):
+        """No clock: whatever the size of the name, the filter is given at most 255 characters"""
+        with patch("application.services.social_login_service.find_offense") as find:
+            find.return_value = None
+
+            for name in ("a" * 3000, "\ufdfa" * 3000, "h!1|" * 750, "a b " * 750):
+                find.reset_mock()
+
+                with self.subTest(name=name[:6]):
+                    self.assertTrue(SocialLoginService.suggest_username(name))
+                    self.assertTrue(find.called)
+
+                    for call in find.call_args_list:
+                        self.assertLessEqual(len(call.args[0]), 255)
+
+    def test_the_cut_of_the_provider_name_keeps_what_comes_before_it(self):
+        self.assertEqual(
+            SocialLoginService.suggest_username("x" * 255 + "Hitler"), "x" * 100
+        )
+        self.assertEqual(SocialLoginService.suggest_username("Hitler" + "x" * 3000), "jogador")
 
 
 class TestCompleteSignup(SocialLoginTestCase):

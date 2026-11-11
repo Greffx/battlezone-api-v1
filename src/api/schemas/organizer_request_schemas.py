@@ -2,11 +2,11 @@
 @module: organizer request schemas
 """
 
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import EmailStr, Field
 
-from api.schemas.common_schemas import ApiModel
+from api.schemas.common_schemas import ApiModel, PUBLIC_NAME
 
 
 class OrganizerRequest(ApiModel):
@@ -16,13 +16,13 @@ class OrganizerRequest(ApiModel):
     the plan falls back to the cheapest active one.
     """
 
-    name: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)
 
 class OrganizerUpdateRequest(ApiModel):
     """Body used to update the contact data of the organizer profile."""
 
-    name: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    name: Optional[Annotated[str, Field(min_length=3, max_length=255), PUBLIC_NAME]] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = Field(default=None, min_length=8, max_length=20)

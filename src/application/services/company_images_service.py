@@ -4,22 +4,18 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
+from application.services.image_moderation_service import ImageModerationService
+from application.services.public_image_storage import (
+    locate_public_image,
+    open_public_image,
+    save_public_image,
+)
 from utils.config import ApiConfig
-from utils.exceptions.common_exceptions import CompanyException, NotFoundException
+from utils.exceptions.common_exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
-
-# The extension comes from the content type, never from the uploaded name: a
-# name is attacker controlled and could carry a path or overwrite another file.
-ALLOWED_TYPES = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-}
-
-MAX_BYTES = 2 * 1024 * 1024
 
 
 class CompanyImagesService:
@@ -37,8 +33,13 @@ class CompanyImagesService:
     com o mesmo custo: nao existe coluna, so muda de onde o arquivo e lido.
     """
 
-    def __init__(self, media_dir: Optional[str] = None):
+    def __init__(
+        self,
+        media_dir: Optional[str] = None,
+        moderation: Optional[ImageModerationService] = None,
+    ):
         self._folder = Path(media_dir or ApiConfig.media_dir()) / "companies"
+        self._moderation = moderation or ImageModerationService()
 
     def save(self, company_id: int, content: bytes, content_type: str) -> None:
         """Store the picture of a store, replacing the previous one
@@ -48,26 +49,15 @@ class CompanyImagesService:
             content (bytes): file content
             content_type (str): mime type sent by the client
         Raises:
-            CompanyException: the type is not an accepted image, or the
-                file is larger than the limit
+            PayloadTooLargeException: the file is larger than the limit (`too_large`)
+            UnsupportedMediaTypeException: the type is not accepted, or the first bytes do
+                not match it (`invalid_format`)
+            UnprocessableException: the picture looks like adult content (`unsafe_image`)
+            ExternalServiceException: the moderation is down (`moderation_unavailable`)
         """
-        extension = ALLOWED_TYPES.get(content_type)
-
-        if not extension:
-            accepted = ", ".join(sorted(ALLOWED_TYPES))
-            raise CompanyException(f"The picture must be one of {accepted}.")
-
-        if len(content) > MAX_BYTES:
-            raise CompanyException("The picture must be 2 MB or smaller.")
-
-        self._folder.mkdir(parents=True, exist_ok=True)
-
-        # Only one picture per store: a new upload in another format would
-        # otherwise leave the old file behind and make the lookup ambiguous.
-        self._remove(company_id)
-
-        destination = self._folder / f"{company_id}.{extension}"
-        destination.write_bytes(content)
+        save_public_image(
+            self._folder, str(company_id), content, content_type, self._moderation, noun="picture"
+        )
 
         logger.info("Picture stored for company %s.", company_id)
 
@@ -82,6 +72,23 @@ class CompanyImagesService:
             NotFoundException: the store has no picture
         """
         picture = self.locate(company_id=company_id)
+
+        if picture is None:
+            raise NotFoundException("Company picture not found.")
+
+        return picture
+
+    def read(self, company_id: int) -> tuple[BinaryIO, str]:
+        """Open the picture of a store: the file and its media type
+
+        Args:
+            company_id (int): company id
+        Returns:
+            tuple[BinaryIO, str]: the open file, which the caller closes, and its media type
+        Raises:
+            NotFoundException: the store has no picture
+        """
+        picture = open_public_image(self._folder, str(company_id))
 
         if picture is None:
             raise NotFoundException("Company picture not found.")
@@ -111,20 +118,4 @@ class CompanyImagesService:
         Returns:
             Optional[Path]: file holding the picture, or None when there is none
         """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{company_id}.{extension}"
-
-            if candidate.is_file():
-                return candidate
-
-        return None
-
-    def _remove(self, company_id: int) -> None:
-        """Delete whichever picture file the store has, if any.
-
-        Args:
-            company_id (int): company id
-        """
-        for extension in ALLOWED_TYPES.values():
-            candidate = self._folder / f"{company_id}.{extension}"
-            candidate.unlink(missing_ok=True)
+        return locate_public_image(self._folder, str(company_id))

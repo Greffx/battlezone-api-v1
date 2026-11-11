@@ -19,6 +19,8 @@ from typing import Optional
 from unittest import TestCase
 from unittest.mock import patch
 
+import cv2
+import numpy
 import psycopg2
 import requests
 from fastapi.testclient import TestClient
@@ -56,6 +58,26 @@ STAMP = "%Y-%m-%dT%H:%M:%S"
 # never seeded. No route creates a store without a subscription, so this is a
 # state of the environment and not a broken expectation.
 NO_ACTIVE_COMPANY = "the seeded organizer has no active company"
+
+
+def plain_image(extension: str = ".png", width: int = 64, height: int = 64) -> bytes:
+    """A plain grey picture that decodes, for the uploads: the moderation reads the bytes.
+
+    Made here, so no real photo is kept in the repository. A png is written with the compression
+    the moderation writes it with (9), so what an upload serves back is byte for byte what was sent.
+
+    Args:
+        extension (str): `.png`, `.jpg` or `.webp`
+        width (int): width in pixels
+        height (int): height in pixels
+    Returns:
+        bytes: the encoded file
+    """
+    parameters = [cv2.IMWRITE_PNG_COMPRESSION, 6] if extension == ".png" else []
+    grey = numpy.full((height, width, 3), 128, numpy.uint8)
+    _, encoded = cv2.imencode(extension, grey, parameters)
+
+    return encoded.tobytes()
 
 
 def database_available() -> bool:

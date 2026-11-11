@@ -2,16 +2,16 @@
 @module: tournament_controller
 """
 
-from typing import Annotated
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Header, Query, Response
 
 from api.mappers import tournament_mapper
 from api.schemas.tournament_request_schemas import TournamentSearchRequest
 from api.schemas.tournament_response_schemas import TournamentPublicResponse
 from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
+from utils.image_response import image_response
 
 tournament_controller = APIRouter(prefix="/tournaments", tags=["tournaments"])
 
@@ -67,7 +67,9 @@ def get_open_tournament(tournament_id: int) -> TournamentPublicResponse:
 
 
 @tournament_controller.get("/{tournament_id}/image")
-def get_tournament_image(tournament_id: int) -> FileResponse:
+def get_tournament_image(
+    tournament_id: int, if_none_match: Optional[str] = Header(default=None)
+) -> Response:
     """Serve the art of a tournament
 
     Public like the tournament itself, and a single URL whatever the format
@@ -75,9 +77,12 @@ def get_tournament_image(tournament_id: int) -> FileResponse:
 
     Args:
         tournament_id (int): tournament id
+        if_none_match (Optional[str]): the tag of the art the client already has
     Returns:
-        FileResponse: the image file
+        Response: the image streamed from the open file, or 304 when the client has this one
     Raises:
         NotFoundException: 404 when the tournament has no art
     """
-    return FileResponse(TournamentImagesService().find(tournament_id=tournament_id))
+    handle, media_type = TournamentImagesService().read(tournament_id=tournament_id)
+
+    return image_response(handle, media_type, if_none_match)

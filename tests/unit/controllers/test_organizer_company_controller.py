@@ -16,12 +16,15 @@ from application.domain.models.organizer import Organizer
 from application.domain.models.store_credit import PlayerStoreCredit, StoreCreditEntry
 from main import app
 from utils.exceptions.common_exceptions import (
-    CompanyException,
     ConflictException,
+    ExternalServiceException,
     ForbiddenException,
     NotFoundException,
+    PayloadTooLargeException,
     StoreCreditException,
     SubscriptionInactiveException,
+    UnprocessableException,
+    UnsupportedMediaTypeException,
 )
 
 from tests.helpers import service_mock
@@ -264,6 +267,21 @@ class TestOrganizerCompanyImageController(ApiTestCase):
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
     @patch("api.controllers.organizer_company_controller.CompaniesService")
+    def test_put_image_reads_one_byte_past_the_limit_and_no_more(
+        self, companies_class, images_class
+    ):
+        service_mock(companies_class, require_own_company=_company())
+        images = service_mock(images_class)
+
+        self.client.put(
+            "/organizers/me/companies/10/image",
+            files={"file": ("loja.png", b"\x89PNG" + b"0" * (2 * 1024 * 1024 + 1000), "image/png")},
+        )
+
+        self.assertEqual(len(images.save.call_args.kwargs["content"]), 2 * 1024 * 1024 + 1)
+
+    @patch("api.controllers.organizer_company_controller.CompanyImagesService")
+    @patch("api.controllers.organizer_company_controller.CompaniesService")
     def test_put_image_of_a_store_that_is_not_mine_answers_404(
         self, companies_class, images_class
     ):
@@ -298,19 +316,33 @@ class TestOrganizerCompanyImageController(ApiTestCase):
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
     @patch("api.controllers.organizer_company_controller.CompaniesService")
-    def test_put_image_refuses_a_file_that_is_not_an_image(
+    def test_put_image_answers_each_refusal_of_the_service_with_its_status_and_reason(
         self, companies_class, images_class
     ):
-        """The refusal comes from the service and lands as a 400"""
+        """The refusal comes from the service: the screen reads the reason, never the text"""
+        refusals = [
+            (UnsupportedMediaTypeException("x", reason="invalid_format"), 415, "invalid_format"),
+            (PayloadTooLargeException("x", reason="too_large"), 413, "too_large"),
+            (UnprocessableException("x", reason="unsafe_image"), 422, "unsafe_image"),
+            (
+                ExternalServiceException("x", reason="moderation_unavailable"),
+                503,
+                "moderation_unavailable",
+            ),
+        ]
         service_mock(companies_class, require_editable_company=_company())
-        service_mock(images_class, save=CompanyException("The picture must be one of jpg."))
 
-        response = self.client.put(
-            "/organizers/me/companies/10/image",
-            files={"file": ("loja.pdf", b"%PDF-1.4", "application/pdf")},
-        )
+        for refusal, status, reason in refusals:
+            with self.subTest(reason):
+                service_mock(images_class, save=refusal)
 
-        self.assertEqual(response.status_code, 400)
+                response = self.client.put(
+                    "/organizers/me/companies/10/image",
+                    files={"file": ("loja.pdf", b"%PDF-1.4", "application/pdf")},
+                )
+
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json()["resultData"]["reason"], reason)
 
 
 class TestOrganizerCompanyCreditUndoController(ApiTestCase):

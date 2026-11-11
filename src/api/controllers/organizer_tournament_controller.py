@@ -17,6 +17,7 @@ from api.schemas.tournament_response_schemas import TournamentResponse
 from api.validation.organizer_auth import get_current_organizer
 from application.domain.enums.tournament_status import TournamentStatus
 from application.domain.models.organizer import Organizer
+from application.services.public_image_storage import MAX_BYTES
 from application.services.tournament_images_service import TournamentImagesService
 from application.services.tournaments_service import TournamentsService
 
@@ -343,7 +344,10 @@ def put_tournament_image(
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
         SubscriptionInactiveException: 403 when the plan cannot be used
-        TournamentException: 400 when the file is not an accepted image
+        PayloadTooLargeException: 413 `too_large`
+        UnsupportedMediaTypeException: 415 `invalid_format`
+        UnprocessableException: 422 `unsafe_image` when the art looks like adult content
+        ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = TournamentsService()
     tournament = service.require_editable_tournament(
@@ -352,7 +356,8 @@ def put_tournament_image(
 
     TournamentImagesService().save(
         tournament_id=tournament.id,
-        content=file.file.read(),
+        # One byte past the limit is enough to know the file is too large without reading the rest.
+        content=file.file.read(MAX_BYTES + 1),
         content_type=file.content_type or "",
     )
 
