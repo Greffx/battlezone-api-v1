@@ -24,6 +24,7 @@ from application.domain.models.offer_window import in_quiet_hours, offer_deadlin
 from application.domain.models.organizer import Organizer
 from application.domain.models.player import Player
 from application.domain.models.player_registration import PlayerRegistration
+from application.domain.models.registered_tournament import RegisteredTournament
 from application.domain.models.registration import (
     DEADLINE_STATUSES,
     PAYMENT_DURATION,
@@ -129,6 +130,13 @@ PAID_STATUSES = (
     RegistrationStatus.CONFIRMED,
     RegistrationStatus.CHECKED_IN,
     RegistrationStatus.REQUIRES_DECKLIST,
+)
+# Tournaments whose field is settled: nobody gives a seat back or is removed any more. Read
+# off the column, not the clock: registrations closed by the date still release seats.
+_FIELD_SETTLED_STATUSES = (
+    TournamentStatus.IN_PROGRESS,
+    TournamentStatus.FINISHED,
+    TournamentStatus.CANCELLED,
 )
 _RULES_NOT_ACCEPTED = "Para entrar na fila de espera, leia e aceite as regras da fila."
 # Stable identifier of that refusal, so the screen opens the rules instead of a toast.
@@ -437,6 +445,44 @@ class RegistrationsService:
         """
         return self._require_own_registration(user=user, tournament_id=tournament_id)
 
+    def get_my_tournament(self, user: User, tournament_id: int) -> RegisteredTournament:
+        """Read a tournament the logged-in player signed up for, in any status
+
+        The public detail only shows open tournaments; this is how a player
+        looks back at one that is under way, ended or cancelled. Having a
+        registration, in any state, is what allows the read, so a tournament
+        the player never joined answers 404 like one that does not exist.
+
+        Args:
+            user (User): logged-in user
+            tournament_id (int): tournament id
+        Returns:
+            RegisteredTournament: tournament, registration of the player and,
+                only once the tournament finished, the final standings
+        Raises:
+            ForbiddenException: the account is an organizer
+            NotFoundException: the player has no registration in this
+                tournament, or it is still a draft
+        """
+        if self._organizers_service.get_profile(user=user):
+            raise ForbiddenException("An organizer account has no player registrations.")
+
+        registration = self._require_own_registration(user=user, tournament_id=tournament_id)
+        tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
+
+        if tournament.status == TournamentStatus.DRAFT:
+            raise NotFoundException("Registration not found.")
+
+        standings = (
+            self._repo.list_standings(tournament_id=tournament_id)
+            if tournament.status == TournamentStatus.FINISHED
+            else []
+        )
+
+        return RegisteredTournament(
+            tournament=tournament, registration=registration, standings=standings
+        )
+
     def list_my_registrations(self, user: User) -> list[PlayerRegistration]:
         """List every registration of the logged-in user, latest first
 
@@ -475,10 +521,19 @@ class RegistrationsService:
                 after the response
         Raises:
             NotFoundException: the tournament or the registration does not exist
-            ConflictException: the registration was already cancelled
+            ConflictException: the tournament already started, ended or was
+                cancelled, or the registration was already cancelled
         """
         tournament = self._tournaments_service.require_tournament(tournament_id=tournament_id)
         registration = self._require_own_registration(user=user, tournament_id=tournament.id)
+
+        # The column, not the clock: a tournament whose registrations closed but
+        # that nobody started yet still gives the seat back, as the front does.
+        if tournament.status in _FIELD_SETTLED_STATUSES:
+            raise ConflictException(
+                "This tournament already started, ended or was cancelled: "
+                "the registration can no longer be given back."
+            )
 
         if registration.status == RegistrationStatus.CANCELLED:
             raise ConflictException("This registration was already cancelled.")
@@ -1771,7 +1826,9 @@ class RegistrationsService:
             NotFoundException: the tournament belongs to someone else, or the
                 registration does not belong to this tournament
             ConflictException: the status is not one the organizer manages, the
-                player is not confirmed yet, or the seat was already taken back
+                player is not confirmed yet, the seat was already taken back, or
+                the tournament already started, ended or was cancelled and the
+                player would be removed
         """
         tournament = self._tournaments_service.get_my_tournament(
             organizer=organizer, tournament_id=tournament_id
@@ -1784,6 +1841,13 @@ class RegistrationsService:
 
         if not registration or registration.tournament_id != tournament.id:
             raise NotFoundException("Registration not found.")
+
+        # Check-in stays out: it is allowed under way and moves no standing or total.
+        if status == RegistrationStatus.CANCELLED and tournament.status in _FIELD_SETTLED_STATUSES:
+            raise ConflictException(
+                "This tournament already started, ended or was cancelled: "
+                "a player can no longer be removed."
+            )
 
         if status == RegistrationStatus.CHECKED_IN:
             return self._check_in(registration=registration)

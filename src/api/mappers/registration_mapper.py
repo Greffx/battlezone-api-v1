@@ -4,7 +4,10 @@
 Translates the registration domain model into the player and organizer response DTOs.
 """
 
+from api.mappers import tournament_mapper
 from api.schemas.registration_response_schemas import (
+    MyTournamentRegistrationResponse,
+    MyTournamentResponse,
     PlayerRegistrationListResponse,
     PlayerRegistrationResponse,
     RegistrationBatchCheckInResponse,
@@ -12,9 +15,12 @@ from api.schemas.registration_response_schemas import (
     RegistrationDecklistResponse,
     RegistrationResponse,
     RegistrationTournamentResponse,
+    StandingResponse,
     TournamentRegistrationResponse,
+    TournamentViewResponse,
 )
 from application.domain.models.player_registration import PlayerRegistration
+from application.domain.models.registered_tournament import RegisteredTournament
 from application.domain.models.registration import DEADLINE_STATUSES, BatchCheckIn, Registration
 from application.domain.models.service_fee import service_fee, total_due
 
@@ -175,6 +181,47 @@ def to_player_registration_list_response(
             to_player_registration_response(player_registration)
             for player_registration in player_registrations
         ]
+    )
+
+
+def to_my_tournament_response(registered: RegisteredTournament) -> MyTournamentResponse:
+    """Map the read-only view of a tournament the player signed up for.
+
+    Args:
+        registered (RegisteredTournament): tournament, own registration and standings
+    Returns:
+        MyTournamentResponse: the public tournament with its status, the registration
+            of the player and the final standings
+    """
+    tournament = registered.tournament
+    registration = registered.registration
+
+    return MyTournamentResponse(
+        tournament=TournamentViewResponse(
+            **dict(tournament_mapper.to_public_response(tournament)),
+            # The clock decides, not the column: see effective_status.
+            status=tournament.effective_status().value,
+        ),
+        registration=MyTournamentRegistrationResponse(
+            status=registration.status.value,
+            placement=registration.placement,
+            points_awarded=registration.points_awarded,
+            coins_awarded=registration.coins_awarded,
+            refund_status=(
+                registration.refund_status.value if registration.refund_status else None
+            ),
+            held_until=_deadline(registration),
+            payment_in_progress=registration.payment_in_progress(),
+        ),
+        standings=[
+            StandingResponse(
+                placement=line.placement,
+                player_id=line.player_id,
+                name=line.name,
+                points_awarded=line.points_awarded,
+            )
+            for line in registered.standings
+        ],
     )
 
 

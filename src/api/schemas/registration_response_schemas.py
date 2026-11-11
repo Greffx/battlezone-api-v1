@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Optional
 
 from api.schemas.common_schemas import ApiModel
+from api.schemas.tournament_response_schemas import TournamentPublicResponse
 
 
 class RegistrationBaseResponse(ApiModel):
@@ -153,3 +154,51 @@ class RegistrationCheckoutResponse(ApiModel):
     """Mercado Pago checkout the player is sent to, to pay for the seat."""
 
     checkout_url: str
+
+
+class TournamentViewResponse(TournamentPublicResponse):
+    """The public tournament, plus the status it is in: the read-only view
+    serves tournaments the public detail hides."""
+
+    status: str
+
+
+class MyTournamentRegistrationResponse(ApiModel):
+    """The registration of the logged-in player inside the read-only view.
+
+    `refund_status` tells whether the payment of the seat went back
+    (`refunded`), failed to and waits for a hand (`failed`), or was never
+    refunded (null). `held_until` is the deadline of a held or awaiting-payment
+    registration, and `payment_in_progress` that a payment of it has not
+    resolved yet, as in the list. Nothing else of the payment leaves the back.
+    """
+
+    status: str
+    placement: Optional[int] = None
+    points_awarded: int = 0
+    coins_awarded: int = 0
+    refund_status: Optional[str] = None
+    held_until: Optional[datetime] = None
+    payment_in_progress: bool = False
+
+
+class StandingResponse(ApiModel):
+    """One line of the final standings. Public name and result, nothing else.
+    The name is null when the player has none, as in the ranking."""
+
+    placement: int
+    player_id: int
+    name: Optional[str] = None
+    points_awarded: int
+
+
+class MyTournamentResponse(ApiModel):
+    """A tournament the logged-in player signed up for, read-only.
+
+    `standings` holds the final table once the tournament finished and is
+    empty before that.
+    """
+
+    tournament: TournamentViewResponse
+    registration: MyTournamentRegistrationResponse
+    standings: list[StandingResponse] = []
