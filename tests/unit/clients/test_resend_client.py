@@ -283,6 +283,38 @@ class TestResendClient(TestCase):
         self.assertIn("https://app.test/campeonatos/7", params["text"])
         self.assertIn(f"em {MALICIOUS} saiu da fila", params["text"])
 
+    def test_the_lost_connection_email_names_the_store_and_opens_my_stores_escaped(self):
+        """Sent to the organizer: the store in the subject and the body, the way back in the
+        link, and typed names never become markup"""
+        result = ResendClient.send_payment_connection_lost_email(
+            email="o@example.com", organizer_name="Matheus", company_name=MALICIOUS
+        )
+
+        params = self._sent()
+        self.assertEqual(result, "provider-id")
+        self.assertEqual(params["to"], "o@example.com")
+        self.assertEqual(
+            params["subject"], f"A conexão com o Mercado Pago caiu na loja {MALICIOUS}"
+        )
+        self.assertIn(">A conexão com o Mercado Pago caiu</h1>", params["html"])
+        self.assertIn(
+            f'A conexão da loja <strong style="color:#ffffff">{ESCAPED}</strong> com o '
+            "Mercado Pago caiu. Os jogadores não conseguem pagar a inscrição até você reconectar.",
+            params["html"],
+        )
+        self.assertIn("Reconectar Mercado Pago</a>", params["html"])
+        self.assertNotIn("<b>x</b>", params["html"])
+        self.assertIn("Olá, Matheus!", params["html"])
+        self.assertIn("Olá, Matheus!", params["text"])
+        self.assertIn(
+            f"A conexão da loja {MALICIOUS} com o Mercado Pago caiu. "
+            "Os jogadores não conseguem pagar a inscrição até você reconectar.",
+            params["text"],
+        )
+        for kind in ("html", "text"):
+            with self.subTest(kind=kind):
+                self.assertIn("https://app.test/organizador/lojas", params[kind])
+
     def test_verification_email_has_button_link_in_full_logo_and_text(self):
         """Confirmation: same subject as before, now with the template and a text version"""
         ResendClient.send_verification_email(email="p@example.com", token="tok.en")

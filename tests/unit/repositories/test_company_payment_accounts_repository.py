@@ -12,6 +12,7 @@ from infrastructure.db.queries.company_payment_account_queries import (
     CREATE_COMPANY_PAYMENT_ACCOUNT,
     GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID,
     GET_COMPANY_PAYMENT_ACCOUNT_BY_ID,
+    MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT,
     UPDATE_COMPANY_PAYMENT_ACCOUNT_TOKENS,
 )
 from infrastructure.repositories.company_payment_accounts_repository import (
@@ -84,6 +85,52 @@ class TestCompanyPaymentAccountsRepository(RepositoryTestCase):
     def test_save_replaces_the_row_of_the_same_store(self, _key):
         """Connecting again is an upsert on the store"""
         self.assertIn("ON CONFLICT (company_id) DO UPDATE", CREATE_COMPANY_PAYMENT_ACCOUNT)
+
+    def test_save_brings_a_lost_connection_back(self, _key):
+        """Connecting again replaces the row and clears the mark of the lost connection"""
+        self.assertIn("reconnect_required_at = NULL", CREATE_COMPANY_PAYMENT_ACCOUNT)
+
+    def test_the_account_is_read_with_its_mark(self, _key):
+        """The mark travels with the account, so the service knows the connection fell"""
+        moment = datetime(2026, 11, 9, 8)
+        self._cursor_mock.fetchone.return_value = self._row(reconnect_required_at=moment)
+
+        account = self.sut.get_by_company_id(company_id=10)
+
+        self.assertTrue(account.needs_reconnect)
+        self.assertEqual(account.reconnect_required_at, moment)
+        self.assertIn("reconnect_required_at", GET_COMPANY_PAYMENT_ACCOUNT_BY_COMPANY_ID)
+
+    def test_mark_reconnect_required_answers_true_for_the_first_mark_and_commits(self, _key):
+        """The row that changed is the one that was not marked yet"""
+        self._cursor_mock.fetchone.return_value = {"id": 1}
+
+        self.assertTrue(self.sut.mark_reconnect_required(company_id=10))
+
+        self.assertEqual(self._executed(MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT), [{"company_id": 10}])
+        self._conn_mock.commit.assert_called_once()
+
+    def test_mark_reconnect_required_answers_false_when_nothing_changed(self, _key):
+        """A store already marked, or with no account, changes no row: nobody is told twice"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertFalse(self.sut.mark_reconnect_required(company_id=10))
+
+    def test_the_mark_only_touches_a_row_that_is_not_marked(self, _key):
+        """The guard is in the SQL, so two refusals at once mark (and tell) only once"""
+        self.assertIn("reconnect_required_at IS NULL", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
+        self.assertIn("LOCALTIMESTAMP", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
+        self.assertIn("RETURNING id", MARK_COMPANY_PAYMENT_ACCOUNT_RECONNECT)
+
+    def test_mark_reconnect_required_rolls_back_on_error(self, _key):
+        """A failing write is rolled back and surfaces as a RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("db down")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.mark_reconnect_required(company_id=10)
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
 
     def test_save_rolls_back_on_error(self, _key):
         """A failing write is rolled back"""

@@ -14,7 +14,9 @@ from application.domain.models.address import Address
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
 from application.domain.models.payment_account import PaymentAccount
+from application.domain.enums.notification_type import NotificationType
 from application.services.payment_accounts_service import (
+    PAYMENT_ACCOUNT_DISCONNECTED_REASON,
     PAYMENT_ACCOUNT_MISSING_REASON,
     PaymentAccountsService,
 )
@@ -23,8 +25,15 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ExternalServiceException,
     NotFoundException,
+    RepositoryException,
     UnauthorizedException,
 )
+
+PLAYER_MESSAGE = (
+    "O pagamento online desta loja está indisponível no momento. "
+    "Tente mais tarde ou fale com o organizador."
+)
+ORGANIZER_MESSAGE = "A conexão da loja com o Mercado Pago caiu. Reconecte em Minhas lojas."
 
 SECRET = "unit-test-jwt-secret-of-at-least-32-bytes"
 ORGANIZER = Organizer(id=7, user_id=1, name="Matheus", email="matheus@example.com")
@@ -79,10 +88,10 @@ def _state(**overrides) -> str:
     return jwt.encode(claims, SECRET, algorithm="HS256")
 
 
-def _http_error() -> requests.HTTPError:
+def _http_error(status: int = 400) -> requests.HTTPError:
     """A refusal of the gateway, with its response."""
     response = MagicMock()
-    response.status_code = 400
+    response.status_code = status
     return requests.HTTPError("400", response=response)
 
 
@@ -94,15 +103,25 @@ class TestPaymentAccountsService(TestCase):
         self.repo = MagicMock()
         self.companies_repo = MagicMock()
         self.client = MagicMock()
+        self.organizers_repo = MagicMock()
+        self.notifications = MagicMock()
+        self.resend = MagicMock()
 
         self.companies_repo.get_by_id.return_value = _company()
+        self.organizers_repo.get_by_id.return_value = ORGANIZER
+        self.repo.mark_reconnect_required.return_value = True
         self.repo.get_by_company_id.return_value = _account()
         self.repo.update_tokens.side_effect = lambda account: account
         self.client.exchange_code.return_value = TOKENS
         self.client.refresh_token.return_value = TOKENS
 
         self.sut = PaymentAccountsService(
-            repo=self.repo, companies_repo=self.companies_repo, mercado_pago_client=self.client
+            repo=self.repo,
+            companies_repo=self.companies_repo,
+            mercado_pago_client=self.client,
+            organizers_repo=self.organizers_repo,
+            notifications_service=self.notifications,
+            resend_client=self.resend,
         )
 
     @staticmethod
@@ -245,6 +264,9 @@ class TestPaymentAccountsService(TestCase):
             self.sut.require_account(company_id=10)
 
         self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING_REASON)
+        self.assertEqual(
+            refusal.exception.error_message, "This store has no Mercado Pago account connected."
+        )
 
     def test_require_account_with_one(self, _config):
         """A connected store passes"""
@@ -276,16 +298,20 @@ class TestPaymentAccountsService(TestCase):
             self.sut.require_access_token(company_id=10)
 
         self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING_REASON)
+        self.assertEqual(refusal.exception.error_message, PLAYER_MESSAGE)
+        self.repo.mark_reconnect_required.assert_not_called()
 
     def test_require_access_token_renewal_refused(self, _config):
-        """A refused renewal reads as a store with no account"""
+        """A refused renewal marks the connection as lost and refuses as disconnected"""
         self.repo.get_by_company_id.return_value = _account(expires_at=now())
         self.client.refresh_token.side_effect = _http_error()
 
         with self.assertRaises(ConflictException) as refusal:
             self.sut.require_access_token(company_id=10)
 
-        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_MISSING_REASON)
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.assertEqual(refusal.exception.error_message, PLAYER_MESSAGE)
+        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
         self.repo.update_tokens.assert_not_called()
 
     def test_require_access_token_renewal_gateway_down(self, _config):
@@ -395,3 +421,250 @@ class TestPaymentAccountsService(TestCase):
             self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
         )
         self.client.refund_payment.assert_not_called()
+
+    def test_require_account_with_a_lost_connection_speaks_to_the_organizer(self, _config):
+        """The organizer who creates or publishes a paid tournament reads to reconnect"""
+        self.repo.get_by_company_id.return_value = _account(reconnect_required_at=now())
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.require_account(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.assertEqual(refusal.exception.error_message, ORGANIZER_MESSAGE)
+
+    def test_require_account_for_player_says_the_same_for_both_refusals(self, _config):
+        """The player reads one sentence, with the reason that tells the two apart"""
+        cases = (
+            (None, PAYMENT_ACCOUNT_MISSING_REASON),
+            (_account(reconnect_required_at=now()), PAYMENT_ACCOUNT_DISCONNECTED_REASON),
+        )
+
+        for account, reason in cases:
+            with self.subTest(reason=reason):
+                self.repo.get_by_company_id.return_value = account
+
+                with self.assertRaises(ConflictException) as refusal:
+                    self.sut.require_account_for_player(company_id=10)
+
+                self.assertEqual(refusal.exception.reason, reason)
+                self.assertEqual(refusal.exception.error_message, PLAYER_MESSAGE)
+
+        self.client.refresh_token.assert_not_called()
+
+    def test_require_account_for_player_passes_a_good_connection(self, _config):
+        """A connected store that never fell is not refused, and the gateway is not asked"""
+        self.sut.require_account_for_player(company_id=10)
+
+        self.client.refresh_token.assert_not_called()
+
+    def test_a_lost_connection_is_never_used(self, _config):
+        """The token is not read, renewed or sent: the gateway is not called at all"""
+        self.repo.get_by_company_id.return_value = _account(
+            expires_at=now(), reconnect_required_at=now()
+        )
+
+        with self.assertRaises(ConflictException) as refusal:
+            self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.assertEqual(refusal.exception.error_message, PLAYER_MESSAGE)
+        self.client.refresh_token.assert_not_called()
+        self.repo.mark_reconnect_required.assert_not_called()
+
+    def test_a_refused_renewal_tells_the_organizer_in_the_bell_and_by_email(self, _config):
+        """Once the mark is made: the bell with its link, and the email with the store name"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+
+        with self.assertRaises(ConflictException):
+            self.sut.require_access_token(company_id=10)
+
+        self.notifications.notify.assert_called_once_with(
+            user_id=1,
+            notification_type=NotificationType.PAYMENT_CONNECTION_LOST,
+            title="Conexão com o Mercado Pago perdida",
+            body=(
+                "A conexão da loja Loja Ferro com o Mercado Pago caiu. "
+                "Os jogadores não conseguem pagar a inscrição até você reconectar."
+            ),
+            link="/organizador/lojas",
+        )
+        self.resend.send_payment_connection_lost_email.assert_called_once_with(
+            email="matheus@example.com", organizer_name="Matheus", company_name="Loja Ferro"
+        )
+
+    def test_the_organizer_is_told_once_per_drop(self, _config):
+        """A store already marked is marked again for nothing, and told again for nothing"""
+        self.repo.mark_reconnect_required.return_value = False
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+
+        with self.assertRaises(ConflictException):
+            self.sut.require_access_token(company_id=10)
+
+        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+        self.notifications.notify.assert_not_called()
+        self.resend.send_payment_connection_lost_email.assert_not_called()
+
+    def test_a_failing_notice_does_not_undo_the_mark_or_the_other_notice(self, _config):
+        """The bell failing leaves the email going out; neither changes what the player reads"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+        self.notifications.notify.side_effect = RuntimeError("bell down")
+        self.resend.send_payment_connection_lost_email.side_effect = RuntimeError("mail down")
+
+        with self.assertLogs("application.services.payment_accounts_service", "ERROR") as logs:
+            with self.assertRaises(ConflictException) as refusal:
+                self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+        self.resend.send_payment_connection_lost_email.assert_called_once()
+        self.assertTrue(any("bell down" in line for line in logs.output))
+        self.assertTrue(any("mail down" in line for line in logs.output))
+
+    def test_nobody_to_tell_is_logged_and_not_raised(self, _config):
+        """A store or organizer that cannot be read leaves the mark and the refusal as they are"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+        self.organizers_repo.get_by_id.side_effect = RepositoryException("down")
+
+        with self.assertLogs("application.services.payment_accounts_service", "ERROR"):
+            with self.assertRaises(ConflictException) as refusal:
+                self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.repo.mark_reconnect_required.assert_called_once()
+        self.notifications.notify.assert_not_called()
+
+    def test_a_mark_that_fails_is_logged_and_the_refusal_stands(self, _config):
+        """The next refusal marks again: nobody is told of a mark that was not made"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = _http_error()
+        self.repo.mark_reconnect_required.side_effect = RepositoryException("down")
+
+        with self.assertLogs("application.services.payment_accounts_service", "ERROR"):
+            with self.assertRaises(ConflictException) as refusal:
+                self.sut.require_access_token(company_id=10)
+
+        self.assertEqual(refusal.exception.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+        self.notifications.notify.assert_not_called()
+
+    def test_a_failing_gateway_on_the_renewal_marks_nothing(self, _config):
+        """A 500 or a 429 on the renewal says nothing about the token: 503, no mark"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+
+        for status in (500, 502, 429):
+            with self.subTest(status=status):
+                self.client.refresh_token.side_effect = _http_error(status)
+
+                with self.assertRaises(ExternalServiceException):
+                    self.sut.require_access_token(company_id=10)
+
+        self.repo.mark_reconnect_required.assert_not_called()
+        self.notifications.notify.assert_not_called()
+
+    def test_a_renewal_refused_with_a_4xx_marks_the_connection(self, _config):
+        """Any other refusal of the renewal (400 invalid grant, 401, 403) is the lost connection"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+
+        for status in (400, 401, 403):
+            with self.subTest(status=status):
+                self.repo.mark_reconnect_required.reset_mock()
+                self.client.refresh_token.side_effect = _http_error(status)
+
+                with self.assertRaises(ConflictException):
+                    self.sut.require_access_token(company_id=10)
+
+                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+
+    def test_a_network_error_on_the_renewal_marks_nothing(self, _config):
+        """The gateway out of reach is not a refusal"""
+        self.repo.get_by_company_id.return_value = _account(expires_at=now())
+        self.client.refresh_token.side_effect = requests.ConnectionError("down")
+
+        with self.assertRaises(ExternalServiceException):
+            self.sut.require_access_token(company_id=10)
+
+        self.repo.mark_reconnect_required.assert_not_called()
+
+    def test_disconnect_on_refusal_marks_on_401_and_403(self, _config):
+        """The token refused on a call made with it: marked, and the player refusal comes back"""
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.repo.mark_reconnect_required.reset_mock()
+
+                refusal = self.sut.disconnect_on_refusal(company_id=10, error=_http_error(status))
+
+                self.assertIsInstance(refusal, ConflictException)
+                self.assertEqual(refusal.reason, PAYMENT_ACCOUNT_DISCONNECTED_REASON)
+                self.assertEqual(refusal.error_message, PLAYER_MESSAGE)
+                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+
+    def test_disconnect_on_refusal_ignores_what_is_not_a_refusal_of_the_token(self, _config):
+        """5xx, 429, 400, 404, a network error and an error with no answer mark nothing"""
+        errors = [_http_error(status) for status in (400, 404, 429, 500, 503)]
+        errors += [
+            requests.ConnectionError("down"),
+            requests.Timeout("slow"),
+            requests.HTTPError("no answer"),
+            RuntimeError("boom"),
+        ]
+
+        for error in errors:
+            with self.subTest(error=repr(error)):
+                self.assertIsNone(self.sut.disconnect_on_refusal(company_id=10, error=error))
+
+        self.repo.mark_reconnect_required.assert_not_called()
+        self.notifications.notify.assert_not_called()
+
+    def test_refund_refused_by_the_token_marks_the_connection(self, _config):
+        """The refund of a store that took the token back is the drop: marked, told, False"""
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.repo.mark_reconnect_required.reset_mock()
+                self.notifications.notify.reset_mock()
+                self.client.refund_payment.side_effect = _http_error(status)
+
+                self.assertFalse(
+                    self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+                )
+
+                self.repo.mark_reconnect_required.assert_called_once_with(company_id=10)
+                self.notifications.notify.assert_called_once()
+
+    def test_refund_failing_for_another_reason_marks_nothing(self, _config):
+        """A 500, a 429, a 400 and a network error are a failed refund and nothing more"""
+        for error in (_http_error(500), _http_error(429), _http_error(400),
+                      requests.ConnectionError("down")):
+            with self.subTest(error=repr(error)):
+                self.client.refund_payment.side_effect = error
+
+                self.assertFalse(
+                    self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+                )
+
+        self.repo.mark_reconnect_required.assert_not_called()
+
+    def test_refund_of_a_marked_store_does_not_call_the_gateway(self, _config):
+        """The account is not used: the refund fails as with no account, the drop is not told"""
+        self.repo.get_by_company_id.return_value = _account(reconnect_required_at=now())
+
+        self.assertFalse(
+            self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+        )
+
+        self.client.refund_payment.assert_not_called()
+        self.repo.mark_reconnect_required.assert_not_called()
+
+    def test_the_mark_is_written_after_the_transaction_is_released(self, _config):
+        """A refund that failed rolls the shared transaction back first, so the mark is its own
+        short write and never commits what the caller had pending"""
+        calls = []
+        self.repo.release.side_effect = lambda: calls.append("release")
+        self.repo.mark_reconnect_required.side_effect = lambda company_id: calls.append("mark")
+        self.client.refund_payment.side_effect = _http_error(401)
+
+        self.sut.refund(company_id=10, payment_id="123", idempotency_key="ref-1")
+
+        self.assertEqual(calls, ["release", "mark"])

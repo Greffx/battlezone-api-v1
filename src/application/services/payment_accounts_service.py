@@ -10,14 +10,18 @@ from urllib.parse import urlencode
 import jwt
 import requests
 
+from application.domain.enums.notification_type import NotificationType
 from application.domain.models.company import Company
 from application.domain.models.organizer import Organizer
 from application.domain.models.payment_account import PaymentAccount
+from application.services.notifications_service import NotificationsService
 from infrastructure.clients.mercado_pago_client import MercadoPagoClient
+from infrastructure.clients.resend_client import ResendClient
 from infrastructure.repositories.companies_repository import CompaniesRepository
 from infrastructure.repositories.company_payment_accounts_repository import (
     CompanyPaymentAccountsRepository,
 )
+from infrastructure.repositories.organizers_repository import OrganizersRepository
 from utils.config import ApiConfig
 from utils.datetime_utils import now
 from utils.exceptions.common_exceptions import (
@@ -33,6 +37,27 @@ AUTHORIZATION_URL = "https://auth.mercadopago.com.br/authorization"
 
 # Stable identifier of the refusal the screen turns into "Conectar Mercado Pago".
 PAYMENT_ACCOUNT_MISSING_REASON = "payment_account_missing"
+
+# The store had an account and the gateway turned it down: the store has to connect again.
+PAYMENT_ACCOUNT_DISCONNECTED_REASON = "payment_account_disconnected"
+
+# What the player reads for either refusal, and what the organizer reads for a lost connection.
+PLAYER_PAYMENT_UNAVAILABLE = (
+    "O pagamento online desta loja está indisponível no momento. "
+    "Tente mais tarde ou fale com o organizador."
+)
+ORGANIZER_PAYMENT_DISCONNECTED = (
+    "A conexão da loja com o Mercado Pago caiu. Reconecte em Minhas lojas."
+)
+
+# The answers of the gateway that say the token of the store is no longer good.
+_TOKEN_REFUSED_STATUSES = (401, 403)
+
+_CONNECTION_LOST_TITLE = "Conexão com o Mercado Pago perdida"
+_CONNECTION_LOST_BODY = (
+    "A conexão da loja {company} com o Mercado Pago caiu. "
+    "Os jogadores não conseguem pagar a inscrição até você reconectar."
+)
 
 # What the state of the OAuth is for, so a login token can never stand in for it.
 OAUTH_STATE_PURPOSE = "mp_oauth"
@@ -51,10 +76,17 @@ class PaymentAccountsService:
         repo: Optional[CompanyPaymentAccountsRepository] = None,
         companies_repo: Optional[CompaniesRepository] = None,
         mercado_pago_client: Optional[MercadoPagoClient] = None,
+        *,
+        organizers_repo: Optional[OrganizersRepository] = None,
+        notifications_service: Optional[NotificationsService] = None,
+        resend_client: Optional[ResendClient] = None,
     ):
         self._repo = repo or CompanyPaymentAccountsRepository()
         self._companies_repo = companies_repo or CompaniesRepository()
         self._mercado_pago_client = mercado_pago_client or MercadoPagoClient()
+        self._organizers_repo = organizers_repo or OrganizersRepository()
+        self._notifications_service = notifications_service or NotificationsService()
+        self._resend_client = resend_client or ResendClient()
 
     def get_account(self, organizer: Organizer, company_id: int) -> Optional[PaymentAccount]:
         """Get the account a store of the logged-in organizer connected
@@ -167,32 +199,64 @@ class PaymentAccountsService:
         return company.id
 
     def require_account(self, company_id: int) -> None:
-        """Refuse a store that has no Mercado Pago account connected
+        """Refuse a store that has no usable Mercado Pago account, in the words of the organizer
 
         Args:
             company_id (int): company id
         Raises:
-            ConflictException: no account (reason `payment_account_missing`)
+            ConflictException: no account (reason `payment_account_missing`), or the
+                connection was marked as lost (reason `payment_account_disconnected`)
         """
-        if not self._repo.get_by_company_id(company_id=company_id):
-            raise self._missing_account()
+        account = self._repo.get_by_company_id(company_id=company_id)
+
+        if not account:
+            raise self._missing_account("This store has no Mercado Pago account connected.")
+
+        if account.needs_reconnect:
+            raise self._disconnected_account(ORGANIZER_PAYMENT_DISCONNECTED)
+
+    def require_account_for_player(self, company_id: int) -> None:
+        """Refuse a store that has no usable Mercado Pago account, in the words of the player
+
+        Reads only the database: the gateway is never asked.
+
+        Args:
+            company_id (int): company id
+        Raises:
+            ConflictException: no account (reason `payment_account_missing`), or the
+                connection was marked as lost (reason `payment_account_disconnected`)
+        """
+        account = self._repo.get_by_company_id(company_id=company_id)
+
+        if not account:
+            raise self._missing_account(PLAYER_PAYMENT_UNAVAILABLE)
+
+        if account.needs_reconnect:
+            raise self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE)
 
     def require_access_token(self, company_id: int) -> str:
         """Token of the store, renewed first when it expires within seven days
+
+        A connection marked as lost is never used: the gateway is not asked. A renewal
+        the gateway refuses marks the connection as lost.
 
         Args:
             company_id (int): company id
         Returns:
             str: access token of the store
         Raises:
-            ConflictException: no account, or the renewal was refused (reason
-                `payment_account_missing`)
+            ConflictException: no account (reason `payment_account_missing`), or the
+                connection is lost or the renewal was refused (reason
+                `payment_account_disconnected`)
             ExternalServiceException: the gateway is unreachable for the renewal
         """
         account = self._repo.get_by_company_id(company_id=company_id)
 
         if not account:
-            raise self._missing_account()
+            raise self._missing_account(PLAYER_PAYMENT_UNAVAILABLE)
+
+        if account.needs_reconnect:
+            raise self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE)
 
         moment = now()
 
@@ -206,7 +270,17 @@ class PaymentAccountsService:
         except requests.HTTPError as exc:
             logger.error("Mercado Pago refused to renew the token of company %s: %s",
                          company_id, exc)
-            raise self._missing_account() from exc
+
+            # A gateway that is failing (5xx, 429) refused nothing: the connection stays.
+            if exc.response is not None and (
+                exc.response.status_code >= 500 or exc.response.status_code == 429
+            ):
+                raise ExternalServiceException(
+                    "The payment gateway is unavailable. Try again later."
+                ) from exc
+
+            self._mark_as_lost(company_id=company_id)
+            raise self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE) from exc
         except requests.RequestException as exc:
             logger.error("Mercado Pago token of company %s could not be renewed: %s",
                          company_id, exc)
@@ -227,6 +301,30 @@ class PaymentAccountsService:
         )
 
         return renewed.access_token
+
+    def disconnect_on_refusal(
+        self, *, company_id: int, error: Exception
+    ) -> Optional[ConflictException]:
+        """Mark the connection as lost when the gateway refused the token of the store
+
+        Only a 401 or a 403 counts: a 5xx, a 429 and a network error say nothing about the
+        token, so they mark nothing and the caller answers 503 as before.
+
+        Args:
+            company_id (int): store whose token made the call
+            error (Exception): what the call raised
+        Returns:
+            Optional[ConflictException]: the refusal to answer the player with when the
+                connection was marked, None when the error is not a refusal of the token
+        """
+        response = error.response if isinstance(error, requests.HTTPError) else None
+
+        if response is None or response.status_code not in _TOKEN_REFUSED_STATUSES:
+            return None
+
+        self._mark_as_lost(company_id=company_id)
+
+        return self._disconnected_account(PLAYER_PAYMENT_UNAVAILABLE)
 
     def refund(self, *, company_id: int, payment_id: str, idempotency_key: str) -> bool:
         """Refund the whole of a payment a store received, without raising
@@ -258,10 +356,64 @@ class PaymentAccountsService:
             # A failed read of the account leaves the shared transaction aborted, and the
             # caller writes the refund mark right after this.
             self._repo.release()
+            self.disconnect_on_refusal(company_id=company_id, error=exc)
             return False
 
         logger.info("Payment %s of company %s refunded.", payment_id, company_id)
         return True
+
+    def _mark_as_lost(self, *, company_id: int) -> None:
+        """Mark the connection of a store as lost and tell its organizer, once per drop.
+
+        A short write of its own, committed here. It never raises: the caller is already
+        refusing the player, and a mark that failed is made again by the next refusal.
+
+        Args:
+            company_id (int): company id
+        """
+        try:
+            first = self._repo.mark_reconnect_required(company_id=company_id)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not mark the connection of company %s as lost: %s",
+                         company_id, exc)
+            return
+
+        if first:
+            logger.warning("The Mercado Pago connection of company %s is lost.", company_id)
+            self._tell_the_organizer(company_id=company_id)
+
+    def _tell_the_organizer(self, *, company_id: int) -> None:
+        """Put the lost connection in the bell of the organizer and mail it, best effort.
+
+        Args:
+            company_id (int): company whose connection was just marked
+        """
+        try:
+            company = self._companies_repo.get_by_id(company_id=company_id)
+            organizer = self._organizers_repo.get_by_id(organizer_id=company.organizer_id)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not find who to tell about company %s: %s", company_id, exc)
+            return
+
+        try:
+            self._notifications_service.notify(
+                user_id=organizer.user_id,
+                notification_type=NotificationType.PAYMENT_CONNECTION_LOST,
+                title=_CONNECTION_LOST_TITLE,
+                body=_CONNECTION_LOST_BODY.format(company=company.name),
+                link="/organizador/lojas",
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not notify organizer %s of the lost connection: %s",
+                         organizer.id, exc)
+
+        try:
+            self._resend_client.send_payment_connection_lost_email(
+                email=organizer.email, organizer_name=organizer.name, company_name=company.name
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Could not email organizer %s about the lost connection: %s",
+                         organizer.id, exc)
 
     def _require_own_company(self, *, organizer_id: int, company_id: int) -> Company:
         """Load a company and refuse when it is not owned by the organizer.
@@ -280,15 +432,24 @@ class PaymentAccountsService:
             raise NotFoundException("Company not found.")
 
         return company
-
     @staticmethod
-    def _missing_account() -> ConflictException:
-        """The refusal of a store with no usable Mercado Pago account.
+    def _missing_account(message: str) -> ConflictException:
+        """The refusal of a store that never connected a Mercado Pago account.
 
+        Args:
+            message (str): what the caller reads
         Returns:
             ConflictException: 409 with reason `payment_account_missing`
         """
-        return ConflictException(
-            "This store has no Mercado Pago account connected.",
-            reason=PAYMENT_ACCOUNT_MISSING_REASON,
-        )
+        return ConflictException(message, reason=PAYMENT_ACCOUNT_MISSING_REASON)
+
+    @staticmethod
+    def _disconnected_account(message: str) -> ConflictException:
+        """The refusal of a store whose Mercado Pago connection was marked as lost.
+
+        Args:
+            message (str): what the caller reads
+        Returns:
+            ConflictException: 409 with reason `payment_account_disconnected`
+        """
+        return ConflictException(message, reason=PAYMENT_ACCOUNT_DISCONNECTED_REASON)
