@@ -226,17 +226,23 @@ class TestWaitlistFifoE2E(E2ETestCase):
         return self._row(name)["status"]
 
     def _bell(self, name: str, link: str = None) -> list[dict]:
-        """The notifications of a player about this tournament (or at this link), oldest first."""
+        """The notifications of a player about this tournament (or at this link), oldest first.
+
+        About this tournament is its page and its payment page: the offer of a paid seat opens
+        the payment.
+        """
+        page = f"/campeonatos/{self.tournament_id}"
+
         return _execute(
             """
             SELECT type, title, body, link
             FROM notification
-            WHERE user_id = %(user)s AND link = %(link)s
+            WHERE user_id = %(user)s AND link = ANY(%(links)s)
             ORDER BY id
             """,
             {
                 "user": self.people[name]["user_id"],
-                "link": link or f"/campeonatos/{self.tournament_id}",
+                "links": [link] if link else [page, f"{page}/pagamento"],
             },
         )
 
@@ -285,9 +291,10 @@ class TestWaitlistFifoE2E(E2ETestCase):
         left = first["held_until"] - datetime_utils.now()
         self.assertTrue(timedelta(minutes=29) < left <= timedelta(minutes=30), left)
         self.assertEqual((self._status("q2"), self._status("q3")), ("waitlisted", "waitlisted"))
-        # Bell: only the first, with the new text and the page of the tournament.
+        # Bell: only the first, with the new text and, the seat being paid, the payment page.
         [notice] = self._bell("q1")
         self.assertEqual(notice["type"], NotificationType.WAITLIST_SEAT_OPEN.value)
+        self.assertEqual(notice["link"], f"/campeonatos/{self.tournament_id}/pagamento")
         self.assertIn("é sua por 30 minutos", notice["body"])
         self.assertEqual(self._bell("q2") + self._bell("q3"), [])
         # Email: once, to the first, with the button of a paid tournament.
@@ -801,7 +808,44 @@ class TestWaitlistFifoE2E(E2ETestCase):
         again = self.client.post(url, headers=headers)
 
         self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.json()["resultData"]["reason"], "already_registered")
         self.assertEqual(self._status("q1"), "awaiting_payment")
+
+    def _refused_sign_up(self, name: str, reason: str, sentence: str) -> None:
+        """The sign-up of a player answers 409 with this reason and sentence, and stores nothing."""
+        url = f"/tournaments/{self.tournament_id}/registrations"
+        headers = self.people[name]["headers"]
+
+        refused = self.client.post(url, headers=headers, json={"acceptWaitlistRules": True})
+
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(refused.json()["resultData"]["reason"], reason)
+        self.assertEqual(refused.json()["resultData"]["description"], sentence)
+        gc.collect()
+        self.assertEqual(self.client.get(url + "/me", headers=headers).status_code, 404)
+        gc.collect()
+
+    def test_a_full_tournament_without_a_waitlist_refuses_with_tournament_full(self):
+        """Every seat taken and no queue: `tournament_full`"""
+        self.tournament_id = self.open_tournament(maxPlayers=MAX_PLAYERS, allowsWaitlist=False)
+        self._seat_everybody()
+
+        self._refused_sign_up("q1", "tournament_full", "O torneio lotou e não tem fila de espera.")
+
+    def test_a_full_tournament_with_a_full_waitlist_refuses_with_waitlist_full(self):
+        """Six seats taken and the queue at its limit of three: `waitlist_full`"""
+        self.tournament_id = self.open_tournament(maxPlayers=6)
+        self._seat_players(6)
+        for name in ("q1", "q2", "q3"):
+            joined = self.client.post(
+                f"/tournaments/{self.tournament_id}/registrations",
+                headers=self.people[name]["headers"],
+                json={"acceptWaitlistRules": True},
+            )
+            self.assertEqual(joined.json()["status"], "waitlisted", joined.text)
+            gc.collect()
+
+        self._refused_sign_up("s7", "waitlist_full", "O torneio e a fila de espera estão lotados.")
 
     # -- the rules of the queue ---------------------------------------------
 
@@ -2213,6 +2257,34 @@ class TestWaitlistFifoE2E(E2ETestCase):
         )
         self.assertEqual(len(self._refund_notices()), 1)
         mail.assert_called_once()
+        # What the return from the checkout reads: the player's own seat and list say why.
+        headers = self.people["q1"]["headers"]
+        mine = self.client.get(
+            f"/tournaments/{self.tournament_id}/registrations/me", headers=headers
+        ).json()
+        [listed] = [
+            item
+            for item in self.client.get("/players/me/registrations", headers=headers).json()[
+                "items"
+            ]
+            if item["tournamentId"] == self.tournament_id
+        ]
+        for read in (mine, listed):
+            self.assertEqual(
+                (read["status"], read["refundStatus"], read["refundReason"]),
+                ("cancelled", "refunded", "late_payment"),
+            )
+        # The organizer list keeps the mark and not the reason.
+        [row] = [
+            r
+            for r in self.client.get(
+                f"/organizers/me/tournaments/{self.tournament_id}/registrations",
+                headers=self.organizer,
+            ).json()
+            if r["playerId"] == self.people["q1"]["player_id"]
+        ]
+        self.assertEqual(row["refundStatus"], "refunded")
+        self.assertNotIn("refundReason", row)
 
     def test_the_click_400_seconds_past_the_deadline_with_a_live_pix_is_under_review(self):
         """Past the grace, a Pix created inside the deadline is still pending at the gateway:

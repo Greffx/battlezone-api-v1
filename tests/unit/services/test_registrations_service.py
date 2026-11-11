@@ -388,9 +388,12 @@ class TestRegistrationsService(TestCase):
             status=TournamentStatus.DRAFT
         )
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "registration_closed", "As inscrições deste torneio não estão abertas."
+        )
         self.players_repo.get_or_create_by_user.assert_not_called()
         self.repo.create.assert_not_called()
 
@@ -407,9 +410,12 @@ class TestRegistrationsService(TestCase):
         """A full tournament that keeps no queue answers 409"""
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "tournament_full", "O torneio lotou e não tem fila de espera."
+        )
         self.repo.create.assert_not_called()
 
     def test_register_when_full_with_a_waitlist(self):
@@ -432,9 +438,12 @@ class TestRegistrationsService(TestCase):
         self.repo.count_occupied_seats.return_value = MAX_PLAYERS
         self.repo.count_waitlisted.return_value = MAX_PLAYERS // 2
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "waitlist_full", "O torneio e a fila de espera estão lotados."
+        )
         self.repo.create.assert_not_called()
 
     def test_register_with_the_last_place_of_the_waitlist(self):
@@ -559,7 +568,11 @@ class TestRegistrationsService(TestCase):
         with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
-        self.assertIn("decklist deadline", str(refusal.exception.error_message))
+        self.assertEqual(
+            refusal.exception.error_message,
+            "As inscrições fecharam: o prazo da decklist já passou.",
+        )
+        self.assertEqual(refusal.exception.reason, "decklist_closed")
         self.repo.create.assert_not_called()
         self.repo.reactivate.assert_not_called()
 
@@ -579,11 +592,19 @@ class TestRegistrationsService(TestCase):
         """A live registration answers 409 instead of a second row"""
         self.repo.get_by_player_and_tournament.return_value = _registration()
 
-        with self.assertRaises(ConflictException):
+        with self.assertRaises(ConflictException) as refusal:
             self.sut.register(USER, tournament_id=TOURNAMENT_ID)
 
+        self._assert_refusal(
+            refusal, "already_registered", "Você já está inscrito neste torneio."
+        )
         self.repo.create.assert_not_called()
         self.repo.reactivate.assert_not_called()
+
+    def _assert_refusal(self, refusal, reason: str, message: str) -> None:
+        """The 409 of a sign-up carries its stable reason and its exact sentence"""
+        self.assertEqual(refusal.exception.reason, reason)
+        self.assertEqual(refusal.exception.error_message, message)
 
     def test_register_refuses_an_organizer(self):
         """An organizer answers 403 and never gets a player profile"""
@@ -781,7 +802,8 @@ class TestRegistrationsService(TestCase):
         told = self.notifications_service.notify.call_args.kwargs
         self.assertEqual(told["user_id"], 41)
         self.assertEqual(told["notification_type"], NotificationType.WAITLIST_SEAT_OPEN)
-        self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}")
+        # The tournament is paid, so the bell opens the payment.
+        self.assertEqual(told["link"], f"/campeonatos/{TOURNAMENT_ID}/pagamento")
         self.assertIn("é sua por 30 minutos", told["body"])
         self.assertIn("Cup do Bairro", told["body"])
         self.assertRegex(told["body"], r"Aceite até \d\d:\d\d de \d\d/\d\d ou ela passa para o próximo da fila\.")
@@ -843,6 +865,19 @@ class TestRegistrationsService(TestCase):
         queued.args[0](**queued.kwargs)
 
         self.assertFalse(self.resend_client.send_waitlist_offer_email.call_args.kwargs["paid"])
+
+    def test_the_bell_of_a_free_offer_opens_the_tournament(self):
+        """No payment to make: the bell keeps opening the tournament page"""
+        self.tournaments_service.require_tournament.return_value = _tournament(entry_fee=0)
+        self._free_seats(1)
+        self._offered(41)
+
+        self._cancel()
+
+        self.assertEqual(
+            self.notifications_service.notify.call_args.kwargs["link"],
+            f"/campeonatos/{TOURNAMENT_ID}",
+        )
 
     def test_the_job_has_no_response_so_the_email_leaves_at_once(self):
         """Without a scheduler (the job) the email is sent right away"""

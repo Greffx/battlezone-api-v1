@@ -126,7 +126,8 @@ class ResendClient:
             tournament_name=tournament_name,
             subject_prefix="A vaga é sua em",
             template="email-vaga-liberada",
-            link=link,
+            # A paid seat is accepted by paying; declining stays on the tournament page.
+            link=f"{link}/pagamento" if paid else link,
             link_recusar=f"{link}?acao=recusar",
             nome=player_name,
             prazo=f"até {held_until:%H:%M} de {held_until:%d/%m}",

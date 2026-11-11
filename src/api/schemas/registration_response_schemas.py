@@ -24,6 +24,9 @@ class RegistrationBaseResponse(ApiModel):
     # Whether the payment of the seat went back (`refunded`), failed to and waits for a hand
     # (`failed`), or was never refunded (null): the screen promises no refund on `failed`.
     refund_status: Optional[str] = None
+    # Why the back refunded it (a RefundReason, e.g. `late_payment`), or null: the player's own
+    # reads only, so the screen can say a late payment came back. The organizer list has none.
+    refund_reason: Optional[str] = None
 
 
 class RegistrationResponse(RegistrationBaseResponse):
