@@ -144,11 +144,14 @@ jobs:
           echo "A API não respondeu depois de reiniciar"; exit 1
 
       # Uma linha no crontab do usuário ubuntu, por dia, de madrugada. O job só
-      # baixa o catálogo quando a última sincronização completa de algum idioma
-      # tem 15 dias ou mais (ou não existe), então a primeira carga é na madrugada
-      # seguinte ao deploy e uma falha é refeita no dia seguinte. Idempotente: as
-      # linhas com a marca saem e entram de novo, as outras ficam como estão.
-      - name: Instalar o cron do catálogo de Pokémon (via EC2)
+      # baixa o catálogo de um jogo quando a última sincronização completa de algum
+      # idioma dele tem 15 dias ou mais (ou não existe), então a primeira carga é na
+      # madrugada seguinte ao deploy e uma falha é refeita no dia seguinte. Idempotente:
+      # as linhas com a marca saem e entram de novo, as outras ficam como estão.
+      # A marca é a do tempo em que o job era só do Pokémon (BP-61) e continua a mesma
+      # de propósito: é por ela que a linha antiga, que chamava sync_pokemon_catalog.py,
+      # sai e a nova (sync_card_catalogs.py, os sete jogos) entra, sem duplicar.
+      - name: Instalar o cron dos catálogos de cartas (via EC2)
         run: |
           ssh ec2 "bash -s" << 'SCRIPT'
           {
@@ -167,7 +170,7 @@ jobs:
               exit 1
             fi
             echo "$MARK: o job sai na hora se a última carga tem menos de 15 dias" >> "$TMP"
-            echo "17 4 * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/sync_pokemon_catalog.py >> $APP/logs/catalog.log 2>&1 $MARK" >> "$TMP"
+            echo "17 4 * * * cd $APP && set -a && . ./.env && set +a && $APP/venv/bin/python src/jobs/sync_card_catalogs.py >> $APP/logs/catalog.log 2>&1 $MARK" >> "$TMP"
             crontab "$TMP"
             rm -f "$TMP"
             crontab -l

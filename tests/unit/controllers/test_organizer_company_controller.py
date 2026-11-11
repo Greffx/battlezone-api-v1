@@ -22,6 +22,7 @@ from utils.exceptions.common_exceptions import (
     NotFoundException,
     PayloadTooLargeException,
     StoreCreditException,
+    SubscriptionInactiveException,
     UnprocessableException,
     UnsupportedMediaTypeException,
 )
@@ -252,7 +253,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         self, companies_class, images_class
     ):
         """The id comes from the store the guard resolved, not from the name"""
-        service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_editable_company=_company())
         images = service_mock(images_class)
 
         response = self.client.put(
@@ -287,7 +288,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         """This one keeps the 404 the rest of the companies routes answer"""
         service_mock(
             companies_class,
-            require_own_company=NotFoundException("Company not found."),
+            require_editable_company=NotFoundException("Company not found."),
         )
 
         response = self.client.put(
@@ -296,6 +297,21 @@ class TestOrganizerCompanyImageController(ApiTestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+        images_class.return_value.save.assert_not_called()
+
+    @patch("api.controllers.organizer_company_controller.CompanyImagesService")
+    @patch("api.controllers.organizer_company_controller.CompaniesService")
+    def test_put_image_with_an_unusable_plan_answers_403(self, companies_class, images_class):
+        """Changing the picture of a store is an edit: it needs a plan that can be used"""
+        service_mock(companies_class, require_editable_company=SubscriptionInactiveException())
+
+        response = self.client.put(
+            "/organizers/me/companies/10/image",
+            files={"file": ("loja.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["resultData"]["reason"], "subscription_inactive")
         images_class.return_value.save.assert_not_called()
 
     @patch("api.controllers.organizer_company_controller.CompanyImagesService")
@@ -314,7 +330,7 @@ class TestOrganizerCompanyImageController(ApiTestCase):
                 "moderation_unavailable",
             ),
         ]
-        service_mock(companies_class, require_own_company=_company())
+        service_mock(companies_class, require_editable_company=_company())
 
         for refusal, status, reason in refusals:
             with self.subTest(reason):

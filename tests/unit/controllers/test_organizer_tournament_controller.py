@@ -25,6 +25,7 @@ from utils.exceptions.common_exceptions import (
     ConflictException,
     ExternalServiceException,
     ForbiddenException,
+    SubscriptionInactiveException,
     NotFoundException,
     PayloadTooLargeException,
     TournamentException,
@@ -826,6 +827,40 @@ class TestFinishTournamentRoute(ApiTestCase):
         mock_service_cls.assert_not_called()
 
 
+class TestTournamentImageRoute(ApiTestCase):
+    """PUT /organizers/me/tournaments/{id}/image: changing the art needs a plan that can be used"""
+
+    overrides = {get_current_organizer: lambda: LOGGED_ORGANIZER}
+    FILES = {"file": ("arte.png", b"\x89PNG\r\n\x1a\n", "image/png")}
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentImagesService")
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_a_plan_that_can_be_used_stores_the_art(self, service_class, images_class):
+        """The tournament comes from the editable lookup, and the art is saved by its id"""
+        service = service_mock(service_class, require_editable_tournament=_tournament())
+        images = service_mock(images_class)
+
+        response = self.client.put("/organizers/me/tournaments/30/image", files=self.FILES)
+
+        self.assertEqual(response.status_code, 204)
+        service.require_editable_tournament.assert_called_once_with(
+            organizer=LOGGED_ORGANIZER, tournament_id=30
+        )
+        self.assertEqual(images.save.call_args.kwargs["tournament_id"], 30)
+
+    @patch("api.controllers.organizer_tournament_controller.TournamentImagesService")
+    @patch("api.controllers.organizer_tournament_controller.TournamentsService")
+    def test_an_unusable_plan_is_refused_and_nothing_is_saved(self, service_class, images_class):
+        """403 with the reason of the block"""
+        service_mock(service_class, require_editable_tournament=SubscriptionInactiveException())
+
+        response = self.client.put("/organizers/me/tournaments/30/image", files=self.FILES)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["resultData"]["reason"], "subscription_inactive")
+        images_class.return_value.save.assert_not_called()
+
+
 class TestStoredStatus(ApiTestCase):
     """The pair of statuses the organizer screen reads the rules from"""
 
@@ -1028,7 +1063,7 @@ class TestTournamentImageController(ApiTestCase):
     def test_put_stores_the_file_of_the_tournament_the_guard_resolved(
         self, tournaments_class, images_class
     ):
-        service_mock(tournaments_class, get_my_tournament=_tournament(id=5))
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
         images = service_mock(images_class)
 
         response = self._put()
@@ -1040,7 +1075,7 @@ class TestTournamentImageController(ApiTestCase):
     @patch(IMAGES)
     @patch(TOURNAMENTS)
     def test_put_reads_one_byte_past_the_limit_and_no_more(self, tournaments_class, images_class):
-        service_mock(tournaments_class, get_my_tournament=_tournament(id=5))
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
         images = service_mock(images_class)
 
         self._put(b"\x89PNG" + b"0" * (2 * 1024 * 1024 + 1000))
@@ -1062,7 +1097,7 @@ class TestTournamentImageController(ApiTestCase):
                 "moderation_unavailable",
             ),
         ]
-        service_mock(tournaments_class, get_my_tournament=_tournament(id=5))
+        service_mock(tournaments_class, require_editable_tournament=_tournament(id=5))
 
         for refusal, status, reason in refusals:
             with self.subTest(reason):
@@ -1079,7 +1114,7 @@ class TestTournamentImageController(ApiTestCase):
         self, tournaments_class, images_class
     ):
         service_mock(
-            tournaments_class, get_my_tournament=NotFoundException("Tournament not found.")
+            tournaments_class, require_editable_tournament=NotFoundException("Tournament not found.")
         )
 
         self.assertEqual(self._put().status_code, 404)

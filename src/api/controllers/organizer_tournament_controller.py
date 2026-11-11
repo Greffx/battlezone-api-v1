@@ -343,13 +343,16 @@ def put_tournament_image(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the tournament does not belong to the organizer
+        SubscriptionInactiveException: 403 when the plan cannot be used
         PayloadTooLargeException: 413 `too_large`
         UnsupportedMediaTypeException: 415 `invalid_format`
         UnprocessableException: 422 `unsafe_image` when the art looks like adult content
         ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = TournamentsService()
-    tournament = service.get_my_tournament(organizer=organizer, tournament_id=tournament_id)
+    tournament = service.require_editable_tournament(
+        organizer=organizer, tournament_id=tournament_id
+    )
 
     TournamentImagesService().save(
         tournament_id=tournament.id,

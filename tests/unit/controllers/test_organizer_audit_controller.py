@@ -13,8 +13,8 @@ from application.domain.models.organizer import Organizer
 from main import app
 from utils.exceptions.common_exceptions import (
     ConflictException,
-    ForbiddenException,
     NotFoundException,
+    SubscriptionInactiveException,
 )
 
 from tests.helpers import service_mock
@@ -226,6 +226,13 @@ class TestOrganizerAuditUndo(ApiTestCase):
     @patch("api.controllers.organizer_audit_controller.AuditsService")
     def test_an_inactive_subscription_answers_403(self, service_class):
         """The same answer the stores screen gives for the same reason"""
-        service_mock(service_class, undo=ForbiddenException("The subscriptions is inactive."))
+        service_mock(service_class, undo=SubscriptionInactiveException())
 
-        self.assertEqual(self.client.post(UNDO_URL).status_code, 403)
+        response = self.client.post(UNDO_URL)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.json()["resultData"]["description"],
+            "Seu plano venceu. Renove para criar e editar torneios e lojas.",
+        )
+        self.assertEqual(response.json()["resultData"]["reason"], "subscription_inactive")

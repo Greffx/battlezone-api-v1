@@ -262,13 +262,14 @@ def put_company_image(
         Response: empty 204 response
     Raises:
         NotFoundException: 404 when the company does not belong to the organizer
+        SubscriptionInactiveException: 403 when the plan cannot be used
         PayloadTooLargeException: 413 `too_large`
         UnsupportedMediaTypeException: 415 `invalid_format`
         UnprocessableException: 422 `unsafe_image` when the picture looks like adult content
         ExternalServiceException: 503 `moderation_unavailable` when the check is down
     """
     service = CompaniesService()
-    company = service.require_own_company(organizer=organizer, company_id=company_id)
+    company = service.require_editable_company(organizer=organizer, company_id=company_id)
 
     CompanyImagesService().save(
         company_id=company.id,

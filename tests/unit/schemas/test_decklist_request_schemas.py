@@ -4,11 +4,19 @@
 The address of the picture of a card sent in a decklist.
 """
 
+import importlib.util
+import sys
 from unittest import TestCase
+from unittest.mock import patch
 
+from annotated_types import MaxLen
 from pydantic import ValidationError
 
+from api.schemas import decklist_request_schemas
 from api.schemas.decklist_request_schemas import DecklistCardRequest
+from application.domain.enums.card_game import CardGame
+from application.domain.models.card import MAX_ORACLE_NAME_LENGTH, Card
+from infrastructure.clients.card_results import is_storable
 
 
 def _card(image_url: str, api_id: str = "89631139") -> dict:
@@ -75,3 +83,67 @@ class TestImageAddress(TestCase):
 
         with self.assertRaises(ValidationError):
             DecklistCardRequest(**body)
+
+
+class TestOracleNameLength(TestCase):
+    """DecklistCardRequest.oracle_name: BP-74 Emenda 6, B3 and B4"""
+
+    def test_the_limit_is_200_and_a_name_of_exactly_that_is_accepted(self):
+        """200 letters are taken, 201 are refused (not 199: the edge is the constant)"""
+        self.assertEqual(MAX_ORACLE_NAME_LENGTH, 200)
+
+        card = DecklistCardRequest(**{**_card(""), "oracleName": "a" * 200})
+
+        self.assertEqual(len(card.oracle_name), 200)
+
+        with self.assertRaises(ValidationError):
+            DecklistCardRequest(**{**_card(""), "oracleName": "a" * 201})
+
+    def test_the_limit_is_counted_in_characters_not_in_bytes(self):
+        """200 characters of 3 and 4 bytes fit"""
+        for letter in ("€", "😀"):
+            with self.subTest(letter=letter):
+                card = DecklistCardRequest(**{**_card(""), "oracleName": letter * 200})
+
+                self.assertEqual(len(card.oracle_name), 200)
+
+    def test_the_schema_takes_its_limit_from_the_constant_the_catalog_uses(self):
+        """The field's own limit is the constant (`is_storable` reads the same one, in
+        `test_oracle_name_limit`): both ends on one number, with no module read again"""
+        self.assertEqual(
+            DecklistCardRequest.model_fields["oracle_name"].metadata,
+            [MaxLen(MAX_ORACLE_NAME_LENGTH)],
+        )
+
+    def test_a_copy_of_the_schema_made_with_the_constant_at_7_takes_7_and_refuses_8(self):
+        """The schema module is run once more under another name (the one the process uses is not
+        touched), with the constant at 7: a number written in the field instead of the constant
+        would still take 200"""
+        spec = importlib.util.spec_from_file_location(
+            "decklist_request_schemas_probe", decklist_request_schemas.__file__
+        )
+        probe = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = probe
+        self.addCleanup(sys.modules.pop, spec.name)
+
+        with patch("application.domain.models.card.MAX_ORACLE_NAME_LENGTH", 7):
+            spec.loader.exec_module(probe)
+
+        probe.DecklistCardRequest(**{**_card(""), "oracleName": "a" * 7})
+
+        with self.assertRaises(ValidationError):
+            probe.DecklistCardRequest(**{**_card(""), "oracleName": "a" * 8})
+
+        self.assertIsNot(probe.DecklistCardRequest, DecklistCardRequest)
+        card = DecklistCardRequest(**{**_card(""), "oracleName": "a" * 200})
+        self.assertEqual(len(card.oracle_name), 200)
+
+    def test_is_storable_takes_its_limit_from_the_same_constant(self):
+        """With the constant at 7, a card whose key has 7 letters is stored and one of 8 is not"""
+        card = Card(
+            game=CardGame.MAGIC, api_id="1", name="a" * 7, image_url="", type="T", set_name="S"
+        )
+
+        with patch("infrastructure.clients.card_results.MAX_ORACLE_NAME_LENGTH", 7):
+            self.assertTrue(is_storable(card))
+            self.assertFalse(is_storable(card.model_copy(update={"name": "a" * 8})))

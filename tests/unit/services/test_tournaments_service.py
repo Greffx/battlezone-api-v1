@@ -35,6 +35,7 @@ from utils.exceptions.common_exceptions import (
     ForbiddenException,
     NotFoundException,
     RepositoryException,
+    SubscriptionInactiveException,
     TournamentException,
     UnprocessableException,
 )
@@ -592,6 +593,100 @@ class TestTournamentsService(TestCase):
         self.assertEqual(result.name, "Cup do Bairro - Final")
         self.assertEqual(result.max_players, 32)
         self.assertEqual(result.top_cut, 8)
+
+    def test_update_tournament_with_an_unusable_plan_is_refused(self):
+        """A draft or a published tournament cannot be edited without a usable plan"""
+        for status in (TournamentStatus.DRAFT, TournamentStatus.OPEN):
+            for plan in (
+                SubscriptionStatus.EXPIRED,
+                SubscriptionStatus.CANCELLED,
+                SubscriptionStatus.PENDING,
+            ):
+                with self.subTest(tournament=status, plan=plan):
+                    self.repo.get_by_id.return_value = _tournament(status=status)
+                    self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+                        _subscription(plan)
+                    )
+
+                    with self.assertRaises(SubscriptionInactiveException) as raised:
+                        self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+                    self.assertEqual(raised.exception.reason, "subscription_inactive")
+                    self.repo.update.assert_not_called()
+
+    def test_the_block_says_what_to_do_in_each_state_of_the_plan(self):
+        """Never paid asks for the payment; without a plan asks to choose one; else renew"""
+        self.repo.get_by_id.return_value = _tournament()
+        cases = (
+            (SubscriptionStatus.PENDING, "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas."),
+            (SubscriptionStatus.EXPIRED, "Seu plano venceu. Renove para criar e editar torneios e lojas."),
+        )
+
+        for status, message in cases:
+            with self.subTest(status=status):
+                self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+                    _subscription(status)
+                )
+
+                with self.assertRaises(SubscriptionInactiveException) as raised:
+                    self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+                self.assertEqual(raised.exception.error_message, message)
+
+        self.subscriptions_service.get_subscription_by_organizer_id.side_effect = (
+            SubscriptionInactiveException("none")
+        )
+
+        with self.assertRaises(SubscriptionInactiveException) as raised:
+            self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+        self.assertEqual(
+            raised.exception.error_message,
+            "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas.",
+        )
+
+    def test_the_art_of_a_tournament_is_an_edit_and_needs_a_plan_that_can_be_used(self):
+        """require_editable_tournament is the door of the image route"""
+        self.repo.get_by_id.return_value = _tournament()
+
+        self.assertEqual(self.sut.require_editable_tournament(ORGANIZER, 30).id, 30)
+
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription(SubscriptionStatus.EXPIRED)
+        )
+
+        with self.assertRaises(SubscriptionInactiveException):
+            self.sut.require_editable_tournament(ORGANIZER, 30)
+
+    def test_the_art_of_someone_elses_tournament_is_a_404_before_the_plan_is_asked(self):
+        """Not owning it is answered first"""
+        self.repo.get_by_id.return_value = _tournament(
+            company=_company(organizer_id=OTHER_ORGANIZER_ID)
+        )
+
+        with self.assertRaises(NotFoundException):
+            self.sut.require_editable_tournament(ORGANIZER, 30)
+
+    def test_update_tournament_with_a_plan_past_its_expiry_is_refused(self):
+        """Status active is not enough: the expiry counts"""
+        subscription = _subscription()
+        subscription.expires_at = datetime_utils.now() - timedelta(seconds=1)
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = subscription
+        self.repo.get_by_id.return_value = _tournament()
+
+        with self.assertRaises(SubscriptionInactiveException):
+            self.sut.update_tournament(ORGANIZER, 30, name="Invasao")
+
+    def test_the_run_of_a_tournament_stays_open_with_an_unusable_plan(self):
+        """Cancelling is not an edit: it needs no plan"""
+        self.repo.get_by_id.return_value = _tournament(status=TournamentStatus.OPEN)
+        self.subscriptions_service.get_subscription_by_organizer_id.return_value = (
+            _subscription(SubscriptionStatus.EXPIRED)
+        )
+
+        self.sut.cancel_tournament(ORGANIZER, tournament_id=30)
+
+        self.repo.update_status.assert_called_once()
 
     def test_update_tournament_without_rounds_keeps_them(self):
         """Omitted rounds keep the stored number"""

@@ -19,6 +19,9 @@ _FOLD = str.maketrans(ACCENTED, PLAIN)
 
 
 _REGULATION_MARK = re.compile(r"[A-Za-z]")
+# The longest `oracle_name` a card may have: what the deck request accepts back from the screen,
+# and what a catalog keeps (a Magic card whose name in lower case is longer is not stored).
+MAX_ORACLE_NAME_LENGTH = 200
 
 
 def normalize_regulation_mark(value: Any) -> Optional[str]:
@@ -77,6 +80,25 @@ class Card(BaseModel):
     # The letter on the card that says which Standard it plays in (G, H, I...): known for
     # the Pokémon catalog; None for the cards with none, the APIs' answers and other games.
     regulation_mark: Optional[str] = None
+
+    def oracle_key(self) -> str:
+        """What makes two printings of a card, in any language, the same card: the English name
+        in lower case (the one a Portuguese printing carries beside its own).
+
+        Returns:
+            str: the English name, else the name, case-folded
+        """
+        return (self.name_en or self.name).casefold()
+
+    @property
+    def oracle_name(self) -> Optional[str]:
+        """The name a screen joins the printings of one card by: only Magic has one, where each
+        printing has an id of its own; the other games keep the id across languages.
+
+        Returns:
+            Optional[str]: `oracle_key()` for a Magic card, None for any other game
+        """
+        return self.oracle_key() if self.game == CardGame.MAGIC else None
 
     def _names(self) -> tuple[str, str]:
         """Both names, folded."""

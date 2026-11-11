@@ -34,6 +34,7 @@ def to_card_response(card: DecklistCard) -> DecklistCardResponse:
         image_url=card.image_url,
         section=card.section.value,
         qty=card.qty,
+        oracle_name=card.oracle_name,
     )
 
 

@@ -26,6 +26,9 @@ def _response(status_code: int, payload=None) -> MagicMock:
     response = MagicMock()
     response.status_code = status_code
     response.json.return_value = payload
+    # The body is read through `capped`: no declared length, and nothing left to read.
+    response.headers = {}
+    response.iter_content.return_value = []
 
     if status_code >= 400:
         response.raise_for_status.side_effect = requests.HTTPError(str(status_code))
@@ -357,6 +360,17 @@ class TestPaceQueue(TestCase):
         # Time passes and the line moves: a refused caller that tries later is served.
         with patch("infrastructure.clients.card_results.time.monotonic", return_value=1010.0):
             self.assertEqual(pace.wait(), 1010.0)
+
+    @patch("infrastructure.clients.card_results.time.sleep")
+    @patch("infrastructure.clients.card_results.time.monotonic", return_value=1000.0)
+    def test_a_turn_exactly_at_the_ceiling_is_still_served(self, _clock, _sleep):
+        """Interval 1 s and a ceiling of 2 s: the 3rd call waits exactly 2 s and is served,
+        the 4th, 3 s away, is refused"""
+        pace = Pace(1.0, max_wait=2.0)
+
+        self.assertEqual([pace.wait() for _ in range(3)], [1000.0, 1001.0, 1002.0])
+        with self.assertRaises(QueueFull):
+            pace.wait()
 
     def test_the_wait_of_one_thread_does_not_hold_the_lock(self):
         """While a thread sleeps for its turn another can still take the next one"""

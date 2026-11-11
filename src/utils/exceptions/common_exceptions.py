@@ -109,6 +109,8 @@ class UnauthorizedException(BaseApiException):
 class ForbiddenException(BaseApiException):
     """
     ForbiddenException class
+
+    `reason` is for the 403 a screen acts on, such as the plan that expired.
     """
 
     def __init__(
@@ -117,6 +119,27 @@ class ForbiddenException(BaseApiException):
         reason: Optional[str] = None,
     ):
         super().__init__(error_message, HTTPStatus.FORBIDDEN, reason)
+
+
+class SubscriptionInactiveException(ForbiddenException):
+    """
+    Raised wherever a plan that cannot be used blocks an action
+
+    One reason for every block, so the screen acts on it once; the sentence says
+    what to do in each state of the plan: pay it, renew it or choose one. The
+    messages are Portuguese on purpose: they are shown to the organizer as they are.
+    """
+
+    MESSAGES = {
+        "pending": "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas.",
+        "none": "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas.",
+    }
+    EXPIRED_MESSAGE = "Seu plano venceu. Renove para criar e editar torneios e lojas."
+
+    def __init__(self, state: str = "expired"):
+        super().__init__(
+            self.MESSAGES.get(state, self.EXPIRED_MESSAGE), reason="subscription_inactive"
+        )
 
 class EmailNotVerifiedException(BaseApiException):
     """

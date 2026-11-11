@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 from api.schemas.common_schemas import ApiModel
 from application.domain.enums.card_game import CardGame
 from application.domain.enums.decklist_section import DecklistSection
+from application.domain.models.card import MAX_ORACLE_NAME_LENGTH
 from application.domain.models.decklist import FORBIDDEN_CHARACTERS
 from application.services.card_images_service import local_url
 
@@ -55,6 +56,8 @@ class DecklistCardRequest(ApiModel):
     # shortcut: 99 is only a sanity ceiling at the border, not a game rule; the
     # real copy limit per game and per card belongs to the format validation.
     qty: int = Field(ge=1, le=99)
+    # What joins the printings of one card (Magic); the screen sends back what it was given.
+    oracle_name: Optional[PlainText] = Field(default=None, max_length=MAX_ORACLE_NAME_LENGTH)
 
     @model_validator(mode="after")
     def https_or_our_own(self) -> "DecklistCardRequest":

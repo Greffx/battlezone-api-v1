@@ -116,8 +116,36 @@ class TestMercadoPagoClient(TestCase):
         _, kwargs = mock_post.call_args
         self.assertEqual(
             kwargs["json"]["notification_url"],
-            "https://api.battlezone.net.br/webhooks/mercadopago",
+            "https://api.battlezone.net.br/webhooks/mercadopago?source_news=webhooks",
         )
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_create_preference_link_expires_when_asked(self, mock_post, _token):
+        """expires_at becomes expires and expiration_date_to, in the zone it came with"""
+        mock_post.return_value = _response(201, PREFERENCE)
+
+        MercadoPagoClient().create_preference(
+            title="BattleZone - plano Normal",
+            unit_price=49.9,
+            external_reference="ref-1",
+            back_url="https://battlezone.net.br/planos",
+            expires_at=datetime(2026, 11, 12, 12, 0, tzinfo=APP_TIMEZONE),
+        )
+
+        body = mock_post.call_args.kwargs["json"]
+        self.assertTrue(body["expires"])
+        self.assertEqual(body["expiration_date_to"], "2026-11-12T12:00:00.000-03:00")
+
+    @patch("infrastructure.clients.mercado_pago_client.requests.post")
+    def test_create_preference_link_never_expires_when_not_asked(self, mock_post, _token):
+        """No expires_at, no expiry fields: the registrations keep their own"""
+        mock_post.return_value = _response(201, PREFERENCE)
+
+        self._create()
+
+        body = mock_post.call_args.kwargs["json"]
+        self.assertNotIn("expires", body)
+        self.assertNotIn("expiration_date_to", body)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
     def test_create_preference_raises_on_error(self, mock_post, _token):
@@ -186,7 +214,8 @@ class TestMercadoPagoClient(TestCase):
         self.assertEqual(body["date_of_expiration"], "2026-10-26T12:15:00.000-03:00")
         self.assertEqual(
             body["notification_url"],
-            "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10",
+            "https://api.battlezone.net.br/webhooks/mercadopago?company_id=10"
+            "&source_news=webhooks",
         )
         self.assertEqual(body["back_urls"]["success"], BACK_URL)
         self.assertIn("timeout", kwargs)

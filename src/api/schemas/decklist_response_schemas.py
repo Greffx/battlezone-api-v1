@@ -16,6 +16,7 @@ class DecklistCardResponse(ApiModel):
     image_url: str
     section: str
     qty: int
+    oracle_name: Optional[str] = None
 
 
 class DecklistResponse(ApiModel):

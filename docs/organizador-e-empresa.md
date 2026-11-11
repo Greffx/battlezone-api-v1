@@ -142,32 +142,87 @@ bloqueado é criar a próxima, até a contagem de ativas cair abaixo do limite.
 
 ### 3.3 Pagamento do plano
 
-O gateway é o Mercado Pago (Checkout Pro). O fluxo, visto pelo organizador:
+O gateway é o Mercado Pago (Checkout Pro), pagamento único: o plano vale 30 dias
+e **não** vira assinatura recorrente.
 
-1. `POST /subscriptions` com o `planId`. Plano de preço zero é ativado na
-   hora, sem checkout, e `checkoutUrl` vem nulo.
-2. Plano pago: a assinatura nasce **pendente** e a resposta traz `checkoutUrl`,
-   o link do checkout. O checkout oferece Pix e boleto; cartão ficou de fora
-   até ser decidido.
-3. Depois de pagar, a pessoa volta para a página `CHECKOUT_RETURN_URL`
+**Estado do plano** (`GET /subscriptions/me`, calculado, nunca guardado):
+
+| `state` | quando |
+|---|---|
+| `none` | o organizador não tem linha de plano (a resposta é 200 com os outros campos nulos) |
+| `pending` | a linha está `pending`: nunca pagou |
+| `active` | utilizável e vence em mais de 5 dias |
+| `expiring` | utilizável e vence em até 5 dias (inclusive) |
+| `expired` | havia plano e não é mais utilizável (status `expired`/`cancelled`, ou `expires_at <= agora`) |
+
+A resposta traz também `daysLeft` (dias até vencer, arredondado para cima; 0 se
+venceu), `canRenew` (`true` em qualquer estado menos `active`), `planName` e
+`planPrice` (em reais). Os campos antigos continuam.
+
+O fluxo, visto pelo organizador:
+
+1. `POST /subscriptions` com o `planId`. Só abre nos estados `none`, `pending`,
+   `expiring` e `expired`; em `active` responde 409 `subscription_active`.
+2. Plano de preço zero (teste) só para quem nunca pagou, nos estados `none` e
+   `pending`: é ativado na hora por 30 dias, sem checkout, e `checkoutUrl` vem
+   nulo. Em `pending` (só abriu o checkout e desistiu), a linha vira o plano
+   gratuito ativo. Em `expiring` e `expired`, 409 `trial_used`; em `active`
+   vale a regra anterior, 409 `subscription_active`.
+3. Plano pago: a resposta traz `checkoutUrl`, o link do checkout. Cada checkout
+   grava uma linha em `subscription_checkout` (referência própria, plano
+   escolhido, valor em centavos) e **não** muda o plano atual: um checkout
+   abandonado não trava ninguém nem tira o plano que ainda vale. Quem não tem
+   plano ganha uma linha `pending`, que não permite usar a plataforma. O link
+   do checkout vale 7 dias (`expiration_date_to`): um link esquecido não
+   renova nem troca o plano depois disso.
+4. Depois de pagar, a pessoa volta para a página `CHECKOUT_RETURN_URL`
    (padrão: `APP_LINK` + `/planos`).
-4. O Mercado Pago avisa `POST /webhooks/mercadopago`, e a assinatura é ativada
-   por 30 dias.
+5. O Mercado Pago avisa `POST /webhooks/mercadopago`, e o plano do checkout
+   passa a valer por 30 dias contados do fim do plano atual, se ainda estiver
+   utilizável (renovar antes de vencer não perde dias), ou de agora. Trocar de
+   plano vale na hora, sem desconto proporcional.
+
+Plano que não pode ser usado (`none`, `pending` ou `expired`) bloqueia **criar e
+editar torneios e lojas**: criar, editar, publicar e trocar a imagem do torneio;
+criar, editar, ativar e trocar a imagem da loja; desfazer desativação. A
+resposta é 403 com `reason: subscription_inactive` e uma frase que diz o que
+fazer em cada estado:
+
+| estado | mensagem |
+|---|---|
+| `expired` | "Seu plano venceu. Renove para criar e editar torneios e lojas." |
+| `pending` | "Seu plano ainda não foi pago. Pague para criar e editar torneios e lojas." |
+| `none` | "Você ainda não tem um plano. Escolha um plano para criar torneios e lojas." |
+
+Continuam liberados tudo o que leva um torneio já existente adiante (iniciar,
+check-in, rodadas, resultados, finalizar, cancelar, ver inscritos e as ações
+sobre inscrições), desativar loja, **lançar crédito de loja** para um jogador
+(ele já pagou no balcão) e **conectar a loja ao Mercado Pago**.
+
+Pagamentos do mesmo organizador aplicados ao mesmo tempo somam todos: o
+vencimento novo é calculado pelo próprio `UPDATE`, na linha da assinatura
+travada, a partir do vencimento que ela tem naquele instante.
 
 O webhook não confia no aviso recebido:
 
 - a chamada precisa vir assinada (`x-signature`, HMAC-SHA256 com o segredo do
   webhook). Sem assinatura válida, ou com o segredo não configurado, a
   resposta é 401 e nada muda;
-- o pagamento é relido na API do Mercado Pago, e só `approved` ativa. O valor
-  não é comparado com o preço do plano: o preço fica fixo na preferência, e
-  um plano que muda de preço com o checkout aberto não pode deixar quem pagou
-  sem o plano. Um pagamento que o Mercado Pago não encontra (como o aviso de
-  teste do painel) responde 200 sem efeito;
-- a assinatura é encontrada pelo `external_reference`, uma referência que a
-  API gera e guarda em `payment_reference` antes de abrir o checkout;
-- o Mercado Pago reenvia avisos, então uma assinatura já ativa fica como está.
-  Se o Mercado Pago estiver fora do ar, a resposta é 503 e ele tenta de novo.
+- o pagamento é relido na API do Mercado Pago, e só `approved` vale. O valor
+  (`transaction_amount`) é comparado, em centavos, com o gravado no checkout;
+  se for diferente, o erro vai para o log e nada é aplicado. Repreçar o plano
+  com o checkout aberto não atrapalha, porque o checkout guarda o valor. Um
+  pagamento que o Mercado Pago não encontra (como o aviso de teste do painel)
+  ou que não bate com nenhum checkout responde 200 sem efeito;
+- o checkout é encontrado pelo `external_reference`, a referência que a API
+  gera antes de abrir o checkout;
+- o Mercado Pago reenvia avisos: o checkout é marcado como aplicado (`paid_at`,
+  `payment_id`) na mesma transação que estende o plano, então um aviso repetido
+  não estende de novo. Se o Mercado Pago estiver fora do ar, a resposta é 503 e
+  ele tenta de novo;
+- a `notification_url` de todo checkout (plano e inscrição) leva
+  `source_news=webhooks`, para o Mercado Pago mandar só o formato novo (o IPN
+  antigo chega sem `data.id` e é recusado com 401).
 
 Variáveis de ambiente:
 
