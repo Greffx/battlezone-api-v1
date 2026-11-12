@@ -5,6 +5,7 @@ on:
       - "BP-*"
       - "feature/BP-*"
       - "main"
+      - "homolog"
   # Todo dia às 06:00 de Brasília (09:00 UTC): a conferência dos pagamentos com o Mercado Pago.
   schedule:
     - cron: "0 9 * * *"
@@ -258,3 +259,63 @@ jobs:
             venv/bin/python src/jobs/reconcile_payments.py < /dev/null
           }
           SCRIPT
+
+  # Homologação (BP-81): push na branch homolog publica em api-homolog.battlezone.net.br.
+  # Mesma EC2, outra pasta, outro serviço (porta 8001), outro .env e outro database no RDS.
+  HOMOLOG:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/homolog'
+    needs: TEST
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Instalar cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/download/2026.8.3/cloudflared-linux-amd64.deb -o cf.deb
+          sudo dpkg -i cf.deb
+
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          cat >> ~/.ssh/config << 'EOF'
+          Host ec2
+            HostName ssh.battlezone.net.br
+            User ${{ secrets.EC2_USERNAME }}
+            IdentityFile ~/.ssh/id_ed25519
+            ForwardAgent yes
+            StrictHostKeyChecking accept-new
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+          chmod 600 ~/.ssh/config
+
+      # shortcut: usa o venv da produção (o disco da t3.micro não comporta outro de 600 MB).
+      # Se a branch homolog ganhar dependência nova, instale à parte antes do merge na main.
+      - name: Atualizar código, migrar e reiniciar a homologação (via EC2)
+        run: |
+          ssh ec2 "bash -s" << 'SCRIPT'
+          {
+            set -e
+            cd /home/ubuntu/projeto/battlezone-api-homolog
+            GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" git fetch origin homolog < /dev/null
+            git reset --hard origin/homolog < /dev/null
+            source /home/ubuntu/projeto/battlezone-api/venv/bin/activate
+            set -a; . ./.env; set +a
+            sudo systemctl stop fastapi-homolog < /dev/null
+            trap 'sudo systemctl start fastapi-homolog < /dev/null' ERR
+            python src/infrastructure/db/migrations/run_migrations.py update < /dev/null
+            sudo systemctl start fastapi-homolog < /dev/null
+            sleep 5
+            systemctl is-active --quiet fastapi-homolog
+          }
+          SCRIPT
+
+      - name: Conferir que a homologação respondeu
+        run: |
+          for i in $(seq 1 12); do
+            if curl -sf --max-time 10 https://api-homolog.battlezone.net.br/openapi.json -o /dev/null; then
+              echo "Homologação no ar"; exit 0
+            fi
+            sleep 5
+          done
+          echo "A homologação não respondeu"; exit 1
