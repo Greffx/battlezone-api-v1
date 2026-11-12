@@ -74,7 +74,7 @@ class TestSocialProviderClient(TestCase):
         with patch.dict(os.environ, clear=True):
             self.assertEqual(
                 SocialProviderClient.redirect_uri(SocialProvider.GOOGLE),
-                "https://battlezone.net.br/auth/google/callback",
+                "https://api.battlezone.net.br/auth/google/callback",
             )
 
     def test_the_google_authorization_address_has_state_return_and_scopes(self):

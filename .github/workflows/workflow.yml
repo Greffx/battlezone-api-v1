@@ -136,7 +136,7 @@ jobs:
       - name: Conferir que a API respondeu depois de reiniciar
         run: |
           for i in $(seq 1 12); do
-            if curl -sf --max-time 10 https://battlezone.net.br/openapi.json -o /dev/null; then
+            if curl -sf --max-time 10 https://api.battlezone.net.br/openapi.json -o /dev/null; then
               echo "API no ar"; exit 0
             fi
             sleep 5
