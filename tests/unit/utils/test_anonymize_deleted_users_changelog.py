@@ -45,7 +45,8 @@ class TestAnonymizeDeletedUsersChangelog(TestCase):
         ]
 
     def test_the_master_includes_the_file_once_after_the_payment_account_reconnect(self):
-        """It is the last of the master, right after 038 (payment account reconnect), and nothing includes it twice"""
+        """It is the last of the master, right after 038 (payment account reconnect), and
+        nothing includes it twice"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)

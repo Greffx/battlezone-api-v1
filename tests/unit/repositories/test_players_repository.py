@@ -664,7 +664,7 @@ class TestDeletedAccountsAreNotPublic(TestCase):
         """The ranking embedded in the search already has the join, so a count over the
         whole statement proves nothing: the one on `FROM player p`, before the ranking,
         is what keeps a deleted player out of the results"""
-        outer = SEARCH_PLAYERS_BY_NAME.split("LEFT JOIN (")[0]
+        outer = SEARCH_PLAYERS_BY_NAME.split("LEFT JOIN (", maxsplit=1)[0]
 
         self.assertIn("FROM player p", outer)
         self.assertIn("JOIN users live_account", outer)

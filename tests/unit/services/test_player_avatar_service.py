@@ -249,9 +249,7 @@ class TestPlayerAvatarService(TestCase):
         row of the deleted account points at no photo"""
         self.sut.save(USER, PNG, "image/png")
         self.assertTrue((self.players / "40.png").is_file())
-        self.repo.get_customization.return_value = PlayerCustomization(
-            player_id=40, avatar_ext=None
-        )
+        self.row["ext"] = None  # what the account deletion did to the row of the player
 
         self.sut.erase_for_user(USER)
 
