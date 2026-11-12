@@ -400,3 +400,20 @@ reais nessa conferência. Testes locais do filtro não comprovam a configuraçã
 ---
 
 *Gerado a partir da configuração feita em sessão de setup (ago/2026).*
+
+## 10. Homologação (BP-81)
+
+- **API:** `https://api-homolog.battlezone.net.br`. É uma segunda cópia na mesma EC2:
+  - pasta `/home/ubuntu/projeto/battlezone-api-homolog`;
+  - serviço `fastapi-homolog`, em `127.0.0.1:8001`;
+  - `.env` próprio na pasta;
+  - entrada própria no `ingress` do túnel, direto para `http://localhost:8001`.
+- **Banco:** database `battlezone_homolog` no mesmo RDS, nunca o `battlezonedb`.
+- **Front:** `https://battlezone-bay.vercel.app`, que publica a branch `homolog` do front. No `.env` da homologação, `CORS_ORIGINS` aceita só esse endereço.
+- **Deploy:** push na branch `homolog` deste repositório roda o job `HOMOLOG`:
+  1. atualiza a pasta;
+  2. roda as migrations no `battlezone_homolog`;
+  3. reinicia o `fastapi-homolog`;
+  4. confere o `openapi.json`.
+- **Ambiente Python:** a homologação usa o `venv` da produção, porque o disco de 8 GB não comporta outro. Se a branch `homolog` ganhar uma dependência nova, instale à parte.
+- **Segredos próprios:** o `.env` da homologação tem `JWT_SECRET_KEY` e `MERCADO_PAGO_TOKEN_KEY` próprios. O Mercado Pago fica vazio até haver credenciais de **teste**: a homologação nunca move dinheiro real.

@@ -44,6 +44,7 @@ from api.webhooks.mercado_pago_webhooks import mercado_pago_webhook
 from application.services.public_image_storage import MAX_BYTES
 from logging_config import AccessLogQueryFilter
 # from logging_config import setup_logging
+from utils.config import ApiConfig
 from utils.exceptions.common_exceptions import BaseApiException, PayloadTooLargeException
 from utils.sql_db_utils import request_connection
 
@@ -143,10 +144,7 @@ app.add_middleware(BodyLimitMiddleware)
 # todo: liberar algumas coisas
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://battlezone.net.br",
-        "https://www.battlezone.net.br",
-    ],
+    allow_origins=ApiConfig.cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

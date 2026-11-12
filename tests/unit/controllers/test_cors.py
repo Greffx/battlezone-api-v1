@@ -2,7 +2,12 @@
 @module: test_cors
 """
 
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
 from tests.unit.unit_support import ApiTestCase
+from utils.config import ApiConfig
 
 
 class TestCors(ApiTestCase):
@@ -31,3 +36,20 @@ class TestCors(ApiTestCase):
             with self.subTest(origin=origin):
                 response = self._preflight(origin)
                 self.assertIsNone(response.headers.get("access-control-allow-origin"))
+
+
+class TestCorsOrigins(TestCase):
+    """CORS_ORIGINS picks the fronts; production leaves it unset"""
+
+    def test_without_the_variable_only_the_own_domain(self):
+        """The default is production: battlezone.net.br and www"""
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(
+                ApiConfig.cors_origins(),
+                ["https://battlezone.net.br", "https://www.battlezone.net.br"],
+            )
+
+    def test_the_homologation_sets_its_own_front(self):
+        """Comma separated, blanks and trailing slashes ignored"""
+        with patch.dict(os.environ, {"CORS_ORIGINS": " https://battlezone-bay.vercel.app/ ,"}):
+            self.assertEqual(ApiConfig.cors_origins(), ["https://battlezone-bay.vercel.app"])

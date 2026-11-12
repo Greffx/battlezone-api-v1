@@ -60,6 +60,15 @@ class ApiConfig:
         return os.getenv("APP_LINK", cls.verification_link())
 
     @classmethod
+    def cors_origins(cls) -> list[str]:
+        """Fronts allowed to call this API from a browser, comma separated in CORS_ORIGINS.
+
+        Production leaves it unset; the homologation API sets its own front.
+        """
+        raw = os.getenv("CORS_ORIGINS", "https://battlezone.net.br,https://www.battlezone.net.br")
+        return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+
+    @classmethod
     def api_public_url(cls) -> str:
         """Public base url of this API, where the providers send the person back"""
         return os.getenv("API_PUBLIC_URL", "https://api.battlezone.net.br").rstrip("/")
