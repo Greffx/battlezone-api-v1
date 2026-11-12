@@ -14,13 +14,8 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 30
 
-# Card payments are still under discussion, so the checkout offers what the
-# previous gateway offered: Pix and boleto.
-EXCLUDED_PAYMENT_TYPES = [
-    {"id": "credit_card"},
-    {"id": "debit_card"},
-    {"id": "prepaid_card"},
-]
+# The plan checkout offers every payment type: Pix, boleto and cards.
+EXCLUDED_PAYMENT_TYPES: list[dict] = []
 
 # A registration holds its seat for a short time, so its checkout leaves out
 # what clears in days (boleto and ATM): it offers Pix and cards.

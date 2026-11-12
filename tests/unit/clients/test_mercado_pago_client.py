@@ -77,18 +77,14 @@ class TestMercadoPagoClient(TestCase):
         self.assertIn("timeout", kwargs)
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
-    def test_create_preference_excludes_cards(self, mock_post, unused_token):
-        """The checkout offers Pix and boleto only"""
+    def test_create_preference_excludes_nothing(self, mock_post, unused_token):
+        """The plan checkout offers every payment type, cards included"""
         mock_post.return_value = _response(201, PREFERENCE)
 
         self._create()
 
         _, kwargs = mock_post.call_args
-        excluded = kwargs["json"]["payment_methods"]["excluded_payment_types"]
-        self.assertEqual(
-            {item["id"] for item in excluded},
-            {"credit_card", "debit_card", "prepaid_card"},
-        )
+        self.assertEqual(kwargs["json"]["payment_methods"]["excluded_payment_types"], [])
 
     @patch("infrastructure.clients.mercado_pago_client.requests.post")
     def test_create_preference_auto_return_only_on_https(self, mock_post, unused_token):
