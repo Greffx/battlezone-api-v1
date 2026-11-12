@@ -54,6 +54,7 @@ class TestUsersServicePassword(TestCase):
             security_service=SecurityService(),
             resend_client=self.resend_client,
             turnstile_client=self.turnstile_client,
+            avatar_service=MagicMock(),
         )
         self.repo.get_by_email.return_value = _account()
         self.repo.reset_password.return_value = True
