@@ -190,9 +190,9 @@ class TestUserIdentitiesRepository(RepositoryTestCase):
         """Sweep first, then the compare-and-set, answered with the email"""
         self._cursor_mock.fetchone.return_value = {"user_id": 7, "email": "bia@example.com"}
 
-        email = self.sut.consume_login_code("a" * 64)
+        account = self.sut.consume_login_code("a" * 64)
 
-        self.assertEqual(email, "bia@example.com")
+        self.assertEqual(account, (7, "bia@example.com"))
         self.assertEqual(self._queries(), [DELETE_EXPIRED_LOGIN_CODES, CONSUME_LOGIN_CODE])
         self.assertEqual(self._executed(CONSUME_LOGIN_CODE), [{"code_hash": "a" * 64}])
         self._conn_mock.commit.assert_called_once()

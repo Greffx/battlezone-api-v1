@@ -120,9 +120,29 @@ def auth_header(email: str) -> dict:
     Returns:
         dict: header ready to hand to the test client
     """
-    token = SecurityService.create_json_web_token(email, TOKEN_SECONDS)
+    token = SecurityService.create_json_web_token(email, TOKEN_SECONDS, user_id=_user_id(email))
 
     return {"Authorization": f"Bearer {token}"}
+
+
+def _user_id(email: str) -> Optional[int]:
+    """Id of the account with this email: a session token names the account, not only the email.
+
+    Args:
+        email (str): account email
+    Returns:
+        Optional[int]: id, or None when there is no such account (the token then opens nothing)
+    """
+    connection = DbUtils.connect()
+
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE email = %(email)s", {"email": email})
+            row = cur.fetchone()
+
+            return row["id"] if row else None
+    finally:
+        connection.close()
 
 
 def active_company_id() -> Optional[int]:

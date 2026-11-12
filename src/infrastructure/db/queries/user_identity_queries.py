@@ -67,3 +67,10 @@ CONSUME_LOGIN_CODE = """
       AND u.deleted_at IS NULL
     RETURNING c.user_id, u.email
 """
+
+# The link to the provider account is personal data of the person who deleted
+# theirs, and it has nothing to keep it for: it only exists to sign them in.
+DELETE_USER_IDENTITIES = """
+    DELETE FROM user_identity
+    WHERE user_id = %(user_id)s
+"""

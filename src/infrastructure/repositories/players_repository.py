@@ -22,6 +22,7 @@ from infrastructure.db.queries.player_queries import (
     UPDATE_PLAYER_NAME,
     CREATE_PLAYER,
     GET_PLAYER_BY_ID,
+    GET_PLAYER_BY_ID_ANY_STATE,
     GET_PLAYER_BY_USER,
     PLAYER_EXISTS_BY_USER,
 )
@@ -111,6 +112,30 @@ class PlayersRepository:
         try:
             with self._conn.cursor() as cur:
                 cur.execute(GET_PLAYER_BY_ID, {"id": player_id})
+                row = cur.fetchone()
+
+                return Player.model_validate(row) if row else None
+        except Exception as exc:
+            logger.error(exc)
+            raise RepositoryException(f"Error while searching player by id: {exc}") from exc
+
+    def get_by_id_any_state(self, player_id: int) -> Optional[Player]:
+        """Get a player by id even when the account was deleted
+
+        Only for the organizer following store credit to a player who left: the row is
+        anonymized, so it carries no e-mail, no phone and no name that identifies anyone.
+        Anything public reads through `get_by_id`, which hides the deleted.
+
+        Args:
+            player_id (int): player id
+        Returns:
+            Optional[Player]: player, or None when there is no such player
+        Raises:
+            RepositoryException: when the query fails
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(GET_PLAYER_BY_ID_ANY_STATE, {"id": player_id})
                 row = cur.fetchone()
 
                 return Player.model_validate(row) if row else None

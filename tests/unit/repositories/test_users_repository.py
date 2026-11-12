@@ -3,11 +3,18 @@
 """
 
 
+from unittest.mock import call as expected_call
+
 import pytest
 
 from application.domain.models.user import User
+from infrastructure.db.queries.customization_queries import ANONYMIZE_PLAYER_CUSTOMIZATION
+from infrastructure.db.queries.player_queries import ANONYMIZE_PLAYER_OF_USER
+from infrastructure.db.queries.user_identity_queries import DELETE_USER_IDENTITIES
 from infrastructure.db.queries.user_queries import (
+    ANONYMIZE_USER,
     GET_USER_BY_EMAIL_ANY_STATE,
+    LOGICAL_DELETE_USER,
     RESET_USER_PASSWORD,
 )
 from infrastructure.repositories.users_repository import UsersRepository
@@ -130,22 +137,108 @@ class TestUsersRepository(RepositoryTestCase):
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_called_once()
 
-    def test_delete_user_success(self):
-        """Test logical delete user successfully"""
+    def test_delete_user_marks_anonymizes_and_commits_once(self):
+        """The account, its player and its social logins are wiped in one transaction"""
         self._cursor_mock.rowcount = 1
+
         result = self.sut.delete(user_id=1)
 
         self.assertTrue(result)
-
-        self._cursor_mock.execute.assert_called_once()
+        self.assertEqual(
+            [call.args[0] for call in self._cursor_mock.execute.call_args_list],
+            [
+                LOGICAL_DELETE_USER,
+                ANONYMIZE_USER,
+                ANONYMIZE_PLAYER_OF_USER,
+                ANONYMIZE_PLAYER_CUSTOMIZATION,
+                DELETE_USER_IDENTITIES,
+            ],
+        )
         self._conn_mock.commit.assert_called_once()
+        self._conn_mock.rollback.assert_not_called()
 
     def test_delete_user_already_deleted(self):
-        """Deleting an already deleted user changes no row"""
+        """No live account matched: nothing is anonymized, nothing is committed"""
         self._cursor_mock.rowcount = 0
+
         result = self.sut.delete(user_id=1)
 
         self.assertFalse(result)
+        self._cursor_mock.execute.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_delete_user_failing_midway_keeps_nothing(self):
+        """The player update fails after the account was touched: rollback, no commit"""
+        self._cursor_mock.rowcount = 1
+        self._cursor_mock.execute.side_effect = [None, None, Exception("DB error")]
+
+        with self.assertRaises(RepositoryException):
+            self.sut.delete(user_id=1)
+
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_delete_user_aims_every_statement_at_the_account_being_deleted(self):
+        """The id reaches the four statements, under the name each of them reads"""
+        self._cursor_mock.rowcount = 1
+
+        self.sut.delete(user_id=7)
+
+        self.assertEqual(
+            self._cursor_mock.execute.call_args_list,
+            [
+                expected_call(LOGICAL_DELETE_USER, {"id": 7}),
+                expected_call(ANONYMIZE_USER, {"id": 7}),
+                expected_call(ANONYMIZE_PLAYER_OF_USER, {"user_id": 7}),
+                expected_call(ANONYMIZE_PLAYER_CUSTOMIZATION, {"user_id": 7}),
+                expected_call(DELETE_USER_IDENTITIES, {"user_id": 7}),
+            ],
+        )
+
+    def test_delete_user_without_a_live_account_rolls_back_and_writes_nothing_else(self):
+        """Already deleted or unknown id: the mark is undone, so nothing is left half-written"""
+        self._cursor_mock.rowcount = 0
+
+        result = self.sut.delete(user_id=7)
+
+        self.assertFalse(result)
+        self._cursor_mock.execute.assert_called_once_with(LOGICAL_DELETE_USER, {"id": 7})
+        self._conn_mock.rollback.assert_called_once()
+        self._conn_mock.commit.assert_not_called()
+
+    def test_the_statements_touch_only_the_rows_of_the_account_being_deleted(self):
+        """Without the WHERE each of them would wipe every account, player or login"""
+        self.assertTrue(
+            " ".join(ANONYMIZE_USER.split()).endswith(
+                "WHERE id = %(id)s AND deleted_at IS NOT NULL"
+            )
+        )
+        self.assertTrue(
+            " ".join(ANONYMIZE_PLAYER_OF_USER.split()).endswith("WHERE user_id = %(user_id)s")
+        )
+        self.assertEqual(
+            " ".join(DELETE_USER_IDENTITIES.split()),
+            "DELETE FROM user_identity WHERE user_id = %(user_id)s",
+        )
+
+    def test_the_anonymization_statements_wipe_what_identifies_the_person(self):
+        """The wipe covers name, email, phone, password, player contact and the identities"""
+        for column in ("name = 'deleted-user-' || id", "phone = NULL", "password = '!'"):
+            self.assertIn(column, ANONYMIZE_USER)
+        # The email is NOT NULL and UNIQUE: a value of its own per id, not NULL.
+        self.assertIn("email = 'deleted-' || id || '@anonymized.invalid'", ANONYMIZE_USER)
+        self.assertIn("deleted_at IS NOT NULL", ANONYMIZE_USER)
+
+        for column in ("name = 'Deleted player'", "email = NULL", "phone = NULL"):
+            self.assertIn(column, ANONYMIZE_PLAYER_OF_USER)
+        self.assertIn("WHERE user_id = %(user_id)s", ANONYMIZE_PLAYER_OF_USER)
+
+        self.assertIn("DELETE FROM user_identity", DELETE_USER_IDENTITIES)
+
+        # The bio can carry a phone number and the photo is a picture of the person.
+        for column in ("bio = NULL", "avatar_ext = NULL"):
+            self.assertIn(column, ANONYMIZE_PLAYER_CUSTOMIZATION)
+        self.assertIn("WHERE user_id = %(user_id)s", ANONYMIZE_PLAYER_CUSTOMIZATION)
 
     def test_get_by_username_success(self):
         """Test get_by_username returns user"""

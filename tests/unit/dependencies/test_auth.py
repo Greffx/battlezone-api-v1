@@ -20,6 +20,7 @@ def _token(minutes: int = 30) -> str:
     """Mint a token with the given lifetime."""
     payload = {
         "sub": EMAIL,
+        "uid": 1,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
     }
     return jwt.encode(payload, SECRET, algorithm="HS256")
@@ -37,7 +38,7 @@ class TestAuthDependency(TestCase):
         self.security = MagicMock()
         self.repo = MagicMock()
 
-        self.security.decode_token.return_value = {"sub": EMAIL}
+        self.security.decode_token.return_value = {"sub": EMAIL, "uid": 1}
         self.security_patch = patch(
             "api.validation.user_auth.SecurityService", return_value=self.security
         )
@@ -69,6 +70,26 @@ class TestAuthDependency(TestCase):
         result = get_current_user(credentials=_credentials(_token()))
 
         self.assertEqual(result.email, EMAIL)
+
+    def test_a_token_of_another_account_with_the_same_email_is_refused(self):
+        """A deleted account frees its email: the old token (uid 1) must not open the new
+        account that signed up with it (id 2)"""
+        self.user.id = 2
+
+        with self.assertRaises(UnauthorizedException) as ctx:
+            get_current_user(credentials=_credentials(_token()))
+
+        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertEqual(ctx.exception.error_message, "Sua sessão venceu. Entre de novo.")
+
+    def test_a_token_without_uid_is_not_a_session(self):
+        """A confirmation link names only the email, so it never opens a guarded route"""
+        self.security.decode_token.return_value = {"sub": EMAIL}
+
+        with self.assertRaises(UnauthorizedException) as ctx:
+            get_current_user(credentials=_credentials(_token()))
+
+        self.assertEqual(ctx.exception.status_code, 401)
 
     def test_missing_credentials(self):
         """No Authorization header means no access"""

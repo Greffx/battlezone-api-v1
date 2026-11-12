@@ -232,6 +232,37 @@ class TestPlayerAvatarService(TestCase):
 
                 self.assertEqual(self._read(), (content, content_type))
 
+    def test_read_is_a_404_for_the_photo_of_a_deleted_player(self):
+        """The file is on disk and the row still points at it, but the player is gone: the
+        public URL is guessable by id, so it must answer 404 all the same"""
+        self.sut.save(USER, PNG, "image/png")
+        self.repo.get_customization.return_value = PlayerCustomization(
+            player_id=40, avatar_ext="png"
+        )
+        self.players_repo.get_by_id.return_value = None
+
+        with self.assertRaises(NotFoundException):
+            self.sut.read(40)
+
+    def test_erase_for_user_removes_every_photo_file_of_the_player(self):
+        """Whatever the format it was uploaded in, no file of the player is left once the
+        row of the deleted account points at no photo"""
+        self.sut.save(USER, PNG, "image/png")
+        self.assertTrue((self.players / "40.png").is_file())
+        self.row["ext"] = None  # what the account deletion did to the row of the player
+
+        self.sut.erase_for_user(USER)
+
+        self.assertFalse((self.players / "40.png").exists())
+
+    def test_erase_for_user_without_a_player_profile_does_nothing(self):
+        """An account that never became a player has no photo to erase"""
+        self.players_repo.get_by_user_id.return_value = None
+
+        self.sut.erase_for_user(USER)
+
+        self.players_repo.get_by_user_id.assert_called_once_with(user_id=USER.id)
+
     def test_read_is_a_404_without_a_row_without_a_photo_or_without_the_file(self):
         for custom in (
             None,

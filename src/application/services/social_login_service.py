@@ -177,12 +177,16 @@ class SocialLoginService:
         Raises:
             UserException: code unknown, expired or already used (400)
         """
-        email = self._identities.consume_login_code(code_hash=self._hash(code))
+        account = self._identities.consume_login_code(code_hash=self._hash(code))
 
-        if not email:
+        if not account:
             raise UserException(EXCHANGE_EXPIRED_MESSAGE)
 
-        return self._security.create_json_web_token(email=email, time=SESSION_MINUTES)
+        user_id, email = account
+
+        return self._security.create_json_web_token(
+            email=email, time=SESSION_MINUTES, user_id=user_id
+        )
 
     def get_signup_info(self, ticket: str) -> SocialSignupInfo:
         """What the signup screen shows for a ticket
@@ -248,7 +252,9 @@ class SocialLoginService:
 
         logger.info("Social account created through %s.", profile.provider.value)
 
-        return self._security.create_json_web_token(email=created.email, time=SESSION_MINUTES)
+        return self._security.create_json_web_token(
+            email=created.email, time=SESSION_MINUTES, user_id=created.id
+        )
 
     @staticmethod
     def suggest_username(name: Optional[str]) -> str:

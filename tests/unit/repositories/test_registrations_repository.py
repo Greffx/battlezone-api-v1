@@ -1142,10 +1142,18 @@ class TestWaitlistQueries(TestCase):
     def test_the_offer_goes_to_the_oldest_sign_up_first(self):
         """FIFO: registered_at, then id, among the waitlisted of the tournament, one per seat"""
         self.assertIn("status = 'waitlisted'", OFFER_SEATS_TO_WAITLIST)
-        self.assertIn("ORDER BY registered_at, id", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("ORDER BY r.registered_at, r.id", OFFER_SEATS_TO_WAITLIST)
         self.assertIn("LIMIT %(seats)s", OFFER_SEATS_TO_WAITLIST)
         self.assertIn("status = 'held'", OFFER_SEATS_TO_WAITLIST)
         self.assertIn("waitlist_notified_at = %(now)s", OFFER_SEATS_TO_WAITLIST)
+
+    def test_the_offer_never_goes_to_a_deleted_account(self):
+        """A deleted player cannot answer the offer, so the seat would be held for an hour
+        for nobody: the next in line is chosen among the live accounts only"""
+        self.assertIn("JOIN users live_account", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("live_account.id = p.user_id", OFFER_SEATS_TO_WAITLIST)
+        self.assertIn("live_account.deleted_at IS NULL", OFFER_SEATS_TO_WAITLIST)
+        self.assertNotIn("LEFT JOIN users live_account", OFFER_SEATS_TO_WAITLIST)
 
     def test_the_offers_a_payment_holds_are_excluded_from_the_expiry(self):
         """The keep list is part of the statement"""

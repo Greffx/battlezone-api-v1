@@ -5,6 +5,7 @@
 from infrastructure.db.queries.player_queries import RANKED_PLAYERS
 from infrastructure.db.queries.shared_fragments import (
     ACTIVE_REGISTRATION_STATUSES,
+    LIVE_PLAYER_ACCOUNT,
     occupies_seat,
 )
 
@@ -656,11 +657,15 @@ OFFER_SEATS_TO_WAITLIST = """
         held_until = %(held_until)s,
         waitlist_notified_at = %(now)s
     WHERE id IN (
-        SELECT id
-        FROM registration
-        WHERE tournament_id = %(tournament_id)s
-          AND status = 'waitlisted'
-        ORDER BY registered_at, id
+        SELECT r.id
+        FROM registration r
+
+        JOIN player p
+            ON p.id = r.player_id
+""" + LIVE_PLAYER_ACCOUNT + """
+        WHERE r.tournament_id = %(tournament_id)s
+          AND r.status = 'waitlisted'
+        ORDER BY r.registered_at, r.id
         LIMIT %(seats)s
     )
     RETURNING id

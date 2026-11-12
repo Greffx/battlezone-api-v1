@@ -10,9 +10,11 @@ from infrastructure.db.queries.player_queries import (
     ADD_PLAYER_RESULT,
     CREATE_PLAYER,
     GET_PLAYER_BY_ID,
+    GET_PLAYER_BY_ID_ANY_STATE,
     GET_PLAYER_POSITION,
     LIST_MONTHLY_RANKING,
     LIST_RANKING,
+    LIST_RANKING_OF_YEAR,
     RANKED_PLAYERS,
     SEARCH_PLAYERS_BY_NAME,
 )
@@ -20,6 +22,7 @@ from infrastructure.db.queries.registration_queries import (
     ACTIVE_REGISTRATION_STATUSES,
     LIST_PLAYED_REGISTRATIONS_BY_PLAYER,
 )
+from infrastructure.db.queries.shared_fragments import LIVE_PLAYER_ACCOUNT
 from infrastructure.repositories.players_repository import PlayersRepository
 from utils.exceptions.common_exceptions import RepositoryException
 
@@ -423,6 +426,30 @@ class TestGetPlayerById(RepositoryTestCase):
         with self.assertRaises(RepositoryException):
             self.sut.get_by_id(player_id=2)
 
+    def test_the_reader_for_the_organizer_runs_its_own_statement_not_the_public_one(self):
+        """Same player, read without the join: the one that hides the deleted must not be run"""
+        self._cursor_mock.fetchone.return_value = {
+            "id": 2, "user_id": 7, "name": "Deleted player", "score": 0, "wins": 0,
+        }
+
+        player = self.sut.get_by_id_any_state(player_id=2)
+
+        self.assertEqual((player.id, player.name), (2, "Deleted player"))
+        self._cursor_mock.execute.assert_called_once_with(GET_PLAYER_BY_ID_ANY_STATE, {"id": 2})
+
+    def test_the_reader_for_the_organizer_answers_nothing_for_an_unknown_id(self):
+        """None, so the service answers 404"""
+        self._cursor_mock.fetchone.return_value = None
+
+        self.assertIsNone(self.sut.get_by_id_any_state(player_id=999))
+
+    def test_the_reader_for_the_organizer_wraps_database_errors(self):
+        """RepositoryException"""
+        self._cursor_mock.execute.side_effect = Exception("DB error")
+
+        with self.assertRaises(RepositoryException):
+            self.sut.get_by_id_any_state(player_id=2)
+
 
 class TestSearchPlayersByName(RepositoryTestCase):
     """Finding a player by a piece of their name, without a login"""
@@ -584,3 +611,73 @@ class TestGetOrCreateByUser(RepositoryTestCase):
         self.assertEqual(player.score, 300)
         self._cursor_mock.execute.assert_called_once()
         self._conn_mock.commit.assert_not_called()
+
+
+class TestDeletedAccountsAreNotPublic(TestCase):
+    """What anyone can read without a login never lists a deleted account"""
+
+    def test_every_public_read_of_a_player_joins_the_live_account(self):
+        """Ranking, year ranking, position, search and profile all carry the join"""
+        for name, statement in (
+            ("LIST_RANKING", LIST_RANKING),
+            ("LIST_RANKING_OF_YEAR", LIST_RANKING_OF_YEAR),
+            ("RANKED_PLAYERS", RANKED_PLAYERS),
+            ("GET_PLAYER_POSITION", GET_PLAYER_POSITION),
+            ("LIST_MONTHLY_RANKING", LIST_MONTHLY_RANKING),
+            ("SEARCH_PLAYERS_BY_NAME", SEARCH_PLAYERS_BY_NAME),
+            ("GET_PLAYER_BY_ID", GET_PLAYER_BY_ID),
+        ):
+            with self.subTest(statement=name):
+                self.assertIn("live_account.deleted_at IS NULL", statement)
+                self.assertIn("live_account.id = p.user_id", statement)
+
+    def test_the_fragment_is_a_single_join_on_the_account_of_the_player(self):
+        """One rule in one place: the account must exist and not be deleted"""
+        self.assertIn("JOIN users live_account", LIVE_PLAYER_ACCOUNT)
+        self.assertIn("deleted_at IS NULL", LIVE_PLAYER_ACCOUNT)
+
+    def test_the_join_is_an_inner_join_that_drops_the_deleted_accounts(self):
+        """A LEFT JOIN would keep the deleted player and only blank the account: it must be
+        the whole join, word for word, in every statement"""
+        join = " ".join(LIVE_PLAYER_ACCOUNT.split())
+
+        self.assertEqual(
+            join,
+            "JOIN users live_account ON live_account.id = p.user_id "
+            "AND live_account.deleted_at IS NULL",
+        )
+        for name, statement in (
+            ("LIST_RANKING", LIST_RANKING),
+            ("LIST_RANKING_OF_YEAR", LIST_RANKING_OF_YEAR),
+            ("RANKED_PLAYERS", RANKED_PLAYERS),
+            ("GET_PLAYER_POSITION", GET_PLAYER_POSITION),
+            ("LIST_MONTHLY_RANKING", LIST_MONTHLY_RANKING),
+            ("SEARCH_PLAYERS_BY_NAME", SEARCH_PLAYERS_BY_NAME),
+            ("GET_PLAYER_BY_ID", GET_PLAYER_BY_ID),
+        ):
+            with self.subTest(statement=name):
+                squeezed = " ".join(statement.split())
+                self.assertIn(f" {join} ", squeezed)
+                self.assertNotIn("LEFT JOIN users live_account", squeezed)
+
+    def test_the_search_filters_its_own_players_and_not_only_the_ranking_inside_it(self):
+        """The ranking embedded in the search already has the join, so a count over the
+        whole statement proves nothing: the one on `FROM player p`, before the ranking,
+        is what keeps a deleted player out of the results"""
+        outer = SEARCH_PLAYERS_BY_NAME.split("LEFT JOIN (", maxsplit=1)[0]
+
+        self.assertIn("FROM player p", outer)
+        self.assertIn("JOIN users live_account", outer)
+        self.assertIn("live_account.deleted_at IS NULL", outer)
+
+    def test_the_reader_for_the_organizer_does_not_filter_the_account_but_stays_public_only(self):
+        """The store follows its debt to a player who left: no join, and still no contact data"""
+        self.assertNotIn("live_account", GET_PLAYER_BY_ID_ANY_STATE)
+        self.assertNotIn("users", GET_PLAYER_BY_ID_ANY_STATE)
+        for private in ("email", "phone", "coins"):
+            self.assertNotIn(private, GET_PLAYER_BY_ID_ANY_STATE)
+
+    def test_the_profile_keeps_the_public_columns_only(self):
+        """Joining the account must not widen what the public profile reads"""
+        for private in ("email", "phone", "coins"):
+            self.assertNotIn(f"p.{private}", GET_PLAYER_BY_ID)

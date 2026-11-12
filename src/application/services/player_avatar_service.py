@@ -121,6 +121,23 @@ class PlayerAvatarService:
 
         logger.info("Photo removed for player %s.", player.id)
 
+    def erase_for_user(self, user: User) -> None:
+        """Delete the photo files of a user's player; nothing happens without a profile
+
+        Used by the account deletion, after the row stopped pointing at a photo, so every
+        file of the player is stale. Under the same lock of the place as an upload.
+
+        Args:
+            user (User): the user whose photo goes
+        """
+        player = self._players_repo.get_by_user_id(user_id=user.id)
+
+        if player is None:
+            return
+
+        with place_lock(self._folder, str(player.id)):
+            self._remove_stale(player.id)
+
     def read(self, player_id: int) -> tuple[BinaryIO, str]:
         """Open the photo of a player: the file and its media type
 
@@ -140,6 +157,11 @@ class PlayerAvatarService:
             customization = self._repo.get_customization(player_id)
 
             if customization is None or customization.avatar_ext not in MEDIA_TYPES:
+                break
+
+            # The profile of a deleted account is gone, and so is its photo: the player is
+            # read through the same join the public profile uses.
+            if self._players_repo.get_by_id(player_id=player_id) is None:
                 break
 
             try:

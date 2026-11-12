@@ -203,6 +203,20 @@ SAVE_CUSTOMIZATION = """
         updated_at = EXCLUDED.updated_at
 """
 
+# What a deleted account wrote about itself on its profile: the bio (free text, it can carry a
+# phone number) and the pointer to the photo. The file goes in the service, after the commit.
+ANONYMIZE_PLAYER_CUSTOMIZATION = """
+    UPDATE player_customization
+    SET bio = NULL,
+        avatar_ext = NULL,
+        updated_at = now()
+    WHERE player_id IN (
+        SELECT id
+        FROM player
+        WHERE user_id = %(user_id)s
+    )
+"""
+
 # The photo alone: creates the row with the defaults when the player never saved anything.
 SAVE_AVATAR_EXT = """
     INSERT INTO player_customization (

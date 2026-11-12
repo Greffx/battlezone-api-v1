@@ -27,12 +27,14 @@ class TestUsersService(TestCase):
         self.security_service = MagicMock()
         self.resend_client = MagicMock()
         self.turnstile_client = MagicMock()
+        self.avatar_service = MagicMock()
 
         self.sut = UsersService(
             repo=self.repo,
             security_service=self.security_service,
             resend_client=self.resend_client,
             turnstile_client=self.turnstile_client,
+            avatar_service=self.avatar_service,
         )
 
     def test_create_user_success(self):
@@ -231,6 +233,58 @@ class TestUsersService(TestCase):
         self.assertTrue(result)
         self.repo.delete.assert_called_once_with(user_id=User.model_validate(self.user).id)
 
+    def test_delete_user_erases_the_photo_file_of_the_account(self):
+        """The row stops pointing at the photo inside the repository; the file goes after"""
+        self.repo.delete.return_value = True
+        user = User.model_validate(self.user)
+
+        self.sut.delete_user(user)
+
+        self.avatar_service.erase_for_user.assert_called_once_with(user)
+
+    def test_delete_user_that_deleted_nothing_erases_no_photo(self):
+        """Already deleted or unknown: there is nothing to clean"""
+        self.repo.delete.return_value = False
+
+        self.assertFalse(self.sut.delete_user(User.model_validate(self.user)))
+
+        self.avatar_service.erase_for_user.assert_not_called()
+
+    def test_a_photo_that_cannot_be_erased_does_not_undo_the_delete(self):
+        """The deletion is committed; a file left behind is only logged"""
+        self.repo.delete.return_value = True
+        self.avatar_service.erase_for_user.side_effect = OSError("disk")
+
+        with self.assertLogs("application.services.users_service", level="ERROR"):
+            result = self.sut.delete_user(User.model_validate(self.user))
+
+        self.assertTrue(result)
+
+    def test_delete_user_logs_the_id_and_no_personal_data(self):
+        """The old debug line printed the whole user: email, name, phone and password hash"""
+        self.repo.delete.return_value = True
+        user = User.model_validate(self.user)
+
+        with self.assertLogs("application.services.users_service", level="DEBUG") as logs:
+            self.sut.delete_user(user)
+
+        written = "\n".join(logs.output)
+        self.assertIn(str(user.id), written)
+        for private in (user.email, user.name, user.phone, user.password):
+            if private:
+                self.assertNotIn(str(private), written)
+
+    def test_verify_user_email_refuses_a_session_token(self):
+        """A session carries `uid`. With a freed email, an old session would confirm the
+        email of the account that signed up afterwards"""
+        self.security_service.decode_token.return_value = {"sub": self.user["email"], "uid": 3}
+
+        with self.assertRaises(InvalidEmailException):
+            self.sut.verify_user_email("session_token")
+
+        self.repo.get_by_email.assert_not_called()
+        self.repo.activate_user.assert_not_called()
+
     def test_user_login_success_email(self):
         """Test login with email returns token"""
         user_obj = User(**self.activate_user)
@@ -248,7 +302,7 @@ class TestUsersService(TestCase):
             plain_password=self.user["password"], hashed_password=user_obj.password
         )
         self.security_service.create_json_web_token.assert_called_once_with(
-            email=user_obj.email, time=60
+            email=user_obj.email, time=60, user_id=user_obj.id
         )
 
     def test_user_login_success_username(self):
@@ -269,7 +323,7 @@ class TestUsersService(TestCase):
             plain_password=self.user["password"], hashed_password=user_obj.password
         )
         self.security_service.create_json_web_token.assert_called_once_with(
-            email=user_obj.email, time=60
+            email=user_obj.email, time=60, user_id=user_obj.id
         )
 
     def test_user_login_invalid_password(self):
