@@ -14,7 +14,7 @@ from tests.unit.unit_support import ApiTestCase
 
 ROUTE = "/organizers/me/companies/1/image"
 MEGABYTE = 1024 * 1024
-ORIGIN = "https://battlezone-bay.vercel.app"
+ORIGIN = "https://battlezone.net.br"
 
 
 class Harness:

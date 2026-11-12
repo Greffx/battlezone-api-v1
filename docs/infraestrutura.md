@@ -359,7 +359,7 @@ reais nessa conferência. Testes locais do filtro não comprovam a configuraçã
 
 - Domínio: **`battlezone.net.br`**, registrado no registro.br e com o DNS na Cloudflare.
 - Desde a BP-79 (11/11/2026):
-  - **Front:** `https://battlezone.net.br` e `www` ficam na Vercel. O link `battlezone-bay.vercel.app` continua no CORS durante a troca.
+  - **Front:** `https://battlezone.net.br` fica na Vercel, e o `www` redireciona para ele. Só esses dois endereços estão no CORS.
   - **API:** `https://api.battlezone.net.br`, por um CNAME proxied para o túnel da Cloudflare.
 - O túnel é o `cloudflared` da EC2, em `/etc/cloudflared/config.yml`. Cada host tem uma entrada no `ingress`:
   - `api.battlezone.net.br` vai para `https://localhost:443`, com `originServerName: battlezone.net.br`, o nome do certificado.
