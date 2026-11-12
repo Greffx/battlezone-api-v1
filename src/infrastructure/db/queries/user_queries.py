@@ -65,14 +65,31 @@ LOGICAL_DELETE_USER = """
     RETURNING id
 """
 
+# What identifies the person goes; the row stays, because the player, the
+# registrations and the payments hang off its id. `email` is NOT NULL and
+# UNIQUE, so it cannot become NULL: it becomes a value of its own per id, in
+# the reserved `.invalid` domain, and the real address is free to sign up again.
+# The password '!' is no bcrypt hash and matches nothing; no statement that
+# reads a user for login or reset finds a deleted one anyway.
+ANONYMIZE_USER = """
+    UPDATE users
+    SET name = 'deleted-user-' || id,
+        email = 'deleted-' || id || '@anonymized.invalid',
+        phone = NULL,
+        password = '!'
+    WHERE id = %(id)s
+      AND deleted_at IS NOT NULL
+"""
+
 EMAIL_EXISTS = """
     SELECT 1
     FROM users
     WHERE email = %(email)s
 """
 
-# Case-insensitive and blind to deletion, because the email stays reserved after
-# the account is deleted. A live account wins over a deleted one.
+# Case-insensitive and blind to deletion. A deleted account no longer holds its
+# email (ANONYMIZE_USER rewrites it), so this only finds a deleted row that
+# predates the anonymization. A live account wins over a deleted one.
 GET_USER_BY_EMAIL_ANY_STATE = """
     SELECT *
     FROM users

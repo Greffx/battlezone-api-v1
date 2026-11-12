@@ -2,7 +2,10 @@
 @module: player queries
 """
 
-from infrastructure.db.queries.shared_fragments import ACTIVE_REGISTRATION_STATUSES
+from infrastructure.db.queries.shared_fragments import (
+    ACTIVE_REGISTRATION_STATUSES,
+    LIVE_PLAYER_ACCOUNT,
+)
 
 PLAYER_EXISTS_BY_USER = """
     SELECT 1
@@ -30,7 +33,26 @@ GET_PLAYER_BY_USER = """
 # copied from the account and are nobody else's business, and `coins` is a
 # balance its owner reads on their own screen. Selecting them here and
 # dropping them later would be one careless mapper away from publishing them.
+#
+# A player whose account was deleted has no public profile: the join answers
+# nothing for them, and the profile is a 404 like any other unknown id.
 GET_PLAYER_BY_ID = """
+    SELECT
+        p.id,
+        p.user_id,
+        p.name,
+        p.score,
+        p.wins
+    FROM player p
+""" + LIVE_PLAYER_ACCOUNT + """
+    WHERE p.id = %(id)s
+"""
+
+# The same four columns, for the one reader that has to follow money to a player whose account
+# was deleted: the store owes the balance whoever the person is now. The row is anonymized, so
+# what comes back is "Deleted player" and a score, nothing that says who it was. Public reads
+# never use it: they go through GET_PLAYER_BY_ID and its join.
+GET_PLAYER_BY_ID_ANY_STATE = """
     SELECT
         id,
         user_id,
@@ -143,6 +165,8 @@ _RANKING_TOTALS_UNTIL = f"""
 
         JOIN player p
             ON p.id = r.player_id
+
+        {LIVE_PLAYER_ACCOUNT}
 
         JOIN tournament t
             ON t.id = r.tournament_id
@@ -326,7 +350,7 @@ SEARCH_PLAYERS_BY_NAME = """
         p.score,
         ranked.position
     FROM player p
-
+""" + LIVE_PLAYER_ACCOUNT + """
     LEFT JOIN (
 """ + RANKED_PLAYERS + """
     ) ranked
@@ -335,4 +359,16 @@ SEARCH_PLAYERS_BY_NAME = """
     WHERE p.name ILIKE %(pattern)s
     ORDER BY p.score DESC, p.name ASC, p.id ASC
     LIMIT %(limit)s
+"""
+
+# A deleted account keeps its player row, because the registrations, the points
+# and the awards hang off its id, but nothing that says who it was: the name
+# becomes a label and the contact data goes. Runs on the cursor of the account
+# delete, so there is no instant with a deleted user and a named player.
+ANONYMIZE_PLAYER_OF_USER = """
+    UPDATE player
+    SET name = 'Deleted player',
+        email = NULL,
+        phone = NULL
+    WHERE user_id = %(user_id)s
 """

@@ -53,14 +53,21 @@ DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token"
 DISCORD_PROFILE_URL = "https://discord.com/api/users/@me"
 
 
+# Ids of accounts a test deleted. A deleted account is anonymized, so its email no longer
+# carries the prefix: the cleanup has to find it by the id it was born with.
+KNOWN_IDS: set[int] = set()
+
+
 def purge_prefix() -> None:
-    """Delete the accounts of this file by their literal email prefix, listing them first."""
+    """Delete the accounts of this file by literal email prefix or known id, listing them."""
     connection = DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
             cur.execute(
-                "SELECT id, email FROM users WHERE starts_with(email, %(p)s)", {"p": PREFIX}
+                "SELECT id, email FROM users"
+                " WHERE starts_with(email, %(p)s) OR id = ANY(%(known)s)",
+                {"p": PREFIX, "known": list(KNOWN_IDS)},
             )
             rows = cur.fetchall()
             emails = [row["email"] for row in rows]
@@ -75,6 +82,7 @@ def purge_prefix() -> None:
             )
             cur.execute("DELETE FROM users WHERE id = ANY(%(ids)s)", {"ids": ids})
             connection.commit()
+            KNOWN_IDS.clear()
     finally:
         connection.close()
 
@@ -250,7 +258,12 @@ class TestSocialLoginE2E(TestCase):
             "accountType": account_type,
         }
 
-        return self.client.post("/auth/social/signup", json={**payload, **body})
+        response = self.client.post("/auth/social/signup", json={**payload, **body})
+        # A test may delete this account, which anonymizes the email and hides it from the
+        # prefix: the cleanup finds it by the id it was born with.
+        KNOWN_IDS.update(row["id"] for row in self.users())
+
+        return response
 
     def session_works(self, token: str) -> bool:
         """Whether a bearer token is accepted by a logged-in route."""
@@ -734,21 +747,31 @@ class TestSocialLoginE2E(TestCase):
         self.assertEqual(self.identities(), [])
         self.assertFalse(self.users()[0]["status"])
 
-    def test_a_deleted_account_keeps_its_email_reserved(self):
-        """Same e-mail, other provider account: conta_excluida; same identity too"""
+    def test_a_deleted_account_is_anonymized_and_frees_its_email_and_identity(self):
+        """The wipe is complete, and the same Google account signs up again as a new person"""
         created = self.signup(self.ticket_of())
-        self.client.delete(
-            "/users/me", headers=self.bearer(created.json()["token"])
-        )
+        old_id = self.users()[0]["id"]
 
-        same_identity = self.callback("google")
-        self.profiles["google"]["sub"] = f"{PREFIX}g-other"
-        same_email = self.callback("google")
+        deleted = self.client.delete("/users/me", headers=self.bearer(created.json()["token"]))
 
-        for response in (same_identity, same_email):
-            self.assertEqual(self.where(response), ("/login", {"erroSocial": "conta_excluida"}))
-        self.assertEqual(len(self.users()), 1)
-        self.assertEqual(len(self.identities()), 1)
+        self.assertEqual(deleted.status_code, 204)
+        row = query("SELECT * FROM users WHERE id = %(id)s", id=old_id)[0]
+        self.assertIsNotNone(row["deleted_at"])
+        self.assertEqual(row["email"], f"deleted-{old_id}@anonymized.invalid")
+        self.assertEqual(row["name"], f"deleted-user-{old_id}")
+        self.assertIsNone(row["phone"])
+        player = query("SELECT * FROM player WHERE user_id = %(id)s", id=old_id)[0]
+        self.assertEqual(player["name"], "Deleted player")
+        self.assertIsNone(player["email"])
+        self.assertIsNone(player["phone"])
+        self.assertEqual(self.identities(), [])
+
+        again = self.signup(self.ticket_of())
+
+        self.assertEqual(again.status_code, 201, again.text)
+        new_users = self.users()
+        self.assertEqual(len(new_users), 1)
+        self.assertNotEqual(new_users[0]["id"], old_id)
 
     # acceptance 6: social-only accounts and the forgotten password
 

@@ -40,14 +40,21 @@ ROBOT_MESSAGE = "Confirme que você não é um robô e tente de novo."
 OUTAGE_MESSAGE = "Não foi possível conferir o captcha agora. Tente de novo em instantes."
 
 
+# Ids of the accounts this file created. A deleted account is anonymized, so its email
+# no longer carries the prefix: the cleanup has to find it by the id it was born with.
+KNOWN_IDS: set[int] = set()
+
+
 def purge_prefix() -> None:
-    """Delete the accounts of this file by their literal email prefix, listing them first."""
+    """Delete the accounts of this file by literal email prefix or known id, listing them."""
     connection = DbUtils.connect()
 
     try:
         with connection.cursor() as cur:
             cur.execute(
-                "SELECT id, email FROM users WHERE starts_with(email, %(p)s)", {"p": PREFIX}
+                "SELECT id, email FROM users"
+                " WHERE starts_with(email, %(p)s) OR id = ANY(%(known)s)",
+                {"p": PREFIX, "known": list(KNOWN_IDS)},
             )
             rows = cur.fetchall()
             emails = [row["email"] for row in rows]
@@ -59,6 +66,7 @@ def purge_prefix() -> None:
                 )
             cur.execute("DELETE FROM users WHERE id = ANY(%(ids)s)", {"ids": ids})
             connection.commit()
+            KNOWN_IDS.clear()
     finally:
         connection.close()
 
@@ -118,6 +126,14 @@ class TestPasswordResetE2E(TestCase):
             },
         )
         self.assertEqual(signup.status_code, 201, signup.text)
+
+        connection = DbUtils.connect()
+        try:
+            with connection.cursor() as cur:
+                cur.execute("SELECT id FROM users WHERE email = %(email)s", {"email": EMAIL})
+                KNOWN_IDS.add(cur.fetchone()["id"])
+        finally:
+            connection.close()
 
     def tearDown(self):
         purge_prefix()

@@ -9,13 +9,16 @@ from application.domain.models.user import User
 # The signup writes the player profile on the very cursor that writes the
 # account, so the statement that creates a player is read from where it
 # already lives instead of being copied into user_queries.
-from infrastructure.db.queries.player_queries import CREATE_PLAYER
+from infrastructure.db.queries.customization_queries import ANONYMIZE_PLAYER_CUSTOMIZATION
+from infrastructure.db.queries.player_queries import ANONYMIZE_PLAYER_OF_USER, CREATE_PLAYER
+from infrastructure.db.queries.user_identity_queries import DELETE_USER_IDENTITIES
 from infrastructure.db.queries.user_queries import (
     CREATE_USER,
     GET_USER_BY_EMAIL,
     GET_USER_BY_EMAIL_ANY_STATE,
     LOGICAL_DELETE_USER,
     ACTIVATE_USER,
+    ANONYMIZE_USER,
     GET_USER_BY_USERNAME,
     EMAIL_EXISTS,
     RESET_USER_PASSWORD,
@@ -164,18 +167,38 @@ class UsersRepository:
             raise RepositoryException(f"Error while resetting password: {exc}") from exc
 
     def delete(self, user_id: int) -> bool:
-        """Logical deletes a user
+        """Delete a user: mark the account and anonymize who it was
+
+        The account is marked deleted, then the personal data of the account,
+        of its player profile and of its social logins is wiped, all on the
+        same cursor and with a single commit. The rows stay (the registrations,
+        the points and the payments hang off their ids) but nothing in them
+        says who the person was. Not undoable.
+
+        When no live account matches (already deleted, or no such id) nothing
+        else is written.
 
         Args:
             user_id (int): user id
+        Returns:
+            bool: True if the account was deleted now, False if there was nothing to delete
         Raises:
             RepositoryException: custom exception while deleting user
         """
         try:
             with self._conn.cursor() as cur:
                 cur.execute(LOGICAL_DELETE_USER, {"id": user_id})
+
+                if cur.rowcount != 1:
+                    self._conn.rollback()
+                    return False
+
+                cur.execute(ANONYMIZE_USER, {"id": user_id})
+                cur.execute(ANONYMIZE_PLAYER_OF_USER, {"user_id": user_id})
+                cur.execute(ANONYMIZE_PLAYER_CUSTOMIZATION, {"user_id": user_id})
+                cur.execute(DELETE_USER_IDENTITIES, {"user_id": user_id})
                 self._conn.commit()
-                return cur.rowcount == 1
+                return True
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)

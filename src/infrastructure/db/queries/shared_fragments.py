@@ -25,6 +25,17 @@ from application.domain.models.registration import DECKLIST_LEAD
 # paying points in the table. One name, one rule, one place to change it.
 ACTIVE_REGISTRATION_STATUSES = "('confirmed', 'checked_in')"
 
+# Only players whose account is still alive, for the statements anyone can read
+# without a login: the ranking, the search box and the public profile. A deleted
+# account is anonymized, but its player row keeps the score, so without this
+# join it would go on placing in the table under the name "Deleted player".
+# Every statement that uses it has to call the player table `p`.
+LIVE_PLAYER_ACCOUNT = """
+        JOIN users live_account
+            ON live_account.id = p.user_id
+           AND live_account.deleted_at IS NULL
+"""
+
 _DECKLIST_LEAD_MINUTES = int(DECKLIST_LEAD.total_seconds() // 60)
 
 

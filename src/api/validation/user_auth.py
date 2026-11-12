@@ -51,6 +51,11 @@ def get_current_user(
     if not user:
         raise UnauthorizedException("User not found.")
 
+    # The email can belong to another account than the one the token was issued for
+    # (a deleted account frees it). Tokens without `uid` are not sessions.
+    if decoded_token.get("uid") != user.id:
+        raise UnauthorizedException(SESSION_EXPIRED_MESSAGE)
+
     if not user.status:
         raise UnauthorizedException("Email not verified.")
 

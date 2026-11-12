@@ -365,7 +365,7 @@ class TestExchange(SocialLoginTestCase):
 
     def test_a_good_code_gives_a_session_token(self):
         """Looked up by its hash, answered with a token that decode_token accepts"""
-        self.identities.consume_login_code.return_value = "ana@example.com"
+        self.identities.consume_login_code.return_value = (7, "ana@example.com")
 
         token = self.sut.exchange("the-code")
 
@@ -374,6 +374,7 @@ class TestExchange(SocialLoginTestCase):
         )
         payload = SecurityService.decode_token(token)
         self.assertEqual(payload["sub"], "ana@example.com")
+        self.assertEqual(payload["uid"], 7)
         self.assertNotIn("purpose", payload)
 
     def test_unknown_expired_or_used_code_is_400(self):
@@ -388,7 +389,7 @@ class TestExchange(SocialLoginTestCase):
 
     def test_of_two_simultaneous_exchanges_only_one_gets_a_token(self):
         """The atomic spend lets one through; the loser gets the same 400 as a reused code"""
-        self.identities.consume_login_code.side_effect = ["ana@example.com", None]
+        self.identities.consume_login_code.side_effect = [(7, "ana@example.com"), None]
 
         winner = self.sut.exchange("the-code")
         with self.assertRaises(UserException):
@@ -531,6 +532,13 @@ class TestCompleteSignup(SocialLoginTestCase):
         )
         self.assertEqual(created["profile"], _profile(picture=None))
         self.assertEqual(SecurityService.decode_token(token)["sub"], "ana@example.com")
+
+    def test_the_session_of_a_new_account_names_it(self):
+        """The guard refuses a token without `uid`, so a signup that logs the person in with
+        one would leave the new account signed out right after it was created (id 99 here)"""
+        token = self.signup()
+
+        self.assertEqual(SecurityService.decode_token(token)["uid"], 99)
 
     def test_organizer_is_created_without_player_profile(self):
         """Like the e-mail signup: the account alone"""

@@ -67,7 +67,11 @@ def verify_user_email(token: str) -> Response:
 
 @user_controller.delete("/me", status_code=HTTPStatus.NO_CONTENT)
 def logical_delete_user(user: User = Depends(get_current_user)) -> Response:
-    """Logical delete of the logged-in user's account
+    """Delete the logged-in user's account, anonymizing the personal data
+
+    The account is marked deleted and its name, email, phone, player contact
+    and social logins are wiped. It cannot be undone; the same email can sign
+    up again as a new account.
 
     Args:
         user (User): logged-in user (from the bearer token)

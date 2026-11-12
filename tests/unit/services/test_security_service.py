@@ -104,6 +104,14 @@ class TestPasswordResetToken(TestCase):
         with self.assertRaises(InvalidEmailException):
             self.sut.decode_token(token)
 
+    def test_a_session_token_names_the_account_and_a_link_token_does_not(self, unused_secret):
+        """`uid` is what ties a session to one account, whoever owns the email later"""
+        session = self.sut.create_json_web_token(email="a@example.com", time=60, user_id=7)
+        link = self.sut.create_json_web_token(email="a@example.com", time=30)
+
+        self.assertEqual(self.sut.decode_token(session)["uid"], 7)
+        self.assertNotIn("uid", self.sut.decode_token(link))
+
     def test_login_token_is_refused_as_reset_token(self, unused_secret):
         """A token with no purpose never resets a password"""
         token = self.sut.create_json_web_token(email="a@example.com", time=60)

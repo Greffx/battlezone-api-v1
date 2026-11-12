@@ -7,7 +7,8 @@ from typing import Optional
 
 from application.domain.enums.account_type import AccountType
 from application.domain.models.user import User
-from application.services.security_service import SecurityService
+from application.services.player_avatar_service import PlayerAvatarService
+from application.services.security_service import INVALID_LINK_MESSAGE, SecurityService
 from infrastructure.clients.resend_client import ResendClient
 from infrastructure.clients.turnstile_client import TurnstileClient
 from infrastructure.repositories.users_repository import UsersRepository
@@ -29,11 +30,13 @@ class UsersService:
         security_service: Optional[SecurityService] = None,
         resend_client: Optional[ResendClient] = None,
         turnstile_client: Optional[TurnstileClient] = None,
+        avatar_service: Optional[PlayerAvatarService] = None,
     ):
         self._repo = repo or UsersRepository()
         self._security_service = security_service or SecurityService()
         self._resend_client = resend_client or ResendClient()
         self._turnstile_client = turnstile_client or TurnstileClient()
+        self._avatar_service = avatar_service or PlayerAvatarService()
 
     def create_user(
         self,
@@ -126,6 +129,11 @@ class UsersService:
         """
         token = self._security_service.decode_token(token=token)
 
+        # A session token is not a confirmation link: with a freed email, an old session
+        # would otherwise confirm the email of the account that signed up afterwards.
+        if "uid" in token:
+            raise InvalidEmailException(INVALID_LINK_MESSAGE)
+
         user = self.get_user_by_email(token.get("sub"))
         if not user:
             raise UserException("User not found.")
@@ -206,25 +214,48 @@ class UsersService:
                 "Email não confirmado. Verifique sua caixa de entrada ou peça um novo link."
             )
 
-        token = self._security_service.create_json_web_token(email=user.email, time=60)
+        token = self._security_service.create_json_web_token(
+            email=user.email, time=60, user_id=user.id
+        )
         logger.info("Usuário logado com sucesso.")
 
         return token
 
     def delete_user(self, user: User) -> bool:
-        """Logical delete of a user (fills deleted_at)
+        """Delete a user: fills deleted_at and anonymizes the personal data
 
         The account stops being found by login, token validation and the
-        verification resend, so it cannot be restored by confirming the email
-        again. The `status` field keeps meaning only "email confirmed".
+        verification resend, and its name, email, phone, player contact and
+        social logins are wiped. It cannot be restored, and the email is free
+        for a new signup. The `status` field keeps meaning only "email confirmed".
 
         Args:
             user (User): User object
         Returns:
             bool: True if deleted, else False
         """
-        logger.debug("Deleting user: %s", user)
-        return self._repo.delete(user_id=user.id)
+        logger.info("Deleting user %s.", user.id)
+        deleted = self._repo.delete(user_id=user.id)
+
+        if deleted:
+            self._erase_photo(user)
+
+        return deleted
+
+    def _erase_photo(self, user: User) -> None:
+        """Remove the photo file of a deleted account; a failure only reaches the log
+
+        The row already points at no photo and the endpoint refuses a deleted
+        player, so a file left behind is garbage, not a leak: it must not turn a
+        committed deletion into an error for the person.
+
+        Args:
+            user (User): the deleted user
+        """
+        try:
+            self._avatar_service.erase_for_user(user)
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception("Photo of deleted user %s was not removed.", user.id)
 
     def resend_verification_email(self, email: str) -> None:
         """Resend the confirmation link to an account not yet confirmed

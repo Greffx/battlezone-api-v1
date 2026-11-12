@@ -181,7 +181,7 @@ class StoreCreditsService:
             ForbiddenException: the store belongs to another organizer
         """
         self._require_own_company(organizer=organizer, company_id=company_id)
-        self._require_player_by_id(player_id)
+        self._require_player_by_id(player_id, deleted_too=True)
 
         entries = self._repo.list_entries(company_id=company_id, player_id=player_id)
         # The newest by id and not the first of the list: the order of the
@@ -236,7 +236,9 @@ class StoreCreditsService:
                 would take the balance below zero
         """
         self._require_own_company(organizer=organizer, company_id=company_id)
-        self._require_player_by_id(player_id)
+        # A player who deleted the account can still be owed: the organizer may take credit
+        # away from them (to settle it), never give them more.
+        self._require_player_by_id(player_id, deleted_too=amount_cents < 0)
         self._validate_movement(amount_cents=amount_cents, reason=reason, note=note)
 
         balance = self._repo.get_balance(company_id=company_id, player_id=player_id)
@@ -318,7 +320,7 @@ class StoreCreditsService:
                 balance negative
         """
         self._require_own_company(organizer=organizer, company_id=company_id)
-        self._require_player_by_id(player_id)
+        self._require_player_by_id(player_id, deleted_too=True)
 
         entry = self._repo.get_entry(entry_id=entry_id)
 
@@ -530,8 +532,13 @@ class StoreCreditsService:
 
         return player
 
-    def _require_player_by_id(self, player_id: int) -> Player:
+    def _require_player_by_id(self, player_id: int, *, deleted_too: bool = False) -> Player:
         """Load a player by id, for the organizer reading or crediting them.
+
+        A player whose account was deleted is a 404 here like any unknown id, so nobody is
+        credited again. The reads and the movements that settle what the store already
+        owes pass `deleted_too`: the balance is the store's debt, and an organizer who cannot
+        open the row cannot settle it.
 
         Checked rather than left to the foreign key: a movement for a player
         who does not exist would come back as a 500 out of the database, and
@@ -540,12 +547,16 @@ class StoreCreditsService:
 
         Args:
             player_id (int): player id
+            deleted_too (bool): also accept a player whose account was deleted
         Returns:
             Player: player profile
         Raises:
             NotFoundException: there is no player with this id
         """
-        player = self._players_repo.get_by_id(player_id=player_id)
+        if deleted_too:
+            player = self._players_repo.get_by_id_any_state(player_id=player_id)
+        else:
+            player = self._players_repo.get_by_id(player_id=player_id)
 
         if not player:
             raise NotFoundException("Player not found.")

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import jwt
 from passlib.context import CryptContext
@@ -50,7 +51,7 @@ class SecurityService:
         return SecurityService.pwd_context.verify(plain_password, hashed_password)
 
     @staticmethod
-    def create_json_web_token(email: str, time: int) -> str:
+    def create_json_web_token(email: str, time: int, user_id: Optional[int] = None) -> str:
         """Create jwt token
 
         Args:
@@ -61,6 +62,12 @@ class SecurityService:
         """
         expire = datetime.now(timezone.utc) + timedelta(minutes=time)
         payload = {"sub": email, "exp": expire}
+
+        # A session token also names the account, not only the email: an email can be
+        # freed by a deleted account and signed up again, and the old token must not
+        # open the new account. Email confirmation links carry no `uid`.
+        if user_id is not None:
+            payload["uid"] = user_id
 
         return jwt.encode(payload, ApiConfig.jwt_secret_key(), algorithm="HS256")
 

@@ -86,6 +86,7 @@ class _StoreCreditsServiceTestCase(TestCase):
 
         self.companies_repo.get_by_id.return_value = _company()
         self.players_repo.get_by_id.return_value = PLAYER
+        self.players_repo.get_by_id_any_state.return_value = PLAYER
 
         self.sut = StoreCreditsService(
             repo=self.repo,
@@ -214,9 +215,21 @@ class TestOrganizerStoreCredit(_StoreCreditsServiceTestCase):
     def test_the_statement_of_a_player_who_does_not_exist_is_a_404(self):
         """The organizer picked the id off a list that can go stale"""
         self.players_repo.get_by_id.return_value = None
+        self.players_repo.get_by_id_any_state.return_value = None
 
         with self.assertRaises(NotFoundException):
             self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=404)
+
+    def test_the_statement_of_a_player_who_deleted_the_account_still_opens(self):
+        """The store owes the balance, so the organizer can read it: the public reader
+        answers nothing for the deleted, the one for the organizer does"""
+        self.players_repo.get_by_id.return_value = None
+        self.repo.list_entries.return_value = [_entry()]
+
+        entries = self.sut.list_company_entries(ORGANIZER, company_id=10, player_id=40)
+
+        self.assertEqual(len(entries), 1)
+        self.players_repo.get_by_id_any_state.assert_called_once_with(player_id=40)
 
     def test_the_statement_of_another_organizers_store_is_refused(self):
         """Ownership is checked before anything is read"""
@@ -373,9 +386,30 @@ class TestAddStoreCreditEntry(_StoreCreditsServiceTestCase):
     def test_crediting_a_player_who_does_not_exist_is_a_404(self):
         """Better than a foreign key violation coming back as a 500"""
         self.players_repo.get_by_id.return_value = None
+        self.players_repo.get_by_id_any_state.return_value = None
 
         with self.assertRaises(NotFoundException):
             self._add()
+
+    def test_a_player_who_deleted_the_account_is_never_credited_again(self):
+        """Giving credit to somebody who left would grow a debt nobody can collect"""
+        self.players_repo.get_by_id.return_value = None
+
+        for reason in (StoreCreditReason.MANUAL, StoreCreditReason.ADJUSTMENT):
+            with self.subTest(reason=reason):
+                with self.assertRaises(NotFoundException):
+                    self._add(amount_cents=5000, reason=reason, note="Troca avulsa")
+
+        self.repo.add_entry.assert_not_called()
+
+    def test_credit_can_be_taken_from_a_player_who_deleted_the_account(self):
+        """The way an organizer settles a balance the store refunded offline"""
+        self.players_repo.get_by_id.return_value = None
+        self.repo.get_balance.return_value = 7500
+
+        self._add(amount_cents=-7500, reason=StoreCreditReason.ADJUSTMENT, note="Reembolso")
+
+        self.assertEqual(self._written().amount_cents, -7500)
 
     def test_a_manual_grant_is_written_whole(self):
         """The ordinary way an organizer hands credit over the counter"""
@@ -479,6 +513,14 @@ class TestStoreCreditUndo(_StoreCreditsServiceTestCase):
         return self.sut.undo_entry(
             ORGANIZER, company_id=10, player_id=40, entry_id=500
         )
+
+    def test_a_movement_of_a_player_who_deleted_the_account_can_still_be_undone(self):
+        """The undo reaches the same player the statement reached"""
+        self.players_repo.get_by_id.return_value = None
+
+        self._undo()
+
+        self.repo.add_reversal.assert_called_once()
 
     def test_the_undo_writes_the_opposite_amount(self):
         """Nothing is deleted: the balance moves back by a movement"""

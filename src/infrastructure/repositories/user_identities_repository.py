@@ -156,14 +156,14 @@ class UserIdentitiesRepository:
             logger.error(exc)
             raise RepositoryException(f"Error while storing login code: {exc}") from exc
 
-    def consume_login_code(self, code_hash: str) -> Optional[str]:
+    def consume_login_code(self, code_hash: str) -> Optional[tuple[int, str]]:
         """Spend a login code, once, and sweep the expired ones
 
         Args:
             code_hash (str): sha256 of the code
         Returns:
-            Optional[str]: email of the account, None when the code is unknown,
-                expired, already used, or of a deleted account
+            Optional[tuple[int, str]]: id and email of the account, None when the code is
+                unknown, expired, already used, or of a deleted account
         Raises:
             RepositoryException: custom exception while writing
         """
@@ -173,7 +173,7 @@ class UserIdentitiesRepository:
                 cur.execute(CONSUME_LOGIN_CODE, {"code_hash": code_hash})
                 row = cur.fetchone()
                 self._conn.commit()
-                return row["email"] if row else None
+                return (row["user_id"], row["email"]) if row else None
         except Exception as exc:
             self._conn.rollback()
             logger.error(exc)
