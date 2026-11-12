@@ -143,7 +143,12 @@ app.add_middleware(BodyLimitMiddleware)
 # todo: liberar algumas coisas
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://battlezone-bay.vercel.app"],
+    # The Vercel link stays while the own domain (BP-79) settles in.
+    allow_origins=[
+        "https://battlezone.net.br",
+        "https://www.battlezone.net.br",
+        "https://battlezone-bay.vercel.app",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

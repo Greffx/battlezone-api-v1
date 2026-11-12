@@ -62,7 +62,7 @@ class ApiConfig:
     @classmethod
     def api_public_url(cls) -> str:
         """Public base url of this API, where the providers send the person back"""
-        return os.getenv("API_PUBLIC_URL", "https://battlezone.net.br").rstrip("/")
+        return os.getenv("API_PUBLIC_URL", "https://api.battlezone.net.br").rstrip("/")
 
     @classmethod
     def google_client_id(cls) -> str:

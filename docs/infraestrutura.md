@@ -317,7 +317,7 @@ Configure no ambiente da API as credenciais dos provedores que deseja habilitar:
 | `GOOGLE_CLIENT_SECRET` | segredo do cliente OAuth do Google; nunca exposto no front |
 | `DISCORD_CLIENT_ID` | ID do aplicativo no Discord Developer Portal |
 | `DISCORD_CLIENT_SECRET` | segredo OAuth do aplicativo Discord; nunca exposto no front |
-| `API_PUBLIC_URL` | URL pública da API, usada nos retornos; padrão `https://battlezone.net.br` |
+| `API_PUBLIC_URL` | URL pública da API, usada nos retornos; padrão `https://api.battlezone.net.br` |
 
 Cadastre nos provedores os endereços de retorno `{API_PUBLIC_URL}/auth/google/callback` e
 `{API_PUBLIC_URL}/auth/discord/callback`, substituindo `{API_PUBLIC_URL}` pela URL do ambiente.
@@ -357,9 +357,16 @@ reais nessa conferência. Testes locais do filtro não comprovam a configuraçã
 
 ## 9. Domínio & HTTPS
 
-- Domínio: **`battlezone.net.br`** (registro.br, DNS do próprio registro.br).
-- Registros A (`@` e `www`) apontam pro IP da EC2 (em 27/10/2026 o domínio respondia a API atual).
-- **HTTPS (certbot)** ativo: `https://battlezone.net.br` responde com certificado válido. Comandos usados:
+- Domínio: **`battlezone.net.br`**, registrado no registro.br e com o DNS na Cloudflare.
+- Desde a BP-79 (11/11/2026):
+  - **Front:** `https://battlezone.net.br` e `www` ficam na Vercel. O link `battlezone-bay.vercel.app` continua no CORS durante a troca.
+  - **API:** `https://api.battlezone.net.br`, por um CNAME proxied para o túnel da Cloudflare.
+- O túnel é o `cloudflared` da EC2, em `/etc/cloudflared/config.yml`. Cada host tem uma entrada no `ingress`:
+  - `api.battlezone.net.br` vai para `https://localhost:443`, com `originServerName: battlezone.net.br`, o nome do certificado.
+  - `ssh.battlezone.net.br` vai para `ssh://localhost:22`, e é por ele que a pipeline faz o deploy.
+- O nginx tem `api.battlezone.net.br` no `server_name`.
+- Antes de reiniciar o túnel, valide com `sudo cloudflared tunnel --config <arquivo> ingress validate`. O SSH também passa por ele.
+- **HTTPS (certbot)** ativo no nginx da EC2 para `battlezone.net.br`. Comandos usados:
   ```bash
   sudo apt install -y certbot python3-certbot-nginx
   sudo certbot --nginx -d battlezone.net.br -d www.battlezone.net.br
