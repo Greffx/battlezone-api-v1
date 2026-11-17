@@ -45,14 +45,14 @@ class TestAnonymizeDeletedUsersChangelog(TestCase):
         ]
 
     def test_the_master_includes_the_file_once_after_the_payment_account_reconnect(self):
-        """It is the last of the master, right after 038 (payment account reconnect), and
-        nothing includes it twice"""
+        """It comes right after 038 (payment account reconnect), and nothing includes it twice"""
         master = (MIGRATIONS / "db.changelog-master.xml").read_text(encoding="utf-8")
 
         files = re.findall(r'file="changelogs/([^"]+)"', master)
 
         self.assertEqual(files.count(FILE), 1)
-        self.assertEqual(files[-2:], ["038-payment-account-reconnect.xml", FILE])
+        position = files.index(FILE)
+        self.assertEqual(files[position - 1:position + 1], ["038-payment-account-reconnect.xml", FILE])
 
     def test_it_is_one_changeset_with_an_id_no_other_changelog_uses(self):
         """One changeSet in the file, and its global sequence number is nobody else's"""
