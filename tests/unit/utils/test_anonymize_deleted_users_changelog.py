@@ -52,7 +52,9 @@ class TestAnonymizeDeletedUsersChangelog(TestCase):
 
         self.assertEqual(files.count(FILE), 1)
         position = files.index(FILE)
-        self.assertEqual(files[position - 1:position + 1], ["038-payment-account-reconnect.xml", FILE])
+        self.assertEqual(
+            files[position - 1:position + 1], ["038-payment-account-reconnect.xml", FILE]
+        )
 
     def test_it_is_one_changeset_with_an_id_no_other_changelog_uses(self):
         """One changeSet in the file, and its global sequence number is nobody else's"""
