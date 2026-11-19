@@ -44,4 +44,5 @@
   <include file="changelogs/037-card-trigram-search.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/038-payment-account-reconnect.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/039-anonymize-deleted-users.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/040-plan-teste-gratis.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

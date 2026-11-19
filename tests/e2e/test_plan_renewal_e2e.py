@@ -654,13 +654,13 @@ class TestPlanRenewalE2E(TestCase):
         self.assertEqual(self._stored(neighbour["id"]), neighbour)
 
     def test_taking_the_free_plan_touches_no_other_organizer(self):
-        """The Trial of one pending plan leaves another pending plan exactly as it was"""
+        """The free trial of one pending plan leaves another pending plan exactly as it was"""
         neighbour = self._neighbour()
         self.assertEqual(self._checkout(NORMAL).status_code, 201)
 
         self.assertEqual(self._checkout(TRIAL).status_code, 201)
 
-        self.assertEqual(self._me()["planName"], "Trial")
+        self.assertEqual(self._me()["planName"], "Teste grátis")
         self.assertEqual(self._stored(neighbour["id"]), neighbour)
 
     def test_paying_a_pending_plan_counts_from_now_even_with_a_due_date_ahead(self):
@@ -771,7 +771,7 @@ class TestPlanRenewalE2E(TestCase):
         answers = self._in_parallel([lambda client: self._checkout(TRIAL, client)] * 4)
 
         self.assertEqual(sorted(answer.status_code for answer in answers), [201, 409, 409, 409])
-        self.assertEqual(self._me()["planName"], "Trial")
+        self.assertEqual(self._me()["planName"], "Teste grátis")
 
     def test_whoever_only_opened_a_checkout_can_still_take_the_free_plan(self):
         """pending is never paid: the free plan turns the row into an active one for 30 days"""
@@ -784,7 +784,7 @@ class TestPlanRenewalE2E(TestCase):
         self.assertIsNone(response.json()["checkoutUrl"])
         body = self._me()
         self.assertEqual(body["state"], "active")
-        self.assertEqual(body["planName"], "Trial")
+        self.assertEqual(body["planName"], "Teste grátis")
         self.assertEqual(body["daysLeft"], 30)
         stored = self._subscription()
         self.assertEqual(stored["expires_at"], stored["started_at"] + timedelta(days=30))
