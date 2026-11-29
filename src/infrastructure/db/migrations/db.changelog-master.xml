@@ -45,4 +45,5 @@
   <include file="changelogs/038-payment-account-reconnect.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/039-anonymize-deleted-users.xml" relativeToChangelogFile="true"/>
   <include file="changelogs/040-plan-teste-gratis.xml" relativeToChangelogFile="true"/>
+  <include file="changelogs/041-plan-basico.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

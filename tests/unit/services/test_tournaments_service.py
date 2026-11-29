@@ -1727,7 +1727,7 @@ class TestFreeTournamentQuota(TestCase):
             payment_accounts_service=MagicMock(),
         )
 
-    def _plan(self, free_tournament_limit, name="Trial"):
+    def _plan(self, free_tournament_limit, name="Básico"):
         """Put the organizer on a plan with this many free tournaments a month."""
         subscription = _subscription()
         subscription.plan = Plan(
@@ -1796,9 +1796,9 @@ class TestFreeTournamentQuota(TestCase):
         self.assertEqual(refused.exception.status_code, 409)
         self.assertEqual(refused.exception.reason, "free_tournament_limit_reached")
         self.assertEqual(
-            refused.exception.details, {"planName": "Trial", "freeTournamentLimit": 1}
+            refused.exception.details, {"planName": "Básico", "freeTournamentLimit": 1}
         )
-        self.assertIn("Trial", refused.exception.error_message)
+        self.assertIn("Básico", refused.exception.error_message)
         self.repo.create.assert_not_called()
 
     def test_create_free_tournament_on_normal_takes_two(self):

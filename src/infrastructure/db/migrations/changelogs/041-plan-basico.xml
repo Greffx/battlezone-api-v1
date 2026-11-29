@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+  <!-- The free plan is shown by its name, so the name is the label the user
+       reads: "Teste grátis" becomes "Básico". Nothing in the code looks a plan
+       up by name. The subscription status "trial" and the reason "trial_used"
+       are part of the API contract and stay as they are. -->
+  <changeSet id="075-plan-basico" author="matheus">
+    <preConditions onFail="HALT">
+      <sqlCheck expectedResult="1">
+        SELECT count(*) FROM plan WHERE name = 'Teste grátis'
+      </sqlCheck>
+    </preConditions>
+
+    <update tableName="plan">
+      <column name="name" value="Básico"/>
+      <where>name = 'Teste grátis'</where>
+    </update>
+
+    <rollback>
+      <update tableName="plan">
+        <column name="name" value="Teste grátis"/>
+        <where>name = 'Básico'</where>
+      </update>
+    </rollback>
+  </changeSet>
+
+</databaseChangeLog>

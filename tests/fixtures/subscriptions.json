@@ -15,7 +15,7 @@
     "email": "gilson@email.com",
     "phone": "555199999999",
     "plan_id": 1,
-    "plan_name": "Trial",
+    "plan_name": "Básico",
     "plan_price": 0,
     "plan_billing_period": "monthly",
     "plan_company_limit": 1,
